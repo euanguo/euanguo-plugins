@@ -31,7 +31,7 @@
   --tab-shape-line: var(--border-hairline);
   --tab-shape-curve: calc(var(--radius, 0.625rem) - 2px);
   --tab-shape-duration: 200ms;
-  --tab-shape-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tab-shape-ease: cubic-bezier(0.35, 0.75, 0.35, 1);
   position: absolute;
   z-index: 0;
   top: 0;

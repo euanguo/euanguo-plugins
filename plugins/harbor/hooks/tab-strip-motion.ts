@@ -416,6 +416,8 @@ function trackTabShape(row: HTMLElement, shape: HTMLElement, inner: HTMLElement)
   // from it: a pane that narrows under the same tab leaves the frame identical
   // and the shape hanging off the edge unless that is compared too.
   let placed: { frame: TabShapeFrame; tab: Element; stripWidth: number } | null = null;
+  /** The slide currently running, kept so its frames cost no layout at all. */
+  let running: SlideMemory | null = null;
 
   const hide = () => {
     shape.dataset.hidden = "true";
@@ -432,6 +434,12 @@ function trackTabShape(row: HTMLElement, shape: HTMLElement, inner: HTMLElement)
     row,
     () => {
       const tab = row.querySelector<HTMLElement>(ACTIVE);
+      // While a slide is running under an unchanged tab there is nothing to
+      // measure, and every measurement here would be a forced layout on a main
+      // thread that is busy rendering the conversation being switched to.
+      if (tab !== null && tab === placed?.tab && running !== null && slideAt(running, performance.now()) !== null) {
+        return;
+      }
       const box = tab?.getBoundingClientRect() ?? null;
       if (tab === null || box === null || box.width <= 0) {
         hide();
@@ -471,6 +479,7 @@ function trackTabShape(row: HTMLElement, shape: HTMLElement, inner: HTMLElement)
       delete shape.dataset.hidden;
       shape.dataset.ready = "true";
       let slide: SlideMemory | null = null;
+      running = null;
       if (replay === null) {
         snap(shape, inner, frame);
       } else {
@@ -485,6 +494,7 @@ function trackTabShape(row: HTMLElement, shape: HTMLElement, inner: HTMLElement)
             delay: TRAILING_EDGE_DELAY_MS,
             easing: timing.easing,
           };
+          running = slide;
         }
       }
 

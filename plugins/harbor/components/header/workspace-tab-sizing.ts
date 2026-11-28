@@ -1,5 +1,5 @@
 export const TAB_CLASS =
-  "group/tab relative z-10 flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-md pl-2.5 pr-1.5 text-xs transition-colors duration-150 ease-out motion-reduce:transition-none [@media(pointer:coarse)]:h-9";
+  "group/tab relative z-10 flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-md pl-2.5 pr-1.5 text-xs transition-colors duration-[200ms] ease-out motion-reduce:transition-none [@media(pointer:coarse)]:h-9";
 /** The selected tab's own surface is the sliding pill now; it only carries the ink. */
 export const ACTIVE_TAB_CLASS = "text-foreground";
 export const CLOSE_CLASS =
