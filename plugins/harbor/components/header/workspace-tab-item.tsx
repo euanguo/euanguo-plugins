@@ -193,6 +193,7 @@ export function WorkspaceTabItem({
       <div
         ref={active ? activeRef : undefined}
         data-tab-pill=""
+        data-active={active ? "true" : undefined}
         className={cn(
           TAB_CLASS,
           workspaceTabSizingClass({

@@ -1,6 +1,7 @@
 export const TAB_CLASS =
-  "group/tab relative flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-xs [@media(pointer:coarse)]:h-9";
-export const ACTIVE_TAB_CLASS = "text-foreground bg-sidebar-accent";
+  "group/tab relative z-10 flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-md pl-2.5 pr-1.5 text-xs transition-colors duration-150 ease-out motion-reduce:transition-none [@media(pointer:coarse)]:h-9";
+/** The selected tab's own surface is the sliding pill now; it only carries the ink. */
+export const ACTIVE_TAB_CLASS = "text-foreground";
 export const CLOSE_CLASS =
   "relative z-10 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:opacity-100";
 

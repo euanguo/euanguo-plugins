@@ -11,6 +11,7 @@ import {
   WorkspaceTabItem,
 } from "@/components/header/workspace-tab-item";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
+import { WorkspaceTabShape } from "@/components/header/WorkspaceTabShape";
 import { useNarrowPane } from "@/hooks/use-narrow-pane";
 import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
@@ -121,7 +122,7 @@ export function WorkspaceTabStrip({
       data-harbor-workspace-tabs=""
       data-compact={compact ? "true" : undefined}
       className={cn(
-        "flex shrink-0 items-center border-b border-border-hairline px-2",
+        "relative flex shrink-0 items-center border-b border-border-hairline px-2",
         compactViewport
           ? "h-12 gap-1.5"
           : "h-9 gap-1 [@media(pointer:coarse)]:h-10",
@@ -137,11 +138,12 @@ export function WorkspaceTabStrip({
         />
       ) : (
         <>
+          <WorkspaceTabShape />
           <button
             type="button"
             aria-label={newChatLabel}
             title={newChatLabel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground"
+            className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground"
             onClick={onNewChat}
           >
             <Icon name="Plus" className="size-3.5" />
@@ -149,11 +151,11 @@ export function WorkspaceTabStrip({
           <div
             role="tablist"
             aria-label="Conversations in this workspace"
-            className="flex min-w-0 flex-1 items-center gap-0.5"
+            className="flex min-w-0 flex-1 items-center gap-1"
           >
             {pinnedTabs.length === 0 ? null : (
               <>
-                <div className="flex shrink-0 items-center gap-0.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {pinnedTabs.map(renderTab)}
                 </div>
                 {scrollingTabs.length === 0 ? null : (
@@ -162,7 +164,7 @@ export function WorkspaceTabStrip({
               </>
             )}
             {untitled ? (
-              <div className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")}>
+              <div className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")} data-active="true">
                 <span
                   role="tab"
                   tabIndex={0}
@@ -183,12 +185,12 @@ export function WorkspaceTabStrip({
                 ) : null}
               </div>
             ) : null}
-            <ScrollStrip className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+            <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
               {scrollingTabs.map(renderTab)}
             </ScrollStrip>
           </div>
           {trailing === undefined && switcher === null ? null : (
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="relative flex shrink-0 items-center gap-1">
               {switcher}
               {trailing}
             </div>
