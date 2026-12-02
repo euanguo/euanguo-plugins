@@ -88,6 +88,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   rowShowChildThreads: "tree",
   rowShowPinBadge: true,
   rowShowConflictBadge: true,
+  dedupeWorktreeRows: true,
 };
 
 export const APPEARANCE_KEYS = Object.keys(
@@ -179,6 +180,7 @@ export function validAppearanceValue(
     case "rowShowSubagents":
     case "rowShowPinBadge":
     case "rowShowConflictBadge":
+    case "dedupeWorktreeRows":
       return typeof value === "boolean";
   }
 }

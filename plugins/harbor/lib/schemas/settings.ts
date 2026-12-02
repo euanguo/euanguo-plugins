@@ -175,6 +175,7 @@ export const appearanceSchema = z.object({
   rowShowChildThreads: z.enum(CHILD_THREAD_DISPLAY_OPTIONS).default("tree"),
   rowShowPinBadge: z.boolean().default(true),
   rowShowConflictBadge: z.boolean().default(true),
+  dedupeWorktreeRows: z.boolean().default(true),
 });
 
 export type AppearanceValues = z.infer<typeof appearanceSchema>;

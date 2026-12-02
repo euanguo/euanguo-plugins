@@ -234,6 +234,7 @@ export function SidebarBlockSections({
     hostCount,
     showGroupTabs: preferences.showGroupTabs,
     showGroupHeaders: preferences.showGroupHeaders,
+    worktreeGrouping: preferences.worktreeGrouping,
     rowShowChildThreads: preferences.rowShowChildThreads,
   });
 
@@ -535,7 +536,7 @@ export function SidebarBlockSections({
       {showGroup("rows") ? (
         <CollapsibleBlockGroup
           title="Thread Rows & Subthreads"
-          countLabel="16 blocks"
+          countLabel="17 blocks"
           expanded={expandedGroups.rows}
           forcedOpen={activeCategory === "rows"}
           onToggle={() => toggleGroup("rows")}
@@ -599,6 +600,18 @@ export function SidebarBlockSections({
             value={preferences.rowShowDiffCounts}
             onChange={(rowShowDiffCounts) =>
               setAppearance({ rowShowDiffCounts })
+            }
+          />
+          <SettingsToggle
+            label="Hide repeated branch & diffs inside worktrees"
+            hint={
+              capabilities.dedupeWorktreeRowsNote ??
+              "Avoid repeating the parent worktree's branch name and diff counts on every nested thread row."
+            }
+            value={preferences.dedupeWorktreeRows}
+            disabled={!capabilities.dedupeWorktreeRowsApplicable}
+            onChange={(dedupeWorktreeRows) =>
+              setAppearance({ dedupeWorktreeRows })
             }
           />
           <SettingsToggle

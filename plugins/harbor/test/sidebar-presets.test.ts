@@ -22,7 +22,7 @@ describe("sidebar presets and element capabilities", () => {
       SIDEBAR_PRESETS.map((preset) => preset.id),
       ["work-cockpit", "dual-host-focus", "minimal-inbox", "ultra-zen"],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 41);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 42);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -51,10 +51,13 @@ describe("sidebar presets and element capabilities", () => {
     const ultraZen = getSidebarPreset("ultra-zen");
     assert.equal(ultraZen.appearance.statusDisplay, "off");
     assert.equal(ultraZen.appearance.showModeSwitcher, false);
+    assert.equal(ultraZen.appearance.showPinnedSection, false);
     assert.equal(ultraZen.appearance.projectBadgeDisplay, "dot");
     assert.equal(ultraZen.appearance.headerWorkspaceTabs, "off");
 
     const dualHost = getSidebarPreset("dual-host-focus");
+    assert.equal(dualHost.appearance.rowDensity, "compact");
+    assert.equal(dualHost.appearance.dedupeWorktreeRows, true);
     const tweaked = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
@@ -138,6 +141,7 @@ describe("sidebar presets and element capabilities", () => {
       hostCount: 1,
       showGroupTabs: false,
       showGroupHeaders: false,
+      worktreeGrouping: "flat",
       rowShowChildThreads: "chip-only",
     });
     assert.equal(treeCaps.worktreeGroupingApplicable, true);
@@ -146,6 +150,8 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(treeCaps.groupManageButtonApplicable, false);
     assert.equal(treeCaps.groupHeaderElementsApplicable, false);
     assert.equal(treeCaps.defaultChildExpansionApplicable, false);
+    assert.equal(treeCaps.dedupeWorktreeRowsApplicable, false);
+    assert.ok(treeCaps.dedupeWorktreeRowsNote !== null);
     assert.ok(treeCaps.groupManageButtonNote !== null);
     assert.ok(treeCaps.groupHeaderElementsNote !== null);
     assert.ok(treeCaps.defaultChildExpansionNote !== null);
@@ -157,6 +163,7 @@ describe("sidebar presets and element capabilities", () => {
       hostCount: 2,
       showGroupTabs: true,
       showGroupHeaders: true,
+      worktreeGrouping: "always",
       rowShowChildThreads: "tree",
     });
     assert.equal(focusCaps.worktreeGroupingApplicable, false);
@@ -164,6 +171,7 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(focusCaps.groupHeaderElementsApplicable, false);
     assert.equal(focusCaps.groupManageButtonApplicable, true);
     assert.equal(focusCaps.defaultChildExpansionApplicable, true);
+    assert.equal(focusCaps.dedupeWorktreeRowsApplicable, false);
     assert.ok(focusCaps.worktreeGroupingNote !== null);
     assert.ok(focusCaps.showWorkingSectionNote !== null);
     assert.equal(focusCaps.remoteHostNote, null);

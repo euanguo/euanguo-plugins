@@ -68,11 +68,13 @@ export const ThreadCard = memo(function ThreadCard({
   projectId,
   pinned = false,
   showProject = false,
+  inWorktreeGroup = false,
 }: {
   family: ThreadFamily;
   projectId: string;
   pinned?: boolean;
   showProject?: boolean;
+  inWorktreeGroup?: boolean;
 }) {
   const treeActions = useTreeActions();
   const live = useTreeLiveState();
@@ -214,6 +216,7 @@ export const ThreadCard = memo(function ThreadCard({
     changes,
     hasConflict,
     showProjectBadge: showProject && projectIdentity !== undefined,
+    inWorktreeGroup,
     primaryHostId,
     distinctHostCount,
   });
@@ -265,8 +268,8 @@ export const ThreadCard = memo(function ThreadCard({
    * enabled actions become one in-flow group: the title yields exactly the
    * width they consume, and each target remains a separate hit area.
    */
-  const trailingClusterClassName = cn(
-    "relative z-10 ml-auto flex max-w-full min-w-0 shrink flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 pointer-events-none",
+  const rootTrailingInteractiveClassName = cn(
+    "relative z-10 pointer-events-none",
     !selectionMode && "[&_a]:pointer-events-auto [&_button]:pointer-events-auto",
   );
   const childChipStatus = familyStatusPresentation(familyState.kind);
@@ -275,66 +278,195 @@ export const ThreadCard = memo(function ThreadCard({
     : childDisclosureLabel;
   const togglePin = () =>
     void actions.setPinned(thread.id, !thread.isPinned);
-  const rootTrailingCluster = showRootRail ? (
-    <>
-      {rowActionsRevealed ? (
-        <span
-          data-harbor-root-actions=""
-          className="flex shrink-0 items-center gap-0.5"
-        >
-          {showRootPin ? (
-            <PinButton
-              pinned={thread.isPinned}
-              onToggle={togglePin}
-              className="mr-0"
-            />
-          ) : null}
-          {showRootSnoozeAction || showRootSettleAction ? (
-            <span
-              data-harbor-park-actions=""
-              className="flex items-center gap-0.5"
-            >
-              {showRootSnoozeAction ? (
-                <ParkButton
-                  tone="snooze"
-                  label="Snooze until tomorrow"
-                  icon="Clock"
-                  onActivate={() => {
-                    const tomorrow = resolveSnoozePresets(new Date()).find(
-                      (preset) => preset.id === "tomorrow",
-                    );
-                    if (tomorrow) onSnooze(tomorrow.snoozedUntil);
-                  }}
-                />
-              ) : null}
-              {showRootSettleAction ? (
-                <ParkButton
-                  tone="settle"
-                  label="Settle thread"
-                  icon="Archive"
-                  onActivate={onSettle}
-                />
-              ) : null}
-            </span>
-          ) : null}
-        </span>
-      ) : (
-        <>
-          {showRootPin ? (
-            <PinButton
-              pinned={thread.isPinned}
-              onToggle={togglePin}
-            />
-          ) : null}
-          {showRootTime ? (
-            <span data-harbor-root-time="" className="flex h-4 items-center">
-              <StatusOrTime thread={thread} now={now} />
-            </span>
-          ) : null}
-        </>
+
+  const rootActionOrTimeCluster =
+    rowActionsRevealed || showRootPin || showRootTime ? (
+      <span
+        className={cn(
+          rootTrailingInteractiveClassName,
+          "flex shrink-0 items-center gap-1 whitespace-nowrap",
+        )}
+      >
+        {rowActionsRevealed ? (
+          <span
+            data-harbor-root-actions=""
+            className="flex shrink-0 items-center gap-0.5"
+          >
+            {showRootPin ? (
+              <PinButton
+                pinned={thread.isPinned}
+                onToggle={togglePin}
+                className="mr-0"
+              />
+            ) : null}
+            {showRootSnoozeAction || showRootSettleAction ? (
+              <span
+                data-harbor-park-actions=""
+                className="flex items-center gap-0.5"
+              >
+                {showRootSnoozeAction ? (
+                  <ParkButton
+                    tone="snooze"
+                    label="Snooze until tomorrow"
+                    icon="Clock"
+                    onActivate={() => {
+                      const tomorrow = resolveSnoozePresets(new Date()).find(
+                        (preset) => preset.id === "tomorrow",
+                      );
+                      if (tomorrow) onSnooze(tomorrow.snoozedUntil);
+                    }}
+                  />
+                ) : null}
+                {showRootSettleAction ? (
+                  <ParkButton
+                    tone="settle"
+                    label="Settle thread"
+                    icon="Archive"
+                    onActivate={onSettle}
+                  />
+                ) : null}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          <>
+            {showRootPin ? (
+              <PinButton pinned={thread.isPinned} onToggle={togglePin} />
+            ) : null}
+            {showRootTime ? (
+              <span data-harbor-root-time="" className="flex h-4 items-center">
+                <StatusOrTime thread={thread} now={now} />
+              </span>
+            ) : null}
+          </>
+        )}
+      </span>
+    ) : null;
+
+  const rootMetadataCluster = hasRootMetadata ? (
+    <div
+      data-harbor-root-metadata=""
+      className={cn(
+        rootTrailingInteractiveClassName,
+        "flex h-4 min-w-0 shrink-0 items-center gap-1 whitespace-nowrap leading-none",
       )}
+    >
+      {showDiffElement ? (
+        <ChangeCounts
+          changes={changes}
+          className={clusterRidesTheTitle ? "hidden @[330px]:inline-flex" : undefined}
+        />
+      ) : null}
+      {showPrElement && pullRequest ? (
+        <PullRequestMetadata
+          pullRequest={pullRequest}
+          interactive={!selectionMode}
+        />
+      ) : null}
+      {/*
+        Subagents are activity on this thread, not threads under it: the
+        child count is a different number, so it is a different badge —
+        drawn separately, and ahead of the disclosure that controls those
+        children so the two cannot be read as one figure.
+      */}
+      {showSubagentElement ? (
+        <SubagentBadge count={thread.activity.backgroundAgents} />
+      ) : null}
+      {showChildrenChip ? (
+        preferences.rowShowChildThreads === "chip-only" ? (
+          <span
+            data-harbor-child-status={childChipStatus.kind}
+            title={`${childThreads.length} child thread${childThreads.length === 1 ? "" : "s"}`}
+            className={STATE_CHIP_CLASS}
+            style={{ color: familyStatusColor(childChipStatus) }}
+          >
+            <DiscCluster threads={childThreads} compact />
+            <span className="tabular-nums">{childThreads.length}</span>
+            <span className="sr-only">
+              {" "}
+              child thread{childThreads.length === 1 ? "" : "s"}
+            </span>
+            {showProviderElement ? (
+              <span className="flex items-center -space-x-0.5">
+                {childProviderIds.map((providerId) => (
+                  <ProviderGlyph
+                    key={providerId}
+                    providerId={providerId}
+                    provider={providerInfoById.get(providerId)}
+                    className="size-3"
+                    interactive={false}
+                  />
+                ))}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          <HarborTooltip content={childDisclosureLabel}>
+            <button
+              type="button"
+              data-harbor-child-status={childChipStatus.kind}
+              aria-label={childChipLabel}
+              aria-expanded={expanded}
+              aria-controls={childListId}
+              disabled={selectionMode}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                toggleChildren();
+              }}
+              className={cn(
+                STATE_CHIP_CLASS,
+                "relative cursor-pointer outline-none",
+                "pointer-events-auto transition-colors duration-150 ease-out hover:bg-current/20 focus-visible:ring-1 focus-visible:ring-ring motion-reduce:transition-none",
+                selectionMode && "pointer-events-none opacity-40",
+              )}
+              style={{ color: familyStatusColor(childChipStatus) }}
+            >
+              <DiscCluster threads={childThreads} compact />
+              <span className="tabular-nums">{childThreads.length}</span>
+              {showProviderElement ? (
+                <span className="flex items-center -space-x-0.5">
+                  {childProviderIds.map((providerId) => (
+                    <ProviderGlyph
+                      key={providerId}
+                      providerId={providerId}
+                      provider={providerInfoById.get(providerId)}
+                      className="size-3"
+                      interactive={false}
+                    />
+                  ))}
+                </span>
+              ) : null}
+              <Icon
+                name="ChevronDown"
+                className={cn(
+                  "size-3 transition-transform duration-150 ease-out motion-reduce:transition-none",
+                  expanded && "rotate-180",
+                )}
+                aria-hidden
+              />
+            </button>
+          </HarborTooltip>
+        )
+      ) : showProviderElement ? (
+        <ProviderGlyph
+          providerId={thread.providerId}
+          provider={providerInfoById.get(thread.providerId)}
+          className="size-3 opacity-75"
+        />
+      ) : null}
+    </div>
+  ) : null;
+
+  const compactTrailingCluster = showRootRail ? (
+    <span className="ml-auto flex min-w-0 shrink items-center justify-end gap-1">
       {showCompactInlineLocation ? (
-        <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden">
+        <span
+          className={cn(
+            "min-w-0 shrink items-center gap-1 overflow-hidden",
+            showChildrenChip ? "hidden @[340px]:flex" : "flex",
+          )}
+        >
           {showProjectChip && projectIdentity !== undefined ? (
             <InlineProjectChip
               name={projectIdentity.name}
@@ -345,7 +477,7 @@ export const ThreadCard = memo(function ThreadCard({
           {showBranchElement && thread.environment?.branchName ? (
             <span
               title={`Branch: ${thread.environment.branchName}`}
-              className="hidden max-w-[5.25rem] truncate rounded bg-muted/50 px-1 font-mono text-2xs text-muted-foreground @[180px]:inline-block"
+              className="hidden max-w-[5rem] truncate rounded bg-muted/50 px-1 font-mono text-2xs text-muted-foreground @[330px]:inline-block"
             >
               {thread.environment.branchName}
             </span>
@@ -361,117 +493,16 @@ export const ThreadCard = memo(function ThreadCard({
           ) : null}
         </span>
       ) : null}
-      {hasRootMetadata ? (
-        <div
-          data-harbor-root-metadata=""
-          className={cn(
-            "flex h-4 max-w-full min-w-0 items-center gap-1 whitespace-nowrap leading-none",
-            clusterRidesTheTitle && "overflow-hidden",
-          )}
-        >
-          {showDiffElement ? <ChangeCounts changes={changes} /> : null}
-          {showPrElement && pullRequest ? (
-            <PullRequestMetadata
-              pullRequest={pullRequest}
-              interactive={!selectionMode}
-            />
-          ) : null}
-          {/*
-            Subagents are activity on this thread, not threads under it: the
-            child count is a different number, so it is a different badge —
-            drawn separately, and ahead of the disclosure that controls those
-            children so the two cannot be read as one figure.
-          */}
-          {showSubagentElement ? (
-            <SubagentBadge count={thread.activity.backgroundAgents} />
-          ) : null}
-          {showChildrenChip ? (
-            preferences.rowShowChildThreads === "chip-only" ? (
-              <span
-                data-harbor-child-status={childChipStatus.kind}
-                title={`${childThreads.length} child thread${childThreads.length === 1 ? "" : "s"}`}
-                className={STATE_CHIP_CLASS}
-                style={{ color: familyStatusColor(childChipStatus) }}
-              >
-                <DiscCluster threads={childThreads} compact />
-                <span className="tabular-nums">{childThreads.length}</span>
-                <span className="sr-only">
-                  {" "}
-                  child thread{childThreads.length === 1 ? "" : "s"}
-                </span>
-                {showProviderElement ? (
-                  <span className="flex items-center -space-x-0.5">
-                    {childProviderIds.map((providerId) => (
-                      <ProviderGlyph
-                        key={providerId}
-                        providerId={providerId}
-                        provider={providerInfoById.get(providerId)}
-                        className="size-3"
-                        interactive={false}
-                      />
-                    ))}
-                  </span>
-                ) : null}
-              </span>
-            ) : (
-              <HarborTooltip content={childDisclosureLabel}>
-                <button
-                  type="button"
-                  data-harbor-child-status={childChipStatus.kind}
-                  aria-label={childChipLabel}
-                  aria-expanded={expanded}
-                  aria-controls={childListId}
-                  disabled={selectionMode}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    toggleChildren();
-                  }}
-                  className={cn(
-                    STATE_CHIP_CLASS,
-                    "relative cursor-pointer outline-none",
-                    "pointer-events-auto transition-colors duration-150 ease-out hover:bg-current/20 focus-visible:ring-1 focus-visible:ring-ring motion-reduce:transition-none",
-                    selectionMode && "pointer-events-none opacity-40",
-                  )}
-                  style={{ color: familyStatusColor(childChipStatus) }}
-                >
-                  <DiscCluster threads={childThreads} compact />
-                  <span className="tabular-nums">{childThreads.length}</span>
-                  {showProviderElement ? (
-                    <span className="flex items-center -space-x-0.5">
-                      {childProviderIds.map((providerId) => (
-                        <ProviderGlyph
-                          key={providerId}
-                          providerId={providerId}
-                          provider={providerInfoById.get(providerId)}
-                          className="size-3"
-                          interactive={false}
-                        />
-                      ))}
-                    </span>
-                  ) : null}
-                  <Icon
-                    name="ChevronDown"
-                    className={cn(
-                      "size-3 transition-transform duration-150 ease-out motion-reduce:transition-none",
-                      expanded && "rotate-180",
-                    )}
-                    aria-hidden
-                  />
-                </button>
-              </HarborTooltip>
-            )
-          ) : showProviderElement ? (
-            <ProviderGlyph
-              providerId={thread.providerId}
-              provider={providerInfoById.get(thread.providerId)}
-              className="size-3 opacity-75"
-            />
-          ) : null}
-        </div>
-      ) : null}
-    </>
+      {rootMetadataCluster}
+      {rootActionOrTimeCluster}
+    </span>
   ) : null;
+
+  const detailLeftInsetClass = selectionMode
+    ? "pl-5"
+    : preferences.statusDisplay !== "off"
+      ? "pl-6"
+      : "pl-0";
 
   return (
     <ThreadRowMenu
@@ -500,17 +531,16 @@ export const ThreadCard = memo(function ThreadCard({
           data-harbor-root-card=""
           {...reveal.handlers}
           className={cn(
-            "group/root @container relative flex min-w-0 items-center gap-x-1 overflow-hidden rounded-md pl-1.5 pr-2.5 transition-colors duration-150 ease-out motion-reduce:transition-none",
-          clusterRidesTheTitle ? "min-h-5" : "min-h-10",
-          "py-1",
-          rootIsActive
-            ? "bg-sidebar-accent"
-            : "hover:bg-sidebar-accent/60",
-          // A thread open in another pane gets a weaker tint than the active
-          // row, so the two states stay distinguishable.
-          !rootIsActive && layout !== null && "bg-sidebar-accent/30",
-        )}
-      >
+            "group/root @container relative flex min-w-0 flex-col justify-center overflow-hidden rounded-md pl-1.5 pr-2 transition-colors duration-150 ease-out motion-reduce:transition-none",
+            clusterRidesTheTitle ? "min-h-6.5 py-0.5" : "min-h-[2.625rem] py-1",
+            rootIsActive
+              ? "bg-sidebar-accent"
+              : "hover:bg-sidebar-accent/60",
+            // A thread open in another pane gets a weaker tint than the active
+            // row, so the two states stay distinguishable.
+            !rootIsActive && layout !== null && "bg-sidebar-accent/30",
+          )}
+        >
           {selectionMode ? (
             <button
               type="button"
@@ -555,115 +585,99 @@ export const ThreadCard = memo(function ThreadCard({
             />
           )}
 
-          {selectionMode ? (
-            <input
-              type="checkbox"
-              checked={selected}
-              data-harbor-select-root={thread.id}
-              aria-label={
-                selectionDisabledReason === null
-                  ? `${selected ? "Deselect" : "Select"} ${title}`
-                  : `${title} cannot be selected: ${selectionDisabledReason}`
-              }
-              aria-describedby={
-                selectionDisabledReason === null ? selectionHintId : undefined
-              }
-              title={
-                selectionDisabledReason ?? "Shift+click to select a range"
-              }
-              disabled={selectionDisabledReason !== null}
-              onClick={(event) => {
-                event.stopPropagation();
-              }}
-              onChange={(event) => {
-                onToggleSelected({
-                  selected: event.currentTarget.checked,
-                  shiftKey:
-                    "shiftKey" in event.nativeEvent &&
-                    event.nativeEvent.shiftKey === true,
-                });
-              }}
-              className={cn(
-                "relative z-10 size-4 shrink-0 cursor-pointer rounded border accent-primary transition-colors duration-150 ease-out motion-reduce:transition-none",
-                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                selectionDisabledReason !== null &&
-                  "cursor-not-allowed opacity-35",
-              )}
-            />
-          ) : null}
-
-          {selectionMode ? null : (
-            <FamilyStatusIcon
-              status={familyState}
-              variant={preferences.statusDisplay}
-              draggable={reorderEnabled}
-              reorderHelp={
-                reorderEnabled
-                  ? "Drag this status marker to reorder. Press Alt+Up or Alt+Down to move the family."
-                  : (reorderDisabledReason ?? "Reordering is unavailable.")
-              }
-              onDragStart={(event) => {
-                event.stopPropagation();
-                if (!reorderEnabled) {
-                  event.preventDefault();
-                  return;
-                }
-                onReorderDragStart(event);
-              }}
-              onKeyDown={(event) => {
-                if (!event.altKey) return;
-                if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onMoveByKeyboard(event.key === "ArrowUp" ? -1 : 1);
-                }
-              }}
-            />
-          )}
-
           <div
-            className={cn(
-              "pointer-events-none relative min-w-0 flex-1",
-              clusterRidesTheTitle
-                ? "flex items-center gap-1.5"
-                : "self-stretch py-0.5",
-            )}
+            data-harbor-root-title-row=""
+            className="pointer-events-none relative flex min-h-5 min-w-0 items-center gap-1"
           >
-            <div
-              data-harbor-root-title-row=""
+            {selectionMode ? (
+              <input
+                type="checkbox"
+                checked={selected}
+                data-harbor-select-root={thread.id}
+                aria-label={
+                  selectionDisabledReason === null
+                    ? `${selected ? "Deselect" : "Select"} ${title}`
+                    : `${title} cannot be selected: ${selectionDisabledReason}`
+                }
+                aria-describedby={
+                  selectionDisabledReason === null ? selectionHintId : undefined
+                }
+                title={
+                  selectionDisabledReason ?? "Shift+click to select a range"
+                }
+                disabled={selectionDisabledReason !== null}
+                onClick={(event) => {
+                  event.stopPropagation();
+                }}
+                onChange={(event) => {
+                  onToggleSelected({
+                    selected: event.currentTarget.checked,
+                    shiftKey:
+                      "shiftKey" in event.nativeEvent &&
+                      event.nativeEvent.shiftKey === true,
+                  });
+                }}
+                className={cn(
+                  "pointer-events-auto relative z-10 size-4 shrink-0 cursor-pointer rounded border accent-primary transition-colors duration-150 ease-out motion-reduce:transition-none",
+                  "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  selectionDisabledReason !== null &&
+                    "cursor-not-allowed opacity-35",
+                )}
+              />
+            ) : (
+              <FamilyStatusIcon
+                status={familyState}
+                variant={preferences.statusDisplay}
+                draggable={reorderEnabled}
+                reorderHelp={
+                  reorderEnabled
+                    ? "Drag this status marker to reorder. Press Alt+Up or Alt+Down to move the family."
+                    : (reorderDisabledReason ?? "Reordering is unavailable.")
+                }
+                onDragStart={(event) => {
+                  event.stopPropagation();
+                  if (!reorderEnabled) {
+                    event.preventDefault();
+                    return;
+                  }
+                  onReorderDragStart(event);
+                }}
+                onKeyDown={(event) => {
+                  if (!event.altKey) return;
+                  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onMoveByKeyboard(event.key === "ArrowUp" ? -1 : 1);
+                  }
+                }}
+              />
+            )}
+            <span
+              title={title}
               className={cn(
-                "flex h-4 min-w-0 items-center gap-1.5",
-                clusterRidesTheTitle && "flex-1",
+                "min-w-0 flex-1 truncate text-sm text-foreground",
+                clusterRidesTheTitle && "min-w-[38%]",
               )}
             >
-              <span
-                title={title}
-                className={cn(
-                  // One type size for a title in both layouts. bb's own card
-                  // sets the title at `text-sm` and lets it lead the card; a
-                  // title that changed size with the layout would read as a
-                  // different list.
-                  "min-w-0 flex-1 truncate text-sm text-foreground",
-                )}
-              >
-                {title}
-              </span>
-              {clusterRidesTheTitle ? (
-                <span className={trailingClusterClassName}>
-                  {rootTrailingCluster}
-                </span>
-              ) : null}
-            </div>
-            {branchLineRenders ? (
-              <div
-                data-harbor-root-detail-row=""
-                className={cn(
-                  "mt-0.5 flex min-h-4 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs",
-                  familyState.receded
-                    ? "text-muted-foreground/55"
-                    : "text-muted-foreground",
-                )}
-              >
+              {title}
+            </span>
+            {clusterRidesTheTitle
+              ? compactTrailingCluster
+              : rootActionOrTimeCluster}
+          </div>
+
+          {branchLineRenders ? (
+            <div
+              data-harbor-root-detail-row=""
+              className={cn(
+                "pointer-events-none relative mt-0.5 flex h-4 min-w-0 items-center justify-between gap-2 overflow-hidden text-2xs",
+                detailLeftInsetClass,
+                familyState.receded
+                  ? "text-muted-foreground/55"
+                  : "text-muted-foreground",
+              )}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 {showProjectChip && projectIdentity !== undefined ? (
                   <InlineProjectChip
                     name={projectIdentity.name}
@@ -679,12 +693,10 @@ export const ThreadCard = memo(function ThreadCard({
                   remoteHost={isRemoteHost}
                   conflict={showConflictBadge}
                 />
-                <span className={trailingClusterClassName}>
-                  {rootTrailingCluster}
-                </span>
-              </div>
-            ) : null}
-          </div>
+              </span>
+              {rootMetadataCluster}
+            </div>
+          ) : null}
 
         </div>
 
@@ -699,8 +711,8 @@ export const ThreadCard = memo(function ThreadCard({
             ref={attachChildListAutoAnimateRef}
             aria-label={`Agents for ${title}`}
             className={cn(
-              "ml-[14px] transition-colors duration-150 ease-out motion-reduce:transition-none",
-              expanded && "border-l-[1.5px] pb-0.5 pl-3",
+              "ml-3 transition-colors duration-150 ease-out motion-reduce:transition-none sm:ml-[14px]",
+              expanded && "border-l-[1.5px] pb-0.5 pl-2 sm:pl-3",
               expanded &&
                 (waitingForAgents
                   ? "border-current"

@@ -305,7 +305,7 @@ export function InlineProjectChip({
     <span
       data-harbor-project-chip=""
       title={`Project: ${name}`}
-      className="pointer-events-none inline-flex h-4 min-w-0 max-w-[6.5rem] shrink items-center gap-1 rounded bg-muted/65 px-1 text-2xs font-medium text-foreground/80"
+      className="pointer-events-none inline-flex h-4 min-w-0 max-w-[5.25rem] shrink items-center gap-1 rounded bg-muted/65 px-1 text-2xs font-medium text-foreground/80"
     >
       {iconSrc ? (
         <img

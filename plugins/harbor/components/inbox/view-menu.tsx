@@ -151,6 +151,7 @@ export function ViewMenu({
     hostCount,
     showGroupTabs: preferences.showGroupTabs,
     showGroupHeaders: preferences.showGroupHeaders,
+    worktreeGrouping: preferences.worktreeGrouping,
     rowShowChildThreads: preferences.rowShowChildThreads,
   });
   const active =

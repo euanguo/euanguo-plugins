@@ -7,11 +7,13 @@ export function FamilyRow({
   projectId,
   pinned = false,
   showProject = false,
+  inWorktreeGroup = false,
 }: {
   family: ThreadFamily;
   projectId: string;
   pinned?: boolean;
   showProject?: boolean;
+  inWorktreeGroup?: boolean;
 }) {
   return (
     <ThreadCard
@@ -19,6 +21,7 @@ export function FamilyRow({
       projectId={projectId}
       pinned={pinned}
       showProject={showProject}
+      inWorktreeGroup={inWorktreeGroup}
     />
   );
 }

@@ -89,6 +89,7 @@ export const sidebarPresetAppearanceSchema = z.object({
   rowShowChildThreads: z.enum(CHILD_THREAD_DISPLAY_OPTIONS),
   rowShowPinBadge: z.boolean(),
   rowShowConflictBadge: z.boolean(),
+  dedupeWorktreeRows: z.boolean().default(true),
 });
 
 export type SidebarPresetAppearance = Readonly<

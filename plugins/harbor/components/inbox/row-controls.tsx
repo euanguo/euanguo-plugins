@@ -63,7 +63,7 @@ export function ThreadLocation({
     k === "unmanaged-worktree";
 
   return (
-    <span className="flex min-w-[5.5rem] max-w-full flex-1 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
+    <span className="flex min-w-0 max-w-full flex-1 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
       {branch !== null ? (
         <span
           title={`Branch: ${branch}`}

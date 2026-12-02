@@ -526,6 +526,16 @@ export function ViewMenuPresetsAndBlocks({
               toggle("rowShowDiffCounts", preferences.rowShowDiffCounts)
             }
           />
+          {capabilities.dedupeWorktreeRowsApplicable ? (
+            <MenuCheckboxItem
+              label="Hide repeated branch & diff in worktrees"
+              checked={preferences.dedupeWorktreeRows}
+              keepOpen
+              onSelect={() =>
+                toggle("dedupeWorktreeRows", preferences.dedupeWorktreeRows)
+              }
+            />
+          ) : null}
           <MenuCheckboxItem
             label="Pull request badge"
             checked={preferences.rowShowPullRequest}

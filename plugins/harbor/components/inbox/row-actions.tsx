@@ -64,7 +64,7 @@ export function useRowReveal<T extends HTMLElement = HTMLElement>() {
 
   return {
     ref,
-    revealed: coarse || pointer || focus,
+    revealed: (!coarse && pointer) || focus,
     handlers: {
       onPointerEnter: (event: React.PointerEvent<HTMLElement>) => {
         rememberRowPointer({ x: event.clientX, y: event.clientY });

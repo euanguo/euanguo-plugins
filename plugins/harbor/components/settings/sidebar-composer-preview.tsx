@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   ChangeCounts,
   HostDeviceBadge,
@@ -159,6 +160,7 @@ function PreviewThreadRow({
   pinned,
   conflict,
   showProject,
+  inWorktreeGroup = false,
   projectName,
   projectColor,
   hasSubthread,
@@ -176,11 +178,16 @@ function PreviewThreadRow({
   readonly pinned: boolean;
   readonly conflict: boolean;
   readonly showProject: boolean;
+  readonly inWorktreeGroup?: boolean;
   readonly projectName: string;
   readonly projectColor: string;
   readonly hasSubthread: boolean;
 }) {
   const isDetailed = preferences.rowDensity === "detailed";
+  const suppressWorktreeDupes =
+    inWorktreeGroup && preferences.dedupeWorktreeRows;
+  const showBranch = preferences.rowShowBranch && !suppressWorktreeDupes;
+  const showDiff = preferences.rowShowDiffCounts && !suppressWorktreeDupes;
   const showHost =
     preferences.rowHostDisplay === "always" ||
     (preferences.rowHostDisplay === "remote-only" && remoteHostName !== null);
@@ -188,9 +195,9 @@ function PreviewThreadRow({
   const isRemote = remoteHostName !== null;
   const showDetailRow =
     isDetailed &&
-    (preferences.rowShowBranch ||
+    (showBranch ||
       showHost ||
-      preferences.rowShowDiffCounts ||
+      showDiff ||
       (preferences.rowShowPullRequest && prNumber !== null) ||
       preferences.rowShowProvider ||
       (preferences.rowShowSubagents && subagentCount > 0) ||
@@ -206,9 +213,55 @@ function PreviewThreadRow({
       (preferences.rowShowChildThreads === "tree" &&
         !preferences.defaultChildrenExpanded));
 
+  const line1End = (
+    <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+      {pinned && preferences.rowShowPinBadge ? (
+        <Icon
+          name="Pin"
+          className="size-2.5 shrink-0 text-amber-500"
+          aria-hidden
+        />
+      ) : null}
+      {preferences.rowShowTime ? (
+        <span className="font-mono text-[10px] text-muted-foreground">
+          {timeLabel}
+        </span>
+      ) : null}
+    </span>
+  );
+
+  const line2Right = (
+    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap leading-none">
+      {showDiff ? <ChangeCounts changes={diffCounts} /> : null}
+      {preferences.rowShowPullRequest && prNumber !== null ? (
+        <span
+          className="font-mono text-[10px]"
+          style={{ color: "var(--harbor-pr-merged)" }}
+        >
+          #{prNumber}
+        </span>
+      ) : null}
+      {preferences.rowShowSubagents && subagentCount > 0 ? (
+        <span className="font-mono text-[10px] text-muted-foreground">
+          +{subagentCount}
+        </span>
+      ) : null}
+      {showChildChip ? (
+        <span className="shrink-0 rounded bg-muted px-1 py-0.2 text-[9px] text-muted-foreground">
+          1 sub
+        </span>
+      ) : null}
+      {preferences.rowShowProvider ? (
+        <span className="rounded bg-muted/60 px-1 text-[9px] text-muted-foreground">
+          {providerLabel}
+        </span>
+      ) : null}
+    </span>
+  );
+
   return (
     <div className="group rounded px-1.5 py-1 hover:bg-muted/40">
-      <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
         <PreviewStatusIndicator
           mode={preferences.statusDisplay}
           colorVar={
@@ -218,13 +271,6 @@ function PreviewThreadRow({
           }
           label={statusKind}
         />
-        {pinned && preferences.rowShowPinBadge ? (
-          <Icon
-            name="Pin"
-            className="size-2.5 shrink-0 text-amber-500"
-            aria-hidden
-          />
-        ) : null}
         {conflict && preferences.rowShowConflictBadge ? (
           <Icon
             name="AlertTriangle"
@@ -235,104 +281,61 @@ function PreviewThreadRow({
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {title}
         </span>
-        {showChildChip ? (
-          <span className="shrink-0 rounded bg-muted px-1 py-0.2 text-[9px] text-muted-foreground">
-            1 sub
-          </span>
-        ) : null}
 
         {!showDetailRow ? (
-          <div className="flex shrink-0 items-center gap-1">
-            {showProject && preferences.rowShowProjectBadge ? (
-              <InlineProjectChip name={projectName} color={projectColor} />
-            ) : null}
-            {preferences.rowShowBranch ? (
-              <span className="max-w-[5rem] truncate rounded bg-muted/60 px-1 font-mono text-[10px] text-muted-foreground">
-                {branch}
-              </span>
-            ) : null}
-            {showHost ? (
-              <HostDeviceBadge
-                hostName={hostName}
-                remote={isRemote}
-                compact={preferences.rowShowBranch}
-              />
-            ) : null}
-            {preferences.rowShowProvider ? (
-              <span className="rounded bg-muted/60 px-1 text-[9px] text-muted-foreground">
-                {providerLabel}
-              </span>
-            ) : null}
-            {preferences.rowShowSubagents && subagentCount > 0 ? (
-              <span className="font-mono text-[10px] text-muted-foreground">
-                +{subagentCount}
-              </span>
-            ) : null}
-            {preferences.rowShowDiffCounts ? (
-              <ChangeCounts changes={diffCounts} />
-            ) : null}
-            {preferences.rowShowPullRequest && prNumber !== null ? (
-              <span
-                className="font-mono text-[10px]"
-                style={{ color: "var(--harbor-pr-merged)" }}
-              >
-                #{prNumber}
-              </span>
-            ) : null}
-            {preferences.rowShowTime ? (
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {timeLabel}
-              </span>
-            ) : null}
+          <div className="ml-auto flex max-w-[60%] min-w-0 shrink items-center justify-end gap-1.5">
+            <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden">
+              {showProject && preferences.rowShowProjectBadge ? (
+                <InlineProjectChip name={projectName} color={projectColor} />
+              ) : null}
+              {showBranch ? (
+                <span className="max-w-[5rem] truncate rounded bg-muted/60 px-1 font-mono text-[10px] text-muted-foreground">
+                  {branch}
+                </span>
+              ) : null}
+              {showHost ? (
+                <HostDeviceBadge
+                  hostName={hostName}
+                  remote={isRemote}
+                  compact={showBranch}
+                />
+              ) : null}
+            </span>
+            {line2Right}
+            {line1End}
           </div>
-        ) : preferences.showQuickActions ? (
-          <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
-            <Icon name="Clock" className="size-3" aria-hidden />
-            <Icon name="Archive" className="size-3" aria-hidden />
-          </span>
-        ) : null}
+        ) : (
+          line1End
+        )}
       </div>
 
       {showDetailRow ? (
-        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-4 text-[11px] text-muted-foreground">
-          {showProject && preferences.rowShowProjectBadge ? (
-            <InlineProjectChip name={projectName} color={projectColor} />
-          ) : null}
-          {preferences.rowShowBranch ? (
-            <span className="inline-flex min-w-[4.5rem] max-w-full items-center gap-1 truncate font-mono">
-              <Icon name="FolderGit" className="size-2.5 shrink-0" aria-hidden />
-              <span className="truncate">{branch}</span>
-            </span>
-          ) : null}
-          {showHost ? (
-            <HostDeviceBadge hostName={hostName} remote={isRemote} />
-          ) : null}
-          {preferences.rowShowProvider ? (
-            <span className="rounded bg-muted/60 px-1 text-[10px]">
-              {providerLabel}
-            </span>
-          ) : null}
-          {preferences.rowShowSubagents && subagentCount > 0 ? (
-            <span className="font-mono text-[10px]">
-              +{subagentCount} subagents
-            </span>
-          ) : null}
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            {preferences.rowShowDiffCounts ? (
-              <ChangeCounts changes={diffCounts} />
+        <div
+          className={cn(
+            "mt-0.5 flex h-4 min-w-0 items-center justify-between gap-2 overflow-hidden text-[11px] text-muted-foreground",
+            preferences.statusDisplay !== "off" ? "pl-4" : "pl-0",
+          )}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            {showProject && preferences.rowShowProjectBadge ? (
+              <InlineProjectChip name={projectName} color={projectColor} />
             ) : null}
-            {preferences.rowShowPullRequest && prNumber !== null ? (
-              <span style={{ color: "var(--harbor-pr-merged)" }}>
-                PR #{prNumber}
+            {showBranch ? (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate font-mono">
+                <Icon name="FolderGit" className="size-2.5 shrink-0" aria-hidden />
+                <span className="truncate">{branch}</span>
               </span>
             ) : null}
-            {preferences.rowShowTime ? <span>{timeLabel}</span> : null}
+            {showHost ? (
+              <HostDeviceBadge hostName={hostName} remote={isRemote} />
+            ) : null}
           </span>
+          {line2Right}
         </div>
       ) : null}
 
       {showChildTree ? (
-        <div className="mt-0.5 ml-4 border-l border-border/60 pl-2.5">
+        <div className="mt-0.5 ml-3 border-l border-border/60 pl-2">
           <div className="flex items-center gap-2 py-0.5 text-xs">
             <PreviewStatusIndicator
               mode={preferences.statusDisplay}
@@ -369,9 +372,14 @@ export function SidebarRowPreview({
   readonly activeCategory?: PreviewBlockCategory;
   readonly onSelectCategory?: (category: PreviewBlockCategory) => void;
 }) {
+  const [previewWidth, setPreviewWidth] = useState<"desktop" | "mobile">(
+    "desktop",
+  );
   const sampleColor = automaticProjectColor("acme-app");
   const secondaryColor = automaticProjectColor("sample-portal");
   const locationText = previewLocationText(preferences.worktreeLabel);
+  const inWorktreeGroupPreview =
+    sidebarMode === "threads" && preferences.worktreeGrouping === "always";
 
   return (
     <div
@@ -379,7 +387,7 @@ export function SidebarRowPreview({
       style={harborPreferenceStyle(preferences)}
       className="rounded-lg border border-border/70 bg-muted/20 p-3"
     >
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
         <span className="shrink-0 font-medium uppercase tracking-wider">
           Live sidebar preview
           {onSelectCategory ? (
@@ -388,12 +396,44 @@ export function SidebarRowPreview({
             </span>
           ) : null}
         </span>
-        <span className="font-mono">
-          {SIDEBAR_MODE_LABELS[sidebarMode]} · {preferences.rowDensity}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono">
+            {SIDEBAR_MODE_LABELS[sidebarMode]} · {preferences.rowDensity}
+          </span>
+          <fieldset className="inline-flex items-center rounded border border-border/70 bg-background/80 p-0.5 text-[10px]">
+            <legend className="sr-only">Preview width</legend>
+            {(
+              [
+                { value: "desktop", label: "Desktop" },
+                { value: "mobile", label: "Narrow" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={previewWidth === opt.value}
+                onClick={() => setPreviewWidth(opt.value)}
+                className={cn(
+                  "rounded px-1.5 py-0.5 font-medium transition-colors",
+                  previewWidth === opt.value
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </fieldset>
+        </div>
       </div>
 
-      <div className="space-y-1.5 rounded-md border border-border/60 bg-background/90 px-2 py-2">
+      <div
+        data-harbor-preview-frame={previewWidth}
+        className={cn(
+          "space-y-1.5 rounded-md border border-border/60 bg-background/90 px-2 py-2 transition-[max-width] duration-150",
+          previewWidth === "mobile" ? "mx-auto max-w-[270px]" : "w-full",
+        )}
+      >
         <PreviewZoneWrapper
           zone="shell"
           label="Shell & Chrome"
@@ -571,6 +611,7 @@ export function SidebarRowPreview({
             pinned
             conflict={false}
             showProject={sidebarMode === "focus"}
+            inWorktreeGroup={inWorktreeGroupPreview}
             projectName="acme-app"
             projectColor={sampleColor}
             hasSubthread

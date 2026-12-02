@@ -71,6 +71,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowChildThreads, "tree");
     assert.equal(prefs.rowShowPinBadge, true);
     assert.equal(prefs.rowShowConflictBadge, true);
+    assert.equal(prefs.dedupeWorktreeRows, true);
   });
 
   it("resolves explicit composable sidebar overrides cleanly", () => {
@@ -107,6 +108,7 @@ describe("resolveHarborPreferences", () => {
       rowShowChildThreads: "chip-only",
       rowShowPinBadge: false,
       rowShowConflictBadge: false,
+      dedupeWorktreeRows: false,
     });
     assert.equal(prefs.showFeaturesSurface, false);
     assert.equal(prefs.showGroupTabs, false);
@@ -140,6 +142,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowChildThreads, "chip-only");
     assert.equal(prefs.rowShowPinBadge, false);
     assert.equal(prefs.rowShowConflictBadge, false);
+    assert.equal(prefs.dedupeWorktreeRows, false);
   });
 
   it("falls back safely on invalid composable preference values", () => {
@@ -152,6 +155,7 @@ describe("resolveHarborPreferences", () => {
       projectBadgeDisplay: "emoji",
       headerWorkspaceTabs: 123,
       rowShowChildThreads: "nested",
+      dedupeWorktreeRows: "sometimes",
     });
     assert.equal(prefs.worktreeGrouping, "multi-only");
     assert.equal(prefs.rowHostDisplay, "remote-only");
@@ -161,6 +165,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.projectBadgeDisplay, "icon");
     assert.equal(prefs.headerWorkspaceTabs, "auto");
     assert.equal(prefs.rowShowChildThreads, "tree");
+    assert.equal(prefs.dedupeWorktreeRows, true);
   });
 
   it("ignores malformed or removed v1 values safely", () => {

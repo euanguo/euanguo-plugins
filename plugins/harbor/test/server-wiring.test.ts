@@ -354,6 +354,7 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
             rowShowChildThreads: "off",
             rowShowPinBadge: false,
             rowShowConflictBadge: false,
+            dedupeWorktreeRows: false,
           },
           viewOrder: null,
         },

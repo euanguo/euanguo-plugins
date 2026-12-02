@@ -36,7 +36,8 @@ import type { Workspace } from "@/lib/domain/workspace-index";
 import { type workspaceGlyphKind, workspaceTypeIcon } from "@/lib/domain/workspace-view";
 import { cn } from "@/lib/ui/utils";
 
-const EMPTY_WORKSPACE_CLASS = "ml-4 py-1 pl-3 text-2xs text-muted-foreground";
+const EMPTY_WORKSPACE_CLASS =
+  "ml-2.5 py-1 pl-2 text-2xs text-muted-foreground sm:ml-3.5 sm:pl-2.5";
 
 /**
  * Unified workspace row rendered in both sidebar modes:
@@ -165,7 +166,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
               data-active={row.active ? "true" : undefined}
               className={cn(
                 "group/ws relative flex w-full items-center gap-1.5 rounded-md pr-1.5",
-                isCard ? "min-h-7 pl-2" : "pl-4",
+                isCard ? "min-h-7 pl-2" : "pl-2.5 sm:pl-3.5",
                 !isCard && (row.stacked ? "min-h-11 py-1" : "h-7"),
                 row.active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
               )}
@@ -402,8 +403,8 @@ export const WorkspaceRow = memo(function WorkspaceRow({
             id={listId}
             ref={attachListAutoAnimateRef}
             className={cn(
-              "ml-4 flex flex-col gap-px",
-              row.expanded && "border-l border-sidebar-border pl-3",
+              "ml-2.5 flex flex-col gap-px sm:ml-3.5",
+              row.expanded && "border-l border-sidebar-border pl-2 sm:pl-2.5",
             )}
           >
             {row.expanded
@@ -412,12 +413,13 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     key={family.root.id}
                     family={family}
                     projectId={projectId}
+                    inWorktreeGroup
                   />
                 ))
               : null}
           </ul>
           {row.expanded && !row.live.searching && (paged.hasMore || paged.page > 1) ? (
-            <PageControls {...paged.controlsProps} className="ml-4" />
+            <PageControls {...paged.controlsProps} className="ml-2.5 sm:ml-3.5" />
           ) : null}
         </>
       )}

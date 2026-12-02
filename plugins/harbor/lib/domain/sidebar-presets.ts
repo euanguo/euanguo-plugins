@@ -72,6 +72,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   rowShowChildThreads: "tree",
   rowShowPinBadge: true,
   rowShowConflictBadge: true,
+  dedupeWorktreeRows: true,
 };
 
 export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
@@ -88,15 +89,17 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "dual-host-focus",
     label: "Dual-Host Focus",
-    tagline: "Clean project & worktree hierarchy across devices without Feature chrome.",
-    summaryChips: ["No Features bar", "Always worktrees", "Diff + PR", "Remote host"],
+    tagline: "Clean worktree hierarchy across devices with 1-line threads and zero redundant chrome.",
+    summaryChips: ["Always worktrees", "Compact rows", "Worktree diff", "Remote host"],
     sidebarMode: "threads",
     appearance: {
       ...FULL_BLOCKS_BASE,
+      rowDensity: "compact",
       showFeaturesSurface: false,
       worktreeGrouping: "always",
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
+      dedupeWorktreeRows: true,
     },
   },
   {
@@ -132,7 +135,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       showFeaturesSurface: false,
       showGroupTabs: false,
       worktreeGrouping: "flat",
-      showPinnedSection: true,
+      showPinnedSection: false,
       showWorkingSection: true,
       showParkedShelves: false,
       showModeSwitcher: false,
@@ -215,6 +218,7 @@ export function extractPresetBlocksFromPreferences(
     rowShowChildThreads: preferences.rowShowChildThreads,
     rowShowPinBadge: preferences.rowShowPinBadge,
     rowShowConflictBadge: preferences.rowShowConflictBadge,
+    dedupeWorktreeRows: preferences.dedupeWorktreeRows,
   };
 }
 
@@ -333,6 +337,8 @@ export interface SidebarElementCapabilities {
   readonly groupManageButtonNote: string | null;
   readonly defaultChildExpansionApplicable: boolean;
   readonly defaultChildExpansionNote: string | null;
+  readonly dedupeWorktreeRowsApplicable: boolean;
+  readonly dedupeWorktreeRowsNote: string | null;
   readonly remoteHostNote: string | null;
 }
 
@@ -346,6 +352,7 @@ export function resolveSidebarCapabilities(input: {
   readonly hostCount?: number;
   readonly showGroupTabs?: boolean;
   readonly showGroupHeaders?: boolean;
+  readonly worktreeGrouping?: HarborPreferences["worktreeGrouping"];
   readonly rowShowChildThreads?: HarborPreferences["rowShowChildThreads"];
 }): SidebarElementCapabilities {
   const { sidebarMode, rowHostDisplay, hostCount } = input;
@@ -354,7 +361,9 @@ export function resolveSidebarCapabilities(input: {
   const isFocus = sidebarMode === "focus";
   const showGroupTabs = input.showGroupTabs ?? true;
   const showGroupHeaders = input.showGroupHeaders ?? true;
+  const worktreeGrouping = input.worktreeGrouping ?? "multi-only";
   const rowShowChildThreads = input.rowShowChildThreads ?? "tree";
+  const dedupeApplicable = isTree && worktreeGrouping !== "flat";
 
   return {
     worktreeGroupingApplicable: isTree,
@@ -394,6 +403,10 @@ export function resolveSidebarCapabilities(input: {
         : rowShowChildThreads === "chip-only"
           ? "Child threads are compact count chips right now; switch Child threads to Tree to expand subthreads."
           : "Child threads are hidden; switch Child threads to Tree to configure initial expansion.",
+    dedupeWorktreeRowsApplicable: dedupeApplicable,
+    dedupeWorktreeRowsNote: dedupeApplicable
+      ? null
+      : "Applies inside Tree mode when threads are grouped under expandable worktree headers.",
     remoteHostNote:
       rowHostDisplay === "remote-only" && hostCount !== undefined && hostCount <= 1
         ? "Only one machine is currently detected, so remote badges stay quiet until another host appears."

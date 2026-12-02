@@ -27,6 +27,7 @@ export function useThreadCardModel(input: {
   readonly changes: WorkspaceChangeCount | null;
   readonly hasConflict: boolean;
   readonly showProjectBadge?: boolean;
+  readonly inWorktreeGroup?: boolean;
   readonly primaryHostId?: string | null;
   readonly distinctHostCount?: number;
 }) {
@@ -91,9 +92,15 @@ export function useThreadCardModel(input: {
   const isRemoteHost =
     hostId !== null && primaryHostId !== null && hostId !== primaryHostId;
 
+  const suppressRedundantWorktreeMeta =
+    Boolean(input.inWorktreeGroup) && preferences.dedupeWorktreeRows;
+
   const showBranchElement =
-    preferences.rowShowBranch && Boolean(thread.environment?.branchName);
+    !suppressRedundantWorktreeMeta &&
+    preferences.rowShowBranch &&
+    Boolean(thread.environment?.branchName);
   const showDiffElement =
+    !suppressRedundantWorktreeMeta &&
     preferences.rowShowDiffCounts &&
     input.changes !== null &&
     (input.changes.insertions > 0 || input.changes.deletions > 0);

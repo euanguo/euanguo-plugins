@@ -276,6 +276,8 @@ export interface HarborPreferences {
   rowShowPinBadge: boolean;
   /** Whether shared-workspace multi-thread conflict markers (`⚠`) render. */
   rowShowConflictBadge: boolean;
+  /** Suppress repeated branch and diff badges when nested inside a worktree header. */
+  dedupeWorktreeRows: boolean;
 }
 
 const DEFAULT_PALETTE = {
@@ -481,6 +483,7 @@ export function resolveHarborPreferences(
     ),
     rowShowPinBadge: readBoolean(values?.rowShowPinBadge, true),
     rowShowConflictBadge: readBoolean(values?.rowShowConflictBadge, true),
+    dedupeWorktreeRows: readBoolean(values?.dedupeWorktreeRows, true),
   };
 }
 
