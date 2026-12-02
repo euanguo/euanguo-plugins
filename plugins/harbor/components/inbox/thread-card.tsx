@@ -24,7 +24,15 @@ import {
 import {
   StatusOrTime,
 } from "@/components/inbox/status-slot";
-import { PullRequestMetadata, SubagentBadge } from "@/components/inbox/row-metadata";
+import {
+  ChangeCounts,
+  HostDeviceBadge,
+  InlineProjectChip,
+  PullRequestMetadata,
+  SubagentBadge,
+  WorkspaceConflictBadge,
+} from "@/components/inbox/row-metadata";
+import { changeCountFor } from "@/lib/ui/workspace-change-counts";
 import {
   familyStatusColor,
   FamilyStatusIcon,
@@ -59,10 +67,12 @@ export const ThreadCard = memo(function ThreadCard({
   family,
   projectId,
   pinned = false,
+  showProject = false,
 }: {
   family: ThreadFamily;
   projectId: string;
   pinned?: boolean;
+  showProject?: boolean;
 }) {
   const treeActions = useTreeActions();
   const live = useTreeLiveState();
@@ -71,6 +81,11 @@ export const ThreadCard = memo(function ThreadCard({
   const childThreads = family.children;
   const {
     providerInfoById,
+    hostNameById,
+    hostsById,
+    primaryHostId,
+    distinctHostCount,
+    projectById,
     onNavigate,
     selectionHintId,
     onToggleRoot,
@@ -85,12 +100,14 @@ export const ThreadCard = memo(function ThreadCard({
   } = treeActions;
   const {
     activeThreadId,
+    activeConflictEnvIds,
     forceExpanded,
     now,
     selectionMode,
     selectedRootIds,
     lifecycle,
     pullRequests,
+    workspaceChanges,
   } = live;
   const reorderEnabled = pinned ? pinnedReorderEnabled : familyReorderEnabled;
   const reorderDisabledReason = pinned
@@ -102,10 +119,19 @@ export const ThreadCard = memo(function ThreadCard({
   const selectionDisabledReason = eligibility.eligible
     ? null
     : BULK_PROTECTION_LABELS[eligibility.reason];
+  const envId = thread.environment?.id ?? null;
   const pullRequest =
-    thread.environment?.id === undefined || thread.environment?.id === null
-      ? null
-      : (pullRequests.get(thread.environment.id) ?? null);
+    envId === null ? null : (pullRequests.get(envId) ?? null);
+  const changes =
+    envId === null ? null : changeCountFor(workspaceChanges, [envId]);
+  const hasConflict = envId !== null && activeConflictEnvIds.has(envId);
+  const projectIdentity = projectById?.get(projectId);
+  const resolvedHostName =
+    thread.host?.name ??
+    (thread.host?.id !== undefined ? hostNameById?.get(thread.host.id) : undefined) ??
+    null;
+  const hostMeta =
+    thread.host?.id !== undefined ? (hostsById?.[thread.host.id] ?? null) : null;
   const onSettle = () => lifecycle.settle(thread.id);
   const onSnooze = (until: number) => lifecycle.snooze(thread.id, until);
   const onToggleSelected = (intent: RootSelectionIntent) =>
@@ -185,6 +211,11 @@ export const ThreadCard = memo(function ThreadCard({
     preferences,
     revealRevealed: reveal.revealed,
     hasPullRequest: pullRequest != null,
+    changes,
+    hasConflict,
+    showProjectBadge: showProject && projectIdentity !== undefined,
+    primaryHostId,
+    distinctHostCount,
   });
   const {
     attachChildListAutoAnimateRef,
@@ -198,14 +229,23 @@ export const ThreadCard = memo(function ThreadCard({
     expanded,
     familyState,
     hasRootMetadata,
+    isRemoteHost,
     rootIsActive,
     rowActionsRevealed,
+    showBranchElement,
+    showChildrenChip,
+    showCompactInlineLocation,
+    showDiffElement,
+    showHostBadge,
+    showPrElement,
+    showProjectChip,
+    showProviderElement,
     showRootPin,
     showRootSettleAction,
     showRootSnoozeAction,
     showRootRail,
     showRootTime,
-    showRowDetails,
+    showSubagentElement,
     toggleChildren,
     waitingForAgents,
   } = model;
@@ -292,12 +332,41 @@ export const ThreadCard = memo(function ThreadCard({
           ) : null}
         </>
       )}
+      {showCompactInlineLocation ? (
+        <span className="flex min-w-0 items-center gap-1">
+          {showProjectChip && projectIdentity !== undefined ? (
+            <InlineProjectChip
+              name={projectIdentity.name}
+              color={projectIdentity.color}
+              iconSrc={projectIdentity.icon?.src}
+            />
+          ) : null}
+          {showBranchElement && thread.environment?.branchName ? (
+            <span
+              title={`Branch: ${thread.environment.branchName}`}
+              className="hidden max-w-[5.25rem] truncate rounded bg-muted/50 px-1 font-mono text-2xs text-muted-foreground @[180px]:inline-block"
+            >
+              {thread.environment.branchName}
+            </span>
+          ) : null}
+          {hasConflict ? <WorkspaceConflictBadge /> : null}
+          {showHostBadge && resolvedHostName !== null ? (
+            <HostDeviceBadge
+              hostName={resolvedHostName}
+              hostMeta={hostMeta}
+              remote={isRemoteHost}
+              compact={showBranchElement}
+            />
+          ) : null}
+        </span>
+      ) : null}
       {hasRootMetadata ? (
         <div
           data-harbor-root-metadata=""
           className="flex h-4 min-w-0 items-center gap-1 whitespace-nowrap leading-none"
         >
-          {showRowDetails && pullRequest ? (
+          {showDiffElement ? <ChangeCounts changes={changes} /> : null}
+          {showPrElement && pullRequest ? (
             <PullRequestMetadata
               pullRequest={pullRequest}
               interactive={!selectionMode}
@@ -309,10 +378,10 @@ export const ThreadCard = memo(function ThreadCard({
             drawn separately, and ahead of the disclosure that controls those
             children so the two cannot be read as one figure.
           */}
-          {showRowDetails && thread.activity.backgroundAgents > 0 ? (
+          {showSubagentElement ? (
             <SubagentBadge count={thread.activity.backgroundAgents} />
           ) : null}
-          {showRowDetails && childThreads.length > 0 ? (
+          {showChildrenChip ? (
             <HarborTooltip content={childDisclosureLabel}>
               <button
                 type="button"
@@ -336,17 +405,19 @@ export const ThreadCard = memo(function ThreadCard({
               >
                 <DiscCluster threads={childThreads} compact />
                 <span className="tabular-nums">{childThreads.length}</span>
-                <span className="flex items-center -space-x-0.5">
-                  {childProviderIds.map((providerId) => (
-                    <ProviderGlyph
-                      key={providerId}
-                      providerId={providerId}
-                      provider={providerInfoById.get(providerId)}
-                      className="size-3"
-                      interactive={false}
-                    />
-                  ))}
-                </span>
+                {showProviderElement ? (
+                  <span className="flex items-center -space-x-0.5">
+                    {childProviderIds.map((providerId) => (
+                      <ProviderGlyph
+                        key={providerId}
+                        providerId={providerId}
+                        provider={providerInfoById.get(providerId)}
+                        className="size-3"
+                        interactive={false}
+                      />
+                    ))}
+                  </span>
+                ) : null}
                 <Icon
                   name="ChevronDown"
                   className={cn(
@@ -357,7 +428,7 @@ export const ThreadCard = memo(function ThreadCard({
                 />
               </button>
             </HarborTooltip>
-          ) : showRowDetails ? (
+          ) : showProviderElement ? (
             <ProviderGlyph
               providerId={thread.providerId}
               provider={providerInfoById.get(thread.providerId)}
@@ -560,7 +631,21 @@ export const ThreadCard = memo(function ThreadCard({
                     : "text-muted-foreground",
                 )}
               >
-                <ThreadLocation thread={thread} />
+                {showProjectChip && projectIdentity !== undefined ? (
+                  <InlineProjectChip
+                    name={projectIdentity.name}
+                    color={projectIdentity.color}
+                    iconSrc={projectIdentity.icon?.src}
+                  />
+                ) : null}
+                <ThreadLocation
+                  thread={thread}
+                  showBranch={showBranchElement}
+                  showHost={showHostBadge}
+                  hostMeta={hostMeta}
+                  remoteHost={isRemoteHost}
+                  conflict={hasConflict}
+                />
                 <span className={trailingClusterClassName}>
                   {rootTrailingCluster}
                 </span>

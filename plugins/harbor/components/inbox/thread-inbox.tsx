@@ -31,7 +31,11 @@ import { usePagedRows } from "@/hooks/use-paged-rows";
 import { useReorder } from "@/hooks/use-reorder";
 import { WorkingSinceContext } from "@/hooks/use-working-since";
 import { groupScopeKey } from "@/lib/domain/groups";
-import { SIDEBAR_MODE_LABELS, type SidebarMode } from "@/lib/domain/organization";
+import {
+  SIDEBAR_MODE_LABELS,
+  SIDEBAR_MODE_SHORT_LABELS,
+  type SidebarMode,
+} from "@/lib/domain/organization";
 import { harborPreferenceStyle } from "@/lib/domain/preferences";
 
 export function ThreadInbox({
@@ -68,11 +72,15 @@ export function ThreadInbox({
 
   useInboxPalette({ lifecycle, threads, patchViewState });
 
+  const effectiveSurface = preferences.showFeaturesSurface
+    ? viewState.surface
+    : "projects";
+
   useEffect(() => {
-    if (viewPreferences.sidebarMode === "workspaces" || viewState.surface === "features") {
+    if (viewPreferences.sidebarMode === "workspaces" || effectiveSurface === "features") {
       setSelectionMode(false);
     }
-  }, [viewPreferences.sidebarMode, viewState.surface]);
+  }, [effectiveSurface, viewPreferences.sidebarMode]);
 
   const treeModel = useInboxTreeModel({
     sources, activeThreadId, now, searchQuery, selectionMode, selectedRootIds,
@@ -92,10 +100,12 @@ export function ThreadInbox({
     openDialog: featureDialogs.open,
   });
   const {
-    activeScopeKey, archivedFeatures, featureNodes, firstLevel, groupTabs,
-    nothingToShow, orderedPinnedFamilies, parkedFeatures, pendingSettled, pinnedOrder,
-    rootTitleById, searching, selectableVisibleRootIds, settled, showParkedShelves,
-    snoozed, treeNodes, unfilteredProjectGroups, visibleRootCount, visibleRootOrderKey,
+    activeScopeKey, archivedFeatures, featureNodes, firstLevel, focusLanes,
+    groupTabs, nothingToShow, orderedPinnedFamilies, parkedFeatures,
+    pendingSettled, pinnedOrder, rootTitleById, searching,
+    selectableVisibleRootIds, settled, showParkedShelves, snoozed, treeNodes,
+    unfilteredProjectGroups, visibleRootCount, visibleRootOrderKey,
+    workingEntries,
   } = treeModel;
 
   const settledPaged = usePagedRows({
@@ -153,7 +163,8 @@ export function ThreadInbox({
               <InboxChrome
                 announcement={reorderAnnouncement || sidebarAnnouncement}
                 firstLevel={firstLevel}
-                surface={viewState.surface}
+                surface={effectiveSurface}
+                showFeaturesSurface={preferences.showFeaturesSurface}
                 onSurfaceChange={(surface) => patchViewState({ surface })}
                 features={{
                   ...treeModel.featureSummary,
@@ -181,6 +192,7 @@ export function ThreadInbox({
                 }}
                 view={{
                   preferences: viewPreferences,
+                  harborPreferences: preferences,
                   hostCount: treeModel.hostCount,
                   filter: filterPreset,
                   onFilterChange: (filter) => patchViewState({ filter }),
@@ -188,6 +200,8 @@ export function ThreadInbox({
                   onGroupByRepositoryChange: inboxActions.setGroupByRepository,
                   showUnregisteredWorktrees: preferences.showUnregisteredWorktrees,
                   onShowUnregisteredWorktreesChange: inboxActions.setShowUnregisteredWorktrees,
+                  onPatchAppearance: inboxActions.patchAppearance,
+                  onApplyPreset: inboxActions.applySidebarPreset,
                   onCollapseAll: inboxActions.collapseAll,
                   onReset: inboxActions.resetView,
                 }}
@@ -210,7 +224,8 @@ export function ThreadInbox({
               />
               <InboxTreePanel
                 panelId={treePanelId}
-                surface={viewState.surface}
+                surface={effectiveSurface}
+                firstLevel={firstLevel}
                 activeScopeKey={activeScopeKey}
                 notice={{
                   text: viewNotice, source: view.source, status,
@@ -230,7 +245,11 @@ export function ThreadInbox({
                   archived: archivedFeatures, onUnpark: featureSurface.onUnpark, onReopen: featureSurface.onReopen,
                 }}
                 tree={{
-                  nodes: treeNodes, groups: groupsApi.groups,
+                  nodes: treeNodes,
+                  workingEntries,
+                  focusLanes,
+                  focusPageSize: preferences.pageSize,
+                  groups: groupsApi.groups,
                   organizationMode: viewPreferences.organizationMode,
                   groupAssignment: groupsApi.assignment, assignGroup: inboxActions.assignGroup,
                   seedFromProject: newThread.seedFromProject, seedNewWorktree: newThread.seedNewWorktree,
@@ -264,8 +283,24 @@ export function ThreadInbox({
                 value={viewPreferences.sidebarMode}
                 onChange={viewPreferences.setSidebarMode}
                 items={[
-                  { value: "threads", label: "Threads", icon: "Layers", title: SIDEBAR_MODE_LABELS.threads },
-                  { value: "workspaces", label: "Workspaces", icon: "FolderGit", title: SIDEBAR_MODE_LABELS.workspaces },
+                  {
+                    value: "threads",
+                    label: SIDEBAR_MODE_SHORT_LABELS.threads,
+                    icon: "Layers",
+                    title: SIDEBAR_MODE_LABELS.threads,
+                  },
+                  {
+                    value: "workspaces",
+                    label: SIDEBAR_MODE_SHORT_LABELS.workspaces,
+                    icon: "FolderGit",
+                    title: SIDEBAR_MODE_LABELS.workspaces,
+                  },
+                  {
+                    value: "focus",
+                    label: SIDEBAR_MODE_SHORT_LABELS.focus,
+                    icon: "Target",
+                    title: SIDEBAR_MODE_LABELS.focus,
+                  },
                 ]}
               />
               <BulkDeleteDialog

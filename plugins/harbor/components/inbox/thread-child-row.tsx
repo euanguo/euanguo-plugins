@@ -13,7 +13,9 @@ import { familyStatusColor } from "@/components/inbox/family-status";
 import { ThreadRowMenu } from "@/components/inbox/thread-menu-items";
 import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
+import { useTreeActions } from "@/components/inbox/tree-row-handlers-context";
 import { Icon } from "@bb-ui/icon";
+import { shouldShowHostBadge } from "@/lib/domain/host-identity";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import {
   branchHoldsThread,
@@ -56,13 +58,30 @@ export const ChildThreadRow = memo(function ChildThreadRow({
     useListAutoAnimate<HTMLUListElement>();
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const listId = useId();
+  const { primaryHostId, distinctHostCount, hostsById } = useTreeActions();
   const needsYou = thread.hasPendingInteraction;
   const isWorking = !needsYou && threadIsWorking(thread);
   const detailed = preferences.rowDensity === "detailed";
-  const showChildLocationLine =
-    detailed && Boolean(thread.environment?.branchName || thread.host);
-  const showChildTime = detailed;
-  const showChildProvider = detailed;
+  const showChildBranch =
+    preferences.rowShowBranch && Boolean(thread.environment?.branchName);
+  const childHostId = thread.host?.id ?? null;
+  const showChildHost =
+    thread.host !== null &&
+    shouldShowHostBadge({
+      mode: preferences.rowHostDisplay,
+      hostId: childHostId,
+      primaryHostId: primaryHostId ?? null,
+      distinctHostCount: distinctHostCount ?? 0,
+    });
+  const childIsRemote =
+    childHostId !== null &&
+    (primaryHostId ?? null) !== null &&
+    childHostId !== primaryHostId;
+  const childHostMeta =
+    childHostId !== null ? (hostsById?.[childHostId] ?? null) : null;
+  const showChildLocationLine = detailed && (showChildBranch || showChildHost);
+  const showChildTime = detailed && preferences.rowShowTime;
+  const showChildProvider = detailed && preferences.rowShowProvider;
   const nestedExpanded =
     branches.some((branch) => branchHoldsThread(branch, activeThreadId)) ||
     resolveFamilyExpanded({
@@ -123,7 +142,13 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             </div>
             {showChildLocationLine ? (
               <div className="mt-0.5 flex h-3.5 min-w-0 items-center gap-1.5 text-2xs">
-                <ThreadLocation thread={thread} />
+                <ThreadLocation
+                  thread={thread}
+                  showBranch={showChildBranch}
+                  showHost={showChildHost}
+                  hostMeta={childHostMeta}
+                  remoteHost={childIsRemote}
+                />
               </div>
             ) : null}
           </div>

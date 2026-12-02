@@ -87,9 +87,11 @@ export function useReorder(input: ReorderInputs) {
         : null;
   const familyDisabledReason =
     sharedBlocker ??
-    (viewPreferences.threadSort !== "manual"
-      ? "Choose the Manual thread sort to drag thread families."
-      : null);
+    (viewPreferences.sidebarMode !== "threads"
+      ? "Switch to Tree mode to reorder thread families."
+      : viewPreferences.threadSort !== "manual"
+        ? "Choose the Manual thread sort to drag thread families."
+        : null);
   const workspaceDisabledReason =
     sharedBlocker ??
     (viewPreferences.worktreeSort !== "manual"

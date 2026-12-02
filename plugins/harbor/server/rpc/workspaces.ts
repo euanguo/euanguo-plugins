@@ -10,6 +10,7 @@ import { NO_REPO_FACTS } from "../../lib/domain/repo-identity.ts";
 import { environmentFiledUnder } from "../../lib/domain/workspace-ownership.ts";
 import type {
   WorkspaceEnvironmentDescriptor,
+  WorkspaceHostDescriptor,
   WorkspaceProjectDescriptor,
 } from "../../lib/domain/workspace.ts";
 import type {
@@ -124,6 +125,8 @@ export interface WorkspaceHandlerDeps extends ProjectHandlerDeps {
   readonly readWorkspaceDescriptors: () => Promise<{
     environments: Readonly<Record<string, WorkspaceEnvironmentDescriptor>>;
     projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+    hosts?: Readonly<Record<string, WorkspaceHostDescriptor>>;
+    localHostId?: string | null;
     truncated: boolean;
   }>;
   readonly removal: {

@@ -143,6 +143,15 @@ describe("workspace identity", () => {
     assert.equal(shouldShowWorkspaces([], 0), false);
   });
 
+  it("respects explicit always and flat worktree grouping overrides", () => {
+    const checkout = resolve(environment("env_checkout", "/repo/chat_history", { branchName: "main" }));
+    const branch = resolve(environment("env_branch", "/repo/chat_history-wt", { branchName: "feat/x" }));
+    assert.equal(shouldShowWorkspaces([checkout], 3, "always"), true);
+    assert.equal(shouldShowWorkspaces([], 0, "always"), false);
+    assert.equal(shouldShowWorkspaces([checkout, branch], 3, "flat"), false);
+    assert.equal(shouldShowWorkspaces([checkout, branch], 0, "flat"), false);
+  });
+
   it("merges duplicate environment records for one physical path", () => {
     const first = resolve(environment("env_one", "/repo/chat_history", { branchName: "main" }));
     const second = resolve(environment("env_two", "/repo/chat_history/", { branchName: "main" }));

@@ -18,10 +18,12 @@ import {
 import { resolvePageSize } from "./paging.ts";
 import {
   CHILD_EXPANSION_OPTIONS,
+  HOST_BADGE_MODES,
   PALETTE_PRESET_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   normalizeFeatureBranchTemplate,
   normalizeFeatureDefaultBase,
@@ -51,6 +53,19 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   featureRowShowNewThread: true,
   featureRowShowHub: true,
   featureRowShowDisclosure: true,
+  showFeaturesSurface: true,
+  showGroupTabs: true,
+  worktreeGrouping: "multi-only",
+  showPinnedSection: true,
+  showWorkingSection: false,
+  showParkedShelves: true,
+  rowHostDisplay: "remote-only",
+  rowShowBranch: true,
+  rowShowDiffCounts: true,
+  rowShowPullRequest: true,
+  rowShowProvider: true,
+  rowShowTime: true,
+  rowShowProjectBadge: true,
 };
 
 export const APPEARANCE_KEYS = Object.keys(
@@ -85,6 +100,10 @@ export function validAppearanceValue(
       return isOption(value, CHILD_EXPANSION_OPTIONS);
     case "workspaceOwnership":
       return isOption(value, WORKSPACE_OWNERSHIP_OPTIONS);
+    case "worktreeGrouping":
+      return isOption(value, WORKTREE_GROUPING_OPTIONS);
+    case "rowHostDisplay":
+      return isOption(value, HOST_BADGE_MODES);
     case "pageSize":
       return (
         typeof value === "number" &&
@@ -105,6 +124,17 @@ export function validAppearanceValue(
     case "featureRowShowNewThread":
     case "featureRowShowHub":
     case "featureRowShowDisclosure":
+    case "showFeaturesSurface":
+    case "showGroupTabs":
+    case "showPinnedSection":
+    case "showWorkingSection":
+    case "showParkedShelves":
+    case "rowShowBranch":
+    case "rowShowDiffCounts":
+    case "rowShowPullRequest":
+    case "rowShowProvider":
+    case "rowShowTime":
+    case "rowShowProjectBadge":
       return typeof value === "boolean";
   }
 }

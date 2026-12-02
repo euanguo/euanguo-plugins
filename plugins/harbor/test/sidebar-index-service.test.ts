@@ -112,3 +112,101 @@ describe("sidebar index truncation", () => {
     }
   });
 });
+
+describe("sidebar index host discovery", () => {
+  it("populates host descriptors and resolves localHostId when hosts API is present", async () => {
+    const { db } = serviceFor(1);
+    const index = createSidebarIndexCache(db);
+    const service = createSidebarIndexService({
+      bb: {
+        sdk: {
+          environments: {
+            async list() {
+              return [
+                {
+                  id: "env_local",
+                  projectId: "proj_main",
+                  hostId: "host_local",
+                  path: "/work/repo",
+                  isGitRepo: true,
+                  isWorktree: false,
+                  branchName: "main",
+                  name: null,
+                  environmentProviderId: "local",
+                  workspaceProvisionType: null,
+                },
+              ];
+            },
+          },
+          projects: {
+            async list() {
+              return [
+                {
+                  id: "proj_main",
+                  name: "Main",
+                  sources: [{ path: "/work/repo", hostId: "host_local" }],
+                },
+              ];
+            },
+          },
+          hosts: {
+            async list() {
+              return [
+                {
+                  id: "host_local",
+                  name: "studio",
+                  type: "persistent",
+                  machineProviderId: null,
+                },
+                {
+                  id: "host_cloud",
+                  name: "cloud-vm",
+                  type: "ephemeral",
+                  machineProviderId: "cloud-vm",
+                },
+              ];
+            },
+          },
+        },
+        log: { warn() {} },
+      } as unknown as BbPluginApi,
+      groups: {
+        list() {
+          return [];
+        },
+        assignments() {
+          return {};
+        },
+      } as never,
+      repoFacts: {
+        async read() {
+          return { facts: [], unavailableHostIds: [] };
+        },
+      } as never,
+      index,
+    });
+
+    try {
+      const descriptors = await service.readWorkspaceDescriptors();
+      assert.equal(descriptors.localHostId, "host_local");
+      assert.deepEqual(Object.keys(descriptors.hosts).sort(), [
+        "host_cloud",
+        "host_local",
+      ]);
+      assert.equal(descriptors.hosts.host_cloud?.type, "ephemeral");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("falls back cleanly when bb.sdk.hosts is absent", async () => {
+    const { service, db } = serviceFor(1);
+    try {
+      const descriptors = await service.readWorkspaceDescriptors();
+      assert.equal(Object.keys(descriptors.hosts).length, 0);
+      assert.equal(descriptors.localHostId, null);
+    } finally {
+      db.close();
+    }
+  });
+});

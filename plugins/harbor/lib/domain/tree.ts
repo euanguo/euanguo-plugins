@@ -15,6 +15,7 @@ import {
 import { NO_WORKSPACE_KEY, type WorkspaceIndex } from "./workspace-index.ts";
 import { orderWorkspaces, workspaceSortFacts } from "./workspace-order.ts";
 import type { WorktreeSortMode } from "./sort-modes.ts";
+import type { WorktreeGroupingMode } from "../schemas/settings.ts";
 import { validOrderItems, type ManualOrderMap } from "./manual-order.ts";
 import type { GroupIconName } from "./group-icons.ts";
 import type { WorkspaceOwnershipMap } from "./workspace-ownership.ts";
@@ -145,10 +146,13 @@ export function buildTree(input: {
   openPullRequestWorkspaceKeys?: ReadonlySet<string>;
   /** Optional latest activity timestamp override per workspace key. */
   lastActiveByKey?: ReadonlyMap<string, number>;
+  /** How worktrees are structured per project (`multi-only`, `always`, `flat`). */
+  worktreeGrouping?: WorktreeGroupingMode;
 }): GroupNode[] {
   const { projectGroups, now, assignment, groupOrder, ungroupedIcon } = input;
   const { workspaceOrder } = input;
   const worktreeSort = input.worktreeSort ?? "manual";
+  const worktreeGrouping = input.worktreeGrouping ?? "multi-only";
   const repoKeyByProject = input.repoKeyByProject ?? {};
   const drawnElsewhere = input.drawnElsewhere ?? new Set<string>();
   const featureRank = new Map(
@@ -187,6 +191,7 @@ export function buildTree(input: {
       activeWorkspaceKey,
       openPullRequestWorkspaceKeys,
       lastActiveByKey,
+      worktreeGrouping,
     });
     const groupId = assignment[row.project.id] ?? "__ungrouped__";
     const bucket = projectsByGroup.get(groupId) ?? [];
@@ -315,6 +320,7 @@ function buildProjectNode(input: ProjectRow & {
   readonly activeWorkspaceKey: string | null;
   readonly openPullRequestWorkspaceKeys: ReadonlySet<string>;
   readonly lastActiveByKey: ReadonlyMap<string, number> | undefined;
+  readonly worktreeGrouping: WorktreeGroupingMode;
 }): ProjectNode {
   const {
     project,
@@ -330,6 +336,7 @@ function buildProjectNode(input: ProjectRow & {
     activeWorkspaceKey,
     openPullRequestWorkspaceKeys,
     lastActiveByKey,
+    worktreeGrouping,
   } = input;
   const keyOf = (family: ThreadFamily) =>
     workspaceIndex.workspaceOfThread(family.root)?.key ?? NO_WORKSPACE_KEY;
@@ -458,6 +465,7 @@ function buildProjectNode(input: ProjectRow & {
     showWorkspaces: shouldShowWorkspaces(
       workspaces.map((node) => node.ref),
       allThreads.length,
+      worktreeGrouping,
     ),
     rollup: rollupThreads(allThreads, now),
     repoKey,
@@ -497,6 +505,7 @@ export function searchTree(
   nodes: readonly GroupNode[],
   query: string,
   selectedRootIds: ReadonlySet<string> = new Set(),
+  worktreeGrouping: WorktreeGroupingMode = "multi-only",
 ): GroupNode[] {
   const normalized = query.trim().toLowerCase();
   if (normalized.length === 0) return [...nodes];
@@ -537,12 +546,17 @@ export function searchTree(
         0,
       );
       const showWorkspaces =
-        (project.showWorkspaces &&
-          workspaces.some((workspace) => workspace.ref.kind !== "project-checkout")) ||
-        shouldShowWorkspaces(
-          workspaces.map((workspace) => workspace.ref),
-          threadCount,
-        );
+        worktreeGrouping === "flat"
+          ? false
+          : (project.showWorkspaces &&
+              workspaces.some(
+                (workspace) => workspace.ref.kind !== "project-checkout",
+              )) ||
+            shouldShowWorkspaces(
+              workspaces.map((workspace) => workspace.ref),
+              threadCount,
+              worktreeGrouping,
+            );
       return [
         {
           ...project,

@@ -15,6 +15,10 @@ export interface SidebarLayoutPanelProps
 export function SidebarLayoutPanel({
   values,
   preferences,
+  sidebarMode,
+  hostCount,
+  setSidebarMode,
+  onApplyPreset,
   setAppearance,
   projects,
   overrides,
@@ -28,6 +32,10 @@ export function SidebarLayoutPanel({
       <ThreadListPanel
         values={values}
         preferences={preferences}
+        sidebarMode={sidebarMode}
+        hostCount={hostCount}
+        setSidebarMode={setSidebarMode}
+        onApplyPreset={onApplyPreset}
         setAppearance={setAppearance}
       />
       <div className="border-t border-border/60 pt-6">

@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import { MAX_FACTS_PATHS } from "../host/contract.ts";
@@ -16,6 +17,7 @@ import { physicalWorkspaceKey } from "../lib/domain/workspace-key.ts";
 import { inferWorkspaceOwnership } from "../lib/domain/workspace-ownership.ts";
 import type {
   WorkspaceEnvironmentDescriptor,
+  WorkspaceHostDescriptor,
   WorkspaceProjectDescriptor,
 } from "../lib/domain/workspace.ts";
 import type { FeatureStore } from "../lib/stores/feature-store.ts";
@@ -72,14 +74,28 @@ export function createSidebarIndexService(input: {
       Record<string, WorkspaceEnvironmentDescriptor>
     >;
     projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+    hosts: Readonly<Record<string, WorkspaceHostDescriptor>>;
+    localHostId: string | null;
     truncated: boolean;
   }> => {
-    const [environments, projects] = await Promise.all([
+    const [environments, projects, rawHosts] = await Promise.all([
       // One past the cap, so "exactly at the cap" is not reported as a
       // truncation. The extra row is dropped below.
       bb.sdk.environments.list({ limit: WORKSPACE_PATH_LIMIT + 1 }),
       bb.sdk.projects.list({}),
+      bb.sdk.hosts?.list?.().catch(() => []) ?? Promise.resolve([]),
     ]);
+    const hosts: Record<string, WorkspaceHostDescriptor> = {};
+    for (const host of rawHosts) {
+      hosts[host.id] = {
+        id: host.id,
+        name: host.name,
+        type: host.type,
+        status: host.status,
+        machineProviderId: host.machineProviderId ?? null,
+      };
+    }
+    const localHostId = detectLocalHostId(rawHosts);
     const kept = environments
       .filter((environment) => !isDestroyedEnvironment(environment))
       .slice(0, WORKSPACE_PATH_LIMIT);
@@ -123,9 +139,35 @@ export function createSidebarIndexService(input: {
     return {
       environments: environmentDescriptors,
       projects: projectDescriptors,
+      hosts,
+      localHostId,
       truncated: environments.length > WORKSPACE_PATH_LIMIT,
     };
   };
+
+function detectLocalHostId(
+  rawHosts: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly type?: string;
+    readonly machineProviderId?: string | null;
+  }[],
+): string | null {
+  if (rawHosts.length === 0) return null;
+  const normalizeHost = (value: string) =>
+    value.trim().toLowerCase().replace(/\.local$/i, "");
+  const serverHostname = normalizeHost(hostname());
+  const persistentBuiltin = rawHosts.filter(
+    (host) =>
+      host.type !== "ephemeral" && (host.machineProviderId ?? null) === null,
+  );
+  const byHostname = persistentBuiltin.find(
+    (host) => normalizeHost(host.name) === serverHostname,
+  );
+  if (byHostname !== undefined) return byHostname.id;
+  if (persistentBuiltin.length === 1) return persistentBuiltin[0]?.id ?? null;
+  return null;
+}
 
   const refresh = async (): Promise<SidebarIndex | null> => {
     try {

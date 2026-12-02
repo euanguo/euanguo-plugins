@@ -99,7 +99,7 @@ export function useInboxViewSync(input: {
       );
       const shouldExpandFeature =
         ancestors.inFeature &&
-        (sidebarMode === "threads" || ancestors.workspaceKey !== null);
+        (sidebarMode !== "workspaces" || ancestors.workspaceKey !== null);
       const expandedFeatures = shouldExpandFeature
         ? withId(current.expandedFeatures, ancestors.projectId, true)
         : current.expandedFeatures;

@@ -1,6 +1,8 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import type { WorktreeGroupingMode } from "../schemas/settings.ts";
 import type {
   WorkspaceEnvironmentDescriptor,
+  WorkspaceHostDescriptor,
   WorkspaceKind,
   WorkspacePaths,
   WorkspaceProjectDescriptor,
@@ -14,6 +16,7 @@ import type { WorkspaceOwnershipMap } from "./workspace-ownership.ts";
 
 export type {
   WorkspaceEnvironmentDescriptor,
+  WorkspaceHostDescriptor,
   WorkspaceKind,
   WorkspacePaths,
   WorkspaceProjectDescriptor,
@@ -352,8 +355,11 @@ export function disambiguateWorkspaceLabels(refs: readonly WorkspaceRef[]): Work
 export function shouldShowWorkspaces(
   refs: readonly WorkspaceRef[],
   threadCount: number,
+  grouping: WorktreeGroupingMode = "multi-only",
 ): boolean {
+  if (grouping === "flat") return false;
   const distinct = new Set(refs.map((ref) => ref.key)).size;
+  if (grouping === "always") return distinct >= 1;
   return distinct >= 2 || (distinct === 1 && threadCount === 0);
 }
 

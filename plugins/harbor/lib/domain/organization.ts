@@ -39,8 +39,15 @@ export {
 };
 
 export const SIDEBAR_MODE_LABELS: Readonly<Record<SidebarMode, string>> = {
-  threads: "Threads",
+  threads: "Project Tree",
   workspaces: "Workspaces",
+  focus: "Focus",
+};
+
+export const SIDEBAR_MODE_SHORT_LABELS: Readonly<Record<SidebarMode, string>> = {
+  threads: "Tree",
+  workspaces: "Workspaces",
+  focus: "Focus",
 };
 
 export const DEFAULT_SIDEBAR_MODE: SidebarMode = "threads";

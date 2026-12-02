@@ -50,8 +50,15 @@ export const WORKTREE_SORT_MODES = [
   "status",
 ] as const;
 export const ORGANIZATION_MODES = ["project", "machine"] as const;
-export const SIDEBAR_MODES = ["threads", "workspaces"] as const;
+export const SIDEBAR_MODES = ["threads", "workspaces", "focus"] as const;
 export const SCOPE_STRIP_MODES = ["auto", "labels"] as const;
+export const WORKTREE_GROUPING_OPTIONS = ["multi-only", "always", "flat"] as const;
+export const HOST_BADGE_MODES = ["off", "remote-only", "always"] as const;
+export const SIDEBAR_PRESET_IDS = [
+  "work-cockpit",
+  "dual-host-focus",
+  "minimal-inbox",
+] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
 export type RowDensity = (typeof ROW_DENSITY_OPTIONS)[number];
@@ -60,6 +67,9 @@ export type WorktreeLabelOption = (typeof WORKTREE_LABEL_OPTIONS)[number];
 export type ChildExpansionOption = (typeof CHILD_EXPANSION_OPTIONS)[number];
 export type WorkspaceOwnershipMode =
   (typeof WORKSPACE_OWNERSHIP_OPTIONS)[number];
+export type WorktreeGroupingMode = (typeof WORKTREE_GROUPING_OPTIONS)[number];
+export type HostBadgeMode = (typeof HOST_BADGE_MODES)[number];
+export type SidebarPresetId = (typeof SIDEBAR_PRESET_IDS)[number];
 
 export type ProjectSortMode = (typeof PROJECT_SORT_MODES)[number];
 export type ThreadSortMode = (typeof THREAD_SORT_MODES)[number];
@@ -126,6 +136,19 @@ export const appearanceSchema = z.object({
   featureRowShowNewThread: z.boolean().default(true),
   featureRowShowHub: z.boolean().default(true),
   featureRowShowDisclosure: z.boolean().default(true),
+  showFeaturesSurface: z.boolean().default(true),
+  showGroupTabs: z.boolean().default(true),
+  worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS).default("multi-only"),
+  showPinnedSection: z.boolean().default(true),
+  showWorkingSection: z.boolean().default(false),
+  showParkedShelves: z.boolean().default(true),
+  rowHostDisplay: z.enum(HOST_BADGE_MODES).default("remote-only"),
+  rowShowBranch: z.boolean().default(true),
+  rowShowDiffCounts: z.boolean().default(true),
+  rowShowPullRequest: z.boolean().default(true),
+  rowShowProvider: z.boolean().default(true),
+  rowShowTime: z.boolean().default(true),
+  rowShowProjectBadge: z.boolean().default(true),
 });
 
 export type AppearanceValues = z.infer<typeof appearanceSchema>;

@@ -3,18 +3,22 @@ import {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
   type FeatureRowIcon,
+  type HostBadgeMode,
   type PalettePreset,
   type RowDensity,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
+  type WorktreeGroupingMode,
   type WorktreeLabelOption,
 } from "../schemas/settings.ts";
 import { resolvePageSize } from "./paging.ts";
@@ -24,18 +28,22 @@ export {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
   type FeatureRowIcon,
+  type HostBadgeMode,
   type PalettePreset,
   type RowDensity,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
+  type WorktreeGroupingMode,
   type WorktreeLabelOption,
 };
 
@@ -192,6 +200,32 @@ export interface HarborPreferences {
   featureDefaultBase: string;
   /** Which trailing icons stay visible on Feature rows vs collapsing into right-click/hover. */
   featureRowIcons: FeatureRowIconsPreference;
+  /** Whether the Features cockpit switch & surface are shown in the sidebar. */
+  showFeaturesSurface: boolean;
+  /** Whether the horizontal Group tabs strip is drawn above the project/focus list. */
+  showGroupTabs: boolean;
+  /** How worktrees are structured inside Project Tree mode. */
+  worktreeGrouping: WorktreeGroupingMode;
+  /** Whether pinned conversations lift into a dedicated top section. */
+  showPinnedSection: boolean;
+  /** Whether active/attention threads collect into a Working strip in Tree mode. */
+  showWorkingSection: boolean;
+  /** Whether Snoozed and Settled shelves render at the bottom of the sidebar. */
+  showParkedShelves: boolean;
+  /** When host/device badges appear on rows and workspace headers. */
+  rowHostDisplay: HostBadgeMode;
+  /** Whether worktree/branch info appears on thread rows. */
+  rowShowBranch: boolean;
+  /** Whether uncommitted `+A -D` counts appear on workspaces and thread rows. */
+  rowShowDiffCounts: boolean;
+  /** Whether linked PR state chips appear on rows. */
+  rowShowPullRequest: boolean;
+  /** Whether agent provider icons and subagent counters appear on rows. */
+  rowShowProvider: boolean;
+  /** Whether relative time / running duration appears on rows. */
+  rowShowTime: boolean;
+  /** Whether cross-project lists (`Focus`, `Pinned`, `Working`) show a compact project pill. */
+  rowShowProjectBadge: boolean;
 }
 
 const DEFAULT_PALETTE = {
@@ -345,6 +379,27 @@ export function resolveHarborPreferences(
       hub: readBoolean(values?.featureRowShowHub, true),
       disclosure: readBoolean(values?.featureRowShowDisclosure, true),
     },
+    showFeaturesSurface: readBoolean(values?.showFeaturesSurface, true),
+    showGroupTabs: readBoolean(values?.showGroupTabs, true),
+    worktreeGrouping: readOption(
+      values?.worktreeGrouping,
+      WORKTREE_GROUPING_OPTIONS,
+      "multi-only",
+    ),
+    showPinnedSection: readBoolean(values?.showPinnedSection, true),
+    showWorkingSection: readBoolean(values?.showWorkingSection, false),
+    showParkedShelves: readBoolean(values?.showParkedShelves, true),
+    rowHostDisplay: readOption(
+      values?.rowHostDisplay,
+      HOST_BADGE_MODES,
+      "remote-only",
+    ),
+    rowShowBranch: readBoolean(values?.rowShowBranch, true),
+    rowShowDiffCounts: readBoolean(values?.rowShowDiffCounts, true),
+    rowShowPullRequest: readBoolean(values?.rowShowPullRequest, true),
+    rowShowProvider: readBoolean(values?.rowShowProvider, true),
+    rowShowTime: readBoolean(values?.rowShowTime, true),
+    rowShowProjectBadge: readBoolean(values?.rowShowProjectBadge, true),
   };
 }
 

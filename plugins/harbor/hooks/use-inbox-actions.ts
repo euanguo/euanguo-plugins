@@ -15,6 +15,8 @@ import {
 import type { ProjectThreadGroup } from "@/lib/domain/inbox";
 import { DEFAULT_ORGANIZATION_MODE } from "@/lib/domain/organization";
 import { DEFAULT_SCOPE_STRIP_MODE } from "@/lib/domain/scope-strip";
+import { getSidebarPreset } from "@/lib/domain/sidebar-presets";
+import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
 import {
   UNGROUPED_SCOPE_KEY,
   type HarborViewState,
@@ -30,6 +32,8 @@ export interface InboxActions {
   setShowUnregisteredWorktrees(enabled: boolean): void;
   setFeatureRowIcon(icon: FeatureRowIcon, visible: boolean): void;
   resetFeatureRowIcons(): void;
+  patchAppearance(patch: Partial<Record<AppearanceKey, unknown>>): void;
+  applySidebarPreset(presetId: SidebarPresetId): void;
   collapseAll(): void;
   resetView(): void;
 }
@@ -143,6 +147,26 @@ export function useInboxActions(input: {
     void setAppearance(ALL_FEATURE_ROW_ICONS_PATCH);
   }, [setAppearance]);
 
+  const patchAppearance = useCallback(
+    (patch: Partial<Record<AppearanceKey, unknown>>) => {
+      void setAppearance(patch);
+    },
+    [setAppearance],
+  );
+
+  const applySidebarPreset = useCallback(
+    (presetId: SidebarPresetId) => {
+      const preset = getSidebarPreset(presetId);
+      void setAppearance(preset.appearance);
+      viewPreferences.setSidebarMode(preset.sidebarMode);
+      if (!preset.appearance.showFeaturesSurface) {
+        patchViewState({ surface: "projects" });
+      }
+      announce(`Applied ${preset.label} preset.`);
+    },
+    [announce, patchViewState, setAppearance, viewPreferences.setSidebarMode],
+  );
+
   const collapseAll = useCallback(() => {
     patchViewState({
       collapsedGroups: [
@@ -193,6 +217,8 @@ export function useInboxActions(input: {
     setShowUnregisteredWorktrees,
     setFeatureRowIcon,
     resetFeatureRowIcons,
+    patchAppearance,
+    applySidebarPreset,
     collapseAll,
     resetView,
   };

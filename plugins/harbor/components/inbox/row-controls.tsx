@@ -2,8 +2,10 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { experimental_ThreadStatusGlyph as ThreadStatusGlyph } from "@get-bb/plugin-sdk/app";
 
 import { Icon } from "@bb-ui/icon";
+import { HostDeviceBadge, WorkspaceConflictBadge } from "@/components/inbox/row-metadata";
 import { HarborTooltip } from "@/components/ui/tooltip";
 import { threadStatus } from "@/components/inbox/status-slot";
+import type { HostSummary } from "@/lib/domain/host-identity";
 import { cn } from "@/lib/ui/utils";
 
 export function ThreadStateGlyph({ thread, className }: { thread: PluginSidebarThread; className?: string }) {
@@ -34,26 +36,57 @@ export function ThreadStateGlyph({ thread, className }: { thread: PluginSidebarT
   );
 }
 
-export function ThreadLocation({ thread }: { thread: PluginSidebarThread }) {
-  const branch = thread.environment?.branchName;
-  if (branch) {
-    const k = thread.environment?.workspaceDisplayKind;
-    const isWorktree = k === "managed-worktree" || k === "unmanaged-worktree";
-    return (
-      <span title={`Branch: ${branch}`} className="flex min-w-0 flex-1 items-center gap-1 truncate text-2xs text-muted-foreground">
-        <Icon name={isWorktree ? "FolderGit" : "GitBranch"} aria-label={isWorktree ? "Worktree branch" : "Branch"} className="size-3 shrink-0 text-muted-foreground/60" />
-        <span className="truncate font-mono">{branch}</span>
-      </span>
-    );
+export function ThreadLocation({
+  thread,
+  showBranch = true,
+  showHost = false,
+  hostMeta = null,
+  remoteHost = false,
+  conflict = false,
+}: {
+  readonly thread: PluginSidebarThread;
+  readonly showBranch?: boolean;
+  readonly showHost?: boolean;
+  readonly hostMeta?: HostSummary | null;
+  readonly remoteHost?: boolean;
+  readonly conflict?: boolean;
+}) {
+  const branch = showBranch ? (thread.environment?.branchName ?? null) : null;
+  const hostName = showHost ? (thread.host?.name ?? null) : null;
+  if (branch === null && hostName === null && !conflict) {
+    return <span className="flex-1" />;
   }
-  if (thread.host) {
-    return (
-      <span title={`Host: ${thread.host.name}`} className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
-        {thread.host.name}
-      </span>
-    );
-  }
-  return <span className="flex-1" />;
+  const k = thread.environment?.workspaceDisplayKind;
+  const isWorktree =
+    thread.environment?.isWorktree === true ||
+    k === "managed-worktree" ||
+    k === "unmanaged-worktree";
+
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
+      {branch !== null ? (
+        <span
+          title={`Branch: ${branch}`}
+          className="flex min-w-0 items-center gap-1 truncate"
+        >
+          <Icon
+            name={isWorktree ? "FolderGit" : "GitBranch"}
+            aria-label={isWorktree ? "Worktree branch" : "Branch"}
+            className="size-3 shrink-0 text-muted-foreground/60"
+          />
+          <span className="truncate font-mono">{branch}</span>
+        </span>
+      ) : null}
+      {conflict ? <WorkspaceConflictBadge /> : null}
+      {hostName !== null ? (
+        <HostDeviceBadge
+          hostName={hostName}
+          hostMeta={hostMeta}
+          remote={remoteHost}
+        />
+      ) : null}
+    </span>
+  );
 }
 
 const PARK_TONES = {

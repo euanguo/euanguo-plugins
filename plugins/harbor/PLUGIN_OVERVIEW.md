@@ -12,14 +12,15 @@ At the top of the sidebar, **Features | Projects** cleanly separates multi-repo 
 
 Under `Projects`, organize repositories into color-coded groups and inspect everything in one consistent tree hierarchy (`group -> project -> worktree -> thread`).
 
-- **Threads and Workspaces modes**: Switch between expanded conversation families (`Threads`) or compact per-workspace cards (`Workspaces`) paired with the header **WorkspaceTabStrip** (adaptive overflow dropdown, unread/working badges, close-to-settle, and batch idle settlement).
+- **Three layout modes (`Tree`, `Workspaces`, `Focus`) + curated presets**: Switch between project-grouped conversation families (`Project Tree`), compact per-workspace cards (`Workspaces`) paired with the header **WorkspaceTabStrip**, and cross-project priority lanes (`Focus`: *Needs attention*, *Working*, *Recent*), or apply **Work Cockpit**, **Dual-Host Focus**, and **Minimal Inbox** presets from Settings or the sidebar **View** menu.
+- **Composable structure & row elements**: Toggle the top `Features | Projects` bar, group tabs, `Pinned` / `Working` / `Parked` shelves, adaptive worktree grouping (`Multi-only` / `Always` / `Flat`), and per-row metadata (`Host device badge`, `Branch`, `Diff counts`, `PR pill`, `Provider`, `Timestamp`, `Project chip`, plus active multi-thread workspace conflict indicators) across both Compact and Detailed row densities.
 - **Attention rolled up**: Every row surfaces **Working**, **Needs you**, **Failed**, **Unread**, **Inactive**, or **Stale** status with accessible shapes, tooltips, and three semantic palettes (**Default**, **High contrast**, and **Colorblind-friendly**).
 - **Snooze & Settled shelves**: Park conversations until a wake time or clear finished threads out of the active tree while keeping workspaces ready for the next chat.
 - **Diagnostics**: Automatically detect unregistered worktrees, ownership mismatches, and prunable stale worktrees on connected hosts.
 
 ## Configurable Feature Row Icons & Settings
 
-Harbor Settings organizes every preference into **Sidebar & Layout**, **Agent & Features**, and **Diagnostics** using native `@bb-ui/*` components so host themes and third-party skins match seamlessly. Under **Agent & Features**, preview and toggle which trailing icons appear inline on Feature rows (**Repository count**, **New conversation (+)**, **Feature Hub**, **Expand / collapse arrow**); hidden actions remain available in the right-click context menu.
+Harbor Settings organizes every preference into **Sidebar & Layout**, **Agent & Features**, and **Diagnostics** using native `@bb-ui/*` components so host themes and third-party skins match seamlessly. Under **Sidebar & Layout**, preview live rows across all three modes, pick a layout preset, or compose individual structural and row elements. Under **Agent & Features**, preview and toggle which trailing icons appear inline on Feature rows (**Repository count**, **New conversation (+)**, **Feature Hub**, **Expand / collapse arrow**); hidden actions remain available in the right-click context menu.
 
 ## Migration from Nest
 

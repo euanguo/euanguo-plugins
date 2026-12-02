@@ -18,6 +18,7 @@ import { useCoalescedRealtime } from "@/hooks/use-coalesced-realtime";
 import { useFeatures } from "@/hooks/use-features";
 import { useProjectColors } from "@/hooks/use-project-colors";
 import { useRepoFacts } from "@/hooks/use-repo-facts";
+import { useViewPreferences } from "@/hooks/use-view-preferences";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import {
   AGENT_ACCESS_CHANNEL,
@@ -25,7 +26,11 @@ import {
   DEFAULT_AGENT_ACCESS_TIER,
 } from "@/lib/domain/agent-access";
 import { APPEARANCE_DEFAULTS } from "@/lib/domain/appearance";
+import { inferPrimaryHostId } from "@/lib/domain/host-identity";
+import { DEFAULT_SIDEBAR_MODE } from "@/lib/domain/organization";
 import { errorMessage } from "@/lib/domain/rpc-error";
+import { getSidebarPreset } from "@/lib/domain/sidebar-presets";
+import type { SidebarPresetId } from "@/lib/schemas/settings";
 import type { harborRpcContract } from "@/server/contract";
 
 export function HarborSettingsSection() {
@@ -33,10 +38,29 @@ export function HarborSettingsSection() {
   const [activeTab, setActiveTab] = useState<SettingsTabId>("sidebar");
   const { values, preferences, ready, error, clearError, set } =
     useAppearance();
-  const { projects } = useSidebarThreads();
+  const { threads, projects } = useSidebarThreads();
+  const viewPreferences = useViewPreferences();
   const projectColors = useProjectColors();
   const facts = useRepoFacts();
   const paths = useWorkspacePaths();
+  const hostCount = useMemo(
+    () =>
+      inferPrimaryHostId({
+        threads,
+        paths,
+        hosts: paths.hosts,
+        serverHostId: paths.localHostId ?? null,
+      }).distinctHostCount,
+    [paths, threads],
+  );
+  const handleApplyPreset = useCallback(
+    (presetId: SidebarPresetId) => {
+      const preset = getSidebarPreset(presetId);
+      void set(preset.appearance);
+      viewPreferences.setSidebarMode(preset.sidebarMode);
+    },
+    [set, viewPreferences.setSidebarMode],
+  );
   const {
     features,
     members,
@@ -133,6 +157,10 @@ export function HarborSettingsSection() {
         <SidebarLayoutPanel
           values={values}
           preferences={preferences}
+          sidebarMode={viewPreferences.sidebarMode}
+          hostCount={hostCount}
+          setSidebarMode={viewPreferences.setSidebarMode}
+          onApplyPreset={handleApplyPreset}
           setAppearance={(patch) => {
             void set(patch);
           }}
@@ -146,6 +174,7 @@ export function HarborSettingsSection() {
             if (updated === null) {
               throw new Error("Could not save reset appearance settings");
             }
+            viewPreferences.setSidebarMode(DEFAULT_SIDEBAR_MODE);
           }}
         />
       ),

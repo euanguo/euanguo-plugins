@@ -84,6 +84,22 @@ describe("view preference store", () => {
         sidebarMode: "threads",
         scopeStrip: "labels",
       });
+      assert.deepEqual(store.set({ sidebarMode: "focus" }), {
+        projectSort: "status",
+        threadSort: "updated-desc",
+        worktreeSort: "threads-desc",
+        organizationMode: "machine",
+        sidebarMode: "focus",
+        scopeStrip: "labels",
+      });
+      assert.deepEqual(store.set({ sidebarMode: "threads" }), {
+        projectSort: "status",
+        threadSort: "updated-desc",
+        worktreeSort: "threads-desc",
+        organizationMode: "machine",
+        sidebarMode: "threads",
+        scopeStrip: "labels",
+      });
     } finally {
       db.close();
     }

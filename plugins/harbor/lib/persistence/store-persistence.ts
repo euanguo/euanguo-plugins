@@ -59,5 +59,9 @@ export const WORKSPACE_PATHS_SNAPSHOT_CODEC: StoreSnapshotCodec<WorkspacePaths> 
     prepare: (value) => ({
       environments: value.environments,
       projects: value.projects,
+      ...(value.hosts === undefined ? {} : { hosts: value.hosts }),
+      ...(value.localHostId === undefined
+        ? {}
+        : { localHostId: value.localHostId }),
     }),
   });

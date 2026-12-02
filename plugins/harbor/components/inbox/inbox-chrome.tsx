@@ -23,7 +23,14 @@ import {
   visibleFeatureRowIconCount,
   type FeatureRowIcon,
   type FeatureRowIconsPreference,
+  type HarborPreferences,
 } from "@/lib/domain/preferences";
+import { SIDEBAR_MODE_LABELS, type SidebarMode } from "@/lib/domain/organization";
+import {
+  SIDEBAR_PRESETS,
+  detectActiveSidebarPreset,
+} from "@/lib/domain/sidebar-presets";
+import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
 import {
   FEATURE_FILTER_DESCRIPTIONS,
   FEATURE_FILTER_LABELS,
@@ -34,7 +41,10 @@ import {
   type FeatureSortMode,
 } from "@/lib/domain/feature-view";
 import type { GroupScope, GroupTab } from "@/lib/domain/groups";
-import type { ThreadFilterPreset } from "@/lib/domain/thread-management";
+import {
+  THREAD_FILTER_LABELS,
+  type ThreadFilterPreset,
+} from "@/lib/domain/thread-management";
 import { cn } from "@/lib/ui/utils";
 import { CHROME_EDGE_CLASS } from "@/components/inbox/inbox-layout";
 import { TOGGLE_OFF_CLASS, TOGGLE_ON_CLASS } from "@/components/inbox/control-styles";
@@ -62,10 +72,11 @@ export interface InboxSelectionChrome {
 
 export interface InboxChromeProps {
   readonly announcement: string;
-  /** How far down the tree draws; the selection tool is a thread tool. */
-  readonly firstLevel: "threads" | "workspaces";
+  /** Primary sidebar mode (`threads` | `workspaces` | `focus`). */
+  readonly firstLevel: SidebarMode;
   /** Features or projects — the destination the whole list below belongs to. */
   readonly surface: SidebarSurface;
+  readonly showFeaturesSurface: boolean;
   readonly onSurfaceChange: (surface: SidebarSurface) => void;
   /** What the Features switch says: how many, how they are doing, and its bar controls. */
   readonly features: {
@@ -90,6 +101,7 @@ export interface InboxChromeProps {
   };
   readonly view: {
     readonly preferences: ReturnType<typeof useViewPreferences>;
+    readonly harborPreferences: HarborPreferences;
     readonly hostCount: number;
     readonly filter: ThreadFilterPreset;
     readonly onFilterChange: (filter: ThreadFilterPreset) => void;
@@ -97,6 +109,10 @@ export interface InboxChromeProps {
     readonly onGroupByRepositoryChange: (enabled: boolean) => void;
     readonly showUnregisteredWorktrees: boolean;
     readonly onShowUnregisteredWorktreesChange: (enabled: boolean) => void;
+    readonly onPatchAppearance: (
+      patch: Partial<Record<AppearanceKey, unknown>>,
+    ) => void;
+    readonly onApplyPreset: (presetId: SidebarPresetId) => void;
     readonly onCollapseAll: () => void;
     readonly onReset: () => void;
   };
@@ -107,6 +123,7 @@ export function InboxChrome({
   announcement,
   firstLevel,
   surface,
+  showFeaturesSurface,
   onSurfaceChange,
   features,
   pinned,
@@ -114,43 +131,106 @@ export function InboxChrome({
   view,
   selection,
 }: InboxChromeProps) {
-  const threadsMode = firstLevel === "threads";
-  const projects = surface === "projects";
+  const threadSelectionAllowed = firstLevel !== "workspaces";
+  const projects = !showFeaturesSurface || surface === "projects";
   const visibleRowIconCount = visibleFeatureRowIconCount(features.rowIcons);
   const hasHiddenRowIcons =
     visibleRowIconCount < FEATURE_ROW_ICON_ITEMS.length;
   const featureViewOptionsActive =
     features.sort !== "activity" || hasHiddenRowIcons;
+  const activePreset = detectActiveSidebarPreset(
+    view.harborPreferences,
+    firstLevel,
+  );
+  const presetLabel =
+    activePreset === "custom"
+      ? SIDEBAR_MODE_LABELS[firstLevel]
+      : (SIDEBAR_PRESETS.find((preset) => preset.id === activePreset)?.label ??
+        SIDEBAR_MODE_LABELS[firstLevel]);
+
+  const viewMenu = (
+    <ViewMenu
+      sidebarMode={firstLevel}
+      hostCount={view.hostCount}
+      filter={view.filter}
+      onFilterChange={view.onFilterChange}
+      projectSort={view.preferences.projectSort}
+      onProjectSortChange={view.preferences.setProjectSort}
+      threadSort={view.preferences.threadSort}
+      onThreadSortChange={view.preferences.setThreadSort}
+      worktreeSort={view.preferences.worktreeSort}
+      onWorktreeSortChange={view.preferences.setWorktreeSort}
+      organizationMode={view.preferences.organizationMode}
+      onOrganizationModeChange={view.preferences.setOrganizationMode}
+      scopeStrip={view.preferences.scopeStrip}
+      onScopeStripChange={view.preferences.setScopeStrip}
+      groupByRepository={view.groupByRepository}
+      onGroupByRepositoryChange={view.onGroupByRepositoryChange}
+      showUnregisteredWorktrees={view.showUnregisteredWorktrees}
+      onShowUnregisteredWorktreesChange={
+        view.onShowUnregisteredWorktreesChange
+      }
+      preferences={view.harborPreferences}
+      onPatchAppearance={view.onPatchAppearance}
+      onApplyPreset={view.onApplyPreset}
+      onCollapseAll={view.onCollapseAll}
+      onResetView={view.onReset}
+    />
+  );
+
+  const selectToggle = threadSelectionAllowed ? (
+    <button
+      type="button"
+      aria-label={selection.active ? "Thread selection active" : "Select threads"}
+      title={selection.active ? "Thread selection active" : "Select threads"}
+      disabled={selection.active}
+      data-bb-icon-button=""
+      onClick={selection.onBegin}
+      className={cn(
+        "flex size-6 items-center justify-center rounded-md",
+        "focus-visible:outline-none disabled:opacity-50",
+        selection.active ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS,
+      )}
+    >
+      <Icon name="ListTodo" className="size-3.5" aria-hidden />
+    </button>
+  ) : null;
+
   return (
     <>
       <output className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
       </output>
-      <SegmentedBar
-        ariaLabel="What the sidebar lists"
-        steadyLabel
-        value={surface}
-        onChange={onSurfaceChange}
-        items={[
-          {
-            value: "features",
-            label: "Features",
-            icon: "Puzzle",
-            ariaControls: tabs.panelId,
-            badge:
-              features.count > 0 ? (
-                <span className="tabular-nums opacity-70">{features.count}</span>
-              ) : undefined,
-          },
-          {
-            value: "projects",
-            label: "Projects",
-            icon: "GridView",
-            ariaControls: tabs.panelId,
-          },
-        ]}
-      />
-      {projects && threadsMode && pinned.pinned.length > 0 ? (
+      {showFeaturesSurface ? (
+        <SegmentedBar
+          ariaLabel="What the sidebar lists"
+          steadyLabel
+          value={surface}
+          onChange={onSurfaceChange}
+          items={[
+            {
+              value: "features",
+              label: "Features",
+              icon: "Puzzle",
+              ariaControls: tabs.panelId,
+              badge:
+                features.count > 0 ? (
+                  <span className="tabular-nums opacity-70">{features.count}</span>
+                ) : undefined,
+            },
+            {
+              value: "projects",
+              label: "Projects",
+              icon: "GridView",
+              ariaControls: tabs.panelId,
+            },
+          ]}
+        />
+      ) : null}
+      {projects &&
+      threadSelectionAllowed &&
+      view.harborPreferences.showPinnedSection &&
+      pinned.pinned.length > 0 ? (
         <div
           className={cn(
             "shrink-0 max-h-[38vh] overflow-y-auto pb-1.5",
@@ -162,64 +242,50 @@ export function InboxChrome({
       ) : null}
       {projects ? (
         <div className="shrink-0">
-          <GroupTabs
-            tabs={tabs.items}
-            activeKey={tabs.activeKey}
-            panelId={tabs.panelId}
-            onSelect={tabs.onSelect}
-            onManage={tabs.onManage}
-            scopeStrip={view.preferences.scopeStrip}
-          >
-            {selection.active ? null : (
-              <ViewMenu
-                sidebarMode={firstLevel}
-                hostCount={view.hostCount}
-                filter={view.filter}
-                onFilterChange={view.onFilterChange}
-                projectSort={view.preferences.projectSort}
-                onProjectSortChange={view.preferences.setProjectSort}
-                threadSort={view.preferences.threadSort}
-                onThreadSortChange={view.preferences.setThreadSort}
-                worktreeSort={view.preferences.worktreeSort}
-                onWorktreeSortChange={view.preferences.setWorktreeSort}
-                organizationMode={view.preferences.organizationMode}
-                onOrganizationModeChange={view.preferences.setOrganizationMode}
-                scopeStrip={view.preferences.scopeStrip}
-                onScopeStripChange={view.preferences.setScopeStrip}
-                groupByRepository={view.groupByRepository}
-                onGroupByRepositoryChange={view.onGroupByRepositoryChange}
-                showUnregisteredWorktrees={view.showUnregisteredWorktrees}
-                onShowUnregisteredWorktreesChange={
-                  view.onShowUnregisteredWorktreesChange
-                }
-                onCollapseAll={view.onCollapseAll}
-                onResetView={view.onReset}
-              />
-            )}
-            {threadsMode ? (
-              <button
-                type="button"
-                aria-label={
-                  selection.active ? "Thread selection active" : "Select threads"
-                }
-                title={
-                  selection.active ? "Thread selection active" : "Select threads"
-                }
-                disabled={selection.active}
-                data-bb-icon-button=""
-                onClick={selection.onBegin}
-                className={cn(
-                  "flex size-6 items-center justify-center rounded-md",
-                  "focus-visible:outline-none disabled:opacity-50",
-                  selection.active ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS,
-                )}
-              >
-                <Icon name="ListTodo" className="size-3.5" aria-hidden />
-              </button>
-            ) : null}
-          </GroupTabs>
+          {view.harborPreferences.showGroupTabs ? (
+            <GroupTabs
+              tabs={tabs.items}
+              activeKey={tabs.activeKey}
+              panelId={tabs.panelId}
+              onSelect={tabs.onSelect}
+              onManage={tabs.onManage}
+              scopeStrip={view.preferences.scopeStrip}
+            >
+              {selection.active ? null : viewMenu}
+              {selectToggle}
+            </GroupTabs>
+          ) : (
+            <div
+              data-harbor-compact-toolbar=""
+              className={cn(
+                "flex h-8 shrink-0 items-center justify-between gap-1.5 py-1",
+                CHROME_EDGE_CLASS,
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-2xs font-medium text-muted-foreground">
+                  {presetLabel}
+                </span>
+                {view.filter !== "all" ? (
+                  <button
+                    type="button"
+                    onClick={() => view.onFilterChange("all")}
+                    title="Clear active thread filter"
+                    className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-sidebar-accent px-1.5 text-2xs font-medium text-foreground hover:bg-sidebar-accent/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span>{THREAD_FILTER_LABELS[view.filter]}</span>
+                    <Icon name="X" className="size-2.5 opacity-70" aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                {selection.active ? null : viewMenu}
+                {selectToggle}
+              </div>
+            </div>
+          )}
 
-          {threadsMode && selection.active ? (
+          {threadSelectionAllowed && selection.active ? (
             <SelectionBar selection={selection} />
           ) : null}
 

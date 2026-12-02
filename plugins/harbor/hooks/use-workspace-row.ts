@@ -15,6 +15,7 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useWorkspaceRowMenuModel } from "@/components/inbox/workspace-row-menu";
 import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { useThreadActions } from "@/hooks/use-thread-actions";
+import { shouldShowHostBadge } from "@/lib/domain/host-identity";
 import { lastActiveFor } from "@/lib/ui/last-active";
 import { workspaceExpansionKeys } from "@/lib/ui/view-state";
 import { changeCountFor } from "@/lib/ui/workspace-change-counts";
@@ -108,9 +109,12 @@ export function useWorkspaceRow({
       .map((id) => live.pullRequests.get(id))
       .find((entry) => entry !== undefined) ?? null;
   const changes = changeCountFor(live.workspaceChanges, ref.environmentIds);
+  const showDiffCounts = treeActions.preferences.rowShowDiffCounts;
+  const showPullRequest =
+    treeActions.preferences.rowShowPullRequest && pullRequest !== null;
   const glyphKind = workspaceGlyphKind({
     rollupKind: node.rollup.kind,
-    hasPullRequest: pullRequest !== null,
+    hasPullRequest: showPullRequest,
   });
 
   const latestThreadUpdatedAt = node.families.reduce<number | null>(
@@ -128,8 +132,27 @@ export function useWorkspaceRow({
   );
 
   const repoInfo = treeActions.repoByProject?.get(projectId);
+  const hostMeta =
+    ref.hostId === null ? null : (treeActions.hostsById?.[ref.hostId] ?? null);
   const hostName =
-    ref.hostId === null ? null : (treeActions.hostNameById?.get(ref.hostId) ?? null);
+    ref.hostId === null
+      ? null
+      : (treeActions.hostNameById?.get(ref.hostId) ?? hostMeta?.name ?? null);
+  const showHostBadge =
+    hostName !== null &&
+    shouldShowHostBadge({
+      mode: treeActions.preferences.rowHostDisplay,
+      hostId: ref.hostId,
+      primaryHostId: treeActions.primaryHostId ?? null,
+      distinctHostCount: treeActions.distinctHostCount ?? 0,
+    });
+  const isRemoteHost =
+    ref.hostId !== null &&
+    (treeActions.primaryHostId ?? null) !== null &&
+    ref.hostId !== treeActions.primaryHostId;
+  const hasConflict = ref.environmentIds.some((id) =>
+    live.activeConflictEnvIds.has(id),
+  );
   const preview = buildWorkspaceHoverPreview({
     title: rowLabel.label,
     ref,
@@ -262,6 +285,10 @@ export function useWorkspaceRow({
     dragStarted,
     expanded,
     glyphKind,
+    hasConflict,
+    hostMeta,
+    hostName,
+    isRemoteHost,
     live,
     navigate,
     onButtonDragStart,
@@ -281,6 +308,9 @@ export function useWorkspaceRow({
     setExpanded,
     setRemoving,
     setRenaming,
+    showDiffCounts,
+    showHostBadge,
+    showPullRequest,
     stacked: variant === "group" && rowLabel.detail !== null && rowLabel.stacked,
     threadCount,
     treeActions,

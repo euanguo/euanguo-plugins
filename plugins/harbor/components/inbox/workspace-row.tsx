@@ -11,6 +11,11 @@ import {
   RowDisclosure,
 } from "@/components/inbox/row-actions";
 import { RowMenu, RowMenuButton } from "@/components/inbox/row-context-menu";
+import {
+  ChangeCounts,
+  HostDeviceBadge,
+  WorkspaceConflictBadge,
+} from "@/components/inbox/row-metadata";
 import { RollupJump } from "@/components/inbox/rollup-badge";
 import { WorkspaceNameField } from "@/components/inbox/workspace-name-field";
 import { Button } from "@bb-ui/button";
@@ -27,11 +32,9 @@ import { visibleRows } from "@/lib/domain/paging";
 import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { WorkspaceNode } from "@/lib/domain/tree";
-import { formatLineCount } from "@/lib/domain/workspace";
 import type { Workspace } from "@/lib/domain/workspace-index";
 import { type workspaceGlyphKind, workspaceTypeIcon } from "@/lib/domain/workspace-view";
 import { cn } from "@/lib/ui/utils";
-import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 const EMPTY_WORKSPACE_CLASS = "ml-4 py-1 pl-3 text-2xs text-muted-foreground";
 
@@ -243,6 +246,14 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     {displayLabelOverride ?? row.rowLabel.label}
                   </span>
                   <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
+                    {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                    {row.showHostBadge && row.hostName !== null ? (
+                      <HostDeviceBadge
+                        hostName={row.hostName}
+                        hostMeta={row.hostMeta}
+                        remote={row.isRemoteHost}
+                      />
+                    ) : null}
                     {row.threadCount > 1 ? (
                       <span
                         className="inline-flex items-center gap-0.5 text-muted-foreground/80"
@@ -252,7 +263,9 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                         {row.threadCount}
                       </span>
                     ) : null}
-                    <ChangeCounts changes={row.changes} />
+                    {row.showDiffCounts ? (
+                      <ChangeCounts changes={row.changes} />
+                    ) : null}
                     {node.rollup.unread === 0 ? null : (
                       <StatusDot
                         status={familyStatusPresentation("unread")}
@@ -271,11 +284,24 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                 >
                   {row.stacked ? (
                     <>
-                      <span className="min-w-0 max-w-full truncate text-xs text-foreground/80">
-                        {displayLabelOverride ??
-                          (displayPrefix
-                            ? `${displayPrefix} · ${row.rowLabel.label}`
-                            : row.rowLabel.label)}
+                      <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+                          {displayLabelOverride ??
+                            (displayPrefix
+                              ? `${displayPrefix} · ${row.rowLabel.label}`
+                              : row.rowLabel.label)}
+                        </span>
+                        {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                        {row.showHostBadge && row.hostName !== null ? (
+                          <HostDeviceBadge
+                            hostName={row.hostName}
+                            hostMeta={row.hostMeta}
+                            remote={row.isRemoteHost}
+                          />
+                        ) : null}
+                        {row.showDiffCounts ? (
+                          <ChangeCounts changes={row.changes} />
+                        ) : null}
                       </span>
                       <span className="flex min-w-0 max-w-full items-center gap-1.5">
                         <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
@@ -306,7 +332,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                       ) : null}
                       <span
                         className={cn(
-                          "min-w-0 max-w-full truncate text-xs",
+                          "min-w-0 flex-1 truncate text-xs",
                           row.rowLabel.labelIsBranch && !displayLabelOverride
                             ? "font-mono text-2xs text-muted-foreground/80"
                             : "text-foreground/80",
@@ -319,6 +345,17 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                           {row.rowLabel.detail}
                         </span>
                       )}
+                      {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                      {row.showHostBadge && row.hostName !== null ? (
+                        <HostDeviceBadge
+                          hostName={row.hostName}
+                          hostMeta={row.hostMeta}
+                          remote={row.isRemoteHost}
+                        />
+                      ) : null}
+                      {row.showDiffCounts ? (
+                        <ChangeCounts changes={row.changes} />
+                      ) : null}
                       {rowActions}
                     </>
                   )}
@@ -427,30 +464,6 @@ function WorkspaceGlyph({
       aria-hidden
       className="size-3.5 text-muted-foreground/60"
     />
-  );
-}
-
-function ChangeCounts({
-  changes,
-}: {
-  changes: WorkspaceChangeCount | null;
-}) {
-  if (changes === null || (changes.insertions === 0 && changes.deletions === 0)) {
-    return null;
-  }
-  return (
-    <>
-      {changes.insertions > 0 ? (
-        <span className="text-success-foreground">
-          +{formatLineCount(changes.insertions)}
-        </span>
-      ) : null}
-      {changes.deletions > 0 ? (
-        <span className="text-destructive">
-          -{formatLineCount(changes.deletions)}
-        </span>
-      ) : null}
-    </>
   );
 }
 

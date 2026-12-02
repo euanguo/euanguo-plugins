@@ -270,6 +270,20 @@ describe("view preferences snapshot codec", () => {
       null,
     );
   });
+
+  it("round trips focus sidebar mode and rejects unknown sidebar modes", () => {
+    const focusValue = { ...viewPreferencesValue, sidebarMode: "focus" as const };
+    assert.deepEqual(
+      roundTrip(VIEW_PREFERENCES_SNAPSHOT_CODEC, focusValue),
+      focusValue,
+    );
+    assert.equal(
+      VIEW_PREFERENCES_SNAPSHOT_CODEC.decode(
+        JSON.stringify({ ...viewPreferencesValue, sidebarMode: "matrix" }),
+      ),
+      null,
+    );
+  });
 });
 
 describe("workspace paths snapshot codec", () => {
@@ -403,6 +417,31 @@ describe("workspace paths snapshot codec", () => {
         }),
       ),
       null,
+    );
+  });
+
+  it("round trips optional host descriptors and localHostId", () => {
+    const withHosts: WorkspacePaths = {
+      ...workspacePathsValue,
+      hosts: {
+        host_local: {
+          id: "host_local",
+          name: "studio",
+          type: "persistent",
+          machineProviderId: null,
+        },
+        host_cloud: {
+          id: "host_cloud",
+          name: "cloud-vm",
+          type: "ephemeral",
+          machineProviderId: "cloud-vm",
+        },
+      },
+      localHostId: "host_local",
+    };
+    assert.deepEqual(
+      roundTrip(WORKSPACE_PATHS_SNAPSHOT_CODEC, withHosts),
+      withHosts,
     );
   });
 });

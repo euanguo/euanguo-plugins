@@ -36,6 +36,16 @@ export function machineSectionCollapseKey(sectionId: string | null): string {
   return `machine:${sectionId ?? "__unknown_machine__"}`;
 }
 
+/** Collapse key for the optional Working strip in Tree mode. */
+export function workingSectionCollapseKey(): string {
+  return "__working_section__";
+}
+
+/** Collapse key for one Focus mode lane (`attention`, `working`, `recent`). */
+export function focusLaneCollapseKey(laneId: string): string {
+  return `focus:${laneId}`;
+}
+
 /**
  * Which list the sidebar is showing.
  *

@@ -39,6 +39,63 @@ describe("resolveHarborPreferences", () => {
       hub: true,
       disclosure: true,
     });
+    assert.equal(prefs.showFeaturesSurface, true);
+    assert.equal(prefs.showGroupTabs, true);
+    assert.equal(prefs.worktreeGrouping, "multi-only");
+    assert.equal(prefs.showPinnedSection, true);
+    assert.equal(prefs.showWorkingSection, false);
+    assert.equal(prefs.showParkedShelves, true);
+    assert.equal(prefs.rowHostDisplay, "remote-only");
+    assert.equal(prefs.rowShowBranch, true);
+    assert.equal(prefs.rowShowDiffCounts, true);
+    assert.equal(prefs.rowShowPullRequest, true);
+    assert.equal(prefs.rowShowProvider, true);
+    assert.equal(prefs.rowShowTime, true);
+    assert.equal(prefs.rowShowProjectBadge, true);
+  });
+
+  it("resolves explicit composable sidebar overrides cleanly", () => {
+    const prefs = resolveHarborPreferences({
+      showFeaturesSurface: false,
+      showGroupTabs: false,
+      worktreeGrouping: "always",
+      showPinnedSection: false,
+      showWorkingSection: true,
+      showParkedShelves: false,
+      rowHostDisplay: "always",
+      rowShowBranch: false,
+      rowShowDiffCounts: false,
+      rowShowPullRequest: false,
+      rowShowProvider: false,
+      rowShowTime: false,
+      rowShowProjectBadge: false,
+    });
+    assert.equal(prefs.showFeaturesSurface, false);
+    assert.equal(prefs.showGroupTabs, false);
+    assert.equal(prefs.worktreeGrouping, "always");
+    assert.equal(prefs.showPinnedSection, false);
+    assert.equal(prefs.showWorkingSection, true);
+    assert.equal(prefs.showParkedShelves, false);
+    assert.equal(prefs.rowHostDisplay, "always");
+    assert.equal(prefs.rowShowBranch, false);
+    assert.equal(prefs.rowShowDiffCounts, false);
+    assert.equal(prefs.rowShowPullRequest, false);
+    assert.equal(prefs.rowShowProvider, false);
+    assert.equal(prefs.rowShowTime, false);
+    assert.equal(prefs.rowShowProjectBadge, false);
+  });
+
+  it("falls back safely on invalid composable preference values", () => {
+    const prefs = resolveHarborPreferences({
+      worktreeGrouping: "invalid",
+      rowHostDisplay: 42,
+      showFeaturesSurface: "yes",
+      rowShowProvider: "no",
+    });
+    assert.equal(prefs.worktreeGrouping, "multi-only");
+    assert.equal(prefs.rowHostDisplay, "remote-only");
+    assert.equal(prefs.showFeaturesSurface, true);
+    assert.equal(prefs.rowShowProvider, true);
   });
 
   it("ignores malformed or removed v1 values safely", () => {

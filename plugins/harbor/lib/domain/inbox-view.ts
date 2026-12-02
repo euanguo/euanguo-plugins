@@ -42,6 +42,7 @@ import {
   threadDisplayTitle,
   visibleInboxThreads,
   type ProjectThreadGroup,
+  type ThreadFamily,
 } from "./inbox.ts";
 import {
   filterProjectThreadGroups,
@@ -76,6 +77,13 @@ import {
 } from "./workspace-ownership.ts";
 import type { WorkspacePaths } from "./workspace.ts";
 import type { WorkspaceIndex } from "./workspace-index.ts";
+import {
+  buildFocusLanes,
+  buildWorkingEntries,
+  type FocusLane,
+  type WorkingEntry,
+} from "./focus-view.ts";
+import type { WorktreeGroupingMode } from "../schemas/settings.ts";
 import type { SidebarMode } from "./organization.ts";
 
 export interface InboxViewPreferences {
@@ -152,6 +160,14 @@ export interface InboxViewInput {
    * entrance to the same work, with a folder name instead of the feature's.
    */
   readonly featureProjectIds?: readonly string[];
+  /** Whether the Features surface is enabled (when false, forces Projects view without hiding feature threads). */
+  readonly showFeaturesSurface?: boolean;
+  /** How worktrees are structured per project (`multi-only`, `always`, `flat`). */
+  readonly worktreeGrouping?: WorktreeGroupingMode;
+  /** Whether pinned conversations lift into a dedicated top section. */
+  readonly showPinnedSection?: boolean;
+  /** Whether live working/attention conversations collect into a Working strip in Tree mode. */
+  readonly showWorkingSection?: boolean;
 }
 
 export interface InboxView {
@@ -166,15 +182,15 @@ export interface InboxView {
     readonly statusKind: FamilyStatusKind | null;
   };
   /**
-   * Which first level the caller should draw.
+   * Which primary layout the caller should draw.
    *
    * The view model answers the question once so the component tree never has
    * to branch on a mode it does not own, and so the tabs it returns are always
    * the tabs for the rows beside them.
    */
-  readonly firstLevel: "threads" | "workspaces";
+  readonly firstLevel: SidebarMode;
   /**
-   * Groups, projects and their workspaces, for both modes.
+   * Groups, projects and their workspaces, for tree/workspace modes.
    *
    * The modes draw the same tree and differ only in how far down: Threads opens
    * a workspace onto its conversations, Workspaces stops at the workspace.
@@ -187,11 +203,13 @@ export interface InboxView {
   /** Finished features, for the shelf at the bottom. */
   readonly archivedFeatures: readonly Feature[];
   /**
-   * Pinned root conversations, for the section above the tree.
-   *
-   * Threads mode on the Projects surface only.
+   * Pinned root conversations, for the section above the tree/focus view.
    */
   readonly pinnedFamilies: PinnedFamily[];
+  /** Live working/attention families isolated when `showWorkingSection` is active in Tree mode. */
+  readonly workingEntries: readonly WorkingEntry[];
+  /** Cross-project triage lanes when `sidebarMode === "focus"`. */
+  readonly focusLanes: readonly FocusLane[];
 }
 
 export function buildInboxView(input: InboxViewInput): InboxView {
@@ -223,10 +241,15 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     featureMembers = [],
     featureMeta,
     featureProjectIds = [],
-    surface = "projects",
+    surface: requestedSurface = "projects",
     featureFilter = "all",
     workspaceChanges,
+    showFeaturesSurface = true,
+    worktreeGrouping = "multi-only",
+    showPinnedSection = true,
+    showWorkingSection = false,
   } = input;
+  const surface = showFeaturesSurface ? requestedSurface : "projects";
 
   const visible = visibleInboxThreads(threads, parkedThreadIds);
   const active: PluginSidebarThread[] = [];
@@ -257,7 +280,9 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       now,
     }),
   }));
-  const containerProjectIds = new Set(featureProjectIds);
+  const containerProjectIds = showFeaturesSurface
+    ? new Set(featureProjectIds)
+    : new Set<string>();
   const projectUnfilteredGroups = allProjectGroups.filter(
     (group) => !containerProjectIds.has(group.project.id),
   );
@@ -311,15 +336,21 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       tabStats.set(assignedGroupId, entry);
     }
   }
-  const ownedFeatures = ownedFeatureIds(features);
-  const featureOrder = sortFeatures(
-    features.filter((feature) => ownedFeatures.has(feature.id)),
-  ).map((feature) => feature.id);
-  const featureWorkspaceKeys = new Set(
-    workspaceIndex.list
-      .filter((workspace) => inActiveFeature(workspace, ownedFeatures))
-      .map((workspace) => workspace.key),
-  );
+  const ownedFeatures = showFeaturesSurface
+    ? ownedFeatureIds(features)
+    : new Set<string>();
+  const featureOrder = showFeaturesSurface
+    ? sortFeatures(
+        features.filter((feature) => ownedFeatures.has(feature.id)),
+      ).map((feature) => feature.id)
+    : [];
+  const featureWorkspaceKeys = showFeaturesSurface
+    ? new Set(
+        workspaceIndex.list
+          .filter((workspace) => inActiveFeature(workspace, ownedFeatures))
+          .map((workspace) => workspace.key),
+      )
+    : new Set<string>();
   const featureKind = rollupFeatureFamilies({
     families: allProjectGroups.flatMap((group) => group.families),
     features,
@@ -415,7 +446,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       now,
     });
     return {
-      firstLevel: input.sidebarMode === "workspaces" ? "workspaces" : "threads",
+      firstLevel: input.sidebarMode,
       unfilteredProjectGroups: projectUnfilteredGroups,
       projectGroups: [],
       groupTabs,
@@ -425,6 +456,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       parkedFeatures: featureView.parked,
       archivedFeatures: featureView.archived,
       pinnedFamilies: [],
+      workingEntries: [],
+      focusLanes: [],
       snoozed,
       settled,
     };
@@ -440,19 +473,23 @@ export function buildInboxView(input: InboxViewInput): InboxView {
    * root conversation is the user's own shortcut, wherever it runs.
    */
   const { pinned: rawPinnedFamilies, rest: unpinnedGroups } =
-    input.sidebarMode === "threads"
+    input.sidebarMode !== "workspaces" && showPinnedSection
       ? splitPinnedFamilies(filteredGroups)
       : { pinned: [] as PinnedFamily[], rest: filteredGroups };
 
   const sectionNameById = new Map(
     organization.sections.map((section) => [section.id, section.name]),
   );
-  const pinnedFamilies = filterPinnedFamilies(
-    rawPinnedFamilies,
-    searchQuery,
-    organization.assignment,
-    sectionNameById,
-    workspaceIndex,
+  const pinnedFamilies = rawPinnedFamilies.filter((entry) =>
+    matchesFamilySearch({
+      projectId: entry.projectId,
+      projectName: entry.projectName,
+      family: entry.family,
+      searchQuery,
+      assignment: organization.assignment,
+      sectionNameById,
+      workspaceIndex,
+    }),
   );
 
   const inScopeUnfilteredGroups = projectUnfilteredGroups.filter((group) =>
@@ -481,8 +518,46 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       )
     : scopedProjectGroups;
 
+  const workingResult =
+    input.sidebarMode === "threads" && showWorkingSection
+      ? buildWorkingEntries({
+          projectGroups: preSearchProjectGroups,
+          now,
+        })
+      : null;
+
+  const workingEntries =
+    workingResult === null
+      ? []
+      : workingResult.entries.filter((entry) =>
+          matchesFamilySearch({
+            projectId: entry.project.id,
+            projectName: entry.project.name,
+            family: entry.family,
+            searchQuery,
+            assignment: organization.assignment,
+            sectionNameById,
+            workspaceIndex,
+          }),
+        );
+
+  const treeInputGroups =
+    workingResult === null || workingResult.extractedRootIds.size === 0
+      ? preSearchProjectGroups
+      : preSearchProjectGroups.map((group) => ({
+          ...group,
+          families: group.families.filter(
+            (family) =>
+              !workingResult.extractedRootIds.has(family.root.id) ||
+              (selectionMode && selectedRootIds.has(family.root.id)),
+          ),
+        }));
+
+  const effectiveWorktreeGrouping: WorktreeGroupingMode =
+    input.sidebarMode === "workspaces" ? "multi-only" : worktreeGrouping;
+
   const builtTree = buildTree({
-    projectGroups: preSearchProjectGroups,
+    projectGroups: treeInputGroups,
     now,
     assignment: organization.assignment,
     groupOrder: organization.sections,
@@ -500,20 +575,31 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     activeWorkspaceKey: input.activeWorkspaceKey ?? null,
     openPullRequestWorkspaceKeys: input.openPullRequestWorkspaceKeys,
     lastActiveByKey: input.lastActiveByKey,
+    worktreeGrouping: effectiveWorktreeGrouping,
   });
 
   const preservedSelectionIds = selectionMode
     ? selectedRootIds
     : EMPTY_SELECTION;
-  const treeNodes = searchTree(builtTree, searchQuery, preservedSelectionIds);
+  const treeNodes = searchTree(
+    builtTree,
+    searchQuery,
+    preservedSelectionIds,
+    effectiveWorktreeGrouping,
+  );
 
   const projectGroups =
     searchQuery.trim().length === 0
       ? preSearchProjectGroups
       : projectGroupsMatchingTree(preSearchProjectGroups, treeNodes);
 
+  const focusLanes =
+    input.sidebarMode === "focus"
+      ? buildFocusLanes({ projectGroups, now })
+      : [];
+
   return {
-    firstLevel: input.sidebarMode === "workspaces" ? "workspaces" : "threads",
+    firstLevel: input.sidebarMode,
     unfilteredProjectGroups: projectUnfilteredGroups,
     projectGroups,
     groupTabs,
@@ -523,6 +609,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     parkedFeatures: [],
     archivedFeatures: [],
     pinnedFamilies,
+    workingEntries,
+    focusLanes,
     snoozed,
     settled,
   };
@@ -530,30 +618,37 @@ export function buildInboxView(input: InboxViewInput): InboxView {
 
 const EMPTY_SELECTION: ReadonlySet<string> = new Set();
 
-function filterPinnedFamilies(
-  pinned: readonly PinnedFamily[],
-  searchQuery: string,
-  assignment: Readonly<Record<string, string>>,
-  sectionNameById: ReadonlyMap<string, string>,
-  workspaceIndex: WorkspaceIndex,
-): PinnedFamily[] {
-  const normalized = searchQuery.trim().toLowerCase();
-  if (normalized.length === 0) return [...pinned];
+function matchesFamilySearch(input: {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly family: ThreadFamily;
+  readonly searchQuery: string;
+  readonly assignment: Readonly<Record<string, string>>;
+  readonly sectionNameById: ReadonlyMap<string, string>;
+  readonly workspaceIndex: WorkspaceIndex;
+}): boolean {
+  const normalized = input.searchQuery.trim().toLowerCase();
+  if (normalized.length === 0) return true;
   const matches = (value: string | null | undefined) =>
     typeof value === "string" && value.toLowerCase().includes(normalized);
-  return pinned.filter((entry) => {
-    if (matches(entry.projectName)) return true;
-    const groupId = assignment[entry.projectId];
-    const groupName =
-      groupId === undefined ? "Ungrouped" : sectionNameById.get(groupId);
-    if (matches(groupName)) return true;
-    const workspace = workspaceIndex.workspaceOfThread(entry.family.root);
-    if (matches(workspace?.label) || matches(workspace?.branch)) return true;
-    if (matches(threadDisplayTitle(entry.family.root))) return true;
-    return entry.family.children.some((child) =>
-      matches(threadDisplayTitle(child)),
-    );
-  });
+  if (matches(input.projectName)) return true;
+  const groupId = input.assignment[input.projectId];
+  const groupName =
+    groupId === undefined ? "Ungrouped" : input.sectionNameById.get(groupId);
+  if (matches(groupName)) return true;
+  const workspace = input.workspaceIndex.workspaceOfThread(input.family.root);
+  if (
+    matches(workspace?.label) ||
+    matches(workspace?.branch) ||
+    matches(workspace?.path)
+  ) {
+    return true;
+  }
+  if (matches(input.family.root.environment?.branchName)) return true;
+  if (matches(threadDisplayTitle(input.family.root))) return true;
+  return input.family.children.some((child) =>
+    matches(threadDisplayTitle(child)),
+  );
 }
 
 function projectGroupsMatchingTree(

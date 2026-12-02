@@ -8,8 +8,10 @@ import {
   type FeaturesSectionProps,
 } from "@/components/inbox/feature-tree-panel";
 import { ParkedFeaturesShelf } from "@/components/inbox/feature-parked-shelf";
+import { FocusLaneList } from "@/components/inbox/focus-lane-list";
 import { GroupSection } from "@/components/inbox/group-section";
 import { ParkedShelf } from "@/components/inbox/parked-shelf";
+import { WorkingSection } from "@/components/inbox/working-section";
 import {
   OrderChangedNotice,
   ThreadLoadFailure,
@@ -23,7 +25,8 @@ import type { useLifecycle } from "@/hooks/use-lifecycle";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import type { Feature } from "@/lib/domain/features";
 import type { ProjectGroup } from "@/lib/domain/groups";
-import type { OrganizationMode } from "@/lib/domain/organization";
+import type { FocusLane, WorkingEntry } from "@/lib/domain/focus-view";
+import type { OrganizationMode, SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
 import type { ThreadFilterPreset } from "@/lib/domain/thread-management";
 import type { GroupNode } from "@/lib/domain/tree";
@@ -33,6 +36,7 @@ import type { SidebarSurface } from "@/lib/ui/view-state";
 export interface InboxTreePanelProps {
   readonly panelId: string;
   readonly surface: SidebarSurface;
+  readonly firstLevel: SidebarMode;
   readonly activeScopeKey: string;
   readonly notice: {
     readonly text: string | null;
@@ -65,6 +69,9 @@ export interface InboxTreePanelProps {
   };
   readonly tree: {
     readonly nodes: readonly GroupNode[];
+    readonly workingEntries: readonly WorkingEntry[];
+    readonly focusLanes: readonly FocusLane[];
+    readonly focusPageSize: number;
     readonly groups: readonly ProjectGroup[];
     readonly organizationMode: OrganizationMode;
     readonly groupAssignment: Readonly<Record<string, string>>;
@@ -114,6 +121,7 @@ export interface InboxTreePanelProps {
 export function InboxTreePanel({
   panelId,
   surface,
+  firstLevel,
   activeScopeKey,
   notice,
   ordering,
@@ -189,22 +197,34 @@ export function InboxTreePanel({
                 onDelete={features.actions.onDelete}
               />
             </>
+          ) : firstLevel === "focus" ? (
+            <FocusLaneList
+              lanes={tree.focusLanes}
+              pageSize={tree.focusPageSize}
+              activeThreadId={shelves.activeThreadId}
+              searching={empty.searching}
+            />
           ) : (
-            tree.nodes.map((node) => (
-              <GroupSection
-                key={node.groupId ?? "__ungrouped__"}
-                node={node}
-                groups={tree.groups}
-                groupKind={isMachineMode ? "machine" : "group"}
-                groupAssignment={tree.groupAssignment}
-                onAssignGroup={tree.assignGroup}
-                onNewThreadInProject={tree.seedFromProject}
-                onNewWorktree={tree.seedNewWorktree}
-                projectColorOverrides={tree.projectColorOverrides}
-                projectIcons={tree.projectIcons}
-                projectReorder={tree.projectReorder}
-              />
-            ))
+            <>
+              {firstLevel === "threads" ? (
+                <WorkingSection entries={tree.workingEntries} />
+              ) : null}
+              {tree.nodes.map((node) => (
+                <GroupSection
+                  key={node.groupId ?? "__ungrouped__"}
+                  node={node}
+                  groups={tree.groups}
+                  groupKind={isMachineMode ? "machine" : "group"}
+                  groupAssignment={tree.groupAssignment}
+                  onAssignGroup={tree.assignGroup}
+                  onNewThreadInProject={tree.seedFromProject}
+                  onNewWorktree={tree.seedNewWorktree}
+                  projectColorOverrides={tree.projectColorOverrides}
+                  projectIcons={tree.projectIcons}
+                  projectReorder={tree.projectReorder}
+                />
+              ))}
+            </>
           )}
           {shelves.shown ? (
             <>

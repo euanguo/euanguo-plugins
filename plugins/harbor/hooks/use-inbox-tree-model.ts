@@ -9,7 +9,10 @@ import {
   pinnedRootIds,
 } from "@/lib/domain/pinned";
 import {
-  hostNamesFrom,
+  activeWorkspaceConflictIds,
+  inferPrimaryHostId,
+} from "@/lib/domain/host-identity";
+import {
   machineSections,
   organizationFor,
 } from "@/lib/domain/organization";
@@ -41,7 +44,6 @@ export function useInboxTreeModel(input: {
 }) {
   const { sources, activeThreadId, now, searchQuery } = input;
   const {
-    view,
     projects,
     groupsApi,
     paths,
@@ -96,17 +98,50 @@ export function useInboxTreeModel(input: {
     [],
   );
 
-  /**
-   * One read of the uncommitted line counts for every workspace row. The
-   * header's own read is for its single environment; this one lets a list of
-   * rows show `+12 −3` without a request each.
-   */
-  const environmentIds = useMemo(
-    () => [
-      ...new Set(workspaceIndex.list.flatMap((workspace) => workspace.environmentIds)),
-    ],
-    [workspaceIndex],
+  const effectiveSurface = preferences.showFeaturesSurface
+    ? viewState.surface
+    : "projects";
+
+  const primaryHostInfo = useMemo(
+    () =>
+      inferPrimaryHostId({
+        threads,
+        paths,
+        hosts: paths.hosts,
+        serverHostId: paths.localHostId ?? null,
+      }),
+    [paths, threads],
   );
+  const hostNameById = primaryHostInfo.hostNameById;
+  const activeConflictEnvIds = useMemo(
+    () => activeWorkspaceConflictIds(threads),
+    [threads],
+  );
+
+  /**
+   * One read of the uncommitted line counts for active workspace environments.
+   * Ordered active-thread environments first so the batch cap covers live work
+   * before older inactive worktrees.
+   */
+  const environmentIds = useMemo(() => {
+    const activeFirst: string[] = [];
+    const seen = new Set<string>();
+    for (const thread of threads) {
+      if (thread.isArchived) continue;
+      const envId = thread.environment?.id ?? null;
+      if (envId === null || seen.has(envId)) continue;
+      seen.add(envId);
+      activeFirst.push(envId);
+    }
+    for (const workspace of workspaceIndex.list) {
+      for (const envId of workspace.environmentIds) {
+        if (seen.has(envId)) continue;
+        seen.add(envId);
+        activeFirst.push(envId);
+      }
+    }
+    return activeFirst;
+  }, [threads, workspaceIndex.list]);
   const featureEnvironmentIds = useMemo(
     () => [
       ...new Set(
@@ -117,13 +152,14 @@ export function useInboxTreeModel(input: {
     ],
     [workspaceIndex],
   );
-  // Ask for diff counts in Workspaces mode (all workspaces) and on the
-  // Features surface (where the Dirty preset inspects feature workspaces).
+  // Ask for diff counts when row diffs are enabled, in Workspaces mode, or on the Features surface.
   const workspaceChanges = useWorkspaceChangeCounts(
-    viewPreferences.sidebarMode === "workspaces"
-      ? environmentIds
-      : viewState.surface === "features"
-        ? featureEnvironmentIds
+    effectiveSurface === "features"
+      ? preferences.rowShowDiffCounts
+        ? environmentIds
+        : featureEnvironmentIds
+      : viewPreferences.sidebarMode === "workspaces" || preferences.rowShowDiffCounts
+        ? environmentIds
         : [],
   );
   const activeNewChat = useActiveNewChat();
@@ -172,11 +208,6 @@ export function useInboxTreeModel(input: {
     }
     return keys;
   }, [sources.pullRequests, workspaceIndex.list]);
-
-  const hostNameById = useMemo(
-    () => hostNamesFrom(view.threads),
-    [view.threads],
-  );
 
   const repoByProject = useMemo(() => {
     const map = new Map<
@@ -228,14 +259,20 @@ export function useInboxTreeModel(input: {
     () => new Set(organization.sections.map((section) => section.id)),
     [organization.sections],
   );
-  const hostCount = machine.sections.length;
+  const hostCount = Math.max(
+    machine.sections.length,
+    primaryHostInfo.distinctHostCount,
+  );
   const machineSectionKeys = useMemo(
     () => machine.sections.map((section) => machineSectionCollapseKey(section.id)),
     [machine.sections],
   );
   const groupScope = useMemo(
-    () => resolveGroupScope(viewState.scope, organizationIds),
-    [organizationIds, viewState.scope],
+    () =>
+      preferences.showGroupTabs
+        ? resolveGroupScope(viewState.scope, organizationIds)
+        : ({ kind: "all" } as const),
+    [organizationIds, preferences.showGroupTabs, viewState.scope],
   );
   const filterPreset = viewState.filter;
   const viewModel = useMemo(
@@ -266,12 +303,16 @@ export function useInboxTreeModel(input: {
         sidebarMode: viewPreferences.sidebarMode,
         activeWorkspaceKey,
         openPullRequestWorkspaceKeys,
-        surface: viewState.surface,
+        surface: effectiveSurface,
         featureFilter: viewState.featureFilter,
         featureSort: viewState.featureSort,
         pinnedFeatureIds: viewState.pinnedFeatures,
         workspaceChanges,
         mergeRepos: preferences.groupByRepository,
+        showFeaturesSurface: preferences.showFeaturesSurface,
+        worktreeGrouping: preferences.worktreeGrouping,
+        showPinnedSection: preferences.showPinnedSection,
+        showWorkingSection: preferences.showWorkingSection,
         features: sources.featuresApi.features,
         featureAdoptions: sources.featuresApi.adoptions,
         featureMembers: sources.featuresApi.members,
@@ -280,6 +321,7 @@ export function useInboxTreeModel(input: {
       }),
     [
       activeWorkspaceKey,
+      effectiveSurface,
       filterPreset,
       groupScope,
       groupsApi.groups,
@@ -293,6 +335,10 @@ export function useInboxTreeModel(input: {
       organizationIds,
       paths,
       preferences.groupByRepository,
+      preferences.showFeaturesSurface,
+      preferences.showPinnedSection,
+      preferences.showWorkingSection,
+      preferences.worktreeGrouping,
       projects,
       repoFacts,
       searchQuery,
@@ -311,12 +357,11 @@ export function useInboxTreeModel(input: {
       viewState.featureFilter,
       viewState.featureSort,
       viewState.pinnedFeatures,
-      viewState.surface,
     ],
   );
 
   useInboxViewSync({
-    surface: viewState.surface,
+    surface: effectiveSurface,
     sidebarMode: viewPreferences.sidebarMode,
     activeThreadId,
     treeNodes: viewModel.treeNodes,
@@ -344,7 +389,7 @@ export function useInboxTreeModel(input: {
     limit: ARCHIVED_SHELF_LIMIT,
   });
   const activeFilterAll =
-    viewState.surface === "features"
+    effectiveSurface === "features"
       ? viewState.featureFilter === "all"
       : filterPreset === "all";
   const pendingSettled = useMemo(() => {
@@ -370,9 +415,10 @@ export function useInboxTreeModel(input: {
     sources.settledRowsPending,
     threads,
   ]);
-  const showParkedShelves = activeFilterAll && !input.selectionMode;
+  const showParkedShelves =
+    preferences.showParkedShelves && activeFilterAll && !input.selectionMode;
   const parkedTotal =
-    viewState.surface === "features"
+    effectiveSurface === "features"
       ? viewModel.parkedFeatures.length +
         (showParkedShelves
           ? viewModel.snoozed.length +
@@ -385,15 +431,22 @@ export function useInboxTreeModel(input: {
   const searching = searchQuery.trim().length > 0;
   /** The Features surface draws its empty destination header/card when unnarrowed. */
   const showEmptyFeatures =
-    viewState.surface === "features" &&
+    effectiveSurface === "features" &&
     !searching &&
     viewState.featureFilter === "all";
   const nothingToShow =
-    viewState.surface === "features"
+    effectiveSurface === "features"
       ? !showEmptyFeatures &&
         viewModel.featureNodes.length === 0 &&
         parkedTotal === 0
-      : viewModel.treeNodes.length === 0 && parkedTotal === 0;
+      : viewPreferences.sidebarMode === "focus"
+        ? viewModel.focusLanes.length === 0 &&
+          viewModel.pinnedFamilies.length === 0 &&
+          parkedTotal === 0
+        : viewModel.treeNodes.length === 0 &&
+          viewModel.workingEntries.length === 0 &&
+          viewModel.pinnedFamilies.length === 0 &&
+          parkedTotal === 0;
   const selectableVisibleRootIds = useMemo(
     () => selectableRootIds(viewModel.projectGroups, activeThreadId),
     [activeThreadId, viewModel.projectGroups],
@@ -446,7 +499,11 @@ export function useInboxTreeModel(input: {
     activeScopeKey,
     activeWorkspaceKey,
     activeFeatureId,
+    activeConflictEnvIds,
+    effectiveSurface,
     hostCount,
+    primaryHostId: primaryHostInfo.primaryHostId,
+    distinctHostCount: primaryHostInfo.distinctHostCount,
     hostNameById,
     repoByProject,
     machineSectionKeys,

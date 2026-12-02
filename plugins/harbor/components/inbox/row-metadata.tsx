@@ -2,8 +2,17 @@ import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-ui/icon";
 import { HarborTooltip } from "@/components/ui/tooltip";
 import { semanticStateToneClass } from "@/lib/domain/attention-state";
+import {
+  classifyHostDeviceKind,
+  shortHostLabel,
+  type HostDeviceKind,
+  type HostSummary,
+} from "@/lib/domain/host-identity";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
+import { formatLineCount } from "@/lib/domain/workspace";
+import { cn } from "@/lib/ui/utils";
+import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 export function PullRequestMetadata({
   pullRequest,
@@ -99,6 +108,219 @@ export function SubagentBadge({ count }: { count: number }) {
       <Icon name="Workflow" className="size-3" aria-hidden />
       <span className="sr-only">{label}</span>
       <span aria-hidden>{count}</span>
+    </span>
+  );
+}
+
+/** Crisp 12px inline device glyph immune to host icon registry omissions. */
+export function HostDeviceIcon({
+  kind,
+  className,
+}: {
+  readonly kind: HostDeviceKind;
+  readonly className?: string;
+}) {
+  const shared = cn("size-3 shrink-0", className);
+  if (kind === "laptop") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className={shared}
+      >
+        <rect x="2.5" y="3" width="11" height="7.5" rx="1.2" />
+        <path d="M1.2 12.5h13.6" />
+      </svg>
+    );
+  }
+  if (kind === "desktop") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className={shared}
+      >
+        <rect x="2" y="2.5" width="12" height="8.5" rx="1.2" />
+        <path d="M8 11v2.5M5.5 13.5h5" />
+      </svg>
+    );
+  }
+  if (kind === "cloud") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className={shared}
+      >
+        <path d="M4.5 12.5h7.2a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 6.2 2.9 2.9 0 0 0 4.5 12.5Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className={shared}
+    >
+      <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+      <rect x="2" y="9" width="12" height="4.5" rx="1" />
+      <circle cx="4.5" cy="4.75" r="0.6" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="11.25" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Compact machine indicator pill showing device icon and optional short hostname. */
+export function HostDeviceBadge({
+  hostName,
+  hostMeta,
+  remote = false,
+  compact = false,
+  className,
+}: {
+  readonly hostName: string;
+  readonly hostMeta?: HostSummary | null;
+  readonly remote?: boolean;
+  readonly compact?: boolean;
+  readonly className?: string;
+}) {
+  const kind = classifyHostDeviceKind({ name: hostName, hostMeta });
+  const disconnected = hostMeta?.status === "disconnected";
+  const statusSuffix = disconnected ? " (disconnected)" : "";
+  const title = `${remote ? "Remote host" : "Host"}: ${hostName}${statusSuffix}`;
+
+  return (
+    <span
+      data-harbor-host-badge={remote ? "remote" : "local"}
+      title={title}
+      className={cn(
+        "pointer-events-none inline-flex shrink-0 items-center gap-1 rounded px-1 text-2xs leading-none",
+        compact ? "h-4" : "h-4 max-w-[7.5rem]",
+        disconnected
+          ? "bg-destructive/10 text-destructive"
+          : remote
+            ? "bg-sidebar-accent/80 text-foreground/85"
+            : "bg-muted/70 text-muted-foreground",
+        className,
+      )}
+    >
+      <HostDeviceIcon kind={kind} className="size-2.5 opacity-85" />
+      {compact ? (
+        <span className="sr-only">{title}</span>
+      ) : (
+        <span className="truncate font-medium">{shortHostLabel(hostName)}</span>
+      )}
+    </span>
+  );
+}
+
+/** Uncommitted git additions/deletions badge shared by workspace and thread rows. */
+export function ChangeCounts({
+  changes,
+  className,
+}: {
+  readonly changes: WorkspaceChangeCount | null;
+  readonly className?: string;
+}) {
+  if (changes === null || (changes.insertions === 0 && changes.deletions === 0)) {
+    return null;
+  }
+  return (
+    <span
+      data-harbor-diff-counts=""
+      title={`Uncommitted changes: +${changes.insertions} -${changes.deletions}`}
+      className={cn(
+        "pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums",
+        className,
+      )}
+    >
+      {changes.insertions > 0 ? (
+        <span className="text-success-foreground">
+          +{formatLineCount(changes.insertions)}
+        </span>
+      ) : null}
+      {changes.deletions > 0 ? (
+        <span className="text-destructive">
+          -{formatLineCount(changes.deletions)}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Alert marker when two or more active threads target the same workspace checkout. */
+export function WorkspaceConflictBadge({
+  className,
+}: {
+  readonly className?: string;
+}) {
+  const label = "Multiple active threads sharing this workspace";
+  return (
+    <span
+      role="img"
+      data-harbor-workspace-conflict=""
+      title={label}
+      aria-label={label}
+      className={cn(
+        "pointer-events-none inline-flex size-4 shrink-0 items-center justify-center rounded text-amber-600 dark:text-amber-400",
+        className,
+      )}
+    >
+      <Icon name="AlertTriangle" className="size-3" aria-hidden />
+    </span>
+  );
+}
+
+/** Compact project pill for cross-project lists (`Focus`, `Working`, and `Pinned`). */
+export function InlineProjectChip({
+  name,
+  color,
+  iconSrc,
+}: {
+  readonly name: string;
+  readonly color: string;
+  readonly iconSrc?: string;
+}) {
+  return (
+    <span
+      data-harbor-project-chip=""
+      title={`Project: ${name}`}
+      className="pointer-events-none inline-flex h-4 max-w-[6.5rem] shrink-0 items-center gap-1 rounded bg-muted/65 px-1 text-2xs font-medium text-foreground/80"
+    >
+      {iconSrc ? (
+        <img
+          alt=""
+          src={iconSrc}
+          className="size-2.5 shrink-0 rounded-[2px] object-contain"
+        />
+      ) : (
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: color }}
+        />
+      )}
+      <span className="truncate">{name}</span>
     </span>
   );
 }

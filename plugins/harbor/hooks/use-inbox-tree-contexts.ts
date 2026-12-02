@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
-import type {
-  TreeActions,
-  TreeLiveState,
-} from "@/components/inbox/tree-row-types";
+import { projectBadgePresentation } from "@/lib/domain/project-colors";
+import type { ProjectRowIdentity, TreeActions, TreeLiveState } from "@/components/inbox/tree-row-types";
 import type { InboxActions } from "@/hooks/use-inbox-actions";
 import type { useInboxSources } from "@/hooks/use-inbox-sources";
 import type { useInboxTreeModel } from "@/hooks/use-inbox-tree-model";
@@ -64,11 +62,31 @@ export function useInboxTreeContexts({
     [reorder.projectReorderEnabled, reorder.reorderProjectByKeyboard, reorder.reorderProjectByDrag],
   );
 
+  const projectById = useMemo(() => {
+    const map = new Map<string, ProjectRowIdentity>();
+    for (const project of sources.projects) {
+      map.set(project.id, {
+        id: project.id,
+        name: project.name,
+        color: projectBadgePresentation(
+          project.id,
+          sources.projectColorOverrides.get(project.id),
+        ).backgroundColor,
+        icon: sources.projectIcons.get(project.id),
+      });
+    }
+    return map;
+  }, [sources.projectColorOverrides, sources.projectIcons, sources.projects]);
+
   const treeActions: TreeActions = useMemo(
     () => ({
       firstLevel: treeModel.firstLevel,
       providerInfoById: sources.providerInfoById,
       hostNameById: treeModel.hostNameById,
+      hostsById: sources.paths.hosts,
+      primaryHostId: treeModel.primaryHostId,
+      distinctHostCount: treeModel.distinctHostCount,
+      projectById,
       repoByProject: treeModel.repoByProject,
       preferences: sources.preferences,
       onNavigate,
@@ -99,6 +117,10 @@ export function useInboxTreeContexts({
       treeModel.firstLevel,
       sources.providerInfoById,
       treeModel.hostNameById,
+      sources.paths.hosts,
+      treeModel.primaryHostId,
+      treeModel.distinctHostCount,
+      projectById,
       treeModel.repoByProject,
       sources.preferences,
       onNavigate,
@@ -139,6 +161,7 @@ export function useInboxTreeContexts({
       paths: sources.paths,
       pullRequests: sources.pullRequests,
       workspaceChanges: treeModel.workspaceChanges,
+      activeConflictEnvIds: treeModel.activeConflictEnvIds,
       selectionMode,
       selectedRootIds,
       archivedByProject: treeModel.archived.byProject,
@@ -153,6 +176,7 @@ export function useInboxTreeContexts({
       sources.paths,
       sources.pullRequests,
       treeModel.workspaceChanges,
+      treeModel.activeConflictEnvIds,
       selectionMode,
       selectedRootIds,
       treeModel.archived.byProject,

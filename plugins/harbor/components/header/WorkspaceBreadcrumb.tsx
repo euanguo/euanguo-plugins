@@ -71,7 +71,7 @@ export function WorkspaceBreadcrumb({
       />
     ) : null;
 
-  if (workspace === undefined || (mode === "threads" && workspace.featureId === null)) {
+  if (workspace === undefined || (mode !== "workspaces" && workspace.featureId === null)) {
     return (
       <>
         <button

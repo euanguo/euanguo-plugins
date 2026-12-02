@@ -105,7 +105,7 @@ export function WorkspaceTabs({
     }
   }, [settle, tabs, threadId]);
 
-  if (mode === "threads" || workspace === undefined) return null;
+  if (mode !== "workspaces" || workspace === undefined) return null;
   if (tabs.length === 0) return null;
 
   const chats = tabs.map((tab) => tab.thread);

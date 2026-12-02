@@ -6,9 +6,11 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import { familyWaitingForAgents } from "@/lib/domain/attention-state";
 import { familyStatus } from "@/lib/domain/family-status";
+import { shouldShowHostBadge } from "@/lib/domain/host-identity";
 import { familyBranches } from "@/lib/domain/inbox";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import { resolveFamilyExpanded } from "@/lib/domain/thread-management";
+import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 export function useThreadCardModel(input: {
   readonly thread: PluginSidebarThread;
@@ -22,13 +24,17 @@ export function useThreadCardModel(input: {
   readonly preferences: HarborPreferences;
   readonly revealRevealed: boolean;
   readonly hasPullRequest: boolean;
+  readonly changes: WorkspaceChangeCount | null;
+  readonly hasConflict: boolean;
+  readonly showProjectBadge?: boolean;
+  readonly primaryHostId?: string | null;
+  readonly distinctHostCount?: number;
 }) {
   const { thread, childThreads, preferences } = input;
   const childListId = useId();
   const attachChildListAutoAnimateRef =
     useListAutoAnimate<HTMLUListElement>();
   const detailed = preferences.rowDensity === "detailed";
-  const showRowDetails = detailed;
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(
     null,
   );
@@ -67,7 +73,53 @@ export function useThreadCardModel(input: {
     () => familyStatus(familyThreads, input.now),
     [familyThreads, input.now],
   );
-  const hasRootMetadata = detailed;
+
+  const primaryHostId = input.primaryHostId ?? null;
+  const distinctHostCount = input.distinctHostCount ?? 0;
+  const hostId = thread.host?.id ?? null;
+  const showHostBadge =
+    thread.host !== null &&
+    shouldShowHostBadge({
+      mode: preferences.rowHostDisplay,
+      hostId,
+      primaryHostId,
+      distinctHostCount,
+    });
+  const isRemoteHost =
+    hostId !== null && primaryHostId !== null && hostId !== primaryHostId;
+
+  const showBranchElement =
+    preferences.rowShowBranch && Boolean(thread.environment?.branchName);
+  const showDiffElement =
+    preferences.rowShowDiffCounts &&
+    input.changes !== null &&
+    (input.changes.insertions > 0 || input.changes.deletions > 0);
+  const showPrElement = preferences.rowShowPullRequest && input.hasPullRequest;
+  const showProviderElement = preferences.rowShowProvider;
+  const showSubagentElement =
+    preferences.rowShowProvider && thread.activity.backgroundAgents > 0;
+  const showChildrenChip = childThreads.length > 0;
+  const showProjectChip =
+    Boolean(input.showProjectBadge) && preferences.rowShowProjectBadge;
+
+  const hasDetailElements =
+    showBranchElement ||
+    showHostBadge ||
+    input.hasConflict ||
+    showDiffElement ||
+    showPrElement ||
+    showSubagentElement ||
+    showChildrenChip ||
+    showProviderElement ||
+    showProjectChip;
+
+  const branchLineRenders = detailed && hasDetailElements;
+  const hasRootMetadata =
+    showDiffElement ||
+    showPrElement ||
+    showSubagentElement ||
+    showChildrenChip ||
+    showProviderElement;
   const rootQuickActionsAvailable =
     input.canPark && !input.selectionMode && preferences.showQuickActions;
   const rowActionsRevealed =
@@ -76,14 +128,17 @@ export function useThreadCardModel(input: {
     !input.selectionMode && (thread.isPinned || rowActionsRevealed);
   const showRootSnoozeAction = rowActionsRevealed;
   const showRootSettleAction = rowActionsRevealed;
-  const showRootTime = detailed;
+  const showRootTime = preferences.rowShowTime;
+  const showCompactInlineLocation =
+    !branchLineRenders &&
+    (showProjectChip || showBranchElement || showHostBadge || input.hasConflict);
   const showRootRail =
     showRootPin ||
     rootQuickActionsAvailable ||
     showRootTime ||
-    hasRootMetadata;
-  const showsLocation = detailed;
-  const branchLineRenders = detailed;
+    hasRootMetadata ||
+    showCompactInlineLocation;
+  const showsLocation = showBranchElement || showHostBadge || input.hasConflict;
 
   const waitingForAgents = useMemo(
     () => familyWaitingForAgents(childThreads),
@@ -103,14 +158,24 @@ export function useThreadCardModel(input: {
       expanded,
       familyState,
       hasRootMetadata,
+      isRemoteHost,
       rootIsActive: thread.id === input.activeThreadId,
       rowActionsRevealed,
+      showBranchElement,
+      showChildrenChip,
+      showCompactInlineLocation,
+      showDiffElement,
+      showHostBadge,
+      showPrElement,
+      showProjectChip,
+      showProviderElement,
       showRootPin,
       showRootRail,
       showRootSettleAction,
       showRootSnoozeAction,
       showRootTime,
-      showRowDetails,
+      showRowDetails: detailed,
+      showSubagentElement,
       showsLocation,
       toggleChildren,
       waitingForAgents,
@@ -126,14 +191,24 @@ export function useThreadCardModel(input: {
       expanded,
       familyState,
       hasRootMetadata,
+      isRemoteHost,
       input.activeThreadId,
       rowActionsRevealed,
+      showBranchElement,
+      showChildrenChip,
+      showCompactInlineLocation,
+      showDiffElement,
+      showHostBadge,
+      showPrElement,
+      showProjectChip,
+      showProviderElement,
       showRootPin,
       showRootRail,
       showRootSettleAction,
       showRootSnoozeAction,
       showRootTime,
-      showRowDetails,
+      detailed,
+      showSubagentElement,
       showsLocation,
       toggleChildren,
       waitingForAgents,

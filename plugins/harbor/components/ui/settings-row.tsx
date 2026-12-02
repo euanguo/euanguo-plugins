@@ -72,20 +72,29 @@ export function SettingsToggle({
   label,
   hint,
   value,
+  disabled = false,
   onChange,
 }: {
   label: string;
   hint?: string;
   value: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   const id = useId();
   return (
-    <div className="flex flex-row items-start justify-between gap-5 py-2">
+    <div
+      className={
+        disabled
+          ? "flex flex-row items-start justify-between gap-5 py-2 opacity-55"
+          : "flex flex-row items-start justify-between gap-5 py-2"
+      }
+    >
       <SettingsRowLabel label={label} hint={hint} htmlFor={id} />
       <Switch
         id={id}
         checked={value}
+        disabled={disabled}
         aria-label={label}
         onCheckedChange={onChange}
         className="mt-0.5"

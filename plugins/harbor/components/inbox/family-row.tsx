@@ -6,12 +6,21 @@ export function FamilyRow({
   family,
   projectId,
   pinned = false,
+  showProject = false,
 }: {
   family: ThreadFamily;
   projectId: string;
   pinned?: boolean;
+  showProject?: boolean;
 }) {
-  return <ThreadCard family={family} projectId={projectId} pinned={pinned} />;
+  return (
+    <ThreadCard
+      family={family}
+      projectId={projectId}
+      pinned={pinned}
+      showProject={showProject}
+    />
+  );
 }
 
 export function FlatFamilies({

@@ -93,6 +93,7 @@ export function PinnedSection({
             family={entry.family}
             projectId={entry.projectId}
             pinned
+            showProject
           />
         ))}
       </ul>

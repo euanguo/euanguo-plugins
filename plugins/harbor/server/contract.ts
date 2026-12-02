@@ -84,6 +84,7 @@ import {
   batchWorktreeSurveyItemSchema,
   repoFactsSchema,
   workspaceEnvironmentDescriptorSchema,
+  workspaceHostDescriptorSchema,
   workspaceProjectDescriptorSchema,
   workspaceRemovalOutcomeSchema,
   worktreeRemovalPlanSchema,
@@ -167,6 +168,8 @@ export const harborRpcContract = defineRpcContract({
       truncated: truncatedSchema,
       environments: z.record(z.string(), workspaceEnvironmentDescriptorSchema),
       projects: z.record(z.string(), workspaceProjectDescriptorSchema),
+      hosts: z.record(z.string(), workspaceHostDescriptorSchema).optional(),
+      localHostId: z.string().nullable().optional(),
     }),
   },
   listRepoFacts: {

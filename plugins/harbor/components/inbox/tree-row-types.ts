@@ -2,6 +2,9 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import type { LifecycleApi } from "@/hooks/use-lifecycle";
+import type { HostSummary } from "@/lib/domain/host-identity";
+import type { SidebarMode } from "@/lib/domain/organization";
+import type { ProjectIcon } from "@/lib/domain/project-icons";
 import type { WorkspacePaths } from "@/lib/domain/workspace";
 import type {
   FeatureRowIcon,
@@ -26,16 +29,31 @@ export interface WorkspaceLaunch {
   readonly projectName: string;
 }
 
+export interface ProjectRowIdentity {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string;
+  readonly icon?: ProjectIcon;
+}
+
 /** Stable callbacks and presentation metadata for the inbox tree. */
 export interface TreeActions {
   /**
-   * How far down the tree draws: Threads opens a workspace onto its
-   * conversations, Workspaces stops at the workspace row.
+   * Primary layout lens (`threads` Project Tree, `workspaces` card list,
+   * or `focus` cross-project status lanes).
    */
-  readonly firstLevel: "threads" | "workspaces";
+  readonly firstLevel: SidebarMode;
   readonly providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
   /** Human-readable host name keyed by host ID, when known. */
   readonly hostNameById?: ReadonlyMap<string, string>;
+  /** Optional detailed host descriptors keyed by host ID. */
+  readonly hostsById?: Readonly<Record<string, HostSummary>>;
+  /** Resolved primary/local host ID for `"remote-only"` badge filtering. */
+  readonly primaryHostId?: string | null;
+  /** Number of distinct known hosts. */
+  readonly distinctHostCount?: number;
+  /** Project presentation metadata keyed by project ID (for cross-project lists). */
+  readonly projectById?: ReadonlyMap<string, ProjectRowIdentity>;
   /** Physical repository metadata keyed by project ID. */
   readonly repoByProject?: ReadonlyMap<
     string,
@@ -123,6 +141,7 @@ export interface TreeLiveState {
   readonly paths: WorkspacePaths;
   readonly pullRequests: ReadonlyMap<string, WorkspacePullRequest>;
   readonly workspaceChanges: ReadonlyMap<string, WorkspaceChangeCount>;
+  readonly activeConflictEnvIds: ReadonlySet<string>;
   readonly selectionMode: boolean;
   readonly selectedRootIds: ReadonlySet<string>;
   readonly archivedByProject: ReadonlyMap<

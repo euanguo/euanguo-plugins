@@ -82,9 +82,23 @@ export type WorkspaceProjectDescriptor = Readonly<
   z.infer<typeof workspaceProjectDescriptorSchema>
 >;
 
+export const workspaceHostDescriptorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.enum(["persistent", "ephemeral"]).optional(),
+  status: z.enum(["connected", "disconnected"]).optional(),
+  machineProviderId: z.string().nullable().optional(),
+});
+
+export type WorkspaceHostDescriptor = Readonly<
+  z.infer<typeof workspaceHostDescriptorSchema>
+>;
+
 export const workspacePathsSchema = z.object({
   environments: z.record(z.string(), workspaceEnvironmentDescriptorSchema),
   projects: z.record(z.string(), workspaceProjectDescriptorSchema),
+  hosts: z.record(z.string(), workspaceHostDescriptorSchema).optional(),
+  localHostId: z.string().nullable().optional(),
 });
 
 export type WorkspacePaths = Readonly<{
@@ -92,6 +106,8 @@ export type WorkspacePaths = Readonly<{
     Record<string, WorkspaceEnvironmentDescriptor>
   >;
   readonly projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+  readonly hosts?: Readonly<Record<string, WorkspaceHostDescriptor>>;
+  readonly localHostId?: string | null;
 }>;
 
 const SAFE_SNAPSHOT_ID = /^[^\u0000-\u001F\u007F]+$/;
@@ -169,6 +185,10 @@ function keyedRecordSchema<T extends z.ZodTypeAny>(
     });
 }
 
+const snapshotHostDescriptorSchema = workspaceHostDescriptorSchema.extend({
+  id: snapshotSafeIdSchema,
+});
+
 export const workspacePathsSnapshotSchema = z.object({
   environments: keyedRecordSchema(
     snapshotEnvironmentDescriptorSchema,
@@ -178,6 +198,11 @@ export const workspacePathsSnapshotSchema = z.object({
     snapshotProjectDescriptorSchema,
     (entry) => entry.projectId,
   ),
+  hosts: keyedRecordSchema(
+    snapshotHostDescriptorSchema,
+    (entry) => entry.id,
+  ).optional(),
+  localHostId: snapshotSafeIdSchema.nullable().optional(),
 });
 
 export const worktreeSurveySchema = z.object({
