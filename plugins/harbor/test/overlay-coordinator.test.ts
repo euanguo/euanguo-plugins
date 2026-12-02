@@ -11,6 +11,7 @@ import {
   Z_HOVER,
   Z_MENU,
   Z_SUBMENU,
+  Z_TOOLTIP,
 } from "../components/ui/overlay-layers.ts";
 import {
   bindDismissOnScrollAndDrag,
@@ -204,26 +205,31 @@ describe("overlay z-index stacking ladder", () => {
       OVERLAY_Z_VALUES.menu > 70,
       "Harbor menus must stay above BB's portaled z-[70] baseline",
     );
+    assert.ok(OVERLAY_Z_VALUES.hover > 44, "Hover cards must clear BB top frame chrome (z-44)");
     assert.ok(OVERLAY_Z_VALUES.hover < OVERLAY_Z_VALUES.dialog);
     assert.ok(OVERLAY_Z_VALUES.dialog < OVERLAY_Z_VALUES.menu);
     assert.ok(OVERLAY_Z_VALUES.menu < OVERLAY_Z_VALUES.submenu);
     assert.ok(OVERLAY_Z_VALUES.submenu < OVERLAY_Z_VALUES.dialogPopover);
+    assert.ok(OVERLAY_Z_VALUES.dialogPopover < OVERLAY_Z_VALUES.tooltip);
 
     const zHover = parseZClass(Z_HOVER);
     const zDialog = parseZClass(Z_DIALOG);
     const zMenu = parseZClass(Z_MENU);
     const zSubmenu = parseZClass(Z_SUBMENU);
     const zDialogPopover = parseZClass(Z_DIALOG_POPOVER);
+    const zTooltip = parseZClass(Z_TOOLTIP);
 
     assert.equal(zHover, OVERLAY_Z_VALUES.hover);
     assert.equal(zDialog, OVERLAY_Z_VALUES.dialog);
     assert.equal(zMenu, OVERLAY_Z_VALUES.menu);
     assert.equal(zSubmenu, OVERLAY_Z_VALUES.submenu);
     assert.equal(zDialogPopover, OVERLAY_Z_VALUES.dialogPopover);
+    assert.equal(zTooltip, OVERLAY_Z_VALUES.tooltip);
     assert.ok(zHover < zDialog);
     assert.ok(zDialog < zMenu);
     assert.ok(zMenu < zSubmenu);
     assert.ok(zSubmenu < zDialogPopover);
+    assert.ok(zDialogPopover < zTooltip);
   });
 
   it("scopes popper wrapper z-index rules to Harbor overlays in sync with OVERLAY_Z_VALUES", () => {
@@ -241,6 +247,18 @@ describe("overlay z-index stacking ladder", () => {
     assert.match(
       css,
       new RegExp(
+        `\\[data-radix-popper-content-wrapper\\]:has\\(\\[data-bb-plugin="harbor"\\]\\)\\s*\\{\\s*z-index:\\s*${OVERLAY_Z_VALUES.menu}\\s*!important;\\s*\\}`,
+      ),
+    );
+    assert.match(
+      css,
+      new RegExp(
+        `\\[data-radix-popper-content-wrapper\\]:has\\(\\[data-harbor-overlay="hover"\\]\\)\\s*\\{\\s*z-index:\\s*${OVERLAY_Z_VALUES.hover}\\s*!important;\\s*\\}`,
+      ),
+    );
+    assert.match(
+      css,
+      new RegExp(
         `\\[data-radix-popper-content-wrapper\\]:has\\(\\[data-harbor-overlay="menu"\\]\\)\\s*\\{\\s*z-index:\\s*${OVERLAY_Z_VALUES.menu}\\s*!important;\\s*\\}`,
       ),
     );
@@ -254,6 +272,12 @@ describe("overlay z-index stacking ladder", () => {
       css,
       new RegExp(
         `\\[data-radix-popper-content-wrapper\\]:has\\(\\[data-harbor-overlay="dialog-popover"\\]\\)\\s*\\{\\s*z-index:\\s*${OVERLAY_Z_VALUES.dialogPopover}\\s*!important;\\s*\\}`,
+      ),
+    );
+    assert.match(
+      css,
+      new RegExp(
+        `\\[data-radix-popper-content-wrapper\\]:has\\(\\[data-harbor-overlay="tooltip"\\]\\)\\s*\\{\\s*z-index:\\s*${OVERLAY_Z_VALUES.tooltip}\\s*!important;\\s*\\}`,
       ),
     );
   });

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@bb-ui/hover-card";
 
-import { Z_HOVER } from "@/components/ui/overlay-layers";
+import { OVERLAY_Z_VALUES, Z_HOVER } from "@/components/ui/overlay-layers";
 import {
   overlayCoordinator,
   useIsHoverActive,
@@ -132,6 +132,7 @@ export function InfoCard({
         <div className="block w-full min-w-0">{trigger}</div>
       </HoverCardTrigger>
       <HoverCardContent
+        data-harbor-overlay="hover"
         data-radix-hover-card-content=""
         side="right"
         align="start"
@@ -146,6 +147,7 @@ export function InfoCard({
         onPointerLeave={() => {
           pointerInsideRef.current = false;
         }}
+        style={{ zIndex: OVERLAY_Z_VALUES.hover }}
         className={cn(
           Z_HOVER,
           "w-64 rounded-xl border border-border/60 bg-popover p-2.5 text-popover-foreground shadow-lg outline-none",

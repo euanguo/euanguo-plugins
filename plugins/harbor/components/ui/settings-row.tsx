@@ -8,6 +8,12 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
+import {
+  OVERLAY_Z_VALUES,
+  Z_DIALOG_POPOVER,
+  Z_MENU,
+} from "@/components/ui/overlay-layers";
+import { useIsDialogOpen } from "@/lib/ui/overlay-coordinator";
 import type { AppearanceKey } from "@/lib/domain/appearance";
 
 export type SettingsSetter = (
@@ -40,6 +46,8 @@ export function SettingsChoice({
   options: readonly string[];
   onChange: (value: string) => void;
 }) {
+  const isDialogOpen = useIsDialogOpen();
+
   return (
     <div className="flex flex-row items-start justify-between gap-5 py-3">
       <SettingsRowLabel label={label} hint={hint} />
@@ -50,7 +58,16 @@ export function SettingsChoice({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent data-radix-select-content="">
+        <SelectContent
+          data-harbor-overlay={isDialogOpen ? "dialog-popover" : "menu"}
+          data-radix-select-content=""
+          style={{
+            zIndex: isDialogOpen
+              ? OVERLAY_Z_VALUES.dialogPopover
+              : OVERLAY_Z_VALUES.menu,
+          }}
+          className={isDialogOpen ? Z_DIALOG_POPOVER : Z_MENU}
+        >
           {options.map((option) => (
             <SelectItem key={option} value={option} className="text-xs">
               {option}

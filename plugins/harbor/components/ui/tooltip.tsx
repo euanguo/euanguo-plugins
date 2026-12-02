@@ -6,7 +6,7 @@ import {
   TooltipTrigger,
 } from "@bb-ui/tooltip";
 
-import { Z_HOVER } from "@/components/ui/overlay-layers";
+import { OVERLAY_Z_VALUES, Z_TOOLTIP } from "@/components/ui/overlay-layers";
 import { useIsHoverSuppressed } from "@/lib/ui/overlay-coordinator";
 import { cn } from "@/lib/ui/utils";
 
@@ -55,10 +55,12 @@ export function HarborTooltip({
         {children}
       </TooltipTrigger>
       <TooltipContent
+        data-harbor-overlay="tooltip"
         data-radix-tooltip-content=""
         side={side}
         align={align}
-        className={cn(Z_HOVER, "px-2 py-1 text-left text-2xs leading-tight", className)}
+        style={{ zIndex: OVERLAY_Z_VALUES.tooltip }}
+        className={cn(Z_TOOLTIP, "px-2 py-1 text-left text-2xs leading-tight", className)}
       >
         {content}
       </TooltipContent>
