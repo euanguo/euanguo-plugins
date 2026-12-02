@@ -29,169 +29,21 @@ import {
   isSidebarRowCompact,
 } from "@/lib/domain/thread-row-layout";
 import { layoutHostVisibility } from "@/lib/domain/host-identity";
+import type { SidebarMode } from "@/lib/domain/organization";
+import {
+  isSidebarSectionVisible,
+  type SidebarSectionId,
+} from "@/lib/domain/sidebar-section-layout";
+import {
+  SidebarPreviewShell,
+  type PreviewGroupTabId,
+} from "@/components/settings/sidebar-preview-shell";
+import {
+  buildSampleThreads,
+  type SampleThreadSpec,
+} from "@/components/settings/sidebar-preview-samples";
 import { cn } from "@/lib/ui/utils";
 import { useRowReveal } from "@/components/inbox/row-actions";
-
-interface SampleThreadSpec {
-  readonly id: string;
-  readonly title: string;
-  readonly statusKind: "waiting" | "working" | "unread" | "idle";
-  readonly statusLabel: string;
-  readonly timeText: string;
-  readonly project: { readonly name: string; readonly color: string };
-  readonly branch: string | null;
-  readonly isWorktree: boolean;
-  readonly remoteHost: string | null;
-  readonly localHost: string;
-  readonly conflict: boolean;
-  readonly pinned: boolean;
-  readonly diff: { readonly insertions: number; readonly deletions: number } | null;
-  readonly pr: { readonly number: number; readonly tone: "open" | "merged" } | null;
-  readonly subagents: number;
-  readonly childCount: number;
-  readonly provider: string;
-  readonly isCrossProject: boolean;
-}
-
-const TITLE_POOL = [
-  [
-    "Approve production rollout checkpoint",
-    "Add idempotent payment retry guard & integration test coverage",
-    "Review streaming token backpressure handling",
-    "Refactor auth middleware on remote checkout",
-    "Clean up unused migration flags",
-  ],
-  [
-    "Confirm schema cutover plan before seeding database",
-    "Fix sticky preview overflow across compact mobile breakpoints",
-    "Audit sandbox credential isolation paths",
-    "Update onboarding copy & workspace shortcuts",
-    "Trim stale worktree artifacts",
-  ],
-  [
-    "Verify database failover lock behavior under load",
-    "Implement lane-based row composer with pointer geometry",
-    "Investigate intermittent SSE timeout on retry",
-    "Polish group tab scroll indicators",
-    "Check formatting script",
-  ],
-] as const;
-
-const BRANCH_POOL = [
-  ["feat/rollout", "feat/idempotent-retry", "perf/streaming", "chore/auth", "main"],
-  ["db/cutover", "fix/mobile-drawer", "sec/isolation", "docs/onboarding", "main"],
-  ["ops/failover", "feat/row-composer", "fix/sse-retry", "ui/scroll-fade", "chore/fmt"],
-] as const;
-
-function buildSampleThreads(seed: number): readonly SampleThreadSpec[] {
-  const variant = Math.abs(seed) % TITLE_POOL.length;
-  const titles = TITLE_POOL[variant] ?? TITLE_POOL[0];
-  const branches = BRANCH_POOL[variant] ?? BRANCH_POOL[0];
-  const altDiff = seed % 2 === 1;
-
-  return [
-    {
-      id: "sample-waiting",
-      title: titles[0],
-      statusKind: "waiting",
-      statusLabel: "Needs you",
-      timeText: "2m",
-      project: { name: "acme-app", color: "#3B82F6" },
-      branch: branches[0],
-      isWorktree: true,
-      remoteHost: null,
-      localHost: "macbook-pro",
-      conflict: true,
-      pinned: false,
-      diff: { insertions: altDiff ? 11 : 18, deletions: altDiff ? 3 : 4 },
-      pr: { number: 19 + variant, tone: "open" },
-      subagents: 0,
-      childCount: 0,
-      provider: "Claude",
-      isCrossProject: true,
-    },
-    {
-      id: "sample-working",
-      title: titles[1],
-      statusKind: "working",
-      statusLabel: "Working · 3m",
-      timeText: "3m",
-      project: { name: "sample-portal", color: "#8B5CF6" },
-      branch: branches[1],
-      isWorktree: true,
-      remoteHost: null,
-      localHost: "macbook-pro",
-      conflict: false,
-      pinned: true,
-      diff: { insertions: altDiff ? 64 : 42, deletions: altDiff ? 12 : 8 },
-      pr: { number: 42 + variant, tone: "merged" },
-      subagents: 2,
-      childCount: 1,
-      provider: "Codex",
-      isCrossProject: false,
-    },
-    {
-      id: "sample-unread",
-      title: titles[2],
-      statusKind: "unread",
-      statusLabel: "Unread",
-      timeText: "18m",
-      project: { name: "acme-web", color: "#10B981" },
-      branch: branches[2],
-      isWorktree: false,
-      remoteHost: "studio-linux",
-      localHost: "macbook-pro",
-      conflict: false,
-      pinned: false,
-      diff: { insertions: 5, deletions: 0 },
-      pr: null,
-      subagents: 0,
-      childCount: 0,
-      provider: "Claude",
-      isCrossProject: true,
-    },
-    {
-      id: "sample-sparse",
-      title: titles[3],
-      statusKind: "idle",
-      statusLabel: "Idle",
-      timeText: "2h",
-      project: { name: "acme-sdk", color: "#F59E0B" },
-      branch: branches[3],
-      isWorktree: true,
-      remoteHost: "build-box",
-      localHost: "macbook-pro",
-      conflict: false,
-      pinned: false,
-      diff: null,
-      pr: null,
-      subagents: 0,
-      childCount: 0,
-      provider: "OpenCode",
-      isCrossProject: false,
-    },
-    {
-      id: "sample-minimal",
-      title: titles[4],
-      statusKind: "idle",
-      statusLabel: "Idle",
-      timeText: "1d",
-      project: { name: "acme-app", color: "#3B82F6" },
-      branch: null,
-      isWorktree: false,
-      remoteHost: null,
-      localHost: "macbook-pro",
-      conflict: false,
-      pinned: false,
-      diff: null,
-      pr: null,
-      subagents: 0,
-      childCount: 0,
-      provider: "Claude",
-      isCrossProject: false,
-    },
-  ];
-}
 
 function SampleStatusMark({
   kind,
@@ -567,14 +419,23 @@ function PreviewSampleCard({
  */
 export function RowLayoutPreview({
   preferences,
+  sidebarMode = "threads",
+  onChangeSidebarMode,
+  highlightedSection,
 }: {
   readonly preferences: HarborPreferences;
+  readonly sidebarMode?: SidebarMode;
+  readonly onChangeSidebarMode?: (mode: SidebarMode) => void;
+  readonly highlightedSection?: SidebarSectionId | null;
 }) {
   const [multipleMachines, setMultipleMachines] = useState(true);
   const [seed, setSeed] = useState(0);
   const [previewWidth, setPreviewWidth] = useState(DEFAULT_PREVIEW_WIDTH);
   const [selectedId, setSelectedId] = useState<string | null>("sample-working");
   const [childExpanded, setChildExpanded] = useState(true);
+  const [previewScope, setPreviewScope] = useState<"sidebar" | "rows">("sidebar");
+  const [previewSurface, setPreviewSurface] = useState<"features" | "projects">("projects");
+  const [previewTab, setPreviewTab] = useState<PreviewGroupTabId>("all");
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
@@ -609,72 +470,142 @@ export function RowLayoutPreview({
   }, []);
 
   const samples = buildSampleThreads(seed);
-
-  return (
-    <div
-      data-testid="sidebar-row-preview"
-      data-harbor-text-size={preferences.sidebarTextSize}
-      style={harborPreferenceStyle(preferences)}
-      className="space-y-2.5 rounded-xl border border-border/70 bg-muted/20 p-3.5"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Live preview
-          </span>
-          <button
-            type="button"
-            title="Reset preview width to default (304px)"
-            onClick={() => setPreviewWidth(DEFAULT_PREVIEW_WIDTH)}
-            className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
-          >
-            {previewWidth}px
-          </button>
+  const featuresModuleActive = isSidebarSectionVisible(
+    preferences.sidebarSectionLayout,
+    "featuresSwitch",
+  );
+  const sidebarSamples = samples.slice(0, 3);
+  const mainBody = (
+    <div className="space-y-1">
+      {sidebarMode === "focus" ? (
+        <>
+          <div className="flex items-center gap-1.5 px-1 pt-0.5 text-2xs font-medium text-amber-500">
+            <span>Needs you</span>
+            <span className="h-px flex-1 bg-border/60" />
+            <span className="tabular-nums text-muted-foreground">1</span>
+          </div>
+          {sidebarSamples.slice(0, 1).map((sample) => (
+            <PreviewSampleCard
+              key={sample.id}
+              sample={sample}
+              selected={selectedId === sample.id}
+              multipleMachines={multipleMachines}
+              childExpanded={childExpanded}
+              preferences={preferences}
+              onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
+              onToggleSelect={() =>
+                setSelectedId((prev) => (prev === sample.id ? null : sample.id))
+              }
+            />
+          ))}
+          <div className="flex items-center gap-1.5 px-1 pt-0.5 text-2xs font-medium text-emerald-500">
+            <span>Working</span>
+            <span className="h-px flex-1 bg-border/60" />
+            <span className="tabular-nums text-muted-foreground">2</span>
+          </div>
+          {sidebarSamples.slice(1).map((sample) => (
+            <PreviewSampleCard
+              key={sample.id}
+              sample={sample}
+              selected={selectedId === sample.id}
+              multipleMachines={multipleMachines}
+              childExpanded={childExpanded}
+              preferences={preferences}
+              onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
+              onToggleSelect={() =>
+                setSelectedId((prev) => (prev === sample.id ? null : sample.id))
+              }
+            />
+          ))}
+        </>
+      ) : sidebarMode === "workspaces" ? (
+        <div className="space-y-1 pt-0.5">
+          {[
+            {
+              key: "ws-1",
+              name: "acme-app",
+              branch: "feat/ui-refresh",
+              diff: "+240 -31",
+              count: 3,
+              status: "var(--harbor-status-working)",
+            },
+            {
+              key: "ws-2",
+              name: "sample-portal",
+              branch: "main",
+              diff: null,
+              count: 1,
+              status: "var(--harbor-status-unread)",
+            },
+          ].map((ws) => (
+            <div
+              key={ws.key}
+              className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/25 px-2 py-1.5 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: ws.status }}
+                />
+                <span className="truncate font-medium text-foreground">
+                  {ws.name}
+                </span>
+                <span className="truncate font-mono text-2xs text-muted-foreground">
+                  {ws.branch}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5 text-2xs">
+                {ws.diff ? (
+                  <span className="font-mono text-emerald-500">{ws.diff}</span>
+                ) : null}
+                {preferences.workspaceShowThreadCount ? (
+                  <span className="rounded bg-muted px-1 tabular-nums text-muted-foreground">
+                    {ws.count}
+                  </span>
+                ) : null}
+                {preferences.workspaceShowQuickActions ? (
+                  <Icon name="Plus" className="size-3 text-muted-foreground" aria-hidden />
+                ) : null}
+              </div>
+            </div>
+          ))}
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <fieldset className="m-0 inline-flex items-center rounded-md border border-border/70 bg-background/80 p-0.5 text-xs">
-            <legend className="sr-only">Preview host topology</legend>
-            {[
-              { value: false, label: "One machine" },
-              { value: true, label: "Multi-machine" },
-            ].map((option) => (
-              <button
-                key={option.label}
-                type="button"
-                aria-pressed={multipleMachines === option.value}
-                onClick={() => setMultipleMachines(option.value)}
+      ) : (
+        <div className="space-y-1">
+          {preferences.showGroupHeaders ? (
+            <div className="flex items-center gap-1 px-1 text-2xs font-medium text-muted-foreground">
+              <Icon name="ChevronDown" className="size-3 opacity-70" aria-hidden />
+              {preferences.groupShowIcon ? (
+                <Icon name="Briefcase" className="size-3 opacity-70" aria-hidden />
+              ) : null}
+              <span>{previewTab === "personal" ? "Personal" : "Work"}</span>
+              {preferences.groupShowRollup ? (
+                <span className="ml-auto size-1.5 rounded-full bg-emerald-500" />
+              ) : null}
+            </div>
+          ) : null}
+          <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-foreground">
+            {preferences.projectBadgeDisplay !== "off" ? (
+              <span
                 className={cn(
-                  "rounded px-2 py-1 text-xs font-medium transition-colors",
-                  multipleMachines === option.value
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                  "shrink-0 bg-blue-500/80",
+                  preferences.projectBadgeDisplay === "dot"
+                    ? "size-1.5 rounded-full"
+                    : "size-3 rounded-[3px]",
                 )}
-              >
-                {option.label}
-              </button>
-            ))}
-          </fieldset>
-
-          <button
-            type="button"
-            onClick={() => setSeed((value) => value + 1)}
-            className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Icon name="ArrowTurnBackward" className="size-3" aria-hidden />
-            <span>Randomize</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex justify-center overflow-x-auto rounded-lg border border-border/60 bg-muted/40 px-3 py-3">
-        <div
-          data-harbor-preview-frame=""
-          style={{ width: previewWidth }}
-          className="relative max-w-full shrink-0 rounded-lg border border-border/70 bg-background p-1.5 pr-3 shadow-xs"
-        >
-          <div className="space-y-0.5">
-            {samples.map((sample) => (
+              />
+            ) : null}
+            <span className="truncate">
+              {previewTab === "personal" ? "side-notes" : "acme-app"}
+            </span>
+            {preferences.projectShowRollup ? (
+              <span className="ml-auto text-2xs tabular-nums text-muted-foreground">
+                3
+              </span>
+            ) : null}
+          </div>
+          <div className="space-y-0.5 pl-1">
+            {sidebarSamples.map((sample) => (
               <PreviewSampleCard
                 key={sample.id}
                 sample={sample}
@@ -691,6 +622,136 @@ export function RowLayoutPreview({
               />
             ))}
           </div>
+          {featuresModuleActive && preferences.showFeatureLinkRow ? (
+            <div className="flex items-center gap-1 px-2 text-2xs text-muted-foreground">
+              <Icon name="Puzzle" className="size-2.5 opacity-70" aria-hidden />
+              <span>In 1 Feature</span>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      data-testid="sidebar-row-preview"
+      data-harbor-text-size={preferences.sidebarTextSize}
+      style={harborPreferenceStyle(preferences)}
+      className="space-y-2.5 rounded-xl border border-border/70 bg-muted/20 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Live preview
+          </span>
+          <button
+            type="button"
+            title="Reset preview width to default (304px)"
+            onClick={() => setPreviewWidth(DEFAULT_PREVIEW_WIDTH)}
+            className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
+          >
+            {previewWidth}px
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <fieldset className="m-0 inline-flex items-center rounded-md border border-border/70 bg-background/80 p-0.5 text-xs">
+            <legend className="sr-only">Preview scope</legend>
+            {[
+              { value: "sidebar" as const, label: "Full sidebar" },
+              { value: "rows" as const, label: "Rows only" },
+            ].map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={previewScope === option.value}
+                onClick={() => setPreviewScope(option.value)}
+                className={cn(
+                  "rounded px-2 py-0.5 text-xs font-medium transition-colors",
+                  previewScope === option.value
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </fieldset>
+
+          <fieldset className="m-0 inline-flex items-center rounded-md border border-border/70 bg-background/80 p-0.5 text-xs">
+            <legend className="sr-only">Preview host topology</legend>
+            {[
+              { value: false, label: "1 host" },
+              { value: true, label: "Multi" },
+            ].map((option) => (
+              <button
+                key={option.label}
+                type="button"
+                aria-pressed={multipleMachines === option.value}
+                onClick={() => setMultipleMachines(option.value)}
+                className={cn(
+                  "rounded px-2 py-0.5 text-xs font-medium transition-colors",
+                  multipleMachines === option.value
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </fieldset>
+
+          <button
+            type="button"
+            title="Randomize sample titles"
+            onClick={() => setSeed((value) => value + 1)}
+            className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <Icon name="ArrowTurnBackward" className="size-3" aria-hidden />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex justify-center overflow-x-auto rounded-lg border border-border/60 bg-muted/40 px-3 py-3">
+        <div
+          data-harbor-preview-frame=""
+          style={{ width: previewWidth }}
+          className="relative max-w-full shrink-0 rounded-lg border border-border/70 bg-background p-1.5 pr-3 shadow-xs"
+        >
+          {previewScope === "sidebar" ? (
+            <SidebarPreviewShell
+              preferences={preferences}
+              sidebarMode={sidebarMode}
+              previewSurface={previewSurface}
+              onPreviewSurfaceChange={setPreviewSurface}
+              previewTab={previewTab}
+              onPreviewTabChange={setPreviewTab}
+              onChangeSidebarMode={onChangeSidebarMode}
+              highlightedSection={highlightedSection}
+            >
+              {mainBody}
+            </SidebarPreviewShell>
+          ) : (
+            <div className="space-y-0.5">
+              {samples.map((sample) => (
+                <PreviewSampleCard
+                  key={sample.id}
+                  sample={sample}
+                  selected={selectedId === sample.id}
+                  multipleMachines={multipleMachines}
+                  childExpanded={childExpanded}
+                  preferences={preferences}
+                  onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
+                  onToggleSelect={() =>
+                    setSelectedId((prev) =>
+                      prev === sample.id ? null : sample.id,
+                    )
+                  }
+                />
+              ))}
+            </div>
+          )}
 
           <button
             type="button"

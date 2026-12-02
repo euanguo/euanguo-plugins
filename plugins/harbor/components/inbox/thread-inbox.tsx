@@ -5,14 +5,20 @@ import { BulkDeleteDialog } from "@/components/inbox/bulk-delete-dialog";
 import { FeatureDialogs, useFeatureDialogs } from "@/components/inbox/feature-dialogs";
 import { FlatThreadFallback } from "@/components/inbox/flat-thread-fallback";
 import { GroupManagerDialog } from "@/components/inbox/group-manager-dialog";
-import { InboxChrome } from "@/components/inbox/inbox-chrome";
+import {
+  InboxChrome,
+  resolveChromeToolbarControls,
+} from "@/components/inbox/inbox-chrome";
 import { TREE_SCROLL_CLASS } from "@/components/inbox/inbox-layout";
+import {
+  InboxSectionList,
+  type InboxMacroSlots,
+} from "@/components/inbox/inbox-section-list";
 import { InboxTreePanel } from "@/components/inbox/inbox-tree-panel";
 import { NestMigrationModal } from "@/components/inbox/nest-migration-modal";
 import { NestMigrationTip } from "@/components/inbox/nest-migration-tip";
 import { NewThreadDialog } from "@/components/inbox/new-thread-dialog";
 import { SavePresetDialog } from "@/components/inbox/save-preset-dialog";
-import { SegmentedBar } from "@/components/inbox/segmented-bar";
 import {
   TreeActionsProvider,
   TreeLiveStateProvider,
@@ -33,12 +39,11 @@ import { useReorder } from "@/hooks/use-reorder";
 import { WorkingSinceContext } from "@/hooks/use-working-since";
 import { groupScopeKey } from "@/lib/domain/groups";
 import { resolveFeaturesSurfaceVisible } from "@/lib/domain/inbox-view";
-import {
-  SIDEBAR_MODE_LABELS,
-  SIDEBAR_MODE_SHORT_LABELS,
-  type SidebarMode,
-} from "@/lib/domain/organization";
 import { harborPreferenceStyle } from "@/lib/domain/preferences";
+import {
+  featuresSurfaceModeFromLayout,
+  findSidebarSectionPlacement,
+} from "@/lib/domain/sidebar-section-layout";
 import { isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
 
 export function ThreadInbox({
@@ -77,7 +82,7 @@ export function ThreadInbox({
   useInboxPalette({ lifecycle, threads, patchViewState });
 
   const featuresSurfaceVisible = resolveFeaturesSurfaceVisible({
-    mode: preferences.showFeaturesSurface,
+    mode: featuresSurfaceModeFromLayout(preferences.sidebarSectionLayout),
     features: sources.featuresApi.features,
   });
   const effectiveSurface = featuresSurfaceVisible
@@ -109,11 +114,11 @@ export function ThreadInbox({
   });
   const {
     activeScopeKey, archivedFeatures, featureNodes, firstLevel, focusLanes,
-    groupTabs, nothingToShow, orderedPinnedFamilies, parkedFeatures,
-    pendingSettled, pinnedOrder, rootTitleById, searching,
-    selectableVisibleRootIds, settled, showParkedShelves, snoozed, treeNodes,
-    unfilteredProjectGroups, visibleRootCount, visibleRootOrderKey,
-    workingEntries,
+    groupTabs, groupTabsVisible, nothingToShow, orderedPinnedFamilies,
+    parkedFeatures, pendingSettled, pinnedOrder, rootTitleById, searching,
+    selectableVisibleRootIds, settled, showSettledShelf, showSnoozedShelf,
+    snoozed, treeNodes, unfilteredProjectGroups, visibleRootCount,
+    visibleRootOrderKey, workingEntries,
   } = treeModel;
 
   const settledPaged = usePagedRows({
@@ -163,6 +168,139 @@ export function ThreadInbox({
     );
   }
 
+  const selectionProps = {
+    active: selectionMode,
+    selectedCount: selectedRootIds.size,
+    selectableCount: selectableVisibleRootIds.length,
+    visibleCount: visibleRootCount,
+    busy: bulkDelete.bulkBusy,
+    hintId: selectionHintId,
+    message: bulkDelete.bulkMessage,
+    outcomes: bulkDelete.bulkOutcomes,
+    rootTitleById,
+    onBegin: bulkDelete.beginSelection,
+    onSelectAll: bulkDelete.selectAllVisible,
+    onClear: bulkDelete.clearSelection,
+    onRequestDelete: () => void bulkDelete.previewSelectedDeletion(),
+    onCancel: bulkDelete.cancelSelection,
+  };
+  const viewChromeProps = {
+    preferences: viewPreferences,
+    harborPreferences: preferences,
+    hostCount: treeModel.hostCount,
+    filter: filterPreset,
+    onFilterChange: (filter: typeof filterPreset) => patchViewState({ filter }),
+    groupByRepository: preferences.groupByRepository,
+    onGroupByRepositoryChange: inboxActions.setGroupByRepository,
+    showUnregisteredWorktrees: preferences.showUnregisteredWorktrees,
+    onShowUnregisteredWorktreesChange: inboxActions.setShowUnregisteredWorktrees,
+    userPresets: sources.sidebarPresets.presets,
+    lastAppliedPresetId: sources.sidebarPresets.lastAppliedPresetId,
+    onPatchAppearance: inboxActions.patchAppearance,
+    onApplyPreset: inboxActions.applySidebarPreset,
+    onChangeSidebarMode: viewPreferences.setSidebarMode,
+    onRequestSavePreset: () => {
+      sources.sidebarPresets.clearError();
+      setSavePresetOpen(true);
+    },
+    onUpdateUserPreset: (preset: (typeof sources.sidebarPresets.presets)[number]) => {
+      void inboxActions.saveSidebarPresetFromCurrent({
+        id: preset.id,
+        name: preset.name,
+        description: preset.description,
+        includeViewOrder: preset.snapshot.viewOrder !== null,
+      });
+    },
+    onCollapseAll: inboxActions.collapseAll,
+    onReset: inboxActions.resetView,
+  };
+  const { presetLabel, toolbarButtons } = resolveChromeToolbarControls({
+    firstLevel,
+    view: viewChromeProps,
+    selection: selectionProps,
+  });
+  const sectionLayout = preferences.sidebarSectionLayout;
+  const groupTabsRendered =
+    (!featuresSurfaceVisible || effectiveSurface === "projects") &&
+    groupTabsVisible &&
+    findSidebarSectionPlacement(sectionLayout, "groupTabs").zone !== "hidden";
+
+  const macroSlots: InboxMacroSlots = {
+    projectsSurface: !featuresSurfaceVisible || effectiveSurface === "projects",
+    threadSelectionAllowed: firstLevel !== "workspaces",
+    firstLevel,
+    featuresSwitch: {
+      visible: featuresSurfaceVisible,
+      surface: effectiveSurface,
+      count: treeModel.featureSummary.count,
+      panelId: treePanelId,
+      onChange: (surface) => patchViewState({ surface }),
+    },
+    pinned: {
+      pinned: orderedPinnedFamilies,
+      reorderEnabled: reorder.pinnedReorderEnabled,
+      reorderDisabledReason: reorder.pinnedReorderDisabledReason,
+      onReorder: pinnedOrder.move,
+    },
+    groupTabs: {
+      visible: groupTabsVisible,
+      props: {
+        tabs: groupTabs,
+        activeKey: activeScopeKey,
+        panelId: treePanelId,
+        onSelect: (scope) => patchViewState({ scope: groupScopeKey(scope) }),
+        onManage: () => setGroupManagerOpen(true),
+        scopeStrip: viewPreferences.scopeStrip,
+        showManageButton: preferences.showGroupManageButton,
+      },
+      children: toolbarButtons,
+    },
+    working: {
+      entries: workingEntries,
+    },
+    snoozed: {
+      visible: showSnoozedShelf,
+      props: {
+        label: "Snoozed",
+        threads: snoozed,
+        expanded: showSnoozed,
+        onToggle: () => patchViewState({ snoozedOpen: !showSnoozed }),
+        shelf: "snoozed",
+        activeThreadId,
+        lifecycle,
+        onNavigate,
+        now,
+        sidebarRowLayout: preferences.sidebarRowLayout,
+      },
+    },
+    settled: {
+      visible: showSettledShelf,
+      props: {
+        label: "Settled",
+        threads: settled,
+        pendingCount: pendingSettled,
+        expanded: showSettled,
+        onToggle: () => patchViewState({ settledOpen: !showSettled }),
+        shelf: "settled",
+        activeThreadId,
+        lifecycle,
+        onNavigate,
+        now,
+        sidebarRowLayout: preferences.sidebarRowLayout,
+        settledLimit: settledPaged.visibleCount,
+        settledPageSize: preferences.pageSize,
+        searching,
+        page: settledPaged.page,
+        onLoadMore: settledPaged.nextPage,
+        onShowLess: settledPaged.showLess,
+      },
+    },
+    modeSwitcher: {
+      value: viewPreferences.sidebarMode,
+      onChange: viewPreferences.setSidebarMode,
+    },
+  };
+
   return (
     <HarborTooltipProvider>
       <WorkingSinceContext.Provider value={workingSince}>
@@ -186,7 +324,16 @@ export function ThreadInbox({
                 firstLevel={firstLevel}
                 surface={effectiveSurface}
                 showFeaturesSurface={featuresSurfaceVisible}
-                onSurfaceChange={(surface) => patchViewState({ surface })}
+                groupTabsRendered={groupTabsRendered}
+                topSections={
+                  <InboxSectionList
+                    zone="top"
+                    tokens={sectionLayout.top}
+                    slots={macroSlots}
+                  />
+                }
+                presetLabel={presetLabel}
+                toolbarButtons={toolbarButtons}
                 features={{
                   ...treeModel.featureSummary,
                   filter: viewState.featureFilter,
@@ -198,65 +345,8 @@ export function ThreadInbox({
                   onResetRowIcons: inboxActions.resetFeatureRowIcons,
                   onCreate: featureSurface.onCreate,
                 }}
-                pinned={{
-                  pinned: orderedPinnedFamilies,
-                  reorderEnabled: reorder.pinnedReorderEnabled,
-                  reorderDisabledReason: reorder.pinnedReorderDisabledReason,
-                  onReorder: pinnedOrder.move,
-                }}
-                tabs={{
-                  items: groupTabs,
-                  activeKey: activeScopeKey,
-                  panelId: treePanelId,
-                  onSelect: (scope) => patchViewState({ scope: groupScopeKey(scope) }),
-                  onManage: () => setGroupManagerOpen(true),
-                }}
-                view={{
-                  preferences: viewPreferences,
-                  harborPreferences: preferences,
-                  hostCount: treeModel.hostCount,
-                  filter: filterPreset,
-                  onFilterChange: (filter) => patchViewState({ filter }),
-                  groupByRepository: preferences.groupByRepository,
-                  onGroupByRepositoryChange: inboxActions.setGroupByRepository,
-                  showUnregisteredWorktrees: preferences.showUnregisteredWorktrees,
-                  onShowUnregisteredWorktreesChange: inboxActions.setShowUnregisteredWorktrees,
-                  userPresets: sources.sidebarPresets.presets,
-                  lastAppliedPresetId: sources.sidebarPresets.lastAppliedPresetId,
-                  onPatchAppearance: inboxActions.patchAppearance,
-                  onApplyPreset: inboxActions.applySidebarPreset,
-                  onChangeSidebarMode: viewPreferences.setSidebarMode,
-                  onRequestSavePreset: () => {
-                    sources.sidebarPresets.clearError();
-                    setSavePresetOpen(true);
-                  },
-                  onUpdateUserPreset: (preset) => {
-                    void inboxActions.saveSidebarPresetFromCurrent({
-                      id: preset.id,
-                      name: preset.name,
-                      description: preset.description,
-                      includeViewOrder: preset.snapshot.viewOrder !== null,
-                    });
-                  },
-                  onCollapseAll: inboxActions.collapseAll,
-                  onReset: inboxActions.resetView,
-                }}
-                selection={{
-                  active: selectionMode,
-                  selectedCount: selectedRootIds.size,
-                  selectableCount: selectableVisibleRootIds.length,
-                  visibleCount: visibleRootCount,
-                  busy: bulkDelete.bulkBusy,
-                  hintId: selectionHintId,
-                  message: bulkDelete.bulkMessage,
-                  outcomes: bulkDelete.bulkOutcomes,
-                  rootTitleById,
-                  onBegin: bulkDelete.beginSelection,
-                  onSelectAll: bulkDelete.selectAllVisible,
-                  onClear: bulkDelete.clearSelection,
-                  onRequestDelete: () => void bulkDelete.previewSelectedDeletion(),
-                  onCancel: bulkDelete.cancelSelection,
-                }}
+                view={viewChromeProps}
+                selection={selectionProps}
               />
               <InboxTreePanel
                 panelId={treePanelId}
@@ -280,9 +370,22 @@ export function ThreadInbox({
                   onToggleParked: () => patchViewState({ parkedFeaturesOpen: !viewState.parkedFeaturesOpen }),
                   archived: archivedFeatures, onUnpark: featureSurface.onUnpark, onReopen: featureSurface.onReopen,
                 }}
+                beforeSections={
+                  <InboxSectionList
+                    zone="before"
+                    tokens={sectionLayout.before}
+                    slots={macroSlots}
+                  />
+                }
+                afterSections={
+                  <InboxSectionList
+                    zone="after"
+                    tokens={sectionLayout.after}
+                    slots={macroSlots}
+                  />
+                }
                 tree={{
                   nodes: treeNodes,
-                  workingEntries,
                   focusLanes,
                   focusPageSize: preferences.pageSize,
                   groups: groupsApi.groups,
@@ -293,14 +396,9 @@ export function ThreadInbox({
                   projectColorOverrides, projectIcons, projectReorder,
                 }}
                 shelves={{
-                  shown: showParkedShelves, snoozed, settled, pendingSettled,
-                  showSnoozed, showSettled, activeThreadId, lifecycle, navigate: onNavigate,
-                  now, sidebarRowLayout: preferences.sidebarRowLayout,
-                  settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
-                  searching, settledPages: settledPaged.page,
-                  toggleSnoozed: () => patchViewState({ snoozedOpen: !showSnoozed }),
-                  toggleSettled: () => patchViewState({ settledOpen: !showSettled }),
-                  loadMoreSettled: settledPaged.nextPage, showLessSettled: settledPaged.showLess,
+                  showSettled: showSettledShelf,
+                  activeThreadId,
+                  now,
                 }}
               />
               <NestMigrationTip
@@ -315,34 +413,11 @@ export function ThreadInbox({
                   });
                 }}
               />
-              {preferences.showModeSwitcher ? (
-                <SegmentedBar<SidebarMode>
-                  ariaLabel="Organize the sidebar by"
-                  className="border-t border-sidebar-border/70"
-                  value={viewPreferences.sidebarMode}
-                  onChange={viewPreferences.setSidebarMode}
-                  items={[
-                    {
-                      value: "threads",
-                      label: SIDEBAR_MODE_SHORT_LABELS.threads,
-                      icon: "Layers",
-                      title: SIDEBAR_MODE_LABELS.threads,
-                    },
-                    {
-                      value: "workspaces",
-                      label: SIDEBAR_MODE_SHORT_LABELS.workspaces,
-                      icon: "FolderGit",
-                      title: SIDEBAR_MODE_LABELS.workspaces,
-                    },
-                    {
-                      value: "focus",
-                      label: SIDEBAR_MODE_SHORT_LABELS.focus,
-                      icon: "Target",
-                      title: SIDEBAR_MODE_LABELS.focus,
-                    },
-                  ]}
-                />
-              ) : null}
+              <InboxSectionList
+                zone="bottom"
+                tokens={sectionLayout.bottom}
+                slots={macroSlots}
+              />
               <BulkDeleteDialog
                 open={bulkDelete.bulkPreview !== null}
                 preview={bulkDelete.bulkPreview}

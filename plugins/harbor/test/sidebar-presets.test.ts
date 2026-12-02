@@ -14,9 +14,14 @@ import {
   matchSidebarPreset,
   resolveSidebarCapabilities,
 } from "../lib/domain/sidebar-presets.ts";
+import {
+  featuresSurfaceModeFromLayout,
+  isSidebarSectionVisible,
+  pinnedScopeFromLayout,
+  resolveSidebarSectionLayout,
+} from "../lib/domain/sidebar-section-layout.ts";
 import { layoutRowStatusLabel, layoutStatusDisplay } from "../lib/domain/status-slot.ts";
 import {
-  findSidebarRowItemPlacement,
   isSidebarRowCompact,
   resolveSidebarRowLayout,
 } from "../lib/domain/thread-row-layout.ts";
@@ -24,12 +29,12 @@ import { appearancePatchSchema } from "../lib/schemas/settings.ts";
 import type { UserSidebarPreset } from "../lib/schemas/sidebar-preset.ts";
 
 describe("sidebar presets and element capabilities", () => {
-  it("validates all 4 built-in presets including ultra-zen and detects active vs custom states", () => {
+  it("validates all 4 redesigned presets and detects active vs custom states", () => {
     assert.deepEqual(
       SIDEBAR_PRESETS.map((preset) => preset.id),
-      ["work-cockpit", "dual-host-focus", "minimal-inbox", "ultra-zen"],
+      ["work-cockpit", "workspace-board", "focus-stream", "clean-slate"],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 31);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 26);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -56,42 +61,62 @@ describe("sidebar presets and element capabilities", () => {
     }
 
     const workCockpit = getSidebarPreset("work-cockpit");
-    assert.equal(workCockpit.appearance.showFeaturesSurface, "always");
+    const cockpitSections = resolveSidebarSectionLayout(
+      workCockpit.appearance.sidebarSectionLayout,
+    );
+    assert.equal(featuresSurfaceModeFromLayout(cockpitSections), "always");
     const workLayout = resolveSidebarRowLayout(workCockpit.appearance.sidebarRowLayout);
+    assert.equal(workCockpit.appearance.worktreeGrouping, "flat");
     assert.equal(isSidebarRowCompact(workLayout), false);
     assert.equal(layoutStatusDisplay(workLayout), "dot");
     assert.equal(layoutRowStatusLabel(workLayout), "smart");
 
-    const ultraZen = getSidebarPreset("ultra-zen");
-    const zenLayout = resolveSidebarRowLayout(ultraZen.appearance.sidebarRowLayout);
-    assert.equal(layoutStatusDisplay(zenLayout), "off");
-    assert.equal(findSidebarRowItemPlacement(zenLayout, "children").form, "chip");
-    assert.equal(ultraZen.appearance.showFeaturesSurface, "off");
-    assert.equal(ultraZen.appearance.showModeSwitcher, false);
-    assert.equal(ultraZen.appearance.showPinnedSection, false);
-    assert.equal(ultraZen.appearance.projectBadgeDisplay, "dot");
-    assert.equal(ultraZen.appearance.headerWorkspaceTabs, "off");
+    const cleanSlate = getSidebarPreset("clean-slate");
+    const cleanSections = resolveSidebarSectionLayout(
+      cleanSlate.appearance.sidebarSectionLayout,
+    );
+    const cleanLayout = resolveSidebarRowLayout(cleanSlate.appearance.sidebarRowLayout);
+    assert.equal(cleanSlate.sidebarMode, "threads");
+    assert.equal(cleanSlate.appearance.worktreeGrouping, "flat");
+    assert.equal(layoutStatusDisplay(cleanLayout), "dot");
+    assert.equal(isSidebarRowCompact(cleanLayout), true);
+    assert.equal(featuresSurfaceModeFromLayout(cleanSections), "off");
+    assert.equal(isSidebarSectionVisible(cleanSections, "modeSwitcher"), false);
+    assert.equal(pinnedScopeFromLayout(cleanSections), "active-group");
+    assert.equal(isSidebarSectionVisible(cleanSections, "snoozed"), true);
+    assert.equal(isSidebarSectionVisible(cleanSections, "settled"), false);
+    assert.equal(cleanSlate.appearance.projectBadgeDisplay, "dot");
 
-    const dualHost = getSidebarPreset("dual-host-focus");
-    const dualLayout = resolveSidebarRowLayout(dualHost.appearance.sidebarRowLayout);
-    assert.equal(isSidebarRowCompact(dualLayout), true);
-    assert.equal(dualHost.appearance.showFeaturesSurface, "auto");
-    assert.equal(dualHost.appearance.dedupeWorktreeRows, true);
+    const workspaceBoard = getSidebarPreset("workspace-board");
+    const wsSections = resolveSidebarSectionLayout(
+      workspaceBoard.appearance.sidebarSectionLayout,
+    );
+    assert.equal(workspaceBoard.sidebarMode, "workspaces");
+    assert.equal(featuresSurfaceModeFromLayout(wsSections), "auto");
+    assert.equal(workspaceBoard.appearance.dedupeWorktreeRows, true);
 
-    const minimalInbox = getSidebarPreset("minimal-inbox");
-    const minimalLayout = resolveSidebarRowLayout(minimalInbox.appearance.sidebarRowLayout);
-    assert.equal(isSidebarRowCompact(minimalLayout), true);
-    assert.equal(minimalInbox.appearance.showFeaturesSurface, "auto");
-    assert.equal(layoutRowStatusLabel(minimalLayout), "smart");
+    const focusStream = getSidebarPreset("focus-stream");
+    const focusSections = resolveSidebarSectionLayout(
+      focusStream.appearance.sidebarSectionLayout,
+    );
+    const focusLayout = resolveSidebarRowLayout(focusStream.appearance.sidebarRowLayout);
+    assert.equal(focusStream.sidebarMode, "focus");
+    assert.equal(isSidebarRowCompact(focusLayout), true);
+    assert.equal(featuresSurfaceModeFromLayout(focusSections), "auto");
+    assert.equal(pinnedScopeFromLayout(focusSections), "active-group");
+    assert.equal(layoutRowStatusLabel(focusLayout), "smart");
 
     const tweaked = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
-        ...dualHost.appearance,
+        ...focusStream.appearance,
         projectShowRollup: false,
       }),
     );
-    assert.equal(detectActiveSidebarPreset(tweaked, dualHost.sidebarMode), "custom");
+    assert.equal(
+      detectActiveSidebarPreset(tweaked, focusStream.sidebarMode),
+      "custom",
+    );
   });
 
   it("extracts snapshots without personal palette/pageSize and matches user presets first", () => {
@@ -176,7 +201,13 @@ describe("sidebar presets and element capabilities", () => {
     const treePrefs = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
-        showGroupTabs: false,
+        sidebarSectionLayout: {
+          top: ["pinned:all-groups"],
+          before: [],
+          after: ["snoozed", "settled"],
+          bottom: ["modeSwitcher:full"],
+          hidden: ["featuresSwitch:auto", "groupTabs:always", "working"],
+        },
         showGroupHeaders: false,
         worktreeGrouping: "flat",
         sidebarRowLayout: {
@@ -193,6 +224,8 @@ describe("sidebar presets and element capabilities", () => {
       preferences: treePrefs,
       hostCount: 1,
     });
+    assert.equal(treeCaps.featuresModuleActive, false);
+    assert.ok(treeCaps.featuresModuleNote !== null);
     assert.equal(treeCaps.worktreeGroupingApplicable, true);
     assert.equal(treeCaps.showWorkingSectionApplicable, true);
     assert.equal(treeCaps.showPinnedSectionApplicable, true);
@@ -209,7 +242,6 @@ describe("sidebar presets and element capabilities", () => {
     const focusPrefs = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
-        showGroupTabs: true,
         showGroupHeaders: true,
         worktreeGrouping: "always",
       }),
@@ -219,6 +251,7 @@ describe("sidebar presets and element capabilities", () => {
       preferences: focusPrefs,
       hostCount: 2,
     });
+    assert.equal(focusCaps.featuresModuleActive, true);
     assert.equal(focusCaps.worktreeGroupingApplicable, false);
     assert.equal(focusCaps.showWorkingSectionApplicable, false);
     assert.equal(focusCaps.groupHeaderElementsApplicable, false);

@@ -25,6 +25,11 @@ import {
   isSidebarRowItemVisible,
   resolveSidebarRowLayout,
 } from "@/lib/domain/thread-row-layout";
+import {
+  findSidebarSectionPlacement,
+  isSidebarSectionVisible,
+  resolveSidebarSectionLayout,
+} from "@/lib/domain/sidebar-section-layout";
 import type {
   RenameSidebarPresetInput,
   SaveSidebarPresetInput,
@@ -72,6 +77,16 @@ function PresetWireframe({
   readonly sidebarMode: SidebarMode;
   readonly blocks: SidebarPresetAppearance;
 }) {
+  const sectionLayout = resolveSidebarSectionLayout(blocks.sidebarSectionLayout);
+  const showFeaturesBar = isSidebarSectionVisible(sectionLayout, "featuresSwitch");
+  const showGroupTabs = isSidebarSectionVisible(sectionLayout, "groupTabs");
+  const showModeBar = isSidebarSectionVisible(sectionLayout, "modeSwitcher");
+  const showPinned =
+    sidebarMode !== "workspaces" && isSidebarSectionVisible(sectionLayout, "pinned");
+  const modeInTop = findSidebarSectionPlacement(sectionLayout, "modeSwitcher").zone === "top";
+  const groupTabsInBottom =
+    findSidebarSectionPlacement(sectionLayout, "groupTabs").zone === "bottom";
+
   const rowLayout = resolveSidebarRowLayout(blocks.sidebarRowLayout);
   const showDot = isSidebarRowItemVisible(rowLayout, "status");
   const detailed = !isSidebarRowCompact(rowLayout);
@@ -82,26 +97,58 @@ function PresetWireframe({
   const hasTreeWorktrees =
     sidebarMode === "threads" && blocks.worktreeGrouping !== "flat";
 
+  const modeBarStrip = showModeBar ? (
+    <div className="grid grid-cols-3 gap-1 border-t border-border/40 pt-1">
+      <span
+        className={cn(
+          "h-1 rounded",
+          sidebarMode === "threads" ? "bg-foreground/45" : "bg-muted",
+        )}
+      />
+      <span
+        className={cn(
+          "h-1 rounded",
+          sidebarMode === "workspaces" ? "bg-foreground/45" : "bg-muted",
+        )}
+      />
+      <span
+        className={cn(
+          "h-1 rounded",
+          sidebarMode === "focus" ? "bg-foreground/45" : "bg-muted",
+        )}
+      />
+    </div>
+  ) : null;
+
   return (
     <div
       aria-hidden="true"
-      className="flex h-20 w-full flex-col justify-between overflow-hidden rounded-md border border-border/60 bg-background/80 p-1.5"
+      className="flex h-16 w-full flex-col justify-between overflow-hidden rounded-md border border-border/60 bg-background/80 p-1"
     >
       <div className="space-y-1">
-        {blocks.showFeaturesSurface !== "off" ? (
+        {showFeaturesBar ? (
           <div className="grid grid-cols-2 gap-1">
             <span className="h-1.5 rounded-sm bg-muted" />
             <span className="h-1.5 rounded-sm bg-foreground/25" />
           </div>
         ) : null}
 
-        {blocks.showGroupTabs ? (
+        {showPinned ? (
+          <div className="flex items-center gap-1">
+            <span className="size-1 rounded-full bg-amber-500/75" />
+            <span className="h-1 w-10 rounded-sm bg-muted-foreground/35" />
+          </div>
+        ) : null}
+
+        {showGroupTabs && !groupTabsInBottom ? (
           <div className="flex items-center gap-1">
             <span className="h-1.5 w-4 rounded-sm bg-primary/45" />
             <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
             <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
           </div>
         ) : null}
+
+        {modeInTop ? modeBarStrip : null}
 
         {isFocus ? (
           <div className="space-y-1 pt-0.5">
@@ -165,28 +212,7 @@ function PresetWireframe({
         )}
       </div>
 
-      {blocks.showModeSwitcher ? (
-        <div className="grid grid-cols-3 gap-1 border-t border-border/40 pt-1">
-          <span
-            className={cn(
-              "h-1 rounded",
-              sidebarMode === "threads" ? "bg-foreground/45" : "bg-muted",
-            )}
-          />
-          <span
-            className={cn(
-              "h-1 rounded",
-              sidebarMode === "workspaces" ? "bg-foreground/45" : "bg-muted",
-            )}
-          />
-          <span
-            className={cn(
-              "h-1 rounded",
-              sidebarMode === "focus" ? "bg-foreground/45" : "bg-muted",
-            )}
-          />
-        </div>
-      ) : null}
+      {!modeInTop ? modeBarStrip : null}
     </div>
   );
 }
@@ -465,7 +491,7 @@ export function SidebarPresetGallery({
               <div
                 key={preset.id}
                 className={cn(
-                  "flex flex-col justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors",
+                  "flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors",
                   selected
                     ? "border-primary bg-primary/8"
                     : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/25",
@@ -476,7 +502,7 @@ export function SidebarPresetGallery({
                   disabled={busy}
                   aria-pressed={selected}
                   onClick={() => onApplyPreset(preset.id)}
-                  className="flex flex-1 flex-col gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="flex flex-1 flex-col gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   <PresetWireframe
                     sidebarMode={preset.sidebarMode}
@@ -497,7 +523,7 @@ export function SidebarPresetGallery({
                         </Pill>
                       ) : null}
                     </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
+                    <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
                       {preset.tagline}
                     </p>
                   </div>

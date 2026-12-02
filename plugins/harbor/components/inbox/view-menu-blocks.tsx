@@ -24,12 +24,18 @@ import {
   type SidebarRowLayout,
 } from "@/lib/domain/thread-row-layout";
 import {
-  FEATURES_SURFACE_MODES,
-  SIDEBAR_MODES,
+  findSidebarSectionPlacement,
+  isSidebarSectionVisible,
+  moveSidebarSection,
+  setSidebarSectionForm,
+  setSidebarSectionVisible,
+  storedSidebarSectionLayout,
+  type SidebarSectionLayout,
+} from "@/lib/domain/sidebar-section-layout";
+import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   type AppearanceKey,
-  type FeaturesSurfaceMode,
   type SidebarMode,
   type SidebarTextSize,
   type WorktreeGroupingMode,
@@ -51,13 +57,9 @@ const WORKTREE_GROUPING_SHORT_LABELS: Readonly<
   flat: "Flat",
 };
 
-const FEATURES_SURFACE_SHORT_LABELS: Readonly<
-  Record<FeaturesSurfaceMode, string>
-> = {
-  auto: "Auto",
-  always: "Always",
-  off: "Off",
-};
+type QuickPinnedChoice = "all-top" | "tab-top" | "tab-stream" | "off";
+type QuickFeaturesChoice = "always" | "auto" | "off";
+type QuickModeBarChoice = "full" | "compact" | "off";
 
 const QUICK_ONE_LINE_LAYOUT = resolveSidebarRowLayout({
   top: [
@@ -255,22 +257,20 @@ export function resolvePresetSummaryLabel(input: {
  * Presets + layout mode tab inside the Quick Composer Popover.
  */
 export function ViewMenuPresetsTab({
-  sidebarMode,
   userPresets,
   activePresetMatch,
   dirtyUserPreset,
   onApplyPreset,
-  onChangeSidebarMode,
   onRequestSavePreset,
   onUpdateUserPreset,
   onClosePopover,
 }: {
-  readonly sidebarMode: SidebarMode;
+  readonly sidebarMode?: SidebarMode;
   readonly userPresets: readonly UserSidebarPreset[];
   readonly activePresetMatch: ActivePresetMatch;
   readonly dirtyUserPreset: UserSidebarPreset | null;
   readonly onApplyPreset: (presetId: string) => void;
-  readonly onChangeSidebarMode: (mode: SidebarMode) => void;
+  readonly onChangeSidebarMode?: (mode: SidebarMode) => void;
   readonly onRequestSavePreset: () => void;
   readonly onUpdateUserPreset?: (preset: UserSidebarPreset) => void;
   readonly onClosePopover: () => void;
@@ -282,14 +282,6 @@ export function ViewMenuPresetsTab({
 
   return (
     <div className="space-y-3">
-      <QuickSegmentedRow
-        label="Layout mode"
-        value={sidebarMode}
-        options={SIDEBAR_MODES}
-        labels={SIDEBAR_MODE_LABELS}
-        onChange={onChangeSidebarMode}
-      />
-
       {userPresets.length > 0 ? (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
@@ -430,8 +422,96 @@ export function ViewMenuBlocksTab({
     onPatchAppearance({ sidebarRowLayout: storedSidebarRowLayout(next) });
   };
 
+  const sectionLayout = preferences.sidebarSectionLayout;
+  const saveSectionLayout = (next: SidebarSectionLayout) => {
+    onPatchAppearance({
+      sidebarSectionLayout: storedSidebarSectionLayout(next),
+    });
+  };
+
   const toggleContainer = (key: AppearanceKey, current: boolean) => {
     onPatchAppearance({ [key]: !current });
+  };
+
+  const pinnedPlacement = findSidebarSectionPlacement(sectionLayout, "pinned");
+  const pinnedChoice: QuickPinnedChoice =
+    pinnedPlacement.zone === "hidden"
+      ? "off"
+      : pinnedPlacement.token.form === "active-group"
+        ? pinnedPlacement.zone === "before" || pinnedPlacement.zone === "after"
+          ? "tab-stream"
+          : "tab-top"
+        : "all-top";
+
+  const applyPinnedChoice = (choice: QuickPinnedChoice) => {
+    if (choice === "off") {
+      saveSectionLayout(setSidebarSectionVisible(sectionLayout, "pinned", false));
+      return;
+    }
+    const targetZone = choice === "tab-stream" ? "before" : "top";
+    const targetForm = choice === "all-top" ? "all-groups" : "active-group";
+    const moved =
+      pinnedPlacement.zone === targetZone
+        ? sectionLayout
+        : moveSidebarSection(
+            sectionLayout,
+            "pinned",
+            targetZone,
+            targetZone === "top" ? Math.min(1, sectionLayout.top.length) : 0,
+          );
+    saveSectionLayout(setSidebarSectionForm(moved, "pinned", targetForm));
+  };
+
+  const featuresPlacement = findSidebarSectionPlacement(
+    sectionLayout,
+    "featuresSwitch",
+  );
+  const featuresChoice: QuickFeaturesChoice =
+    featuresPlacement.zone === "hidden"
+      ? "off"
+      : featuresPlacement.token.form === "auto"
+        ? "auto"
+        : "always";
+
+  const applyFeaturesChoice = (choice: QuickFeaturesChoice) => {
+    if (choice === "off") {
+      saveSectionLayout(
+        setSidebarSectionVisible(sectionLayout, "featuresSwitch", false),
+      );
+      return;
+    }
+    const visibleLayout = setSidebarSectionVisible(
+      sectionLayout,
+      "featuresSwitch",
+      true,
+    );
+    saveSectionLayout(setSidebarSectionForm(visibleLayout, "featuresSwitch", choice));
+  };
+
+  const modeBarPlacement = findSidebarSectionPlacement(
+    sectionLayout,
+    "modeSwitcher",
+  );
+  const modeBarChoice: QuickModeBarChoice =
+    modeBarPlacement.zone === "hidden"
+      ? "off"
+      : modeBarPlacement.token.form === "compact"
+        ? "compact"
+        : "full";
+
+  const applyModeBarChoice = (choice: QuickModeBarChoice) => {
+    if (choice === "off") {
+      saveSectionLayout(
+        setSidebarSectionVisible(sectionLayout, "modeSwitcher", false),
+      );
+      return;
+    }
+    const visibleLayout = setSidebarSectionVisible(
+      sectionLayout,
+      "modeSwitcher",
+      true,
+    );
+    saveSectionLayout(setSidebarSectionForm(visibleLayout, "modeSwitcher", choice));
   };
 
   const compactRow = isSidebarRowCompact(rowLayout);
@@ -621,13 +701,21 @@ export function ViewMenuBlocksTab({
 
       <div className="space-y-1.5">
         <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Regions & sections
+          Sidebar blocks
         </span>
         <div className="grid grid-cols-2 gap-1.5">
           <QuickToggleChip
             label="Group tabs"
-            checked={preferences.showGroupTabs}
-            onToggle={() => toggleContainer("showGroupTabs", preferences.showGroupTabs)}
+            checked={isSidebarSectionVisible(sectionLayout, "groupTabs")}
+            onToggle={() =>
+              saveSectionLayout(
+                setSidebarSectionVisible(
+                  sectionLayout,
+                  "groupTabs",
+                  !isSidebarSectionVisible(sectionLayout, "groupTabs"),
+                ),
+              )
+            }
           />
           <QuickToggleChip
             label="Group headers"
@@ -637,37 +725,88 @@ export function ViewMenuBlocksTab({
             }
           />
           <QuickToggleChip
-            label="Pinned section"
-            checked={preferences.showPinnedSection}
-            disabled={!capabilities.showPinnedSectionApplicable}
-            onToggle={() =>
-              toggleContainer("showPinnedSection", preferences.showPinnedSection)
-            }
-          />
-          <QuickToggleChip
             label="Active strip"
-            checked={preferences.showWorkingSection}
+            checked={isSidebarSectionVisible(sectionLayout, "working")}
             disabled={!capabilities.showWorkingSectionApplicable}
             onToggle={() =>
-              toggleContainer("showWorkingSection", preferences.showWorkingSection)
+              saveSectionLayout(
+                setSidebarSectionVisible(
+                  sectionLayout,
+                  "working",
+                  !isSidebarSectionVisible(sectionLayout, "working"),
+                ),
+              )
             }
           />
           <QuickToggleChip
-            label="Parked shelves"
-            checked={preferences.showParkedShelves}
+            label="Snoozed shelf"
+            checked={isSidebarSectionVisible(sectionLayout, "snoozed")}
             onToggle={() =>
-              toggleContainer("showParkedShelves", preferences.showParkedShelves)
+              saveSectionLayout(
+                setSidebarSectionVisible(
+                  sectionLayout,
+                  "snoozed",
+                  !isSidebarSectionVisible(sectionLayout, "snoozed"),
+                ),
+              )
             }
           />
           <QuickToggleChip
-            label="Bottom mode bar"
-            checked={preferences.showModeSwitcher}
+            label="Settled shelf"
+            checked={isSidebarSectionVisible(sectionLayout, "settled")}
             onToggle={() =>
-              toggleContainer("showModeSwitcher", preferences.showModeSwitcher)
+              saveSectionLayout(
+                setSidebarSectionVisible(
+                  sectionLayout,
+                  "settled",
+                  !isSidebarSectionVisible(sectionLayout, "settled"),
+                ),
+              )
+            }
+          />
+          <QuickToggleChip
+            label="Bulk select icon"
+            checked={preferences.showBulkSelectButton}
+            onToggle={() =>
+              toggleContainer(
+                "showBulkSelectButton",
+                preferences.showBulkSelectButton,
+              )
             }
           />
         </div>
       </div>
+
+      <QuickSegmentedRow
+        label="Pinned section"
+        value={pinnedChoice}
+        options={["all-top", "tab-top", "tab-stream", "off"] as const}
+        labels={{
+          "all-top": "All · Top",
+          "tab-top": "Tab · Top",
+          "tab-stream": "Tab · Stream",
+          off: "Hidden",
+        }}
+        disabled={!capabilities.showPinnedSectionApplicable}
+        note={capabilities.showPinnedSectionNote}
+        onChange={applyPinnedChoice}
+      />
+
+      <QuickSegmentedRow
+        label="Mode bar"
+        value={modeBarChoice}
+        options={["full", "compact", "off"] as const}
+        labels={{ full: "Full", compact: "Compact", off: "Hidden" }}
+        onChange={applyModeBarChoice}
+      />
+
+      <QuickSegmentedRow
+        label="Features module"
+        value={featuresChoice}
+        options={["always", "auto", "off"] as const}
+        labels={{ always: "Always", auto: "Auto", off: "Hidden" }}
+        onChange={applyFeaturesChoice}
+      />
 
       <QuickSegmentedRow
         label="Worktree hierarchy"
@@ -681,22 +820,12 @@ export function ViewMenuBlocksTab({
         onChange={(worktreeGrouping) => onPatchAppearance({ worktreeGrouping })}
       />
 
-      <QuickSegmentedRow
-        label="Features cockpit"
-        value={preferences.showFeaturesSurface}
-        options={FEATURES_SURFACE_MODES}
-        labels={FEATURES_SURFACE_SHORT_LABELS}
-        onChange={(showFeaturesSurface) =>
-          onPatchAppearance({ showFeaturesSurface })
-        }
-      />
-
       <button
         type="button"
         onClick={onOpenFullStudio}
         className="flex h-8 w-full items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-2.5 text-xs font-medium text-foreground hover:bg-muted/60"
       >
-        <span>Drag & arrange row blocks in Full Studio</span>
+        <span>Arrange sidebar & row blocks in Full Studio</span>
         <Icon name="ArrowRight" className="size-3.5 text-muted-foreground" aria-hidden />
       </button>
     </div>

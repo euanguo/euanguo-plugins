@@ -14,6 +14,18 @@ export interface RectBox {
   readonly height: number;
 }
 
+export interface ZoneGeometry<Zone extends string> {
+  readonly originX: number;
+  readonly originY: number;
+  readonly zones: ReadonlyArray<readonly [Zone, RectBox]>;
+  readonly chips: ReadonlyMap<string, RectBox>;
+}
+
+export interface ZoneDropTarget<Zone extends string> {
+  readonly zone: Zone;
+  readonly index: number;
+}
+
 export interface RowLayoutGeometry {
   readonly originX: number;
   readonly originY: number;
@@ -40,41 +52,139 @@ function toRectBox(domRect: DOMRect): RectBox {
 }
 
 /**
- * Snapshot all swimlane and token bounds at drag start so rendering an
- * insertion marker mid-drag never shifts drop hit-targets under the cursor.
+ * Shared snapshot of container zones and item chips at drag start so rendering
+ * an insertion indicator mid-drag never shifts drop hit-targets under the cursor.
+ */
+export function measureZoneGeometry<Zone extends string>(input: {
+  readonly root: HTMLElement;
+  readonly originX: number;
+  readonly originY: number;
+  readonly zoneSelector: string;
+  readonly zoneAttr: string;
+  readonly validZones: readonly Zone[];
+  readonly itemSelector: string;
+  readonly itemAttr: string;
+}): ZoneGeometry<Zone> {
+  const {
+    root,
+    originX,
+    originY,
+    zoneSelector,
+    zoneAttr,
+    validZones,
+    itemSelector,
+    itemAttr,
+  } = input;
+  const zoneSet = new Set<string>(validZones);
+  const zones: Array<readonly [Zone, RectBox]> = [];
+  for (const el of root.querySelectorAll<HTMLElement>(zoneSelector)) {
+    const raw = el.getAttribute(zoneAttr);
+    if (raw !== null && zoneSet.has(raw)) {
+      zones.push([raw as Zone, toRectBox(el.getBoundingClientRect())]);
+    }
+  }
+
+  const chips = new Map<string, RectBox>();
+  for (const el of root.querySelectorAll<HTMLElement>(itemSelector)) {
+    const key = el.getAttribute(itemAttr);
+    if (key) chips.set(key, toRectBox(el.getBoundingClientRect()));
+  }
+
+  return { originX, originY, zones, chips };
+}
+
+/**
+ * Resolve nearest zone and insertion index inside `containers[zone]` at
+ * viewport point `(pointerX, pointerY)`.
+ */
+export function computeZoneDropTarget<
+  Zone extends string,
+  Item extends { readonly key: string },
+>(input: {
+  readonly geometry: ZoneGeometry<Zone>;
+  readonly containers: Readonly<Record<Zone, readonly Item[]>>;
+  readonly draggingKey: string;
+  readonly pointerX: number;
+  readonly pointerY: number;
+  readonly allowZone?: (zone: Zone) => boolean;
+}): ZoneDropTarget<Zone> | null {
+  const {
+    geometry,
+    containers,
+    draggingKey,
+    pointerX,
+    pointerY,
+    allowZone,
+  } = input;
+
+  let nearest: { zone: Zone; distance: number } | null = null;
+  for (const [zone, rect] of geometry.zones) {
+    const verticalDistance = Math.max(
+      0,
+      rect.top - pointerY,
+      pointerY - rect.bottom,
+    );
+    if (nearest === null || verticalDistance < nearest.distance) {
+      nearest = { zone, distance: verticalDistance };
+    }
+  }
+
+  if (nearest === null || nearest.distance > DROP_SLOP_PX) {
+    return null;
+  }
+
+  const targetZone = nearest.zone;
+  if (allowZone && !allowZone(targetZone)) {
+    return null;
+  }
+
+  const remaining = containers[targetZone].filter(
+    (item) => item.key !== draggingKey,
+  );
+  let insertIndex = 0;
+  for (const item of remaining) {
+    const rect = geometry.chips.get(item.key);
+    if (!rect) continue;
+    const centerX = rect.left + rect.width / 2;
+    const beforePointer =
+      rect.bottom <= pointerY ||
+      (pointerY >= rect.top - 4 && centerX < pointerX);
+    if (beforePointer) {
+      insertIndex += 1;
+    }
+  }
+
+  return { zone: targetZone, index: insertIndex };
+}
+
+/**
+ * Snapshot all row swimlanes and token bounds at drag start.
  */
 export function measureRowLayoutGeometry(
   root: HTMLElement,
   originX: number,
   originY: number,
 ): RowLayoutGeometry {
-  const laneElements = root.querySelectorAll<HTMLElement>("[data-layout-line]");
-  const lanes: Array<readonly [SidebarRowLine, RectBox]> = [];
-  for (const el of laneElements) {
-    const line = el.dataset.layoutLine as SidebarRowLine | undefined;
-    if (
-      line === "top" ||
-      line === "middle" ||
-      line === "bottom" ||
-      line === "hidden"
-    ) {
-      lanes.push([line, toRectBox(el.getBoundingClientRect())]);
-    }
-  }
-
-  const chipElements = root.querySelectorAll<HTMLElement>("[data-layout-key]");
-  const chips = new Map<string, RectBox>();
-  for (const el of chipElements) {
-    const key = el.dataset.layoutKey;
-    if (key) chips.set(key, toRectBox(el.getBoundingClientRect()));
-  }
-
-  return { originX, originY, lanes, chips };
+  const measured = measureZoneGeometry<SidebarRowLine>({
+    root,
+    originX,
+    originY,
+    zoneSelector: "[data-layout-line]",
+    zoneAttr: "data-layout-line",
+    validZones: ["top", "middle", "bottom", "hidden"],
+    itemSelector: "[data-layout-key]",
+    itemAttr: "data-layout-key",
+  });
+  return {
+    originX: measured.originX,
+    originY: measured.originY,
+    lanes: measured.zones,
+    chips: measured.chips,
+  };
 }
 
 /**
- * Resolve nearest swimlane and insertion slot index (counting tokens in the
- * target lane excluding the dragged token) at viewport point `(x, y)`.
+ * Resolve nearest swimlane and insertion slot index for a row layout drag.
  */
 export function computeRowDropTarget(input: {
   readonly geometry: RowLayoutGeometry;
@@ -88,42 +198,22 @@ export function computeRowDropTarget(input: {
   if (!found) return null;
   const itemId: SidebarRowItemId = found.token.id;
 
-  let nearest: { line: SidebarRowLine; distance: number } | null = null;
-  for (const [line, rect] of geometry.lanes) {
-    const verticalDistance = Math.max(
-      0,
-      rect.top - pointerY,
-      pointerY - rect.bottom,
-    );
-    if (nearest === null || verticalDistance < nearest.distance) {
-      nearest = { line, distance: verticalDistance };
-    }
-  }
+  const target = computeZoneDropTarget<
+    SidebarRowLine,
+    { readonly key: string }
+  >({
+    geometry: {
+      originX: geometry.originX,
+      originY: geometry.originY,
+      zones: geometry.lanes,
+      chips: geometry.chips,
+    },
+    containers: layout,
+    draggingKey,
+    pointerX,
+    pointerY,
+    allowZone: (line) => !(line === "hidden" && itemId === "title"),
+  });
 
-  if (nearest === null || nearest.distance > DROP_SLOP_PX) {
-    return null;
-  }
-
-  const targetLine = nearest.line;
-  if (targetLine === "hidden" && itemId === "title") {
-    return null;
-  }
-
-  const remaining = layout[targetLine].filter(
-    (token) => token.key !== draggingKey,
-  );
-  let insertIndex = 0;
-  for (const token of remaining) {
-    const rect = geometry.chips.get(token.key);
-    if (!rect) continue;
-    const centerX = rect.left + rect.width / 2;
-    const beforePointer =
-      rect.bottom <= pointerY ||
-      (pointerY >= rect.top - 4 && centerX < pointerX);
-    if (beforePointer) {
-      insertIndex += 1;
-    }
-  }
-
-  return { line: targetLine, index: insertIndex };
+  return target === null ? null : { line: target.zone, index: target.index };
 }

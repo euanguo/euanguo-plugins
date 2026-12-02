@@ -12,7 +12,7 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 40);
+    assert.equal(APPEARANCE_KEYS.length, 35);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
@@ -20,7 +20,10 @@ describe("appearance:v2 domain model", () => {
     assert.equal("rowDetails" in APPEARANCE_DEFAULTS, false);
     assert.equal("rowDensity" in APPEARANCE_DEFAULTS, false);
     assert.equal("statusDisplay" in APPEARANCE_DEFAULTS, false);
+    assert.equal("showFeaturesSurface" in APPEARANCE_DEFAULTS, false);
+    assert.equal("showModeSwitcher" in APPEARANCE_DEFAULTS, false);
     assert.deepEqual(APPEARANCE_DEFAULTS.sidebarRowLayout, {});
+    assert.deepEqual(APPEARANCE_DEFAULTS.sidebarSectionLayout, {});
   });
 
   it("ignores removed legacy keys without migration shims", () => {
@@ -101,13 +104,20 @@ describe("appearance:v2 domain model", () => {
     assert.equal(validAppearanceValue("projectBadgeDisplay", "emoji"), false);
     assert.equal(validAppearanceValue("headerWorkspaceTabs", "always"), true);
     assert.equal(validAppearanceValue("headerWorkspaceTabs", "never"), false);
-    assert.equal(validAppearanceValue("showFeaturesSurface", "auto"), true);
-    assert.equal(normalizeAppearanceValue("showFeaturesSurface", true), "always");
-    assert.equal(normalizeAppearanceValue("showFeaturesSurface", false), "off");
-    assert.equal(normalizeAppearanceValue("showFeaturesSurface", "auto"), "auto");
-    assert.equal(normalizeAppearanceValue("showFeaturesSurface", "bad"), undefined);
-    assert.equal(normalizeAppearanceValue("showModeSwitcher", false), false);
-    assert.equal(normalizeAppearanceValue("showModeSwitcher", "yes"), undefined);
+    assert.equal(validAppearanceValue("sidebarSectionLayout", {}), true);
+    assert.equal(
+      validAppearanceValue("sidebarSectionLayout", {
+        top: ["pinned:active-group", "groupTabs:with-groups"],
+        hidden: ["featuresSwitch:auto", "modeSwitcher:compact"],
+      }),
+      true,
+    );
+    assert.equal(
+      validAppearanceValue("sidebarSectionLayout", { top: "bad" }),
+      false,
+    );
+    assert.equal(normalizeAppearanceValue("sidebarSectionLayout", "bad"), undefined);
+    assert.equal(validAppearanceValue("dedupeWorktreeRows", false), true);
     assert.equal(normalizeAppearanceValue("dedupeWorktreeRows", false), false);
     assert.equal(normalizeAppearanceValue("dedupeWorktreeRows", "yes"), undefined);
     assert.equal(validAppearanceValue("sidebarTextSize", "compact"), true);

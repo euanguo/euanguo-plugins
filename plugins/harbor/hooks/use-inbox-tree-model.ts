@@ -17,6 +17,12 @@ import {
   organizationFor,
 } from "@/lib/domain/organization";
 import { buildInboxView, resolveFeaturesSurfaceVisible } from "@/lib/domain/inbox-view";
+import {
+  featuresSurfaceModeFromLayout,
+  groupTabsVisibilityFromLayout,
+  isSidebarSectionVisible,
+  pinnedScopeFromLayout,
+} from "@/lib/domain/sidebar-section-layout";
 import { buildWorkspaceIndex } from "@/lib/domain/workspace-index";
 import { useWorkspaceChangeCounts } from "@/lib/ui/workspace-change-counts";
 import {
@@ -102,8 +108,22 @@ export function useInboxTreeModel(input: {
     [],
   );
 
+  const featuresSurfaceMode = featuresSurfaceModeFromLayout(
+    preferences.sidebarSectionLayout,
+  );
+  const pinnedScope = pinnedScopeFromLayout(preferences.sidebarSectionLayout);
+  const groupTabsMode = groupTabsVisibilityFromLayout(
+    preferences.sidebarSectionLayout,
+  );
+  const showWorkingSection = isSidebarSectionVisible(
+    preferences.sidebarSectionLayout,
+    "working",
+  );
+  const groupTabsVisible =
+    groupTabsMode === "always" ||
+    (groupTabsMode === "with-groups" && groupsApi.groups.length > 0);
   const effectiveSurface = resolveFeaturesSurfaceVisible({
-    mode: preferences.showFeaturesSurface,
+    mode: featuresSurfaceMode,
     features: sources.featuresApi.features,
   })
     ? viewState.surface
@@ -280,10 +300,10 @@ export function useInboxTreeModel(input: {
   );
   const groupScope = useMemo(
     () =>
-      preferences.showGroupTabs
+      groupTabsVisible
         ? resolveGroupScope(viewState.scope, organizationIds)
         : ({ kind: "all" } as const),
-    [organizationIds, preferences.showGroupTabs, viewState.scope],
+    [groupTabsVisible, organizationIds, viewState.scope],
   );
   const filterPreset = viewState.filter;
   const viewModel = useMemo(
@@ -320,10 +340,10 @@ export function useInboxTreeModel(input: {
         pinnedFeatureIds: viewState.pinnedFeatures,
         workspaceChanges,
         mergeRepos: preferences.groupByRepository,
-        showFeaturesSurface: preferences.showFeaturesSurface,
+        showFeaturesSurface: featuresSurfaceMode,
         worktreeGrouping: preferences.worktreeGrouping,
-        showPinnedSection: preferences.showPinnedSection,
-        showWorkingSection: preferences.showWorkingSection,
+        pinnedScope,
+        showWorkingSection,
         features: sources.featuresApi.features,
         featureAdoptions: sources.featuresApi.adoptions,
         featureMembers: sources.featuresApi.members,
@@ -333,6 +353,7 @@ export function useInboxTreeModel(input: {
     [
       activeWorkspaceKey,
       effectiveSurface,
+      featuresSurfaceMode,
       filterPreset,
       groupScope,
       groupsApi.groups,
@@ -345,14 +366,13 @@ export function useInboxTreeModel(input: {
       organization,
       organizationIds,
       paths,
+      pinnedScope,
       preferences.groupByRepository,
-      preferences.showFeaturesSurface,
-      preferences.showPinnedSection,
-      preferences.showWorkingSection,
       preferences.worktreeGrouping,
       projects,
       repoFacts,
       searchQuery,
+      showWorkingSection,
       input.selectedRootIds,
       input.selectionMode,
       threads,
@@ -426,19 +446,23 @@ export function useInboxTreeModel(input: {
     sources.settledRowsPending,
     threads,
   ]);
-  const showParkedShelves =
-    preferences.showParkedShelves && activeFilterAll && !input.selectionMode;
+  const showSnoozedShelf =
+    isSidebarSectionVisible(preferences.sidebarSectionLayout, "snoozed") &&
+    activeFilterAll &&
+    !input.selectionMode;
+  const showSettledShelf =
+    isSidebarSectionVisible(preferences.sidebarSectionLayout, "settled") &&
+    activeFilterAll &&
+    !input.selectionMode;
   const parkedTotal =
     effectiveSurface === "features"
       ? viewModel.parkedFeatures.length +
-        (showParkedShelves
-          ? viewModel.snoozed.length +
-            viewModel.settled.length +
-            viewModel.archivedFeatures.length
+        (showSnoozedShelf ? viewModel.snoozed.length : 0) +
+        (showSettledShelf
+          ? viewModel.settled.length + viewModel.archivedFeatures.length
           : 0)
-      : showParkedShelves
-        ? viewModel.snoozed.length + viewModel.settled.length + pendingSettled
-        : 0;
+      : (showSnoozedShelf ? viewModel.snoozed.length : 0) +
+        (showSettledShelf ? viewModel.settled.length + pendingSettled : 0);
   const searching = searchQuery.trim().length > 0;
   /** The Features surface draws its empty destination header/card when unnarrowed. */
   const showEmptyFeatures =
@@ -532,7 +556,9 @@ export function useInboxTreeModel(input: {
     searching,
     selectableVisibleRootIds,
     showEmptyFeatures,
-    showParkedShelves,
+    groupTabsVisible,
+    showSnoozedShelf,
+    showSettledShelf,
     visibleRootCount,
     visibleRootOrderKey,
   };

@@ -8,8 +8,12 @@ import {
   storedSidebarRowLayoutSchema,
   type StoredSidebarRowLayout,
 } from "./thread-row-layout.ts";
+import {
+  storedSidebarSectionLayoutSchema,
+  type StoredSidebarSectionLayout,
+} from "./sidebar-section-layout.ts";
 
-export type { StoredSidebarRowLayout };
+export type { StoredSidebarRowLayout, StoredSidebarSectionLayout };
 
 export const AGENT_ACCESS_TIERS = ["off", "read-only", "full"] as const;
 export const agentAccessTierSchema = z.enum(AGENT_ACCESS_TIERS);
@@ -60,12 +64,12 @@ export const WORKTREE_SORT_MODES = [
 export const ORGANIZATION_MODES = ["project", "machine"] as const;
 export const SIDEBAR_MODES = ["threads", "workspaces", "focus"] as const;
 export const SCOPE_STRIP_MODES = ["auto", "labels"] as const;
-export const WORKTREE_GROUPING_OPTIONS = ["multi-only", "always", "flat"] as const;
+export const WORKTREE_GROUPING_OPTIONS = ["flat", "always", "multi-only"] as const;
 export const SIDEBAR_PRESET_IDS = [
   "work-cockpit",
-  "dual-host-focus",
-  "minimal-inbox",
-  "ultra-zen",
+  "workspace-board",
+  "focus-stream",
+  "clean-slate",
 ] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
@@ -104,16 +108,11 @@ export const MAX_FEATURE_TEMPLATE_LENGTH = 200;
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
 
-/** Accepts legacy booleans (`true` -> `"always"`, `false` -> `"off"`) cleanly. */
-export const featuresSurfaceModeSchema = z.preprocess(
-  (value) => (value === true ? "always" : value === false ? "off" : value),
-  z.enum(FEATURES_SURFACE_MODES),
-);
-
 export const appearanceSchema = z.object({
   palettePreset: z.enum(PALETTE_PRESET_OPTIONS).default("Default"),
   sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
   sidebarRowLayout: storedSidebarRowLayoutSchema.default({}),
+  sidebarSectionLayout: storedSidebarSectionLayoutSchema.default({}),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS).default("alias-over-branch"),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS).default("expanded"),
   showQuickActions: z.boolean().default(true),
@@ -151,13 +150,7 @@ export const appearanceSchema = z.object({
   featureRowShowNewThread: z.boolean().default(true),
   featureRowShowHub: z.boolean().default(true),
   featureRowShowDisclosure: z.boolean().default(true),
-  showFeaturesSurface: featuresSurfaceModeSchema.default("always"),
-  showGroupTabs: z.boolean().default(true),
-  worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS).default("multi-only"),
-  showPinnedSection: z.boolean().default(true),
-  showWorkingSection: z.boolean().default(false),
-  showParkedShelves: z.boolean().default(true),
-  showModeSwitcher: z.boolean().default(true),
+  worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS).default("flat"),
   showBulkSelectButton: z.boolean().default(true),
   showGroupManageButton: z.boolean().default(true),
   headerWorkspaceTabs: z.enum(HEADER_WORKSPACE_TABS_OPTIONS).default("auto"),

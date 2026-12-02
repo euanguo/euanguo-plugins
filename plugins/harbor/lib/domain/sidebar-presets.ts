@@ -21,6 +21,11 @@ import {
   sameStoredSidebarRowLayout,
   storedSidebarRowLayout,
 } from "./thread-row-layout.ts";
+import {
+  isSidebarSectionVisible,
+  sameStoredSidebarSectionLayout,
+  storedSidebarSectionLayout,
+} from "./sidebar-section-layout.ts";
 
 export interface SidebarPresetDefinition {
   readonly id: SidebarPresetId;
@@ -34,6 +39,7 @@ export interface SidebarPresetDefinition {
 const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   sidebarTextSize: "default",
   sidebarRowLayout: {},
+  sidebarSectionLayout: {},
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
   showQuickActions: true,
@@ -41,13 +47,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   featureRowShowNewThread: true,
   featureRowShowHub: true,
   featureRowShowDisclosure: true,
-  showFeaturesSurface: "always",
-  showGroupTabs: true,
-  worktreeGrouping: "multi-only",
-  showPinnedSection: true,
-  showWorkingSection: false,
-  showParkedShelves: true,
-  showModeSwitcher: true,
+  worktreeGrouping: "flat",
   showBulkSelectButton: true,
   showGroupManageButton: true,
   headerWorkspaceTabs: "auto",
@@ -68,24 +68,31 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
 export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "work-cockpit",
-    label: "Work Cockpit",
+    label: "Cockpit",
     tagline:
-      "Multi-repo Features, grouped projects, adaptive worktrees, and 2-line detailed thread rows.",
-    summaryChips: ["Features", "Project Tree", "2-line rows", "Remote host"],
+      "Complete Project Tree workspace with Features module, global Pinned bar, and rich 2-line thread cards.",
+    summaryChips: ["Tree mode", "Features bar", "Global Pinned", "2-line detailed"],
     sidebarMode: "threads",
     appearance: {
       ...FULL_BLOCKS_BASE,
     },
   },
   {
-    id: "dual-host-focus",
-    label: "Dual-Host Focus",
+    id: "workspace-board",
+    label: "Workspaces",
     tagline:
-      "Clean worktree hierarchy across devices with crisp 1-line threads and zero redundant chrome.",
-    summaryChips: ["Always worktrees", "1-line compact", "Diff + PR", "Remote host"],
-    sidebarMode: "threads",
+      "Environment-first workspace overview highlighting branches, hosts, uncommitted diffs, and PR state.",
+    summaryChips: ["Workspaces mode", "Diff + PR", "Remote host", "Environment cards"],
+    sidebarMode: "workspaces",
     appearance: {
       ...FULL_BLOCKS_BASE,
+      sidebarSectionLayout: {
+        top: ["featuresSwitch:auto", "groupTabs:always"],
+        before: [],
+        after: ["snoozed", "settled"],
+        bottom: ["modeSwitcher:full"],
+        hidden: ["pinned:all-groups", "working"],
+      },
       sidebarRowLayout: {
         top: [
           "status:dot",
@@ -109,22 +116,26 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
         ],
         keep: [],
       },
-      showFeaturesSurface: "auto",
       worktreeGrouping: "always",
-      showInactiveWorktrees: false,
-      showFeatureLinkRow: false,
       dedupeWorktreeRows: true,
     },
   },
   {
-    id: "minimal-inbox",
-    label: "Minimal Inbox",
+    id: "focus-stream",
+    label: "Focus Stream",
     tagline:
-      "Cross-project Needs-you / Working / Unread / Recent triage in scannable 1-line rows.",
-    summaryChips: ["Focus lanes", "1-line compact", "Project + Branch", "Quiet chrome"],
+      "Cross-project status triage lanes paired with tab-scoped Pinned shortcuts and scannable 1-line rows.",
+    summaryChips: ["Focus lanes", "Tab-scoped Pinned", "Project + Branch", "1-line crisp"],
     sidebarMode: "focus",
     appearance: {
       ...FULL_BLOCKS_BASE,
+      sidebarSectionLayout: {
+        top: ["featuresSwitch:auto", "pinned:active-group", "groupTabs:always"],
+        before: [],
+        after: ["snoozed"],
+        bottom: ["modeSwitcher:full"],
+        hidden: ["working", "settled"],
+      },
       sidebarRowLayout: {
         top: [
           "status:dot",
@@ -143,56 +154,57 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
         hidden: ["conflict", "diff", "subagents", "provider"],
         keep: [],
       },
-      showFeaturesSurface: "auto",
-      showGroupTabs: false,
       worktreeGrouping: "flat",
-      showWorkingSection: true,
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
     },
   },
   {
-    id: "ultra-zen",
-    label: "Ultra Zen",
+    id: "clean-slate",
+    label: "Clean Slate",
     tagline:
-      "Distraction-free conversation stream with minimal row chrome and bottom switcher hidden.",
-    summaryChips: ["Focus stream", "Text-first", "No bottom bar", "Chip children"],
-    sidebarMode: "focus",
+      "Streamlined Tree view with Features and bottom mode bar hidden while preserving live status indicators.",
+    summaryChips: ["No Features", "No bottom bar", "Status dots kept", "Compact 1-line"],
+    sidebarMode: "threads",
     appearance: {
       ...FULL_BLOCKS_BASE,
+      sidebarSectionLayout: {
+        top: ["pinned:active-group", "groupTabs:with-groups"],
+        before: [],
+        after: ["snoozed"],
+        bottom: [],
+        hidden: ["featuresSwitch:auto", "working", "settled", "modeSwitcher:compact"],
+      },
       sidebarRowLayout: {
-        top: ["pin", "title:truncate", "spacer", "children:chip", "time:smart"],
+        top: [
+          "status:dot",
+          "pin",
+          "title:truncate",
+          "spacer",
+          "branch:compact",
+          "diff",
+          "time:smart",
+        ],
         middle: [],
         bottom: [],
         hidden: [
-          "status:dot",
           "project:cross-project",
-          "branch:wide",
           "conflict",
           "host:remote",
-          "diff",
           "pullRequest",
           "subagents",
+          "children:tree",
           "provider",
         ],
         keep: [],
       },
-      showFeaturesSurface: "off",
-      showGroupTabs: false,
       worktreeGrouping: "flat",
-      showPinnedSection: false,
-      showWorkingSection: true,
-      showParkedShelves: false,
-      showModeSwitcher: false,
       showBulkSelectButton: false,
       showGroupManageButton: false,
-      headerWorkspaceTabs: "off",
-      enableHoverPreview: false,
-      showGroupHeaders: false,
       projectBadgeDisplay: "dot",
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
-      showQuickActions: false,
+      showQuickActions: true,
     },
   },
 ] as const;
@@ -217,6 +229,9 @@ export function extractPresetBlocksFromPreferences(
   return {
     sidebarTextSize: preferences.sidebarTextSize,
     sidebarRowLayout: storedSidebarRowLayout(preferences.sidebarRowLayout),
+    sidebarSectionLayout: storedSidebarSectionLayout(
+      preferences.sidebarSectionLayout,
+    ),
     worktreeLabel: preferences.worktreeLabel,
     defaultChildExpansion: preferences.defaultChildrenExpanded
       ? "expanded"
@@ -226,13 +241,7 @@ export function extractPresetBlocksFromPreferences(
     featureRowShowNewThread: preferences.featureRowIcons.newThread,
     featureRowShowHub: preferences.featureRowIcons.hub,
     featureRowShowDisclosure: preferences.featureRowIcons.disclosure,
-    showFeaturesSurface: preferences.showFeaturesSurface,
-    showGroupTabs: preferences.showGroupTabs,
     worktreeGrouping: preferences.worktreeGrouping,
-    showPinnedSection: preferences.showPinnedSection,
-    showWorkingSection: preferences.showWorkingSection,
-    showParkedShelves: preferences.showParkedShelves,
-    showModeSwitcher: preferences.showModeSwitcher,
     showBulkSelectButton: preferences.showBulkSelectButton,
     showGroupManageButton: preferences.showGroupManageButton,
     headerWorkspaceTabs: preferences.headerWorkspaceTabs,
@@ -284,6 +293,12 @@ function sameBlockValue<K extends keyof SidebarPresetAppearance>(
       right as SidebarPresetAppearance["sidebarRowLayout"],
     );
   }
+  if (key === "sidebarSectionLayout") {
+    return sameStoredSidebarSectionLayout(
+      left as SidebarPresetAppearance["sidebarSectionLayout"],
+      right as SidebarPresetAppearance["sidebarSectionLayout"],
+    );
+  }
   return left === right;
 }
 
@@ -302,6 +317,7 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
 > = {
   sidebarTextSize: "Text size",
   sidebarRowLayout: "Row layout & blocks",
+  sidebarSectionLayout: "Sidebar sections",
   worktreeLabel: "Worktree label",
   defaultChildExpansion: "Child default state",
   showQuickActions: "Hover quick actions",
@@ -309,13 +325,7 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   featureRowShowNewThread: "Feature new thread",
   featureRowShowHub: "Feature Hub button",
   featureRowShowDisclosure: "Feature chevron",
-  showFeaturesSurface: "Features cockpit",
-  showGroupTabs: "Group tabs strip",
   worktreeGrouping: "Worktree hierarchy",
-  showPinnedSection: "Pinned top section",
-  showWorkingSection: "Active top strip",
-  showParkedShelves: "Snoozed & Settled shelves",
-  showModeSwitcher: "Bottom mode bar",
   showBulkSelectButton: "Bulk select button",
   showGroupManageButton: "Group manager button",
   headerWorkspaceTabs: "Header workspace tabs",
@@ -431,6 +441,8 @@ export function matchSidebarPreset(input: {
 }
 
 export interface SidebarElementCapabilities {
+  readonly featuresModuleActive: boolean;
+  readonly featuresModuleNote: string | null;
   readonly worktreeGroupingApplicable: boolean;
   readonly worktreeGroupingNote: string | null;
   readonly showWorkingSectionApplicable: boolean;
@@ -463,8 +475,20 @@ export function resolveSidebarCapabilities(input: {
   const isTree = sidebarMode === "threads";
   const isWorkspaces = sidebarMode === "workspaces";
   const isFocus = sidebarMode === "focus";
-  const { showGroupTabs, showGroupHeaders, worktreeGrouping, sidebarRowLayout } =
-    preferences;
+  const {
+    sidebarSectionLayout,
+    showGroupHeaders,
+    worktreeGrouping,
+    sidebarRowLayout,
+  } = preferences;
+  const featuresModuleActive = isSidebarSectionVisible(
+    sidebarSectionLayout,
+    "featuresSwitch",
+  );
+  const showGroupTabs = isSidebarSectionVisible(
+    sidebarSectionLayout,
+    "groupTabs",
+  );
   const dedupeApplicable = isTree && worktreeGrouping !== "flat";
   const childPlacement = findSidebarRowItemPlacement(sidebarRowLayout, "children");
   const childTreeActive =
@@ -475,6 +499,10 @@ export function resolveSidebarCapabilities(input: {
   const branchVisible = isSidebarRowItemVisible(sidebarRowLayout, "branch");
 
   return {
+    featuresModuleActive,
+    featuresModuleNote: featuresModuleActive
+      ? null
+      : "Features module is currently in Hidden; drag Features out of Hidden to configure Feature controls.",
     worktreeGroupingApplicable: isTree,
     worktreeGroupingNote: isTree
       ? null
@@ -504,7 +532,7 @@ export function resolveSidebarCapabilities(input: {
     groupManageButtonApplicable: showGroupTabs,
     groupManageButtonNote: showGroupTabs
       ? null
-      : "Turn on Group tabs strip above to display the Group Manager button.",
+      : "Move Group tabs out of Hidden in Sidebar Structure to show the Group Manager button.",
     defaultChildExpansionApplicable: childTreeActive,
     defaultChildExpansionNote: childTreeActive
       ? null

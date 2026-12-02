@@ -3,7 +3,6 @@ import {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
-  FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
@@ -14,12 +13,12 @@ import {
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
   type FeatureRowIcon,
-  type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
   type SidebarTextSize,
   type StoredSidebarRowLayout,
+  type StoredSidebarSectionLayout,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
   type WorktreeLabelOption,
@@ -30,13 +29,17 @@ import {
   normalizeStoredSidebarRowLayout,
   resolveSidebarRowLayout,
 } from "./thread-row-layout.ts";
+import {
+  type SidebarSectionLayout,
+  normalizeStoredSidebarSectionLayout,
+  resolveSidebarSectionLayout,
+} from "./sidebar-section-layout.ts";
 
 export {
   CHILD_EXPANSION_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
-  FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
@@ -47,13 +50,14 @@ export {
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
   type FeatureRowIcon,
-  type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
   type SidebarRowLayout,
+  type SidebarSectionLayout,
   type SidebarTextSize,
   type StoredSidebarRowLayout,
+  type StoredSidebarSectionLayout,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
   type WorktreeLabelOption,
@@ -189,6 +193,8 @@ export interface HarborPreferences {
   sidebarTextSize: SidebarTextSize;
   /** Lane-based sidebar row layout composition (`top` | `middle` | `bottom` | `hidden`). */
   sidebarRowLayout: SidebarRowLayout;
+  /** Macro sidebar section layout (`top` | `before` | `after` | `bottom` | `hidden`). */
+  sidebarSectionLayout: SidebarSectionLayout;
   /** How a worktree row divides the alias and the branch. */
   worktreeLabel: WorktreeLabelOption;
   defaultChildrenExpanded: boolean;
@@ -212,20 +218,8 @@ export interface HarborPreferences {
   featureDefaultBase: string;
   /** Which trailing icons stay visible on Feature rows vs collapsing into right-click/hover. */
   featureRowIcons: FeatureRowIconsPreference;
-  /** When the Features cockpit switch & surface appear (`auto` shows when ongoing Features exist). */
-  showFeaturesSurface: FeaturesSurfaceMode;
-  /** Whether the horizontal Group tabs strip is drawn above the project/focus list. */
-  showGroupTabs: boolean;
   /** How worktrees are structured inside Project Tree mode. */
   worktreeGrouping: WorktreeGroupingMode;
-  /** Whether pinned conversations lift into a dedicated top section. */
-  showPinnedSection: boolean;
-  /** Whether active/attention threads collect into a Working strip in Tree mode. */
-  showWorkingSection: boolean;
-  /** Whether Snoozed and Settled shelves render at the bottom of the sidebar. */
-  showParkedShelves: boolean;
-  /** Whether the bottom mode switcher strip (`Tree | Workspaces | Focus`) is rendered. */
-  showModeSwitcher: boolean;
   /** Whether the toolbar bulk thread-selection toggle button is rendered. */
   showBulkSelectButton: boolean;
   /** Whether the toolbar Group Manager button is rendered beside Group tabs. */
@@ -354,17 +348,6 @@ export function normalizeFeatureDefaultBase(value: unknown): string | null {
   return trimmed;
 }
 
-export function normalizeFeaturesSurfaceMode(
-  value: unknown,
-): FeaturesSurfaceMode | null {
-  if (value === true) return "always";
-  if (value === false) return "off";
-  return typeof value === "string" &&
-    FEATURES_SURFACE_MODES.includes(value as FeaturesSurfaceMode)
-    ? (value as FeaturesSurfaceMode)
-    : null;
-}
-
 export function resolvePalette(preset: PalettePreset): SemanticPalette {
   return PALETTE_PRESETS[preset];
 }
@@ -380,6 +363,9 @@ export function resolveHarborPreferences(
   const normalizedRowLayout = normalizeStoredSidebarRowLayout(
     values?.sidebarRowLayout,
   );
+  const normalizedSectionLayout = normalizeStoredSidebarSectionLayout(
+    values?.sidebarSectionLayout,
+  );
 
   return {
     palettePreset,
@@ -390,6 +376,9 @@ export function resolveHarborPreferences(
       "default",
     ),
     sidebarRowLayout: resolveSidebarRowLayout(normalizedRowLayout ?? {}),
+    sidebarSectionLayout: resolveSidebarSectionLayout(
+      normalizedSectionLayout ?? {},
+    ),
     worktreeLabel: readOption(
       values?.worktreeLabel,
       WORKTREE_LABEL_OPTIONS,
@@ -427,18 +416,11 @@ export function resolveHarborPreferences(
       hub: readBoolean(values?.featureRowShowHub, true),
       disclosure: readBoolean(values?.featureRowShowDisclosure, true),
     },
-    showFeaturesSurface:
-      normalizeFeaturesSurfaceMode(values?.showFeaturesSurface) ?? "always",
-    showGroupTabs: readBoolean(values?.showGroupTabs, true),
     worktreeGrouping: readOption(
       values?.worktreeGrouping,
       WORKTREE_GROUPING_OPTIONS,
-      "multi-only",
+      "flat",
     ),
-    showPinnedSection: readBoolean(values?.showPinnedSection, true),
-    showWorkingSection: readBoolean(values?.showWorkingSection, false),
-    showParkedShelves: readBoolean(values?.showParkedShelves, true),
-    showModeSwitcher: readBoolean(values?.showModeSwitcher, true),
     showBulkSelectButton: readBoolean(values?.showBulkSelectButton, true),
     showGroupManageButton: readBoolean(values?.showGroupManageButton, true),
     headerWorkspaceTabs: readOption(

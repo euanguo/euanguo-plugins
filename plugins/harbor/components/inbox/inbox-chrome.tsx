@@ -1,8 +1,5 @@
-import type { ComponentProps } from "react";
+import type { ReactNode } from "react";
 
-import { GroupTabs } from "@/components/inbox/group-tabs";
-import { PinnedSection } from "@/components/inbox/pinned-section";
-import { SegmentedBar } from "@/components/inbox/segmented-bar";
 import type { FamilyStatusKind } from "@/lib/domain/family-status";
 import type { SidebarSurface } from "@/lib/ui/view-state";
 import { ViewMenu } from "@/components/inbox/view-menu";
@@ -38,7 +35,6 @@ import {
   type FeatureFilterPreset,
   type FeatureSortMode,
 } from "@/lib/domain/feature-view";
-import type { GroupScope, GroupTab } from "@/lib/domain/groups";
 import {
   THREAD_FILTER_LABELS,
   type ThreadFilterPreset,
@@ -68,6 +64,29 @@ export interface InboxSelectionChrome {
   readonly onCancel: () => void;
 }
 
+export interface InboxChromeViewProps {
+  readonly preferences: ReturnType<typeof useViewPreferences>;
+  readonly harborPreferences: HarborPreferences;
+  readonly hostCount: number;
+  readonly filter: ThreadFilterPreset;
+  readonly onFilterChange: (filter: ThreadFilterPreset) => void;
+  readonly groupByRepository: boolean;
+  readonly onGroupByRepositoryChange: (enabled: boolean) => void;
+  readonly showUnregisteredWorktrees: boolean;
+  readonly onShowUnregisteredWorktreesChange: (enabled: boolean) => void;
+  readonly userPresets: readonly UserSidebarPreset[];
+  readonly lastAppliedPresetId: string | null;
+  readonly onPatchAppearance: (
+    patch: Partial<Record<AppearanceKey, unknown>>,
+  ) => void;
+  readonly onApplyPreset: (presetId: string) => void;
+  readonly onChangeSidebarMode: (mode: SidebarMode) => void;
+  readonly onRequestSavePreset: () => void;
+  readonly onUpdateUserPreset: (preset: UserSidebarPreset) => void;
+  readonly onCollapseAll: () => void;
+  readonly onReset: () => void;
+}
+
 export interface InboxChromeProps {
   readonly announcement: string;
   /** Primary sidebar mode (`threads` | `workspaces` | `focus`). */
@@ -75,8 +94,13 @@ export interface InboxChromeProps {
   /** Features or projects — the destination the whole list below belongs to. */
   readonly surface: SidebarSurface;
   readonly showFeaturesSurface: boolean;
-  readonly onSurfaceChange: (surface: SidebarSurface) => void;
-  /** What the Features switch says: how many, how they are doing, and its bar controls. */
+  /** Whether GroupTabs strip is visibly rendered in one of the sidebar zones. */
+  readonly groupTabsRendered: boolean;
+  /** Rendered top-zone macro sections ordered by `sidebarSectionLayout.top`. */
+  readonly topSections: ReactNode;
+  readonly presetLabel: string;
+  readonly toolbarButtons: ReactNode;
+  /** What the Features bar needs for filter, sort, row icons, and creation. */
   readonly features: {
     readonly count: number;
     readonly statusKind: FamilyStatusKind | null;
@@ -89,58 +113,20 @@ export interface InboxChromeProps {
     readonly onResetRowIcons: () => void;
     readonly onCreate: () => void;
   };
-  readonly pinned: ComponentProps<typeof PinnedSection>;
-  readonly tabs: {
-    readonly items: readonly GroupTab[];
-    readonly activeKey: string;
-    readonly panelId: string;
-    readonly onSelect: (scope: GroupScope) => void;
-    readonly onManage: () => void;
-  };
-  readonly view: {
-    readonly preferences: ReturnType<typeof useViewPreferences>;
-    readonly harborPreferences: HarborPreferences;
-    readonly hostCount: number;
-    readonly filter: ThreadFilterPreset;
-    readonly onFilterChange: (filter: ThreadFilterPreset) => void;
-    readonly groupByRepository: boolean;
-    readonly onGroupByRepositoryChange: (enabled: boolean) => void;
-    readonly showUnregisteredWorktrees: boolean;
-    readonly onShowUnregisteredWorktreesChange: (enabled: boolean) => void;
-    readonly userPresets: readonly UserSidebarPreset[];
-    readonly lastAppliedPresetId: string | null;
-    readonly onPatchAppearance: (
-      patch: Partial<Record<AppearanceKey, unknown>>,
-    ) => void;
-    readonly onApplyPreset: (presetId: string) => void;
-    readonly onChangeSidebarMode: (mode: SidebarMode) => void;
-    readonly onRequestSavePreset: () => void;
-    readonly onUpdateUserPreset: (preset: UserSidebarPreset) => void;
-    readonly onCollapseAll: () => void;
-    readonly onReset: () => void;
-  };
+  readonly view: InboxChromeViewProps;
   readonly selection: InboxSelectionChrome;
 }
 
-export function InboxChrome({
-  announcement,
-  firstLevel,
-  surface,
-  showFeaturesSurface,
-  onSurfaceChange,
-  features,
-  pinned,
-  tabs,
-  view,
-  selection,
-}: InboxChromeProps) {
+export function resolveChromeToolbarControls(input: {
+  readonly firstLevel: SidebarMode;
+  readonly view: InboxChromeViewProps;
+  readonly selection: InboxSelectionChrome;
+}): {
+  readonly presetLabel: string;
+  readonly toolbarButtons: ReactNode;
+} {
+  const { firstLevel, view, selection } = input;
   const threadSelectionAllowed = firstLevel !== "workspaces";
-  const projects = !showFeaturesSurface || surface === "projects";
-  const visibleRowIconCount = visibleFeatureRowIconCount(features.rowIcons);
-  const hasHiddenRowIcons =
-    visibleRowIconCount < FEATURE_ROW_ICON_ITEMS.length;
-  const featureViewOptionsActive =
-    features.sort !== "activity" || hasHiddenRowIcons;
   const activePresetMatch = matchSidebarPreset({
     preferences: view.harborPreferences,
     sidebarMode: firstLevel,
@@ -197,83 +183,64 @@ export function InboxChrome({
 
   const selectToggle =
     threadSelectionAllowed && view.harborPreferences.showBulkSelectButton ? (
-    <button
-      type="button"
-      aria-label={selection.active ? "Thread selection active" : "Select threads"}
-      title={selection.active ? "Thread selection active" : "Select threads"}
-      disabled={selection.active}
-      data-bb-icon-button=""
-      onClick={selection.onBegin}
-      className={cn(
-        "flex size-6 items-center justify-center rounded-md",
-        "focus-visible:outline-none disabled:opacity-50",
-        selection.active ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS,
-      )}
-    >
-      <Icon name="ListTodo" className="size-3.5" aria-hidden />
-    </button>
-  ) : null;
+      <button
+        type="button"
+        aria-label={selection.active ? "Thread selection active" : "Select threads"}
+        title={selection.active ? "Thread selection active" : "Select threads"}
+        disabled={selection.active}
+        data-bb-icon-button=""
+        onClick={selection.onBegin}
+        className={cn(
+          "flex size-6 items-center justify-center rounded-md",
+          "focus-visible:outline-none disabled:opacity-50",
+          selection.active ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS,
+        )}
+      >
+        <Icon name="ListTodo" className="size-3.5" aria-hidden />
+      </button>
+    ) : null;
+
+  return {
+    presetLabel,
+    toolbarButtons: (
+      <>
+        {selection.active ? null : viewMenu}
+        {selectToggle}
+      </>
+    ),
+  };
+}
+
+export function InboxChrome({
+  announcement,
+  firstLevel,
+  surface,
+  showFeaturesSurface,
+  groupTabsRendered,
+  topSections,
+  presetLabel,
+  toolbarButtons,
+  features,
+  view,
+  selection,
+}: InboxChromeProps) {
+  const threadSelectionAllowed = firstLevel !== "workspaces";
+  const projects = !showFeaturesSurface || surface === "projects";
+  const visibleRowIconCount = visibleFeatureRowIconCount(features.rowIcons);
+  const hasHiddenRowIcons =
+    visibleRowIconCount < FEATURE_ROW_ICON_ITEMS.length;
+  const featureViewOptionsActive =
+    features.sort !== "activity" || hasHiddenRowIcons;
 
   return (
     <>
       <output className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
       </output>
-      {showFeaturesSurface ? (
-        <SegmentedBar
-          ariaLabel="What the sidebar lists"
-          steadyLabel
-          value={surface}
-          onChange={onSurfaceChange}
-          items={[
-            {
-              value: "features",
-              label: "Features",
-              icon: "Puzzle",
-              ariaControls: tabs.panelId,
-              badge:
-                features.count > 0 ? (
-                  <span className="tabular-nums opacity-70">{features.count}</span>
-                ) : undefined,
-            },
-            {
-              value: "projects",
-              label: "Projects",
-              icon: "GridView",
-              ariaControls: tabs.panelId,
-            },
-          ]}
-        />
-      ) : null}
-      {projects &&
-      threadSelectionAllowed &&
-      view.harborPreferences.showPinnedSection &&
-      pinned.pinned.length > 0 ? (
-        <div
-          className={cn(
-            "shrink-0 max-h-[38vh] overflow-y-auto pb-1.5",
-            CHROME_EDGE_CLASS,
-          )}
-        >
-          <PinnedSection {...pinned} />
-        </div>
-      ) : null}
+      {topSections}
       {projects ? (
         <div className="shrink-0">
-          {view.harborPreferences.showGroupTabs ? (
-            <GroupTabs
-              tabs={tabs.items}
-              activeKey={tabs.activeKey}
-              panelId={tabs.panelId}
-              onSelect={tabs.onSelect}
-              onManage={tabs.onManage}
-              scopeStrip={view.preferences.scopeStrip}
-              showManageButton={view.harborPreferences.showGroupManageButton}
-            >
-              {selection.active ? null : viewMenu}
-              {selectToggle}
-            </GroupTabs>
-          ) : (
+          {!groupTabsRendered ? (
             <div
               data-harbor-compact-toolbar=""
               className={cn(
@@ -298,11 +265,10 @@ export function InboxChrome({
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
-                {selection.active ? null : viewMenu}
-                {selectToggle}
+                {toolbarButtons}
               </div>
             </div>
-          )}
+          ) : null}
 
           {threadSelectionAllowed && selection.active ? (
             <SelectionBar selection={selection} />

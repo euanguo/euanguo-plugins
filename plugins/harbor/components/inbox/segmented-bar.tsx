@@ -27,6 +27,7 @@ export function SegmentedBar<T extends string>({
   ariaLabel,
   className,
   steadyLabel = false,
+  compact = false,
   onChange,
 }: {
   readonly value: T;
@@ -34,6 +35,7 @@ export function SegmentedBar<T extends string>({
   readonly ariaLabel: string;
   readonly className?: string;
   readonly steadyLabel?: boolean;
+  readonly compact?: boolean;
   readonly onChange: (value: T) => void;
 }) {
   const { strip, pill } = useSlidingPill();
@@ -43,7 +45,11 @@ export function SegmentedBar<T extends string>({
       ref={strip}
       role="tablist"
       aria-label={ariaLabel}
-      className={cn("relative flex h-8 shrink-0 items-center gap-0.5 px-1.5", className)}
+      className={cn(
+        "relative flex shrink-0 items-center gap-0.5 px-1.5",
+        compact ? "h-7" : "h-8",
+        className,
+      )}
     >
       <span ref={pill} aria-hidden className={cn(SLIDING_PILL_CLASS, "bg-sidebar-accent")} />
       {items.map((item) => {
@@ -59,7 +65,8 @@ export function SegmentedBar<T extends string>({
             data-active={active ? "true" : undefined}
             onClick={() => onChange(item.value)}
             className={cn(
-              "relative z-10 flex h-6 flex-1 items-center justify-center gap-1 rounded-md text-2xs",
+              "relative z-10 flex flex-1 items-center justify-center rounded-md text-2xs",
+              compact ? "h-5 gap-0.5" : "h-6 gap-1",
               "transition-colors duration-150 ease-out motion-reduce:transition-none",
               "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               active
@@ -67,7 +74,7 @@ export function SegmentedBar<T extends string>({
                 : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
             )}
           >
-            <Icon name={item.icon} className="size-3" aria-hidden />
+            <Icon name={item.icon} className={compact ? "size-2.5" : "size-3"} aria-hidden />
             {steadyLabel ? (
               <span className="grid justify-items-center">
                 <span aria-hidden className="invisible col-start-1 row-start-1 font-medium">

@@ -58,7 +58,9 @@ function createKvHarness(initial?: unknown) {
 describe("sidebar preset store & schemas", () => {
   it("validates custom preset ids and rejects reserved built-ins or unsafe ids", () => {
     assert.equal(customPresetIdSchema.safeParse("work-cockpit").success, false);
-    assert.equal(customPresetIdSchema.safeParse("ultra-zen").success, false);
+    assert.equal(customPresetIdSchema.safeParse("clean-slate").success, false);
+    assert.equal(customPresetIdSchema.safeParse("focus-stream").success, false);
+    assert.equal(customPresetIdSchema.safeParse("workspace-board").success, false);
     assert.equal(customPresetIdSchema.safeParse("__proto__").success, false);
     assert.equal(customPresetIdSchema.safeParse("custom-focus").success, true);
 
@@ -92,8 +94,12 @@ describe("sidebar preset store & schemas", () => {
     assert.equal(resolved.length, 1);
     assert.equal(resolved[0]?.id, "custom-one");
 
-    const { sidebarRowLayout: _omitted, dedupeWorktreeRows: _dedupeOmitted, ...minimalBlocks } =
-      validSnapshot.blocks;
+    const {
+      sidebarRowLayout: _omitted,
+      sidebarSectionLayout: _sectionOmitted,
+      dedupeWorktreeRows: _dedupeOmitted,
+      ...minimalBlocks
+    } = validSnapshot.blocks;
     const normalizedResolved = resolveStoredSidebarPresets([
       {
         ...validItem,
@@ -102,14 +108,16 @@ describe("sidebar preset store & schemas", () => {
           ...validSnapshot,
           blocks: {
             ...minimalBlocks,
-            showFeaturesSurface: false,
           },
         },
       },
     ]);
     assert.equal(normalizedResolved.length, 1);
-    assert.equal(normalizedResolved[0]?.snapshot.blocks.showFeaturesSurface, "off");
     assert.deepEqual(normalizedResolved[0]?.snapshot.blocks.sidebarRowLayout, {});
+    assert.deepEqual(
+      normalizedResolved[0]?.snapshot.blocks.sidebarSectionLayout,
+      {},
+    );
     assert.equal(normalizedResolved[0]?.snapshot.blocks.dedupeWorktreeRows, true);
   });
 

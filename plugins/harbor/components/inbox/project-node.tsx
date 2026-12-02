@@ -37,6 +37,7 @@ import {
   useTreeLiveState,
 } from "@/components/inbox/tree-row-handlers-context";
 import { rollupSignalCount } from "@/lib/domain/rollup";
+import { isSidebarSectionVisible } from "@/lib/domain/sidebar-section-layout";
 import type {
   ProjectNode as ProjectNodeModel,
   WorkspaceNode,
@@ -533,6 +534,10 @@ export const ProjectNode = memo(function ProjectNode({
         />
       ) : null}
       {expanded &&
+      isSidebarSectionVisible(
+        treeActions.preferences.sidebarSectionLayout,
+        "featuresSwitch",
+      ) &&
       treeActions.preferences.showFeatureLinkRow &&
       inFeatures !== null ? (
         <InFeaturesLine

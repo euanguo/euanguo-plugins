@@ -23,6 +23,10 @@ import {
   getSidebarPreset,
 } from "@/lib/domain/sidebar-presets";
 import {
+  featuresSurfaceModeFromLayout,
+  resolveSidebarSectionLayout,
+} from "@/lib/domain/sidebar-section-layout";
+import {
   SIDEBAR_PRESET_IDS,
   type AppearanceKey,
   type SidebarPresetId,
@@ -188,7 +192,13 @@ export function useInboxActions(input: {
           viewPreferences.setOrganizationMode(order.organizationMode);
           viewPreferences.setScopeStrip(order.scopeStrip);
         }
-        if (userPreset.snapshot.blocks.showFeaturesSurface === "off") {
+        if (
+          featuresSurfaceModeFromLayout(
+            resolveSidebarSectionLayout(
+              userPreset.snapshot.blocks.sidebarSectionLayout,
+            ),
+          ) === "off"
+        ) {
           patchViewState({ surface: "projects" });
         }
         sidebarPresets.setLastAppliedPresetId(userPreset.id);
@@ -199,7 +209,11 @@ export function useInboxActions(input: {
       const preset = getSidebarPreset(presetId as SidebarPresetId);
       void setAppearance(blocksToAppearancePatch(preset.appearance));
       viewPreferences.setSidebarMode(preset.sidebarMode);
-      if (preset.appearance.showFeaturesSurface === "off") {
+      if (
+        featuresSurfaceModeFromLayout(
+          resolveSidebarSectionLayout(preset.appearance.sidebarSectionLayout),
+        ) === "off"
+      ) {
         patchViewState({ surface: "projects" });
       }
       sidebarPresets.setLastAppliedPresetId(preset.id);

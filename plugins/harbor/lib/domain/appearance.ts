@@ -27,9 +27,9 @@ import {
   WORKTREE_LABEL_OPTIONS,
   normalizeFeatureBranchTemplate,
   normalizeFeatureDefaultBase,
-  normalizeFeaturesSurfaceMode,
 } from "./preferences.ts";
 import { normalizeStoredSidebarRowLayout } from "./thread-row-layout.ts";
+import { normalizeStoredSidebarSectionLayout } from "./sidebar-section-layout.ts";
 
 /** The key the whole record lives under. One kv row, read and written whole. */
 export const APPEARANCE_KV_KEY = "appearance:v2";
@@ -40,6 +40,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   palettePreset: "Default",
   sidebarTextSize: "default",
   sidebarRowLayout: {},
+  sidebarSectionLayout: {},
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
   showQuickActions: true,
@@ -55,13 +56,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   featureRowShowNewThread: true,
   featureRowShowHub: true,
   featureRowShowDisclosure: true,
-  showFeaturesSurface: "always",
-  showGroupTabs: true,
-  worktreeGrouping: "multi-only",
-  showPinnedSection: true,
-  showWorkingSection: false,
-  showParkedShelves: true,
-  showModeSwitcher: true,
+  worktreeGrouping: "flat",
   showBulkSelectButton: true,
   showGroupManageButton: true,
   headerWorkspaceTabs: "auto",
@@ -104,6 +99,8 @@ export function validAppearanceValue(
       return isOption(value, SIDEBAR_TEXT_SIZE_OPTIONS);
     case "sidebarRowLayout":
       return normalizeStoredSidebarRowLayout(value) !== null;
+    case "sidebarSectionLayout":
+      return normalizeStoredSidebarSectionLayout(value) !== null;
     case "worktreeLabel":
       return isOption(value, WORKTREE_LABEL_OPTIONS);
     case "defaultChildExpansion":
@@ -116,8 +113,6 @@ export function validAppearanceValue(
       return isOption(value, HEADER_WORKSPACE_TABS_OPTIONS);
     case "projectBadgeDisplay":
       return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
-    case "showFeaturesSurface":
-      return normalizeFeaturesSurfaceMode(value) !== null;
     case "pageSize":
       return (
         typeof value === "number" &&
@@ -138,11 +133,6 @@ export function validAppearanceValue(
     case "featureRowShowNewThread":
     case "featureRowShowHub":
     case "featureRowShowDisclosure":
-    case "showGroupTabs":
-    case "showPinnedSection":
-    case "showWorkingSection":
-    case "showParkedShelves":
-    case "showModeSwitcher":
     case "showBulkSelectButton":
     case "showGroupManageButton":
     case "enableHoverPreview":
@@ -177,6 +167,11 @@ export function normalizeAppearanceValue<K extends AppearanceKey>(
       | AppearanceValues[K]
       | undefined;
   }
+  if (key === "sidebarSectionLayout") {
+    return (normalizeStoredSidebarSectionLayout(value) ?? undefined) as
+      | AppearanceValues[K]
+      | undefined;
+  }
   if (key === "featureBranchTemplate") {
     return (normalizeFeatureBranchTemplate(value) ?? undefined) as
       | AppearanceValues[K]
@@ -184,11 +179,6 @@ export function normalizeAppearanceValue<K extends AppearanceKey>(
   }
   if (key === "featureDefaultBase") {
     return (normalizeFeatureDefaultBase(value) ?? undefined) as
-      | AppearanceValues[K]
-      | undefined;
-  }
-  if (key === "showFeaturesSurface") {
-    return (normalizeFeaturesSurfaceMode(value) ?? undefined) as
       | AppearanceValues[K]
       | undefined;
   }

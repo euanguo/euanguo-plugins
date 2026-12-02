@@ -88,6 +88,7 @@ import type {
   WorktreeGroupingMode,
 } from "../schemas/settings.ts";
 import type { SidebarMode } from "./organization.ts";
+import type { PinnedSectionScope } from "./sidebar-section-layout.ts";
 
 /**
  * Resolves whether the Features cockpit switcher & surface are active:
@@ -95,11 +96,11 @@ import type { SidebarMode } from "./organization.ts";
  * activates whenever there is at least one ongoing (active or parked) Feature.
  */
 export function resolveFeaturesSurfaceVisible(input: {
-  readonly mode: FeaturesSurfaceMode | boolean;
+  readonly mode: FeaturesSurfaceMode;
   readonly features: readonly Feature[];
 }): boolean {
-  if (input.mode === "always" || input.mode === true) return true;
-  if (input.mode === "off" || input.mode === false) return false;
+  if (input.mode === "always") return true;
+  if (input.mode === "off") return false;
   return ownedFeatureIds(input.features).size > 0;
 }
 
@@ -178,11 +179,11 @@ export interface InboxViewInput {
    */
   readonly featureProjectIds?: readonly string[];
   /** Features surface visibility mode (`auto` shows whenever active/parked features exist; `off` forces Projects view). */
-  readonly showFeaturesSurface?: FeaturesSurfaceMode | boolean;
+  readonly showFeaturesSurface?: FeaturesSurfaceMode;
   /** How worktrees are structured per project (`multi-only`, `always`, `flat`). */
   readonly worktreeGrouping?: WorktreeGroupingMode;
-  /** Whether pinned conversations lift into a dedicated top section. */
-  readonly showPinnedSection?: boolean;
+  /** How the Pinned section is displayed (`all-groups`, `active-group`, or `off`). */
+  readonly pinnedScope?: PinnedSectionScope;
   /** Whether live working/attention conversations collect into a Working strip in Tree mode. */
   readonly showWorkingSection?: boolean;
 }
@@ -262,8 +263,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     featureFilter = "all",
     workspaceChanges,
     showFeaturesSurface = "always",
-    worktreeGrouping = "multi-only",
-    showPinnedSection = true,
+    worktreeGrouping = "flat",
+    pinnedScope = "all-groups",
     showWorkingSection = false,
   } = input;
   const featuresSurfaceVisible = resolveFeaturesSurfaceVisible({
@@ -490,18 +491,31 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     now,
   );
   /**
-   * Pins come from every project, the feature containers included: a pinned
-   * root conversation is the user's own shortcut, wherever it runs.
+   * Global pins stay reachable from every group, while `"active-group"` narrows
+   * pinned rows to match the selected Group tab when not on `"All"`.
    */
   const { pinned: rawPinnedFamilies, rest: unpinnedGroups } =
-    input.sidebarMode !== "workspaces" && showPinnedSection
+    input.sidebarMode !== "workspaces" && pinnedScope !== "off"
       ? splitPinnedFamilies(filteredGroups)
       : { pinned: [] as PinnedFamily[], rest: filteredGroups };
 
   const sectionNameById = new Map(
     organization.sections.map((section) => [section.id, section.name]),
   );
-  const pinnedFamilies = rawPinnedFamilies.filter((entry) =>
+  const pinnedInScope =
+    pinnedScope === "active-group" && groupScope.kind !== "all"
+      ? rawPinnedFamilies.filter(
+          (entry) =>
+            !containerProjectIds.has(entry.projectId) &&
+            projectInScope(
+              groupScope,
+              organization.assignment,
+              organizationIds,
+              entry.projectId,
+            ),
+        )
+      : rawPinnedFamilies;
+  const pinnedFamilies = pinnedInScope.filter((entry) =>
     matchesFamilySearch({
       projectId: entry.projectId,
       projectName: entry.projectName,

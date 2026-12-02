@@ -14,7 +14,6 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
-  featuresSurfaceModeSchema,
   organizationModeSchema,
   projectSortSchema,
   scopeStripModeSchema,
@@ -23,6 +22,7 @@ import {
   worktreeSortSchema,
 } from "./settings.ts";
 import { storedSidebarRowLayoutSchema } from "./thread-row-layout.ts";
+import { storedSidebarSectionLayoutSchema } from "./sidebar-section-layout.ts";
 
 export const MAX_SIDEBAR_PRESETS = 24;
 export const MAX_SIDEBAR_PRESET_ID_LENGTH = 64;
@@ -49,6 +49,7 @@ export function validCustomPresetId(value: string): boolean {
 export const sidebarPresetAppearanceSchema = z.object({
   sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
   sidebarRowLayout: storedSidebarRowLayoutSchema.default({}),
+  sidebarSectionLayout: storedSidebarSectionLayoutSchema.default({}),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS),
   showQuickActions: z.boolean(),
@@ -56,13 +57,7 @@ export const sidebarPresetAppearanceSchema = z.object({
   featureRowShowNewThread: z.boolean(),
   featureRowShowHub: z.boolean(),
   featureRowShowDisclosure: z.boolean(),
-  showFeaturesSurface: featuresSurfaceModeSchema,
-  showGroupTabs: z.boolean(),
   worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS),
-  showPinnedSection: z.boolean(),
-  showWorkingSection: z.boolean(),
-  showParkedShelves: z.boolean(),
-  showModeSwitcher: z.boolean(),
   showBulkSelectButton: z.boolean(),
   showGroupManageButton: z.boolean(),
   headerWorkspaceTabs: z.enum(HEADER_WORKSPACE_TABS_OPTIONS),

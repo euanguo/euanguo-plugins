@@ -1,5 +1,4 @@
-import { useEffect, useRef } from "react";
-import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import { useEffect, useRef, type ReactNode } from "react";
 import { bindDismissOnScrollAndDrag } from "@/lib/ui/overlay-coordinator";
 
 import {
@@ -10,26 +9,22 @@ import {
 import { ParkedFeaturesShelf } from "@/components/inbox/feature-parked-shelf";
 import { FocusLaneList } from "@/components/inbox/focus-lane-list";
 import { GroupSection } from "@/components/inbox/group-section";
-import { ParkedShelf } from "@/components/inbox/parked-shelf";
-import { WorkingSection } from "@/components/inbox/working-section";
+import { TREE_SCROLL_CLASS } from "@/components/inbox/inbox-layout";
 import {
   OrderChangedNotice,
   ThreadLoadFailure,
   ThreadViewNotice,
 } from "@/components/inbox/thread-view-status";
-import { TREE_SCROLL_CLASS } from "@/components/inbox/inbox-layout";
 // The host's scrollport is turned off here, so the stylesheet travels with the
 // element that owns the scrolling.
 import "@/components/inbox/sidebar-geometry.css";
-import type { useLifecycle } from "@/hooks/use-lifecycle";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import type { Feature } from "@/lib/domain/features";
 import type { ProjectGroup } from "@/lib/domain/groups";
-import type { FocusLane, WorkingEntry } from "@/lib/domain/focus-view";
+import type { FocusLane } from "@/lib/domain/focus-view";
 import type { OrganizationMode, SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
 import type { ThreadFilterPreset } from "@/lib/domain/thread-management";
-import type { SidebarRowLayout } from "@/lib/domain/thread-row-layout";
 import type { GroupNode } from "@/lib/domain/tree";
 import type { ThreadViewSource } from "@/lib/domain/thread-snapshot";
 import type { SidebarSurface } from "@/lib/ui/view-state";
@@ -68,9 +63,10 @@ export interface InboxTreePanelProps {
     readonly onUnpark: (featureId: string) => void;
     readonly onReopen: (featureId: string) => void;
   };
+  readonly beforeSections?: ReactNode;
+  readonly afterSections?: ReactNode;
   readonly tree: {
     readonly nodes: readonly GroupNode[];
-    readonly workingEntries: readonly WorkingEntry[];
     readonly focusLanes: readonly FocusLane[];
     readonly focusPageSize: number;
     readonly groups: readonly ProjectGroup[];
@@ -99,25 +95,9 @@ export interface InboxTreePanelProps {
     };
   };
   readonly shelves: {
-    readonly shown: boolean;
-    readonly snoozed: readonly PluginSidebarThread[];
-    readonly settled: readonly PluginSidebarThread[];
-    readonly pendingSettled: number;
-    readonly showSnoozed: boolean;
     readonly showSettled: boolean;
     readonly activeThreadId: string | null;
-    readonly lifecycle: ReturnType<typeof useLifecycle>;
-    readonly navigate: () => void;
     readonly now: number;
-    readonly sidebarRowLayout: SidebarRowLayout;
-    readonly settledLimit: number;
-    readonly settledPageSize: number;
-    readonly searching: boolean;
-    readonly settledPages: number;
-    readonly toggleSnoozed: () => void;
-    readonly toggleSettled: () => void;
-    readonly loadMoreSettled: () => void;
-    readonly showLessSettled: () => void;
   };
 }
 
@@ -130,6 +110,8 @@ export function InboxTreePanel({
   ordering,
   empty,
   features,
+  beforeSections,
+  afterSections,
   tree,
   shelves,
 }: InboxTreePanelProps) {
@@ -181,6 +163,7 @@ export function InboxTreePanel({
         </div>
       ) : (
         <div key={isFeaturesSurface ? "features" : "projects"} ref={attachTreeAutoAnimateRef}>
+          {beforeSections}
           {isFeaturesSurface ? (
             <>
               <FeaturesSection
@@ -199,6 +182,13 @@ export function InboxTreePanel({
                 onFinish={features.actions.onFinish}
                 onDelete={features.actions.onDelete}
               />
+              {shelves.showSettled ? (
+                <FinishedShelf
+                  archived={features.archived}
+                  onReopen={features.onReopen}
+                  onDelete={features.actions.onDelete}
+                />
+              ) : null}
             </>
           ) : firstLevel === "focus" ? (
             <FocusLaneList
@@ -208,70 +198,24 @@ export function InboxTreePanel({
               searching={empty.searching}
             />
           ) : (
-            <>
-              {firstLevel === "threads" ? (
-                <WorkingSection entries={tree.workingEntries} />
-              ) : null}
-              {tree.nodes.map((node) => (
-                <GroupSection
-                  key={node.groupId ?? "__ungrouped__"}
-                  node={node}
-                  groups={tree.groups}
-                  hideHeader={!tree.showGroupHeaders}
-                  groupKind={isMachineMode ? "machine" : "group"}
-                  groupAssignment={tree.groupAssignment}
-                  onAssignGroup={tree.assignGroup}
-                  onNewThreadInProject={tree.seedFromProject}
-                  onNewWorktree={tree.seedNewWorktree}
-                  projectColorOverrides={tree.projectColorOverrides}
-                  projectIcons={tree.projectIcons}
-                  projectReorder={tree.projectReorder}
-                />
-              ))}
-            </>
+            tree.nodes.map((node) => (
+              <GroupSection
+                key={node.groupId ?? "__ungrouped__"}
+                node={node}
+                groups={tree.groups}
+                hideHeader={!tree.showGroupHeaders}
+                groupKind={isMachineMode ? "machine" : "group"}
+                groupAssignment={tree.groupAssignment}
+                onAssignGroup={tree.assignGroup}
+                onNewThreadInProject={tree.seedFromProject}
+                onNewWorktree={tree.seedNewWorktree}
+                projectColorOverrides={tree.projectColorOverrides}
+                projectIcons={tree.projectIcons}
+                projectReorder={tree.projectReorder}
+              />
+            ))
           )}
-          {shelves.shown ? (
-            <>
-              <ParkedShelf
-                label="Snoozed"
-                threads={shelves.snoozed}
-                expanded={shelves.showSnoozed}
-                onToggle={shelves.toggleSnoozed}
-                shelf="snoozed"
-                activeThreadId={shelves.activeThreadId}
-                lifecycle={shelves.lifecycle}
-                onNavigate={shelves.navigate}
-                now={shelves.now}
-                sidebarRowLayout={shelves.sidebarRowLayout}
-              />
-              <ParkedShelf
-                label="Settled"
-                threads={shelves.settled}
-                pendingCount={shelves.pendingSettled}
-                expanded={shelves.showSettled}
-                onToggle={shelves.toggleSettled}
-                shelf="settled"
-                activeThreadId={shelves.activeThreadId}
-                lifecycle={shelves.lifecycle}
-                onNavigate={shelves.navigate}
-                now={shelves.now}
-                sidebarRowLayout={shelves.sidebarRowLayout}
-                settledLimit={shelves.settledLimit}
-                settledPageSize={shelves.settledPageSize}
-                searching={shelves.searching}
-                page={shelves.settledPages}
-                onLoadMore={shelves.loadMoreSettled}
-                onShowLess={shelves.showLessSettled}
-              />
-              {isFeaturesSurface ? (
-                <FinishedShelf
-                  archived={features.archived}
-                  onReopen={features.onReopen}
-                  onDelete={features.actions.onDelete}
-                />
-              ) : null}
-            </>
-          ) : null}
+          {afterSections}
         </div>
       )}
     </div>

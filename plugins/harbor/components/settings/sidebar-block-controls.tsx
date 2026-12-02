@@ -6,9 +6,8 @@ import { Input } from "@bb-ui/input";
 import { Switch } from "@bb-ui/switch";
 
 export type StudioBlockCategory =
-  | "essentials"
-  | "shell"
-  | "headers"
+  | "containers"
+  | "features"
   | "defaults"
   | "all";
 import {
@@ -186,11 +185,10 @@ export const CATEGORY_TABS: readonly {
   readonly id: StudioBlockCategory;
   readonly label: string;
 }[] = [
-  { id: "essentials", label: "Essentials" },
-  { id: "shell", label: "Shell & Nav" },
-  { id: "headers", label: "Groups & Worktrees" },
-  { id: "defaults", label: "Defaults" },
-  { id: "all", label: "All blocks" },
+  { id: "containers", label: "Trees & Cards" },
+  { id: "features", label: "Features" },
+  { id: "defaults", label: "Defaults & Workbench" },
+  { id: "all", label: "All rules" },
 ];
 
 export function CollapsibleBlockGroup({

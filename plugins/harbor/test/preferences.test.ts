@@ -22,6 +22,14 @@ import {
   isSidebarRowCompact,
   resolveSidebarRowLayout,
 } from "../lib/domain/thread-row-layout.ts";
+import {
+  DEFAULT_SIDEBAR_SECTION_LAYOUT,
+  featuresSurfaceModeFromLayout,
+  findSidebarSectionPlacement,
+  isSidebarSectionVisible,
+  pinnedScopeFromLayout,
+  resolveSidebarSectionLayout,
+} from "../lib/domain/sidebar-section-layout.ts";
 
 describe("resolveHarborPreferences", () => {
   it("falls back to slim appearance:v2 defaults when undefined", () => {
@@ -47,13 +55,15 @@ describe("resolveHarborPreferences", () => {
       hub: true,
       disclosure: true,
     });
-    assert.equal(prefs.showFeaturesSurface, "always");
-    assert.equal(prefs.showGroupTabs, true);
-    assert.equal(prefs.worktreeGrouping, "multi-only");
-    assert.equal(prefs.showPinnedSection, true);
-    assert.equal(prefs.showWorkingSection, false);
-    assert.equal(prefs.showParkedShelves, true);
-    assert.equal(prefs.showModeSwitcher, true);
+    assert.deepEqual(prefs.sidebarSectionLayout, DEFAULT_SIDEBAR_SECTION_LAYOUT);
+    assert.equal(featuresSurfaceModeFromLayout(prefs.sidebarSectionLayout), "always");
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "groupTabs"), true);
+    assert.equal(prefs.worktreeGrouping, "flat");
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "pinned"), true);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "working"), false);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "snoozed"), true);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "settled"), true);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "modeSwitcher"), true);
     assert.equal(prefs.showBulkSelectButton, true);
     assert.equal(prefs.showGroupManageButton, true);
     assert.equal(prefs.headerWorkspaceTabs, "auto");
@@ -89,15 +99,17 @@ describe("resolveHarborPreferences", () => {
       ],
       keep: ["middle" as const],
     };
+    const customStoredSectionLayout = {
+      top: ["pinned:active-group", "featuresSwitch:auto"],
+      before: ["working"],
+      after: ["snoozed"],
+      bottom: [],
+      hidden: ["groupTabs:always", "settled", "modeSwitcher:compact"],
+    };
     const prefs = resolveHarborPreferences({
       sidebarRowLayout: customStoredLayout,
-      showFeaturesSurface: "auto",
-      showGroupTabs: false,
+      sidebarSectionLayout: customStoredSectionLayout,
       worktreeGrouping: "always",
-      showPinnedSection: false,
-      showWorkingSection: true,
-      showParkedShelves: false,
-      showModeSwitcher: false,
       showBulkSelectButton: false,
       showGroupManageButton: false,
       headerWorkspaceTabs: "off",
@@ -114,21 +126,24 @@ describe("resolveHarborPreferences", () => {
       workspaceShowQuickActions: false,
       dedupeWorktreeRows: false,
     });
-    assert.equal(prefs.showFeaturesSurface, "auto");
-    assert.equal(prefs.showGroupTabs, false);
+    assert.equal(featuresSurfaceModeFromLayout(prefs.sidebarSectionLayout), "auto");
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "groupTabs"), false);
     assert.equal(prefs.worktreeGrouping, "always");
-    assert.equal(prefs.showPinnedSection, false);
-    assert.equal(prefs.showWorkingSection, true);
-    assert.equal(prefs.showParkedShelves, false);
+    assert.equal(pinnedScopeFromLayout(prefs.sidebarSectionLayout), "active-group");
+    assert.equal(findSidebarSectionPlacement(prefs.sidebarSectionLayout, "working").zone, "before");
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "snoozed"), true);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "settled"), false);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "modeSwitcher"), false);
+    assert.deepEqual(
+      prefs.sidebarSectionLayout,
+      resolveSidebarSectionLayout(customStoredSectionLayout),
+    );
     assert.deepEqual(
       prefs.sidebarRowLayout,
       resolveSidebarRowLayout(customStoredLayout),
     );
     assert.equal(findSidebarRowItemPlacement(prefs.sidebarRowLayout, "host").form, "always");
     assert.equal(findSidebarRowItemPlacement(prefs.sidebarRowLayout, "status").visible, false);
-    assert.equal(resolveHarborPreferences({ showFeaturesSurface: true }).showFeaturesSurface, "always");
-    assert.equal(resolveHarborPreferences({ showFeaturesSurface: false }).showFeaturesSurface, "off");
-    assert.equal(prefs.showModeSwitcher, false);
     assert.equal(prefs.showBulkSelectButton, false);
     assert.equal(prefs.showGroupManageButton, false);
     assert.equal(prefs.headerWorkspaceTabs, "off");
@@ -150,17 +165,15 @@ describe("resolveHarborPreferences", () => {
     const prefs = resolveHarborPreferences({
       worktreeGrouping: "invalid",
       sidebarRowLayout: "not-an-object",
-      showFeaturesSurface: "yes",
-      showModeSwitcher: "hide",
+      sidebarSectionLayout: "bad",
       projectBadgeDisplay: "emoji",
       headerWorkspaceTabs: 123,
       dedupeWorktreeRows: "sometimes",
     });
-    assert.equal(prefs.worktreeGrouping, "multi-only");
+    assert.equal(prefs.worktreeGrouping, "flat");
     assert.equal(prefs.sidebarTextSize, "default");
     assert.deepEqual(prefs.sidebarRowLayout, DEFAULT_SIDEBAR_ROW_LAYOUT);
-    assert.equal(prefs.showFeaturesSurface, "always");
-    assert.equal(prefs.showModeSwitcher, true);
+    assert.deepEqual(prefs.sidebarSectionLayout, DEFAULT_SIDEBAR_SECTION_LAYOUT);
     assert.equal(prefs.projectBadgeDisplay, "icon");
     assert.equal(prefs.headerWorkspaceTabs, "auto");
     assert.equal(prefs.dedupeWorktreeRows, true);

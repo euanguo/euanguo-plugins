@@ -12,14 +12,17 @@ import {
   resolvePresetSummaryLabel,
 } from "@/components/inbox/view-menu-blocks";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { SIDEBAR_MODE_LABELS } from "@/lib/domain/organization";
 import {
+  SIDEBAR_MODE_LABELS,
+  SIDEBAR_MODE_SHORT_LABELS,
+  SIDEBAR_MODES,
   ORGANIZATION_LABELS,
   ORGANIZATION_MODES,
   validOrganizationMode,
   type OrganizationMode,
   type SidebarMode,
 } from "@/lib/domain/organization";
+import { isSidebarSectionVisible } from "@/lib/domain/sidebar-section-layout";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import {
   SCOPE_STRIP_LABELS,
@@ -238,6 +241,29 @@ export function ViewMenu({
           </button>
         </div>
 
+        <fieldset className="m-0 grid grid-cols-3 gap-1 border-0 border-b border-border/50 bg-muted/15 px-2.5 py-1.5">
+          <legend className="sr-only">Sidebar layout mode</legend>
+          {SIDEBAR_MODES.map((mode) => {
+            const selected = sidebarMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onChangeSidebarMode(mode)}
+                className={cn(
+                  "inline-flex h-6 items-center justify-center rounded-md text-2xs font-medium transition-colors",
+                  selected
+                    ? "bg-background text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {SIDEBAR_MODE_SHORT_LABELS[mode]}
+              </button>
+            );
+          })}
+        </fieldset>
+
         <div
           role="tablist"
           aria-label="Quick composer sections"
@@ -436,7 +462,7 @@ export function ViewMenu({
                 </div>
               ) : null}
 
-              {preferences.showGroupTabs ? (
+              {isSidebarSectionVisible(preferences.sidebarSectionLayout, "groupTabs") ? (
                 <div className="space-y-1.5">
                   <span className="block text-xs font-medium text-foreground">
                     Group tabs layout

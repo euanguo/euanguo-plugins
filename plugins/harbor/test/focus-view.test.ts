@@ -174,7 +174,7 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
       selectionMode: false,
       sidebarMode: "threads",
       showWorkingSection: true,
-      showPinnedSection: true,
+      pinnedScope: "all-groups",
       groupScope: { kind: "all" },
       organization: { assignment: {}, sections: [] },
       organizationIds: new Set(),
@@ -209,6 +209,54 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
       g.projects.flatMap((p) => p.families.map((f) => f.root.id)),
     );
     assert.deepEqual(treeRootIds, ["t_idle"]);
+
+    const workGroupView = buildInboxView({
+      threads: [
+        thread("t_pin_work", "proj_a", { isPinned: true }),
+        thread("t_pin_personal", "proj_b", { isPinned: true }),
+      ],
+      projects: [project("proj_a"), project("proj_b")],
+      parkedThreadIds: new Set(),
+      shelfFor: () => "active",
+      wakeAtFor: () => null,
+      now: 1_000,
+      filterPreset: "all",
+      searchQuery: "",
+      selectedRootIds: new Set(),
+      selectionMode: false,
+      sidebarMode: "threads",
+      pinnedScope: "active-group",
+      groupScope: { kind: "group", groupId: "g_work" },
+      organization: {
+        assignment: { proj_a: "g_work", proj_b: "g_personal" },
+        sections: [
+          { id: "g_work", name: "Work", icon: "Folder" },
+          { id: "g_personal", name: "Personal", icon: "Home" },
+        ],
+      },
+      organizationIds: new Set(["g_work", "g_personal"]),
+      groups: [],
+      viewPreferences: {
+        organizationMode: "project",
+        projectSort: "manual",
+        threadSort: "manual",
+        worktreeSort: "manual",
+      },
+      projectOrder: {},
+      familyOrder: {},
+      workspaceOrder: {},
+      paths: { environments: {}, projects: {} },
+      workspaceIndex: testWorkspaceIndex(),
+      repoFacts: { repoKeyByProject: {} },
+      workspaceOwnership: undefined,
+      mergeRepos: false,
+      features: [],
+      featureAdoptions: {},
+    });
+    assert.deepEqual(
+      workGroupView.pinnedFamilies.map((entry) => entry.family.root.id),
+      ["t_pin_work"],
+    );
   });
 
   it("keeps active feature threads visible when showFeaturesSurface is disabled", () => {
@@ -273,8 +321,8 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
       selectionMode: false,
       sidebarMode: "focus",
       surface: "features",
-      showFeaturesSurface: false,
-      showPinnedSection: false,
+      showFeaturesSurface: "off",
+      pinnedScope: "off",
       groupScope: { kind: "all" },
       organization: { assignment: {}, sections: [] },
       organizationIds: new Set(),
