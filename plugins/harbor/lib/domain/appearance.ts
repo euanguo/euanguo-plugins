@@ -25,6 +25,7 @@ import {
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   ROW_STATUS_LABEL_MODES,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -42,6 +43,7 @@ export type { AppearanceKey, AppearanceValues };
 export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   palettePreset: "Default",
   rowDensity: "detailed",
+  sidebarTextSize: "default",
   statusDisplay: "dot",
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
@@ -118,6 +120,8 @@ export function validAppearanceValue(
       return isOption(value, PALETTE_PRESET_OPTIONS);
     case "rowDensity":
       return isOption(value, ROW_DENSITY_OPTIONS);
+    case "sidebarTextSize":
+      return isOption(value, SIDEBAR_TEXT_SIZE_OPTIONS);
     case "statusDisplay":
       return isOption(value, STATUS_DISPLAY_OPTIONS);
     case "worktreeLabel":

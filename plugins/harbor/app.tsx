@@ -11,6 +11,8 @@ import {
 import { WorkspaceBreadcrumb } from "@/components/header/WorkspaceBreadcrumb";
 import { NewChatPage } from "@/app/new-chat/NewChatPage";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
+import { SidebarStudioPage } from "@/app/studio/SidebarStudioPage";
+import { SIDEBAR_STUDIO_PANEL_PATH } from "@/app/studio/route";
 import { WorkspaceTabs } from "@/components/header/WorkspaceTabs";
 import { AppBridgeOverlay } from "@/components/AppBridgeOverlay";
 import { forkToNewWorkspace } from "@/app/fork";
@@ -109,6 +111,14 @@ export default definePluginApp((app) => {
     icon: "MessageSquarePlus",
     path: NEW_CHAT_PANEL_PATH,
     component: NewChatPage,
+    experimental_hideFromNavigation: true,
+  });
+  app.slots.navPanel({
+    id: "studio",
+    title: "Harbor Studio",
+    icon: "SlidersHorizontal",
+    path: SIDEBAR_STUDIO_PANEL_PATH,
+    component: SidebarStudioPage,
     experimental_hideFromNavigation: true,
   });
 

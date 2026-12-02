@@ -1,806 +1,615 @@
-import {
-  MenuCheckboxItem,
-  MenuItem,
-  MenuLabel,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuSub,
-} from "@/components/ui/menu";
+import { Icon } from "@bb-ui/icon";
 import { SIDEBAR_MODE_LABELS } from "@/lib/domain/organization";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import {
   SIDEBAR_PRESETS,
+  diffPresetBlocks,
+  extractPresetBlocksFromPreferences,
   type ActivePresetMatch,
   type SidebarElementCapabilities,
 } from "@/lib/domain/sidebar-presets";
 import {
-  CHILD_EXPANSION_OPTIONS,
   CHILD_THREAD_DISPLAY_OPTIONS,
   FEATURES_SURFACE_MODES,
-  HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
-  PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_STATUS_LABEL_MODES,
   SIDEBAR_MODES,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
-  WORKTREE_LABEL_OPTIONS,
   type AppearanceKey,
-  type ChildExpansionOption,
   type ChildThreadDisplayMode,
   type FeaturesSurfaceMode,
-  type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
-  type ProjectBadgeDisplayMode,
+  type RowDensity,
   type RowStatusLabelMode,
   type SidebarMode,
+  type SidebarTextSize,
   type StatusDisplay,
   type WorktreeGroupingMode,
-  type WorktreeLabelOption,
 } from "@/lib/schemas/settings";
 import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
+import { cn } from "@/lib/ui/utils";
 
-const WORKTREE_GROUPING_LABELS: Readonly<Record<WorktreeGroupingMode, string>> = {
-  "multi-only": "Multi-worktree only",
-  always: "Always show worktrees",
-  flat: "Flatten into thread rows",
+const TEXT_SIZE_SHORT_LABELS: Readonly<Record<SidebarTextSize, string>> = {
+  compact: "Compact",
+  default: "Default",
+  large: "Large",
 };
 
-const WORKTREE_LABEL_LABELS: Readonly<Record<WorktreeLabelOption, string>> = {
-  "alias-over-branch": "Alias over branch",
-  "alias-and-branch": "Alias & branch",
-  "branch-only": "Branch only",
+const ROW_DENSITY_SHORT_LABELS: Readonly<Record<RowDensity, string>> = {
+  compact: "Compact",
+  detailed: "Detailed",
 };
 
-const HOST_BADGE_LABELS: Readonly<Record<HostBadgeMode, string>> = {
-  off: "Off",
-  "remote-only": "Remote machines",
-  always: "All machines",
-};
-
-const STATUS_DISPLAY_LABELS: Readonly<Record<StatusDisplay, string>> = {
-  dot: "Colored dot",
-  icon: "Status icon",
+const STATUS_DISPLAY_SHORT_LABELS: Readonly<Record<StatusDisplay, string>> = {
+  dot: "Dot",
+  icon: "Icon",
   off: "Hidden",
 };
 
-const ROW_STATUS_LABEL_LABELS: Readonly<Record<RowStatusLabelMode, string>> = {
-  smart: "Smart (hide redundant)",
-  always: "Always show text",
+const ROW_STATUS_SHORT_LABELS: Readonly<Record<RowStatusLabelMode, string>> = {
+  smart: "Smart",
+  always: "Always",
   off: "Time only",
 };
 
-const FEATURES_SURFACE_LABELS: Readonly<Record<FeaturesSurfaceMode, string>> = {
-  auto: "Auto (when active)",
-  always: "Always visible",
+const WORKTREE_GROUPING_SHORT_LABELS: Readonly<
+  Record<WorktreeGroupingMode, string>
+> = {
+  "multi-only": "Multi",
+  always: "Always",
+  flat: "Flat",
+};
+
+const CHILD_THREAD_SHORT_LABELS: Readonly<
+  Record<ChildThreadDisplayMode, string>
+> = {
+  tree: "Tree",
+  "chip-only": "Count",
   off: "Hidden",
 };
 
-const HEADER_TABS_LABELS: Readonly<Record<HeaderWorkspaceTabsMode, string>> = {
-  auto: "Auto (pinned tabs)",
-  always: "Always visible",
-  off: "Hidden",
+const FEATURES_SURFACE_SHORT_LABELS: Readonly<
+  Record<FeaturesSurfaceMode, string>
+> = {
+  auto: "Auto",
+  always: "Always",
+  off: "Off",
 };
 
-const PROJECT_BADGE_LABELS: Readonly<Record<ProjectBadgeDisplayMode, string>> = {
-  icon: "Custom icon",
-  swatch: "Color swatch",
-  dot: "Minimal dot",
-  off: "Hidden",
+const HOST_BADGE_SHORT_LABELS: Readonly<Record<HostBadgeMode, string>> = {
+  off: "Off",
+  "remote-only": "Remote",
+  always: "All",
 };
 
-const CHILD_THREAD_LABELS: Readonly<Record<ChildThreadDisplayMode, string>> = {
-  tree: "Expandable tree",
-  "chip-only": "Count pill only",
-  off: "Hidden",
-};
+function QuickSegmentedRow<T extends string>({
+  label,
+  value,
+  options,
+  labels,
+  disabled = false,
+  note,
+  quickFixLabel,
+  onQuickFix,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: T;
+  readonly options: readonly T[];
+  readonly labels: Readonly<Record<T, string>>;
+  readonly disabled?: boolean;
+  readonly note?: string | null;
+  readonly quickFixLabel?: string;
+  readonly onQuickFix?: () => void;
+  readonly onChange: (next: T) => void;
+}) {
+  return (
+    <div className={cn("space-y-1.5", disabled && "opacity-65")}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">{label}</span>
+        {disabled && quickFixLabel && onQuickFix ? (
+          <button
+            type="button"
+            onClick={onQuickFix}
+            className="text-2xs font-medium text-primary hover:underline"
+          >
+            {quickFixLabel}
+          </button>
+        ) : null}
+      </div>
+      <div className="grid auto-cols-fr grid-flow-col gap-1 rounded-lg border border-border/60 bg-muted/40 p-0.5">
+        {options.map((option) => {
+          const selected = option === value;
+          return (
+            <button
+              key={option}
+              type="button"
+              disabled={disabled}
+              aria-pressed={selected}
+              onClick={() => {
+                if (!disabled && !selected) onChange(option);
+              }}
+              className={cn(
+                "h-7 rounded-md px-2 text-xs font-medium transition-colors",
+                selected
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {labels[option]}
+            </button>
+          );
+        })}
+      </div>
+      {note ? <p className="text-2xs text-muted-foreground">{note}</p> : null}
+    </div>
+  );
+}
 
-const CHILD_EXPANSION_LABELS: Readonly<Record<ChildExpansionOption, string>> = {
-  expanded: "Expanded by default",
-  collapsed: "Collapsed by default",
-};
+function QuickToggleChip({
+  label,
+  checked,
+  disabled = false,
+  onToggle,
+}: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={checked}
+      onClick={() => {
+        if (!disabled) onToggle();
+      }}
+      className={cn(
+        "flex h-8 items-center justify-between gap-2 rounded-lg border px-2.5 text-left text-xs transition-colors",
+        checked
+          ? "border-primary/45 bg-primary/8 font-medium text-foreground"
+          : "border-border/60 bg-background text-muted-foreground hover:border-border hover:text-foreground",
+        disabled && "cursor-not-allowed opacity-55",
+      )}
+    >
+      <span className="truncate">{label}</span>
+      <span
+        aria-hidden
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center rounded border text-2xs",
+          checked
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-border/80 bg-muted/40 text-transparent",
+        )}
+      >
+        <Icon name="Check" className="size-2.5" />
+      </span>
+    </button>
+  );
+}
+
+export function resolvePresetSummaryLabel(input: {
+  readonly activePresetMatch: ActivePresetMatch;
+  readonly userPresets: readonly UserSidebarPreset[];
+  readonly lastAppliedPresetId: string | null;
+  readonly preferences: HarborPreferences;
+}): {
+  readonly label: string;
+  readonly diffCount: number;
+  readonly dirtyUserPreset: UserSidebarPreset | null;
+} {
+  const { activePresetMatch, userPresets, lastAppliedPresetId, preferences } =
+    input;
+  if (activePresetMatch.kind === "user") {
+    return {
+      label: activePresetMatch.preset.name,
+      diffCount: 0,
+      dirtyUserPreset: null,
+    };
+  }
+  if (activePresetMatch.kind === "builtin") {
+    return {
+      label: activePresetMatch.preset.label,
+      diffCount: 0,
+      dirtyUserPreset: null,
+    };
+  }
+  const currentBlocks = extractPresetBlocksFromPreferences(preferences);
+  const dirtyUserPreset =
+    lastAppliedPresetId !== null
+      ? (userPresets.find((preset) => preset.id === lastAppliedPresetId) ?? null)
+      : null;
+  if (dirtyUserPreset !== null) {
+    return {
+      label: dirtyUserPreset.name,
+      diffCount: diffPresetBlocks(
+        currentBlocks,
+        dirtyUserPreset.snapshot.blocks,
+      ).length,
+      dirtyUserPreset,
+    };
+  }
+  const dirtyBuiltin =
+    lastAppliedPresetId !== null
+      ? (SIDEBAR_PRESETS.find((preset) => preset.id === lastAppliedPresetId) ??
+        null)
+      : null;
+  if (dirtyBuiltin !== null) {
+    return {
+      label: dirtyBuiltin.label,
+      diffCount: diffPresetBlocks(currentBlocks, dirtyBuiltin.appearance)
+        .length,
+      dirtyUserPreset: null,
+    };
+  }
+  return {
+    label: "Custom",
+    diffCount: 0,
+    dirtyUserPreset: null,
+  };
+}
 
 /**
- * View menu composition blocks: built-in + custom presets, layout mode,
- * and categorized building-block controls covering every visible element.
+ * Presets + layout mode tab inside the Quick Composer Popover.
  */
-export function ViewMenuPresetsAndBlocks({
+export function ViewMenuPresetsTab({
   sidebarMode,
-  preferences,
   userPresets,
   activePresetMatch,
-  lastAppliedPresetId,
-  capabilities,
-  onPatchAppearance,
+  dirtyUserPreset,
   onApplyPreset,
   onChangeSidebarMode,
   onRequestSavePreset,
   onUpdateUserPreset,
+  onClosePopover,
 }: {
   readonly sidebarMode: SidebarMode;
-  readonly preferences: HarborPreferences;
   readonly userPresets: readonly UserSidebarPreset[];
   readonly activePresetMatch: ActivePresetMatch;
-  readonly lastAppliedPresetId: string | null;
-  readonly capabilities: SidebarElementCapabilities;
-  readonly onPatchAppearance: (
-    patch: Partial<Record<AppearanceKey, unknown>>,
-  ) => void;
+  readonly dirtyUserPreset: UserSidebarPreset | null;
   readonly onApplyPreset: (presetId: string) => void;
   readonly onChangeSidebarMode: (mode: SidebarMode) => void;
   readonly onRequestSavePreset: () => void;
   readonly onUpdateUserPreset?: (preset: UserSidebarPreset) => void;
+  readonly onClosePopover: () => void;
 }) {
   const activePresetId =
     activePresetMatch.kind === "user" || activePresetMatch.kind === "builtin"
       ? activePresetMatch.preset.id
       : "";
 
-  const dirtyUserPreset =
-    activePresetMatch.kind === "custom" && lastAppliedPresetId !== null
-      ? (userPresets.find((preset) => preset.id === lastAppliedPresetId) ?? null)
-      : null;
+  return (
+    <div className="space-y-3">
+      <QuickSegmentedRow
+        label="Layout mode"
+        value={sidebarMode}
+        options={SIDEBAR_MODES}
+        labels={SIDEBAR_MODE_LABELS}
+        onChange={onChangeSidebarMode}
+      />
 
-  const dirtyBuiltinPreset =
-    activePresetMatch.kind === "custom" &&
-    lastAppliedPresetId !== null &&
-    dirtyUserPreset === null
-      ? (SIDEBAR_PRESETS.find((preset) => preset.id === lastAppliedPresetId) ??
-        null)
-      : null;
+      {userPresets.length > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+              My presets
+            </span>
+            {dirtyUserPreset !== null && onUpdateUserPreset !== undefined ? (
+              <button
+                type="button"
+                onClick={() => onUpdateUserPreset(dirtyUserPreset)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10"
+              >
+                <Icon name="Edit" className="size-2.5" aria-hidden />
+                <span>Update “{dirtyUserPreset.name}”</span>
+              </button>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            {userPresets.map((preset) => {
+              const selected = activePresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onApplyPreset(preset.id)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                    selected
+                      ? "border-primary/50 bg-primary/8 text-foreground"
+                      : "border-border/60 bg-background hover:border-border hover:bg-muted/40",
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-foreground">
+                      {preset.name}
+                    </div>
+                    <div className="text-2xs text-muted-foreground">
+                      {SIDEBAR_MODE_LABELS[preset.snapshot.sidebarMode]}
+                    </div>
+                  </div>
+                  {selected ? (
+                    <Icon
+                      name="Check"
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
-  const presetHint =
-    activePresetMatch.kind === "user"
-      ? activePresetMatch.preset.name
-      : activePresetMatch.kind === "builtin"
-        ? activePresetMatch.preset.label
-        : dirtyUserPreset !== null
-          ? `${dirtyUserPreset.name} *`
-          : dirtyBuiltinPreset !== null
-            ? `${dirtyBuiltinPreset.label} *`
-            : "Custom";
+      <div className="space-y-1.5">
+        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Built-in presets
+        </span>
+        <div className="space-y-1.5">
+          {SIDEBAR_PRESETS.map((preset) => {
+            const selected = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onApplyPreset(preset.id)}
+                className={cn(
+                  "flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  selected
+                    ? "border-primary/50 bg-primary/8"
+                    : "border-border/60 bg-background hover:border-border hover:bg-muted/40",
+                )}
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-foreground">
+                      {preset.label}
+                    </span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                      {SIDEBAR_MODE_LABELS[preset.sidebarMode]}
+                    </span>
+                  </div>
+                  <p className="line-clamp-2 text-2xs leading-snug text-muted-foreground">
+                    {preset.tagline}
+                  </p>
+                </div>
+                {selected ? (
+                  <Icon
+                    name="Check"
+                    className="mt-0.5 size-3.5 shrink-0 text-primary"
+                    aria-hidden
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-  const toggle = (key: AppearanceKey, current: boolean) =>
+      <button
+        type="button"
+        onClick={() => {
+          onClosePopover();
+          onRequestSavePreset();
+        }}
+        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 text-xs font-medium text-foreground hover:border-border hover:bg-muted/50"
+      >
+        <Icon name="Plus" className="size-3.5" aria-hidden />
+        <span>Save current as preset…</span>
+      </button>
+    </div>
+  );
+}
+
+/**
+ * High-frequency building-block controls surfaced cleanly in one flat tab.
+ */
+export function ViewMenuBlocksTab({
+  preferences,
+  capabilities,
+  onPatchAppearance,
+  onChangeSidebarMode,
+  onOpenFullStudio,
+}: {
+  readonly preferences: HarborPreferences;
+  readonly capabilities: SidebarElementCapabilities;
+  readonly onPatchAppearance: (
+    patch: Partial<Record<AppearanceKey, unknown>>,
+  ) => void;
+  readonly onChangeSidebarMode: (mode: SidebarMode) => void;
+  readonly onOpenFullStudio: () => void;
+}) {
+  const toggle = (key: AppearanceKey, current: boolean) => {
     onPatchAppearance({ [key]: !current });
+  };
 
   return (
-    <>
-      <MenuSub label="Layout preset" icon="GridView" hint={presetHint}>
-        <MenuRadioGroup
-          value={activePresetId}
-          onValueChange={onApplyPreset}
-        >
-          {userPresets.length > 0 ? (
-            <>
-              <MenuLabel>My presets</MenuLabel>
-              {userPresets.map((preset) => (
-                <MenuRadioItem
-                  key={preset.id}
-                  value={preset.id}
-                  label={preset.name}
-                />
-              ))}
-              <MenuSeparator />
-            </>
-          ) : null}
-          <MenuLabel>Built-in</MenuLabel>
-          {SIDEBAR_PRESETS.map((preset) => (
-            <MenuRadioItem
-              key={preset.id}
-              value={preset.id}
-              label={preset.label}
-            />
-          ))}
-        </MenuRadioGroup>
-        <MenuSeparator />
-        {dirtyUserPreset !== null && onUpdateUserPreset !== undefined ? (
-          <MenuItem
-            icon="Edit"
-            label={`Update “${dirtyUserPreset.name}”`}
-            onSelect={() => onUpdateUserPreset(dirtyUserPreset)}
-          />
-        ) : null}
-        <MenuItem
-          icon="Plus"
-          label="Save current as preset…"
-          onSelect={onRequestSavePreset}
-        />
-      </MenuSub>
+    <div className="space-y-3">
+      <QuickSegmentedRow
+        label="Text size"
+        value={preferences.sidebarTextSize}
+        options={SIDEBAR_TEXT_SIZE_OPTIONS}
+        labels={TEXT_SIZE_SHORT_LABELS}
+        onChange={(sidebarTextSize) => onPatchAppearance({ sidebarTextSize })}
+      />
 
-      <MenuSub
-        label="Layout mode"
-        icon="Target"
-        hint={SIDEBAR_MODE_LABELS[sidebarMode]}
-      >
-        <MenuRadioGroup
-          value={sidebarMode}
-          onValueChange={(next) => {
-            if (SIDEBAR_MODES.includes(next as SidebarMode)) {
-              onChangeSidebarMode(next as SidebarMode);
-            }
-          }}
-        >
-          {SIDEBAR_MODES.map((mode) => (
-            <MenuRadioItem
-              key={mode}
-              value={mode}
-              label={SIDEBAR_MODE_LABELS[mode]}
-            />
-          ))}
-        </MenuRadioGroup>
-      </MenuSub>
+      <QuickSegmentedRow
+        label="Row density"
+        value={preferences.rowDensity}
+        options={["compact", "detailed"] as const}
+        labels={ROW_DENSITY_SHORT_LABELS}
+        onChange={(rowDensity) => onPatchAppearance({ rowDensity })}
+      />
 
-      <MenuSub
-        label="Sidebar blocks"
-        icon="Layers"
-        hint={preferences.rowDensity}
-      >
-        <MenuCheckboxItem
-          label="Compact 1-line rows"
-          checked={preferences.rowDensity === "compact"}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({
-              rowDensity:
-                preferences.rowDensity === "compact" ? "detailed" : "compact",
-            })
-          }
-        />
-        <MenuCheckboxItem
-          label="Features cockpit"
-          checked={preferences.showFeaturesSurface !== "off"}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({
-              showFeaturesSurface:
-                preferences.showFeaturesSurface === "off" ? "always" : "off",
-            })
-          }
-        />
-        <MenuCheckboxItem
-          label="Group tabs strip"
-          checked={preferences.showGroupTabs}
-          keepOpen
-          onSelect={() => toggle("showGroupTabs", preferences.showGroupTabs)}
-        />
-        <MenuCheckboxItem
-          label="Bottom mode bar"
-          checked={preferences.showModeSwitcher}
-          keepOpen
-          onSelect={() =>
-            toggle("showModeSwitcher", preferences.showModeSwitcher)
-          }
-        />
-        <MenuCheckboxItem
-          label="Hover card previews"
-          checked={preferences.enableHoverPreview}
-          keepOpen
-          onSelect={() =>
-            toggle("enableHoverPreview", preferences.enableHoverPreview)
-          }
-        />
-        {capabilities.showWorkingSectionApplicable ? (
-          <MenuCheckboxItem
-            label="Isolate Active section"
-            checked={preferences.showWorkingSection}
-            keepOpen
-            onSelect={() =>
-              toggle("showWorkingSection", preferences.showWorkingSection)
-            }
-          />
-        ) : null}
-        {capabilities.showPinnedSectionApplicable ? (
-          <MenuCheckboxItem
-            label="Pinned section at top"
-            checked={preferences.showPinnedSection}
-            keepOpen
-            onSelect={() =>
-              toggle("showPinnedSection", preferences.showPinnedSection)
-            }
-          />
-        ) : null}
+      <QuickSegmentedRow
+        label="Status indicator"
+        value={preferences.statusDisplay}
+        options={STATUS_DISPLAY_OPTIONS}
+        labels={STATUS_DISPLAY_SHORT_LABELS}
+        onChange={(statusDisplay) => onPatchAppearance({ statusDisplay })}
+      />
 
-        <MenuSeparator />
+      <QuickSegmentedRow
+        label="Trailing status text"
+        value={preferences.rowStatusLabel}
+        options={ROW_STATUS_LABEL_MODES}
+        labels={ROW_STATUS_SHORT_LABELS}
+        onChange={(rowStatusLabel) => onPatchAppearance({ rowStatusLabel })}
+      />
 
-        <MenuSub
-          label="Shell & header"
-          icon="Puzzle"
-          hint={HEADER_TABS_LABELS[preferences.headerWorkspaceTabs]}
-        >
-          <MenuCheckboxItem
-            label="Bottom mode switcher"
-            checked={preferences.showModeSwitcher}
-            keepOpen
-            onSelect={() =>
-              toggle("showModeSwitcher", preferences.showModeSwitcher)
-            }
-          />
-          <MenuCheckboxItem
-            label="Bulk select button"
-            checked={preferences.showBulkSelectButton}
-            keepOpen
-            onSelect={() =>
-              toggle("showBulkSelectButton", preferences.showBulkSelectButton)
-            }
-          />
-          <MenuCheckboxItem
-            label="Group tabs strip"
+      <div className="space-y-1.5">
+        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Regions & sections
+        </span>
+        <div className="grid grid-cols-2 gap-1.5">
+          <QuickToggleChip
+            label="Group tabs"
             checked={preferences.showGroupTabs}
-            keepOpen
-            onSelect={() => toggle("showGroupTabs", preferences.showGroupTabs)}
+            onToggle={() => toggle("showGroupTabs", preferences.showGroupTabs)}
           />
-          {capabilities.groupManageButtonApplicable ? (
-            <MenuCheckboxItem
-              label="Group manager button"
-              checked={preferences.showGroupManageButton}
-              keepOpen
-              onSelect={() =>
-                toggle("showGroupManageButton", preferences.showGroupManageButton)
-              }
-            />
-          ) : null}
-          <MenuCheckboxItem
-            label="Parked shelves"
-            checked={preferences.showParkedShelves}
-            keepOpen
-            onSelect={() =>
-              toggle("showParkedShelves", preferences.showParkedShelves)
-            }
-          />
-          <MenuCheckboxItem
-            label="Hover card previews"
-            checked={preferences.enableHoverPreview}
-            keepOpen
-            onSelect={() =>
-              toggle("enableHoverPreview", preferences.enableHoverPreview)
-            }
-          />
-          <MenuSeparator />
-          <MenuLabel>Features cockpit</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.showFeaturesSurface}
-            onValueChange={(next) => {
-              if (
-                FEATURES_SURFACE_MODES.includes(next as FeaturesSurfaceMode)
-              ) {
-                onPatchAppearance({ showFeaturesSurface: next });
-              }
-            }}
-          >
-            {FEATURES_SURFACE_MODES.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={FEATURES_SURFACE_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-          <MenuSeparator />
-          <MenuLabel>Header workspace tabs</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.headerWorkspaceTabs}
-            onValueChange={(next) => {
-              if (
-                HEADER_WORKSPACE_TABS_OPTIONS.includes(
-                  next as HeaderWorkspaceTabsMode,
-                )
-              ) {
-                onPatchAppearance({ headerWorkspaceTabs: next });
-              }
-            }}
-          >
-            {HEADER_WORKSPACE_TABS_OPTIONS.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={HEADER_TABS_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-
-        <MenuSub
-          label="Groups & projects"
-          icon="FolderGit"
-          hint={PROJECT_BADGE_LABELS[preferences.projectBadgeDisplay]}
-        >
-          <MenuCheckboxItem
-            label="Group section headers"
+          <QuickToggleChip
+            label="Group headers"
             checked={preferences.showGroupHeaders}
-            keepOpen
-            onSelect={() =>
+            onToggle={() =>
               toggle("showGroupHeaders", preferences.showGroupHeaders)
             }
           />
-          {capabilities.groupHeaderElementsApplicable ? (
-            <>
-              <MenuCheckboxItem
-                label="Group header icon"
-                checked={preferences.groupShowIcon}
-                keepOpen
-                onSelect={() => toggle("groupShowIcon", preferences.groupShowIcon)}
-              />
-              <MenuCheckboxItem
-                label="Group header rollups"
-                checked={preferences.groupShowRollup}
-                keepOpen
-                onSelect={() =>
-                  toggle("groupShowRollup", preferences.groupShowRollup)
-                }
-              />
-            </>
-          ) : null}
-          <MenuCheckboxItem
-            label="Project running rollup"
-            checked={preferences.projectShowRollup}
-            keepOpen
-            onSelect={() =>
-              toggle("projectShowRollup", preferences.projectShowRollup)
+          <QuickToggleChip
+            label="Pinned section"
+            checked={preferences.showPinnedSection}
+            disabled={!capabilities.showPinnedSectionApplicable}
+            onToggle={() =>
+              toggle("showPinnedSection", preferences.showPinnedSection)
             }
           />
-          <MenuCheckboxItem
-            label="Project quick actions"
-            checked={preferences.projectShowQuickActions}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "projectShowQuickActions",
-                preferences.projectShowQuickActions,
-              )
+          <QuickToggleChip
+            label="Active strip"
+            checked={preferences.showWorkingSection}
+            disabled={!capabilities.showWorkingSectionApplicable}
+            onToggle={() =>
+              toggle("showWorkingSection", preferences.showWorkingSection)
             }
           />
-          <MenuCheckboxItem
-            label="Inactive worktrees"
-            checked={preferences.showInactiveWorktrees}
-            keepOpen
-            onSelect={() =>
-              toggle("showInactiveWorktrees", preferences.showInactiveWorktrees)
+          <QuickToggleChip
+            label="Parked shelves"
+            checked={preferences.showParkedShelves}
+            onToggle={() =>
+              toggle("showParkedShelves", preferences.showParkedShelves)
             }
           />
-          <MenuCheckboxItem
-            label="In-Feature cross-links"
-            checked={preferences.showFeatureLinkRow}
-            keepOpen
-            onSelect={() =>
-              toggle("showFeatureLinkRow", preferences.showFeatureLinkRow)
+          <QuickToggleChip
+            label="Bottom mode bar"
+            checked={preferences.showModeSwitcher}
+            onToggle={() =>
+              toggle("showModeSwitcher", preferences.showModeSwitcher)
             }
           />
-          <MenuCheckboxItem
-            label="Workspace thread counts"
-            checked={preferences.workspaceShowThreadCount}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "workspaceShowThreadCount",
-                preferences.workspaceShowThreadCount,
-              )
-            }
-          />
-          <MenuCheckboxItem
-            label="Workspace quick actions"
-            checked={preferences.workspaceShowQuickActions}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "workspaceShowQuickActions",
-                preferences.workspaceShowQuickActions,
-              )
-            }
-          />
-          <MenuSeparator />
-          <MenuLabel>Project badge</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.projectBadgeDisplay}
-            onValueChange={(next) => {
-              if (
-                PROJECT_BADGE_DISPLAY_OPTIONS.includes(
-                  next as ProjectBadgeDisplayMode,
-                )
-              ) {
-                onPatchAppearance({ projectBadgeDisplay: next });
-              }
-            }}
-          >
-            {PROJECT_BADGE_DISPLAY_OPTIONS.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={PROJECT_BADGE_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-          {capabilities.worktreeGroupingApplicable ? (
-            <>
-              <MenuSeparator />
-              <MenuLabel>Worktree grouping</MenuLabel>
-              <MenuRadioGroup
-                value={preferences.worktreeGrouping}
-                onValueChange={(next) => {
-                  if (
-                    WORKTREE_GROUPING_OPTIONS.includes(
-                      next as WorktreeGroupingMode,
-                    )
-                  ) {
-                    onPatchAppearance({ worktreeGrouping: next });
-                  }
-                }}
-              >
-                {WORKTREE_GROUPING_OPTIONS.map((option) => (
-                  <MenuRadioItem
-                    key={option}
-                    value={option}
-                    label={WORKTREE_GROUPING_LABELS[option]}
-                  />
-                ))}
-              </MenuRadioGroup>
-            </>
-          ) : null}
-        </MenuSub>
+        </div>
+      </div>
 
-        <MenuSub
-          label="Rows & subthreads"
-          icon="MessageSquare"
-          hint={STATUS_DISPLAY_LABELS[preferences.statusDisplay]}
-        >
-          <MenuCheckboxItem
-            label="Branch / worktree pill"
+      <QuickSegmentedRow
+        label="Worktree hierarchy"
+        value={preferences.worktreeGrouping}
+        options={WORKTREE_GROUPING_OPTIONS}
+        labels={WORKTREE_GROUPING_SHORT_LABELS}
+        disabled={!capabilities.worktreeGroupingApplicable}
+        note={capabilities.worktreeGroupingNote}
+        quickFixLabel="Switch to Tree"
+        onQuickFix={() => onChangeSidebarMode("threads")}
+        onChange={(worktreeGrouping) => onPatchAppearance({ worktreeGrouping })}
+      />
+
+      <QuickSegmentedRow
+        label="Features cockpit"
+        value={preferences.showFeaturesSurface}
+        options={FEATURES_SURFACE_MODES}
+        labels={FEATURES_SURFACE_SHORT_LABELS}
+        onChange={(showFeaturesSurface) =>
+          onPatchAppearance({ showFeaturesSurface })
+        }
+      />
+
+      <QuickSegmentedRow
+        label="Child threads"
+        value={preferences.rowShowChildThreads}
+        options={CHILD_THREAD_DISPLAY_OPTIONS}
+        labels={CHILD_THREAD_SHORT_LABELS}
+        onChange={(rowShowChildThreads) =>
+          onPatchAppearance({ rowShowChildThreads })
+        }
+      />
+
+      <QuickSegmentedRow
+        label="Machine badge"
+        value={preferences.rowHostDisplay}
+        options={HOST_BADGE_MODES}
+        labels={HOST_BADGE_SHORT_LABELS}
+        note={capabilities.remoteHostNote}
+        onChange={(rowHostDisplay) => onPatchAppearance({ rowHostDisplay })}
+      />
+
+      <div className="space-y-1.5">
+        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Row details
+        </span>
+        <div className="grid grid-cols-2 gap-1.5">
+          <QuickToggleChip
+            label="Branch pill"
             checked={preferences.rowShowBranch}
-            keepOpen
-            onSelect={() => toggle("rowShowBranch", preferences.rowShowBranch)}
+            onToggle={() => toggle("rowShowBranch", preferences.rowShowBranch)}
           />
-          <MenuCheckboxItem
-            label="Diff counts (+A -D)"
+          <QuickToggleChip
+            label="Diff counts"
             checked={preferences.rowShowDiffCounts}
-            keepOpen
-            onSelect={() =>
+            onToggle={() =>
               toggle("rowShowDiffCounts", preferences.rowShowDiffCounts)
             }
           />
-          {capabilities.dedupeWorktreeRowsApplicable ? (
-            <MenuCheckboxItem
-              label="Hide repeated branch & diff in worktrees"
-              checked={preferences.dedupeWorktreeRows}
-              keepOpen
-              onSelect={() =>
-                toggle("dedupeWorktreeRows", preferences.dedupeWorktreeRows)
-              }
-            />
-          ) : null}
-          <MenuCheckboxItem
-            label="Pull request badge"
+          <QuickToggleChip
+            label="PR badge"
             checked={preferences.rowShowPullRequest}
-            keepOpen
-            onSelect={() =>
+            onToggle={() =>
               toggle("rowShowPullRequest", preferences.rowShowPullRequest)
             }
           />
-          <MenuCheckboxItem
-            label="Agent provider tag"
+          <QuickToggleChip
+            label="Agent provider"
             checked={preferences.rowShowProvider}
-            keepOpen
-            onSelect={() => toggle("rowShowProvider", preferences.rowShowProvider)}
+            onToggle={() =>
+              toggle("rowShowProvider", preferences.rowShowProvider)
+            }
           />
-          <MenuCheckboxItem
-            label="Subagent activity badge"
+          <QuickToggleChip
+            label="Subagent count"
             checked={preferences.rowShowSubagents}
-            keepOpen
-            onSelect={() =>
+            onToggle={() =>
               toggle("rowShowSubagents", preferences.rowShowSubagents)
             }
           />
-          <MenuCheckboxItem
-            label="Pinned row badge"
-            checked={preferences.rowShowPinBadge}
-            keepOpen
-            onSelect={() => toggle("rowShowPinBadge", preferences.rowShowPinBadge)}
-          />
-          <MenuCheckboxItem
-            label="Conflict / stuck badge"
-            checked={preferences.rowShowConflictBadge}
-            keepOpen
-            onSelect={() =>
-              toggle("rowShowConflictBadge", preferences.rowShowConflictBadge)
+          <QuickToggleChip
+            label="Hover preview"
+            checked={preferences.enableHoverPreview}
+            onToggle={() =>
+              toggle("enableHoverPreview", preferences.enableHoverPreview)
             }
           />
-          <MenuCheckboxItem
-            label="Timestamp"
-            checked={preferences.rowShowTime}
-            keepOpen
-            onSelect={() => toggle("rowShowTime", preferences.rowShowTime)}
-          />
-          <MenuCheckboxItem
-            label="Project pill (cross-project)"
-            checked={preferences.rowShowProjectBadge}
-            keepOpen
-            onSelect={() =>
-              toggle("rowShowProjectBadge", preferences.rowShowProjectBadge)
-            }
-          />
-          <MenuCheckboxItem
-            label="Row hover actions"
-            checked={preferences.showQuickActions}
-            keepOpen
-            onSelect={() =>
-              toggle("showQuickActions", preferences.showQuickActions)
-            }
-          />
-          <MenuSeparator />
-          <MenuLabel>Status indicator</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.statusDisplay}
-            onValueChange={(next) => {
-              if (STATUS_DISPLAY_OPTIONS.includes(next as StatusDisplay)) {
-                onPatchAppearance({ statusDisplay: next });
-              }
-            }}
-          >
-            {STATUS_DISPLAY_OPTIONS.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={STATUS_DISPLAY_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-          <MenuSeparator />
-          <MenuLabel>Trailing status text</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.rowStatusLabel}
-            onValueChange={(next) => {
-              if (
-                ROW_STATUS_LABEL_MODES.includes(next as RowStatusLabelMode)
-              ) {
-                onPatchAppearance({ rowStatusLabel: next });
-              }
-            }}
-          >
-            {ROW_STATUS_LABEL_MODES.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={ROW_STATUS_LABEL_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-          <MenuSeparator />
-          <MenuLabel>Child threads</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.rowShowChildThreads}
-            onValueChange={(next) => {
-              if (
-                CHILD_THREAD_DISPLAY_OPTIONS.includes(
-                  next as ChildThreadDisplayMode,
-                )
-              ) {
-                onPatchAppearance({ rowShowChildThreads: next });
-              }
-            }}
-          >
-            {CHILD_THREAD_DISPLAY_OPTIONS.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={CHILD_THREAD_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-          {capabilities.defaultChildExpansionApplicable ? (
-            <>
-              <MenuSeparator />
-              <MenuLabel>Child default state</MenuLabel>
-              <MenuRadioGroup
-                value={
-                  preferences.defaultChildrenExpanded ? "expanded" : "collapsed"
-                }
-                onValueChange={(next) => {
-                  if (
-                    CHILD_EXPANSION_OPTIONS.includes(
-                      next as ChildExpansionOption,
-                    )
-                  ) {
-                    onPatchAppearance({ defaultChildExpansion: next });
-                  }
-                }}
-              >
-                {CHILD_EXPANSION_OPTIONS.map((option) => (
-                  <MenuRadioItem
-                    key={option}
-                    value={option}
-                    label={CHILD_EXPANSION_LABELS[option]}
-                  />
-                ))}
-              </MenuRadioGroup>
-            </>
-          ) : null}
-          <MenuSeparator />
-          <MenuLabel>Device badge</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.rowHostDisplay}
-            onValueChange={(next) => {
-              if (HOST_BADGE_MODES.includes(next as HostBadgeMode)) {
-                onPatchAppearance({ rowHostDisplay: next });
-              }
-            }}
-          >
-            {HOST_BADGE_MODES.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={HOST_BADGE_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
+        </div>
+      </div>
 
-        <MenuSub
-          label="Features & worktree labels"
-          icon="GitBranch"
-          hint={WORKTREE_LABEL_LABELS[preferences.worktreeLabel]}
-        >
-          <MenuCheckboxItem
-            label="Feature repo count pill"
-            checked={preferences.featureRowIcons.repoCount}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "featureRowShowRepoCount",
-                preferences.featureRowIcons.repoCount,
-              )
-            }
-          />
-          <MenuCheckboxItem
-            label="Feature new thread button"
-            checked={preferences.featureRowIcons.newThread}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "featureRowShowNewThread",
-                preferences.featureRowIcons.newThread,
-              )
-            }
-          />
-          <MenuCheckboxItem
-            label="Feature Hub button"
-            checked={preferences.featureRowIcons.hub}
-            keepOpen
-            onSelect={() =>
-              toggle("featureRowShowHub", preferences.featureRowIcons.hub)
-            }
-          />
-          <MenuCheckboxItem
-            label="Feature disclosure chevron"
-            checked={preferences.featureRowIcons.disclosure}
-            keepOpen
-            onSelect={() =>
-              toggle(
-                "featureRowShowDisclosure",
-                preferences.featureRowIcons.disclosure,
-              )
-            }
-          />
-          <MenuSeparator />
-          <MenuLabel>Worktree label style</MenuLabel>
-          <MenuRadioGroup
-            value={preferences.worktreeLabel}
-            onValueChange={(next) => {
-              if (
-                WORKTREE_LABEL_OPTIONS.includes(next as WorktreeLabelOption)
-              ) {
-                onPatchAppearance({ worktreeLabel: next });
-              }
-            }}
-          >
-            {WORKTREE_LABEL_OPTIONS.map((option) => (
-              <MenuRadioItem
-                key={option}
-                value={option}
-                label={WORKTREE_LABEL_LABELS[option]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      </MenuSub>
-    </>
+      <button
+        type="button"
+        onClick={onOpenFullStudio}
+        className="flex h-8 w-full items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-2.5 text-xs font-medium text-foreground hover:bg-muted/60"
+      >
+        <span>Edit all 44 blocks with live preview</span>
+        <Icon name="ArrowRight" className="size-3.5 text-muted-foreground" aria-hidden />
+      </button>
+    </div>
   );
 }

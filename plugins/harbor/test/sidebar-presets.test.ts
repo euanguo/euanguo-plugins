@@ -7,6 +7,7 @@ import {
   SIDEBAR_PRESET_BLOCK_KEYS,
   blocksToAppearancePatch,
   detectActiveSidebarPreset,
+  diffPresetBlocks,
   extractPresetBlocksFromPreferences,
   extractPresetSnapshot,
   getSidebarPreset,
@@ -22,7 +23,7 @@ describe("sidebar presets and element capabilities", () => {
       SIDEBAR_PRESETS.map((preset) => preset.id),
       ["work-cockpit", "dual-host-focus", "minimal-inbox", "ultra-zen"],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 43);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 44);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -193,5 +194,28 @@ describe("sidebar presets and element capabilities", () => {
     });
     assert.equal(workspaceCaps.showPinnedSectionApplicable, false);
     assert.equal(workspaceCaps.projectBadgeApplicable, false);
+  });
+
+  it("diffs customized preset blocks against a baseline in stable Studio order", () => {
+    const baseline = getSidebarPreset("work-cockpit").appearance;
+    const modifiedPrefs = resolveHarborPreferences(
+      resolveAppearance({
+        ...APPEARANCE_DEFAULTS,
+        ...baseline,
+        sidebarTextSize: "large",
+        rowDensity: "compact",
+      }),
+    );
+    const current = extractPresetBlocksFromPreferences(modifiedPrefs);
+    const diffs = diffPresetBlocks(current, baseline);
+    assert.equal(diffs.length, 2);
+    assert.deepEqual(
+      diffs.map((item) => item.key),
+      ["rowDensity", "sidebarTextSize"],
+    );
+    assert.equal(diffs[0]?.value, "compact");
+    assert.equal(diffs[0]?.baselineValue, "detailed");
+    assert.equal(diffs[1]?.value, "large");
+    assert.equal(diffs[1]?.baselineValue, "default");
   });
 });

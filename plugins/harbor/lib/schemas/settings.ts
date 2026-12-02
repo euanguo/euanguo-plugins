@@ -15,6 +15,7 @@ export const PALETTE_PRESET_OPTIONS = [
   "Colorblind-friendly",
 ] as const;
 export const ROW_DENSITY_OPTIONS = ["compact", "detailed"] as const;
+export const SIDEBAR_TEXT_SIZE_OPTIONS = ["compact", "default", "large"] as const;
 export const STATUS_DISPLAY_OPTIONS = ["dot", "icon", "off"] as const;
 export const ROW_STATUS_LABEL_MODES = ["smart", "always", "off"] as const;
 export const FEATURES_SURFACE_MODES = ["auto", "always", "off"] as const;
@@ -68,6 +69,7 @@ export const SIDEBAR_PRESET_IDS = [
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
 export type RowDensity = (typeof ROW_DENSITY_OPTIONS)[number];
+export type SidebarTextSize = (typeof SIDEBAR_TEXT_SIZE_OPTIONS)[number];
 export type StatusDisplay = (typeof STATUS_DISPLAY_OPTIONS)[number];
 export type RowStatusLabelMode = (typeof ROW_STATUS_LABEL_MODES)[number];
 export type FeaturesSurfaceMode = (typeof FEATURES_SURFACE_MODES)[number];
@@ -115,6 +117,7 @@ export const featuresSurfaceModeSchema = z.preprocess(
 export const appearanceSchema = z.object({
   palettePreset: z.enum(PALETTE_PRESET_OPTIONS).default("Default"),
   rowDensity: z.enum(ROW_DENSITY_OPTIONS).default("detailed"),
+  sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
   statusDisplay: z.enum(STATUS_DISPLAY_OPTIONS).default("dot"),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS).default("alias-over-branch"),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS).default("expanded"),

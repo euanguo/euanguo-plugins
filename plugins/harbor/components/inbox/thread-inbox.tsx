@@ -172,6 +172,7 @@ export function ThreadInbox({
               ref={inboxRef}
               data-harbor-palette={preferences.palettePreset}
               data-harbor-density={preferences.rowDensity}
+              data-harbor-text-size={preferences.sidebarTextSize}
               style={harborPreferenceStyle(preferences) as CSSProperties}
               className="flex min-h-0 flex-1 flex-col"
             >

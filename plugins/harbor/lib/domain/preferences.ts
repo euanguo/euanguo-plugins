@@ -12,6 +12,7 @@ import {
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   ROW_STATUS_LABEL_MODES,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -26,6 +27,7 @@ import {
   type ProjectBadgeDisplayMode,
   type RowDensity,
   type RowStatusLabelMode,
+  type SidebarTextSize,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
@@ -47,6 +49,7 @@ export {
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   ROW_STATUS_LABEL_MODES,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -61,6 +64,7 @@ export {
   type ProjectBadgeDisplayMode,
   type RowDensity,
   type RowStatusLabelMode,
+  type SidebarTextSize,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
@@ -195,6 +199,8 @@ export interface HarborPreferences {
   colors: SemanticPalette;
   /** `compact` keeps a single line with hover details; `detailed` shows branch and row metadata. */
   rowDensity: RowDensity;
+  /** Reading size scale for the Harbor sidebar (`compact` | `default` | `large`). */
+  sidebarTextSize: SidebarTextSize;
   /** How a worktree row divides the alias and the branch. */
   worktreeLabel: WorktreeLabelOption;
   /** A dot is quieter and narrower than the state's own icon. */
@@ -414,6 +420,11 @@ export function resolveHarborPreferences(
     palettePreset,
     colors: resolvePalette(palettePreset),
     rowDensity: readOption(values?.rowDensity, ROW_DENSITY_OPTIONS, "detailed"),
+    sidebarTextSize: readOption(
+      values?.sidebarTextSize,
+      SIDEBAR_TEXT_SIZE_OPTIONS,
+      "default",
+    ),
     worktreeLabel: readOption(
       values?.worktreeLabel,
       WORKTREE_LABEL_OPTIONS,

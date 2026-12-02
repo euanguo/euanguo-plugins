@@ -32,6 +32,7 @@ export interface SidebarPresetDefinition {
 
 const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   rowDensity: "detailed",
+  sidebarTextSize: "default",
   statusDisplay: "dot",
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
@@ -177,6 +178,7 @@ export function extractPresetBlocksFromPreferences(
 ): SidebarPresetAppearance {
   return {
     rowDensity: preferences.rowDensity,
+    sidebarTextSize: preferences.sidebarTextSize,
     statusDisplay: preferences.statusDisplay,
     worktreeLabel: preferences.worktreeLabel,
     defaultChildExpansion: preferences.defaultChildrenExpanded
@@ -254,6 +256,84 @@ function samePresetBlocks(
     if (current[key] !== target[key]) return false;
   }
   return true;
+}
+
+export const SIDEBAR_BLOCK_LABELS: Readonly<
+  Record<keyof SidebarPresetAppearance, string>
+> = {
+  rowDensity: "Row density",
+  sidebarTextSize: "Text size",
+  statusDisplay: "Status indicator",
+  worktreeLabel: "Worktree label",
+  defaultChildExpansion: "Child default state",
+  showQuickActions: "Hover quick actions",
+  featureRowShowRepoCount: "Feature repo count",
+  featureRowShowNewThread: "Feature new thread",
+  featureRowShowHub: "Feature Hub button",
+  featureRowShowDisclosure: "Feature chevron",
+  showFeaturesSurface: "Features cockpit",
+  showGroupTabs: "Group tabs strip",
+  worktreeGrouping: "Worktree hierarchy",
+  showPinnedSection: "Pinned top section",
+  showWorkingSection: "Active top strip",
+  showParkedShelves: "Snoozed & Settled shelves",
+  rowHostDisplay: "Machine badge",
+  rowShowBranch: "Branch pill",
+  rowShowDiffCounts: "Diff counts",
+  rowShowPullRequest: "Pull request badge",
+  rowShowProvider: "Agent provider",
+  rowShowTime: "Timestamp / duration",
+  rowStatusLabel: "Trailing status text",
+  rowShowProjectBadge: "Project pill",
+  showModeSwitcher: "Bottom mode bar",
+  showBulkSelectButton: "Bulk select button",
+  showGroupManageButton: "Group manager button",
+  headerWorkspaceTabs: "Header workspace tabs",
+  enableHoverPreview: "Hover card previews",
+  showGroupHeaders: "Group headers",
+  groupShowIcon: "Group icon",
+  groupShowRollup: "Group counts",
+  projectBadgeDisplay: "Project badge style",
+  projectShowRollup: "Project status rollup",
+  projectShowQuickActions: "Project hover actions",
+  showInactiveWorktrees: "Inactive worktrees",
+  showFeatureLinkRow: "In-Feature cross-links",
+  workspaceShowThreadCount: "Workspace thread count",
+  workspaceShowQuickActions: "Workspace quick actions",
+  rowShowSubagents: "Subagent counter",
+  rowShowChildThreads: "Child threads",
+  rowShowPinBadge: "Pin badge",
+  rowShowConflictBadge: "Conflict marker",
+  dedupeWorktreeRows: "Dedupe worktree rows",
+};
+
+export interface PresetBlockDiff {
+  readonly key: keyof SidebarPresetAppearance;
+  readonly label: string;
+  readonly value: SidebarPresetAppearance[keyof SidebarPresetAppearance];
+  readonly baselineValue: SidebarPresetAppearance[keyof SidebarPresetAppearance];
+}
+
+/**
+ * Computes every block key where `current` differs from `baseline` in stable
+ * UI order so Studio diff pills and filter chips can display or revert each change.
+ */
+export function diffPresetBlocks(
+  current: SidebarPresetAppearance,
+  baseline: SidebarPresetAppearance,
+): PresetBlockDiff[] {
+  const diffs: PresetBlockDiff[] = [];
+  for (const key of SIDEBAR_PRESET_BLOCK_KEYS) {
+    if (current[key] !== baseline[key]) {
+      diffs.push({
+        key,
+        label: SIDEBAR_BLOCK_LABELS[key],
+        value: current[key],
+        baselineValue: baseline[key],
+      });
+    }
+  }
+  return diffs;
 }
 
 function sameViewOrder(

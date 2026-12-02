@@ -164,6 +164,7 @@ describe("resolveHarborPreferences", () => {
       dedupeWorktreeRows: "sometimes",
     });
     assert.equal(prefs.worktreeGrouping, "multi-only");
+    assert.equal(prefs.sidebarTextSize, "default");
     assert.equal(prefs.rowHostDisplay, "remote-only");
     assert.equal(prefs.showFeaturesSurface, "always");
     assert.equal(prefs.rowStatusLabel, "smart");
@@ -179,6 +180,7 @@ describe("resolveHarborPreferences", () => {
     const malformed = resolveHarborPreferences({
       palettePreset: "Custom",
       rowDensity: "three-line",
+      sidebarTextSize: "giant",
       statusDisplay: "spinner",
       worktreeLabel: "unknown",
       defaultChildExpansion: "maybe",
@@ -197,6 +199,7 @@ describe("resolveHarborPreferences", () => {
 
     assert.equal(malformed.palettePreset, "Default");
     assert.equal(malformed.rowDensity, "detailed");
+    assert.equal(malformed.sidebarTextSize, "default");
     assert.equal(malformed.statusDisplay, "dot");
     assert.equal(malformed.worktreeLabel, "alias-over-branch");
     assert.equal(malformed.defaultChildrenExpanded, true);
@@ -222,6 +225,7 @@ describe("resolveHarborPreferences", () => {
     const prefs = resolveHarborPreferences({
       palettePreset: "High contrast",
       rowDensity: "compact",
+      sidebarTextSize: "large",
       statusDisplay: "icon",
       worktreeLabel: "alias-and-branch",
       defaultChildExpansion: "collapsed",
@@ -242,6 +246,7 @@ describe("resolveHarborPreferences", () => {
 
     assert.equal(prefs.palettePreset, "High contrast");
     assert.equal(prefs.rowDensity, "compact");
+    assert.equal(prefs.sidebarTextSize, "large");
     assert.equal(prefs.statusDisplay, "icon");
     assert.equal(prefs.worktreeLabel, "alias-and-branch");
     assert.equal(prefs.defaultChildrenExpanded, false);

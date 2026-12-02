@@ -15,6 +15,7 @@ import {
   ROW_DENSITY_OPTIONS,
   ROW_STATUS_LABEL_MODES,
   SIDEBAR_PRESET_IDS,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
@@ -51,6 +52,7 @@ export function validCustomPresetId(value: string): boolean {
 
 export const sidebarPresetAppearanceSchema = z.object({
   rowDensity: z.enum(ROW_DENSITY_OPTIONS),
+  sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
   statusDisplay: z.enum(STATUS_DISPLAY_OPTIONS),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS),

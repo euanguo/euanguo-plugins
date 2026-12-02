@@ -50,3 +50,44 @@
 [data-radix-popper-content-wrapper]:has([data-harbor-overlay="dialog-popover"]) {
   z-index: 100 !important;
 }
+
+/*
+ * Reading-scale overrides controlled by `sidebarTextSize` (`compact` | `default` | `large`).
+ * Scales typography cleanly inside the Harbor sidebar and interactive preview without
+ * CSS `zoom` or transforms, keeping Radix popovers and drag-drop geometry pixel-accurate.
+ */
+[data-harbor-text-size="large"] .text-2xs {
+  font-size: 0.78125rem;
+  line-height: 1.125rem;
+}
+
+[data-harbor-text-size="large"] .text-xs {
+  font-size: 0.84375rem;
+  line-height: 1.25rem;
+}
+
+[data-harbor-text-size="large"] .text-sm {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+}
+
+[data-harbor-text-size="large"] [data-harbor-root-detail-row],
+[data-harbor-text-size="large"] [data-harbor-root-time] {
+  min-height: 1.125rem;
+  height: auto;
+}
+
+[data-harbor-text-size="compact"] .text-2xs {
+  font-size: 0.625rem;
+  line-height: 0.9rem;
+}
+
+[data-harbor-text-size="compact"] .text-xs {
+  font-size: 0.71875rem;
+  line-height: 1.05rem;
+}
+
+[data-harbor-text-size="compact"] .text-sm {
+  font-size: 0.8125rem;
+  line-height: 1.15rem;
+}

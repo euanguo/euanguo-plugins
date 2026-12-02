@@ -27,23 +27,19 @@ export function SettingsTabs({
     <Tabs
       value={activeTab}
       onValueChange={(next) => onTabChange(next as SettingsTabId)}
-      className="flex flex-col gap-4 sm:flex-row sm:items-start sm:gap-6"
+      className="flex flex-col gap-5"
     >
       <TabsList
         aria-label="Harbor settings sections"
-        className={cn(
-          "flex h-auto w-full items-center justify-between gap-0.5 overflow-x-auto p-1",
-          "sm:flex sm:w-[152px] sm:shrink-0 sm:flex-col sm:items-stretch sm:justify-start sm:overflow-visible sm:bg-transparent sm:p-0",
-        )}
+        className="flex h-auto w-full flex-wrap items-center justify-start gap-1.5 rounded-lg border border-border/60 bg-muted/25 p-1"
       >
         {sections.map((section) => (
           <TabsTrigger
             key={section.id}
             value={section.id}
             className={cn(
-              "shrink-0 justify-center gap-1 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap",
-              "sm:w-full sm:justify-between sm:rounded-md sm:px-2.5 sm:py-2 sm:text-left sm:text-xs",
-              "sm:data-[state=active]:bg-muted sm:data-[state=active]:text-foreground sm:data-[state=active]:shadow-none",
+              "inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-3.5 text-sm font-medium whitespace-nowrap transition-colors",
+              "data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs",
             )}
           >
             <span>{section.label}</span>
@@ -56,7 +52,7 @@ export function SettingsTabs({
         ))}
       </TabsList>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0">
         {sections.map((section) => (
           <TabsContent
             key={section.id}

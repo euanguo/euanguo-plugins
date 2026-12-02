@@ -1,16 +1,18 @@
+import { useState } from "react";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-ui/icon";
-import { cn } from "@/lib/ui/utils";
-import { TOGGLE_OFF_CLASS, TOGGLE_ON_CLASS } from "@/components/inbox/control-styles";
-import { ViewMenuPresetsAndBlocks } from "@/components/inbox/view-menu-blocks";
+import { SIDEBAR_STUDIO_PANEL_PATH } from "@/app/studio/route";
 import {
-  Menu,
-  MenuCheckboxItem,
-  MenuItem,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuSub,
-} from "@/components/ui/menu";
+  TOGGLE_OFF_CLASS,
+  TOGGLE_ON_CLASS,
+} from "@/components/inbox/control-styles";
+import {
+  ViewMenuBlocksTab,
+  ViewMenuPresetsTab,
+  resolvePresetSummaryLabel,
+} from "@/components/inbox/view-menu-blocks";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SIDEBAR_MODE_LABELS } from "@/lib/domain/organization";
 import {
   ORGANIZATION_LABELS,
   ORGANIZATION_MODES,
@@ -18,13 +20,7 @@ import {
   type OrganizationMode,
   type SidebarMode,
 } from "@/lib/domain/organization";
-import {
-  matchSidebarPreset,
-  resolveSidebarCapabilities,
-} from "@/lib/domain/sidebar-presets";
 import type { HarborPreferences } from "@/lib/domain/preferences";
-import type { AppearanceKey } from "@/lib/schemas/settings";
-import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
 import {
   SCOPE_STRIP_LABELS,
   SCOPE_STRIP_MODES,
@@ -32,10 +28,9 @@ import {
   type ScopeStripMode,
 } from "@/lib/domain/scope-strip";
 import {
-  THREAD_FILTER_LABELS,
-  THREAD_FILTER_PRESETS,
-  type ThreadFilterPreset,
-} from "@/lib/domain/thread-management";
+  matchSidebarPreset,
+  resolveSidebarCapabilities,
+} from "@/lib/domain/sidebar-presets";
 import {
   PROJECT_SORT_LABELS,
   PROJECT_SORT_MODES,
@@ -50,15 +45,21 @@ import {
   type ThreadSortMode,
   type WorktreeSortMode,
 } from "@/lib/domain/sort-modes";
+import {
+  THREAD_FILTER_LABELS,
+  THREAD_FILTER_PRESETS,
+  type ThreadFilterPreset,
+} from "@/lib/domain/thread-management";
+import type { AppearanceKey } from "@/lib/schemas/settings";
+import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
+import { cn } from "@/lib/ui/utils";
+
+type QuickComposerTab = "presets" | "blocks" | "order";
 
 /**
- * The view menu: presets, layout mode, composable sidebar blocks, and filters.
- *
- * Keeps everyday preset switching, fine-grained block toggling, filtering,
- * and sorting together in one compact trigger while syncing directly with
- * Harbor's Settings page.
+ * 3-tab Quick Composer Popover ("Presets", "Quick Blocks", "Sort & Filter")
+ * replacing the multi-level dropdown cascade while linking directly to Full Studio.
  */
-
 export function ViewMenu({
   sidebarMode,
   hostCount,
@@ -118,6 +119,10 @@ export function ViewMenu({
   onCollapseAll: () => void;
   onResetView: () => void;
 }) {
+  const navigate = useBbNavigate();
+  const [open, setOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<QuickComposerTab>("presets");
+
   const threadsMode = sidebarMode === "threads";
   const focusMode = sidebarMode === "focus";
   const threadListVisible = threadsMode || focusMode;
@@ -131,8 +136,8 @@ export function ViewMenu({
   const projectSortLabel = PROJECT_SORT_LABELS[projectSort];
   const threadSortLabel = THREAD_SORT_LABELS[threadSort];
   const worktreeSortLabel = WORKTREE_SORT_LABELS[worktreeSort];
-  const organizationLabel = ORGANIZATION_LABELS[organizationMode];
   const scopeStripLabel = SCOPE_STRIP_LABELS[scopeStrip];
+
   const activePresetMatch = matchSidebarPreset({
     preferences,
     sidebarMode,
@@ -145,6 +150,12 @@ export function ViewMenu({
       scopeStrip,
     },
   });
+  const presetSummary = resolvePresetSummaryLabel({
+    activePresetMatch,
+    userPresets,
+    lastAppliedPresetId,
+    preferences,
+  });
   const capabilities = resolveSidebarCapabilities({
     sidebarMode,
     rowHostDisplay: preferences.rowHostDisplay,
@@ -154,6 +165,7 @@ export function ViewMenu({
     worktreeGrouping: preferences.worktreeGrouping,
     rowShowChildThreads: preferences.rowShowChildThreads,
   });
+
   const active =
     filter !== "all" ||
     projectSort !== "manual" ||
@@ -164,10 +176,14 @@ export function ViewMenu({
     groupByRepository ||
     showUnregisteredWorktrees;
 
+  const openFullStudio = () => {
+    setOpen(false);
+    navigate.toPluginPanel(SIDEBAR_STUDIO_PANEL_PATH);
+  };
+
   return (
-    <Menu
-      label="View options"
-      trigger={
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <button
           type="button"
           aria-label={`View options. Filter ${filterLabel}; projects ${projectSortLabel};${threadListVisible ? ` threads ${threadSortLabel};` : ""} worktrees ${worktreeSortLabel}; group tabs ${scopeStripLabel}.`}
@@ -176,8 +192,7 @@ export function ViewMenu({
           className={cn(
             "relative flex size-6 items-center justify-center rounded-md",
             // A fill, not a ring: the ring reads as a stray border on a 24px
-            // square, and this trigger in particular keeps `:focus-visible`
-            // after the menu closes, so the ring looked like a stuck outline.
+            // square, and this trigger keeps `:focus-visible` after closing.
             "focus-visible:outline-none",
             active ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS,
           )}
@@ -190,163 +205,353 @@ export function ViewMenu({
             />
           ) : null}
         </button>
-      }
-    >
-      <ViewMenuPresetsAndBlocks
-        sidebarMode={sidebarMode}
-        preferences={preferences}
-        userPresets={userPresets}
-        activePresetMatch={activePresetMatch}
-        lastAppliedPresetId={lastAppliedPresetId}
-        capabilities={capabilities}
-        onPatchAppearance={onPatchAppearance}
-        onApplyPreset={onApplyPreset}
-        onChangeSidebarMode={onChangeSidebarMode}
-        onRequestSavePreset={onRequestSavePreset}
-        onUpdateUserPreset={onUpdateUserPreset}
-      />
+      </PopoverTrigger>
 
-      <MenuSeparator />
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={8}
+        collisionPadding={12}
+        mobileTitle="Sidebar View & Studio"
+        className="flex max-h-[min(560px,var(--radix-popover-content-available-height,calc(100vh-2rem)))] w-[340px] flex-col overflow-hidden p-0"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-foreground">
+                {presetSummary.label}
+              </span>
+              {presetSummary.diffCount > 0 ? (
+                <span className="shrink-0 rounded bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
+                  +{presetSummary.diffCount}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-2xs text-muted-foreground">
+              {SIDEBAR_MODE_LABELS[sidebarMode]}
+            </div>
+          </div>
 
-      <MenuSub label="Filter" icon="Filter" hint={filterLabel}>
-        <MenuRadioGroup
-          value={filter}
-          onValueChange={(next) => {
-            if (THREAD_FILTER_PRESETS.includes(next as ThreadFilterPreset)) {
-              onFilterChange(next as ThreadFilterPreset);
-            }
-          }}
+          <button
+            type="button"
+            onClick={openFullStudio}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-muted"
+          >
+            <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
+            <span>Full Studio</span>
+          </button>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Quick composer sections"
+          className="grid grid-cols-3 gap-1 border-b border-border/50 bg-background px-2.5 py-1.5"
         >
-          {THREAD_FILTER_PRESETS.map((preset) => (
-            <MenuRadioItem
-              key={preset}
-              value={preset}
-              label={THREAD_FILTER_LABELS[preset]}
+          {(
+            [
+              { id: "presets", label: "Presets" },
+              { id: "blocks", label: "Quick Blocks" },
+              { id: "order", label: "Sort & Filter" },
+            ] as const
+          ).map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "relative inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors",
+                  selected
+                    ? "bg-muted text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>{tab.label}</span>
+                {tab.id === "order" && active ? (
+                  <span
+                    aria-hidden
+                    className="size-1.5 rounded-full bg-primary"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
+          {activeTab === "presets" ? (
+            <ViewMenuPresetsTab
+              sidebarMode={sidebarMode}
+              userPresets={userPresets}
+              activePresetMatch={activePresetMatch}
+              dirtyUserPreset={presetSummary.dirtyUserPreset}
+              onApplyPreset={onApplyPreset}
+              onChangeSidebarMode={onChangeSidebarMode}
+              onRequestSavePreset={onRequestSavePreset}
+              onUpdateUserPreset={onUpdateUserPreset}
+              onClosePopover={() => setOpen(false)}
             />
-          ))}
-        </MenuRadioGroup>
-      </MenuSub>
+          ) : null}
 
-      {focusMode ? null : (
-        <MenuSub label="Sort projects" icon="ArrowUpDown" hint={projectSortLabel}>
-          <MenuRadioGroup
-            value={projectSort}
-            onValueChange={(next) => {
-              if (validProjectSort(next)) onProjectSortChange(next);
+          {activeTab === "blocks" ? (
+            <ViewMenuBlocksTab
+              preferences={preferences}
+              capabilities={capabilities}
+              onPatchAppearance={onPatchAppearance}
+              onChangeSidebarMode={onChangeSidebarMode}
+              onOpenFullStudio={openFullStudio}
+            />
+          ) : null}
+
+          {activeTab === "order" ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-foreground">
+                  Thread filter
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {THREAD_FILTER_PRESETS.map((preset) => {
+                    const selected = filter === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onFilterChange(preset)}
+                        className={cn(
+                          "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors",
+                          selected
+                            ? "border-primary/50 bg-primary/10 text-foreground"
+                            : "border-border/60 bg-background text-muted-foreground hover:border-border hover:text-foreground",
+                        )}
+                      >
+                        {THREAD_FILTER_LABELS[preset]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {!focusMode ? (
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-foreground">
+                    Sort projects
+                  </span>
+                  <select
+                    aria-label="Sort projects"
+                    value={projectSort}
+                    onChange={(event) => {
+                      if (validProjectSort(event.target.value)) {
+                        onProjectSortChange(event.target.value);
+                      }
+                    }}
+                    className="h-7 rounded-md border border-border/70 bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                  >
+                    {PROJECT_SORT_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {PROJECT_SORT_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
+              {threadListVisible ? (
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-foreground">
+                    Sort threads
+                  </span>
+                  <select
+                    aria-label="Sort threads"
+                    value={threadSort}
+                    onChange={(event) => {
+                      if (validThreadSort(event.target.value)) {
+                        onThreadSortChange(event.target.value);
+                      }
+                    }}
+                    className="h-7 rounded-md border border-border/70 bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                  >
+                    {THREAD_SORT_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {THREAD_SORT_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
+              {!focusMode ? (
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-foreground">
+                    Sort worktrees
+                  </span>
+                  <select
+                    aria-label="Sort worktrees"
+                    value={worktreeSort}
+                    onChange={(event) => {
+                      if (validWorktreeSort(event.target.value)) {
+                        onWorktreeSortChange(event.target.value);
+                      }
+                    }}
+                    className="h-7 rounded-md border border-border/70 bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                  >
+                    {WORKTREE_SORT_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {WORKTREE_SORT_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
+              {showGroupByMenu ? (
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-foreground">
+                    Group by
+                  </span>
+                  <div className="grid auto-cols-fr grid-flow-col gap-1 rounded-lg border border-border/60 bg-muted/40 p-0.5">
+                    {organizationModes.map((mode) => {
+                      const selected = organizationMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (validOrganizationMode(mode)) {
+                              onOrganizationModeChange(mode);
+                            }
+                          }}
+                          className={cn(
+                            "h-7 rounded-md px-2 text-xs font-medium transition-colors",
+                            selected
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {ORGANIZATION_LABELS[mode]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {preferences.showGroupTabs ? (
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-foreground">
+                    Group tabs layout
+                  </span>
+                  <div className="grid auto-cols-fr grid-flow-col gap-1 rounded-lg border border-border/60 bg-muted/40 p-0.5">
+                    {SCOPE_STRIP_MODES.map((mode) => {
+                      const selected = scopeStrip === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (validScopeStripMode(mode)) {
+                              onScopeStripChange(mode);
+                            }
+                          }}
+                          className={cn(
+                            "h-7 rounded-md px-2 text-xs font-medium transition-colors",
+                            selected
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {SCOPE_STRIP_LABELS[mode]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {!focusMode ? (
+                <div className="space-y-1.5 border-t border-border/50 pt-2.5">
+                  <button
+                    type="button"
+                    aria-pressed={groupByRepository}
+                    onClick={() =>
+                      onGroupByRepositoryChange(!groupByRepository)
+                    }
+                    className="flex h-8 w-full items-center justify-between rounded-lg border border-border/60 bg-background px-2.5 text-xs text-foreground hover:bg-muted/40"
+                  >
+                    <span>Group by repository</span>
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "flex size-4 items-center justify-center rounded border",
+                        groupByRepository
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/80 bg-muted/40 text-transparent",
+                      )}
+                    >
+                      <Icon name="Check" className="size-2.5" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={showUnregisteredWorktrees}
+                    onClick={() =>
+                      onShowUnregisteredWorktreesChange(
+                        !showUnregisteredWorktrees,
+                      )
+                    }
+                    className="flex h-8 w-full items-center justify-between rounded-lg border border-border/60 bg-background px-2.5 text-xs text-foreground hover:bg-muted/40"
+                  >
+                    <span>Show untracked worktrees</span>
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "flex size-4 items-center justify-center rounded border",
+                        showUnregisteredWorktrees
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/80 bg-muted/40 text-transparent",
+                      )}
+                    >
+                      <Icon name="Check" className="size-2.5" />
+                    </span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-3 py-2">
+          <button
+            type="button"
+            onClick={() => {
+              onCollapseAll();
+              setOpen(false);
             }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            {PROJECT_SORT_MODES.map((mode) => (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                label={PROJECT_SORT_LABELS[mode]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      )}
+            <Icon name="ChevronDown" className="size-3.5" aria-hidden />
+            <span>Collapse all</span>
+          </button>
 
-      {threadListVisible ? (
-        <MenuSub label="Sort threads" icon="ListTodo" hint={threadSortLabel}>
-          <MenuRadioGroup
-            value={threadSort}
-            onValueChange={(next) => {
-              if (validThreadSort(next)) onThreadSortChange(next);
+          <button
+            type="button"
+            onClick={() => {
+              onResetView();
+              setOpen(false);
             }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            {THREAD_SORT_MODES.map((mode) => (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                label={THREAD_SORT_LABELS[mode]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      ) : null}
-
-      {focusMode ? null : (
-        <MenuSub label="Sort worktrees" icon="GitBranch" hint={worktreeSortLabel}>
-          <MenuRadioGroup
-            value={worktreeSort}
-            onValueChange={(next) => {
-              if (validWorktreeSort(next)) onWorktreeSortChange(next);
-            }}
-          >
-            {WORKTREE_SORT_MODES.map((mode) => (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                label={WORKTREE_SORT_LABELS[mode]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      )}
-
-      {showGroupByMenu ? (
-        <MenuSub label="Group by" icon="Layers" hint={organizationLabel}>
-          <MenuRadioGroup
-            value={organizationMode}
-            onValueChange={(next) => {
-              if (validOrganizationMode(next)) onOrganizationModeChange(next);
-            }}
-          >
-            {organizationModes.map((mode) => (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                label={ORGANIZATION_LABELS[mode]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      ) : null}
-
-      {preferences.showGroupTabs ? (
-        <MenuSub label="Group tabs" icon="Layers" hint={scopeStripLabel}>
-          <MenuRadioGroup
-            value={scopeStrip}
-            onValueChange={(next) => {
-              if (validScopeStripMode(next)) onScopeStripChange(next);
-            }}
-          >
-            {SCOPE_STRIP_MODES.map((mode) => (
-              <MenuRadioItem
-                key={mode}
-                value={mode}
-                label={SCOPE_STRIP_LABELS[mode]}
-              />
-            ))}
-          </MenuRadioGroup>
-        </MenuSub>
-      ) : null}
-
-      {focusMode ? null : (
-        <>
-          <MenuSeparator />
-          <MenuCheckboxItem
-            label="Group by repository"
-            checked={groupByRepository}
-            onSelect={() => onGroupByRepositoryChange(!groupByRepository)}
-          />
-          <MenuCheckboxItem
-            label="Show untracked worktrees"
-            checked={showUnregisteredWorktrees}
-            onSelect={() =>
-              onShowUnregisteredWorktreesChange(!showUnregisteredWorktrees)
-            }
-          />
-        </>
-      )}
-
-      <MenuSeparator />
-      <MenuItem icon="ChevronDown" label="Collapse all" onSelect={onCollapseAll} />
-      <MenuItem
-        icon="ArrowTurnBackward"
-        label="Reset view"
-        onSelect={onResetView}
-      />
-    </Menu>
+            <Icon name="ArrowTurnBackward" className="size-3.5" aria-hidden />
+            <span>Reset view</span>
+          </button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

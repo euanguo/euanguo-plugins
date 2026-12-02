@@ -41,12 +41,12 @@ export function SettingsChoice({
   onChange: (value: string) => void;
 }) {
   return (
-    <div className="flex flex-row items-start justify-between gap-5 py-2">
+    <div className="flex flex-row items-start justify-between gap-5 py-3">
       <SettingsRowLabel label={label} hint={hint} />
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger
           aria-label={label}
-          className="h-7 w-44 shrink-0 text-xs"
+          className="h-8 w-44 shrink-0 text-xs"
         >
           <SelectValue />
         </SelectTrigger>
@@ -86,8 +86,8 @@ export function SettingsToggle({
     <div
       className={
         disabled
-          ? "flex flex-row items-start justify-between gap-5 py-2 opacity-55"
-          : "flex flex-row items-start justify-between gap-5 py-2"
+          ? "flex flex-row items-start justify-between gap-5 py-3 opacity-55"
+          : "flex flex-row items-start justify-between gap-5 py-3"
       }
     >
       <SettingsRowLabel label={label} hint={hint} htmlFor={id} />
@@ -106,9 +106,8 @@ export function SettingsToggle({
 /**
  * The left half of a settings row.
  *
- * Two sizes, both the host's: the label is `text-sm font-normal foreground`,
- * which is what bb's own field labels compute to; the supporting line under it
- * is one step down and muted.
+ * Readable two-tier hierarchy (`text-sm` title + `text-xs` muted description)
+ * so fine-print descriptions remain crisp on high-DPI displays.
  */
 export function SettingsRowLabel({
   label,
@@ -123,14 +122,12 @@ export function SettingsRowLabel({
     <div className="min-w-0">
       <Label
         htmlFor={htmlFor}
-        className="block text-sm font-normal leading-normal text-foreground"
+        className="block text-sm font-medium leading-normal text-foreground"
       >
         {label}
       </Label>
       {hint === undefined ? null : (
-        // 2px: the host's own rows put the supporting line 3px under a 19px
-        // label. Matching that keeps a plugin row the same height as a host row.
-        <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
           {hint}
         </p>
       )}
