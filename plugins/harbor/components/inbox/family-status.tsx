@@ -1,6 +1,10 @@
 import { Icon } from "@bb-ui/icon";
 import { HarborTooltip } from "@/components/ui/tooltip";
-import type { DragEventHandler, KeyboardEventHandler } from "react";
+import type {
+  DragEventHandler,
+  KeyboardEventHandler,
+  MouseEventHandler,
+} from "react";
 import type {
   FamilyStatusColorRole,
   FamilyStatusPresentation,
@@ -115,6 +119,7 @@ export function FamilyStatusIcon({
   className,
   draggable = false,
   reorderHelp,
+  onClick,
   onDragStart,
   onKeyDown,
 }: {
@@ -129,6 +134,7 @@ export function FamilyStatusIcon({
   className?: string;
   draggable?: boolean;
   reorderHelp?: string;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
   onDragStart?: DragEventHandler<HTMLElement>;
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
 }) {
@@ -193,11 +199,13 @@ export function FamilyStatusIcon({
           draggable={draggable}
           aria-label={help}
           aria-keyshortcuts={reorderHelp ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          onClick={onClick}
           onDragStart={onDragStart}
           onKeyDown={onKeyDown}
           className={cn(
-            "group/family-status relative z-10 inline-flex size-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "group/family-status pointer-events-auto relative z-10 inline-flex size-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             draggable && "cursor-grab active:cursor-grabbing",
+            onClick && !draggable && "cursor-pointer",
             className,
           )}
           style={{ color: familyStatusColor(status) }}
@@ -215,7 +223,7 @@ export function FamilyStatusIcon({
       aria-label={help}
       title={help}
       className={cn(
-        "group/family-status relative z-10 inline-flex size-5 shrink-0 items-center justify-center rounded-md",
+        "group/family-status pointer-events-none relative inline-flex size-5 shrink-0 items-center justify-center rounded-md",
         className,
       )}
       style={{ color: familyStatusColor(status) }}

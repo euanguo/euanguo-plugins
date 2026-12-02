@@ -286,7 +286,7 @@ export const FeatureNode = memo(function FeatureNode({
           aria-label={`Open ${feature.name} conversation`}
           title={feature.name}
           onClick={() => rowActions.onOpenFeature(feature.id)}
-          className="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
         <ProjectBadge
           projectId={feature.id}

@@ -315,6 +315,10 @@ export const ThreadCard = memo(function ThreadCard({
             ? "Drag this status marker to reorder. Press Alt+Up or Alt+Down to move the family."
             : (reorderDisabledReason ?? "Reordering is unavailable.")
         }
+        onClick={(event) => {
+          actions.open(thread.id, { split: event.metaKey || event.ctrlKey });
+          onNavigate();
+        }}
         onDragStart={(event) => {
           event.stopPropagation();
           if (!reorderEnabled) {
@@ -601,7 +605,7 @@ export const ThreadCard = memo(function ThreadCard({
                 });
               }}
               className={cn(
-                "absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "absolute inset-0 z-[1] rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 selectionDisabledReason === null
                   ? "cursor-pointer"
                   : "cursor-not-allowed",

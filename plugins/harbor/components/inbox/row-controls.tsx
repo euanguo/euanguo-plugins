@@ -1,3 +1,4 @@
+import type { MouseEventHandler } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { experimental_ThreadStatusGlyph as ThreadStatusGlyph } from "@get-bb/plugin-sdk/app";
 
@@ -8,7 +9,15 @@ import { threadStatus } from "@/components/inbox/status-slot";
 import type { HostSummary } from "@/lib/domain/host-identity";
 import { cn } from "@/lib/ui/utils";
 
-export function ThreadStateGlyph({ thread, className }: { thread: PluginSidebarThread; className?: string }) {
+export function ThreadStateGlyph({
+  thread,
+  className,
+  onClick,
+}: {
+  thread: PluginSidebarThread;
+  className?: string;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
+}) {
   const status = threadStatus(thread);
   const label =
     status === null
@@ -19,8 +28,9 @@ export function ThreadStateGlyph({ thread, className }: { thread: PluginSidebarT
       <button
         type="button"
         aria-label={label}
+        onClick={onClick}
         className={cn(
-          "relative flex size-3.5 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          "pointer-events-auto relative z-10 flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           className,
         )}
       >
@@ -114,7 +124,7 @@ export function ParkButton({
         type="button"
         aria-label={label}
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); onActivate(); }}
-        className={cn("relative flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out focus-visible:outline-none motion-reduce:transition-none", s.button)}
+        className={cn("pointer-events-auto relative z-10 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out focus-visible:outline-none motion-reduce:transition-none", s.button)}
       >
         <span aria-hidden="true" className={cn("pointer-events-none flex size-full items-center justify-center rounded-[inherit] transition-[background-color,box-shadow,transform] duration-150 ease-out motion-reduce:transition-none", s.ground)}>
           <Icon name={icon} className={cn("size-3.5 transition-transform duration-150 ease-out motion-reduce:transition-none", s.icon)} />
@@ -135,7 +145,7 @@ export function PinButton({ pinned, onToggle, className }: { pinned: boolean; on
         aria-pressed={pinned}
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(); }}
         className={cn(
-          "relative z-10 -mr-[3px] flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:text-foreground focus-visible:outline-none motion-reduce:transition-none",
+          "pointer-events-auto relative z-10 -mr-[3px] flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:text-foreground focus-visible:outline-none motion-reduce:transition-none",
           pinned ? "focus-visible:ring-1 focus-visible:ring-ring" : "group/pin focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}

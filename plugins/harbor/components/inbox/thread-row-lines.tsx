@@ -179,7 +179,7 @@ export function ThreadRowLines({
     !topHasTime;
 
   return (
-    <div className="relative flex min-w-0 flex-col">
+    <div className="pointer-events-none relative flex min-w-0 flex-col">
       {renderLine("top")}
       {renderedMiddle}
       {renderedBottom}

@@ -215,7 +215,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                   onDragStart={row.onButtonDragStart}
                   onKeyDown={row.onButtonKeyDown}
                   className={cn(
-                    "absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    "absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                     row.canReorder && "cursor-grab active:cursor-grabbing",
                   )}
                 />

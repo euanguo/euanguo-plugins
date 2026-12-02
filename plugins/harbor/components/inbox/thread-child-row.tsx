@@ -20,6 +20,7 @@ import {
   shouldShowHostBadge,
 } from "@/lib/domain/host-identity";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
+import { useThreadActions } from "@/hooks/use-thread-actions";
 import {
   branchHoldsThread,
   threadDisplayTitle,
@@ -70,6 +71,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
     useListAutoAnimate<HTMLUListElement>();
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const listId = useId();
+  const actions = useThreadActions();
   const { primaryHostId, distinctHostCount, hostsById } = useTreeActions();
   const needsYou =
     thread.hasPendingInteraction || thread.indicator === "waiting-for-input";
@@ -159,7 +161,15 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             className="rounded-md"
           />
           {statusDisplay === "off" ? null : (
-            <ThreadStateGlyph thread={thread} />
+            <ThreadStateGlyph
+              thread={thread}
+              onClick={(event) => {
+                actions.open(thread.id, {
+                  split: event.metaKey || event.ctrlKey,
+                });
+                onNavigate();
+              }}
+            />
           )}
           <div className="pointer-events-none relative min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -188,7 +198,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             ) : null}
           </div>
           {showChildRail ? (
-            <div className="relative z-10 flex shrink-0 items-center gap-1.5 leading-none">
+            <div className="pointer-events-none relative z-10 flex shrink-0 items-center gap-1.5 leading-none">
               {showChildStatusFlag ? (
                 <ChildStatusFlag
                   status={familyStatusPresentation(
@@ -299,7 +309,7 @@ function NestedDisclosure({
         event.stopPropagation();
         onToggle();
       }}
-      className="relative z-10 mr-0.5 flex h-5 shrink-0 items-center gap-0.5 rounded px-1 font-mono text-2xs tabular-nums text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+      className="pointer-events-auto relative z-10 mr-0.5 flex h-5 shrink-0 items-center gap-0.5 rounded px-1 font-mono text-2xs tabular-nums text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span>{count}</span>
       <Icon

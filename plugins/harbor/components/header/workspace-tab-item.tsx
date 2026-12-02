@@ -34,14 +34,16 @@ const IDLE_TAB_CLASS =
 
 const CHILD_BADGE_CLASS =
   "shrink-0 rounded-full bg-current/10 px-1 text-[10px] leading-4 tabular-nums text-muted-foreground";
-const TRAILING_SLOT_CLASS = "relative flex size-4 shrink-0 items-center justify-center";
+const TRAILING_SLOT_CLASS =
+  "pointer-events-none relative flex size-4 shrink-0 items-center justify-center";
 const TRAILING_STATUS_CLASS =
   "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-150 motion-reduce:transition-none";
-const SLOT_CLASS = "relative flex size-4 shrink-0 items-center justify-center";
+const SLOT_CLASS =
+  "pointer-events-none relative flex size-4 shrink-0 items-center justify-center";
 const SLOT_GLYPH_CLASS =
   "pointer-events-none absolute inset-0 flex items-center justify-center opacity-75 group-hover/tab:opacity-0 group-focus-within/tab:opacity-0";
 const SLOT_ACTION_CLASS =
-  "absolute inset-0 z-10 flex items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
+  "pointer-events-auto absolute inset-0 z-10 flex items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
 
 function buildTabMenuItems({
   tab,
@@ -224,7 +226,7 @@ export function WorkspaceTabItem({
             event.preventDefault();
             onOpenTab(tab);
           }}
-          className="absolute inset-0 rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="absolute inset-0 z-[1] rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <span className="sr-only">{tab.thread.displayTitle}</span>
         </a>

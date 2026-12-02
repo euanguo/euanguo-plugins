@@ -3,7 +3,7 @@ export const TAB_CLASS =
 /** The selected tab's own surface is the sliding pill now; it only carries the ink. */
 export const ACTIVE_TAB_CLASS = "text-foreground";
 export const CLOSE_CLASS =
-  "relative z-10 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:opacity-100";
+  "pointer-events-auto relative z-10 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:opacity-100";
 
 /**
  * Invisible grid companion that supplies an automatic minimum width capped at

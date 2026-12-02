@@ -222,11 +222,11 @@ export const CompactThreadRow = memo(function CompactThreadRow(
           props.onRestore();
         }}
         className={cn(
-          "z-10 shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none",
-          coarse ? "opacity-100" : "opacity-0",
+          "z-10 shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none",
+          coarse ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
           isArchived
-            ? "relative px-1 py-0.5 hover:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/archived:opacity-100"
-            : "pointer-events-auto absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 group-hover/slim:opacity-100",
+            ? "relative px-1 py-0.5 hover:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/archived:pointer-events-auto group-hover/archived:opacity-100"
+            : "absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 group-hover/slim:pointer-events-auto group-hover/slim:opacity-100",
         )}
       >
         <Icon

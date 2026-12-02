@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { layoutHostVisibility } from "../lib/domain/host-identity.ts";
 import {
   layoutRowStatusLabel,
@@ -153,5 +156,46 @@ describe("lane-based sidebar thread row layout engine", () => {
     );
     assert.equal(findSidebarRowItemPlacement(toggled, "diff").visible, true);
     assert.equal(findSidebarRowItemPlacement(toggled, "diff").line, "top");
+  });
+
+  it("keeps row lines non-blocking and base stretched row triggers above passive siblings", () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const read = (rel: string) => readFileSync(path.resolve(dir, rel), "utf8");
+
+    const rowLines = read("../components/inbox/thread-row-lines.tsx");
+    assert.match(
+      rowLines,
+      /className="pointer-events-none relative flex min-w-0 flex-col"/u,
+      "ThreadRowLines outer wrapper must never intercept pointer events over ThreadRowLink",
+    );
+
+    const rowLink = read("../components/inbox/thread-row-link.tsx");
+    assert.match(
+      rowLink,
+      /"absolute inset-0 z-\[1\] cursor-pointer"/u,
+      "ThreadRowLink base stretched anchor must sit at z-[1] above passive siblings",
+    );
+
+    const childRow = read("../components/inbox/thread-child-row.tsx");
+    assert.match(
+      childRow,
+      /className="pointer-events-none relative z-10 flex shrink-0 items-center gap-1\.5 leading-none"/u,
+      "ChildThreadRow trailing rail must pass row clicks through to ThreadRowLink",
+    );
+
+    for (const rel of [
+      "../components/inbox/thread-card.tsx",
+      "../components/inbox/project-node.tsx",
+      "../components/inbox/feature-node.tsx",
+      "../components/inbox/workspace-row.tsx",
+      "../components/inbox/feature-parked-shelf.tsx",
+      "../components/header/workspace-tab-item.tsx",
+    ]) {
+      assert.match(
+        read(rel),
+        /absolute inset-0 z-\[1\]/u,
+        `${rel} stretched row trigger must stay on z-[1]`,
+      );
+    }
   });
 });

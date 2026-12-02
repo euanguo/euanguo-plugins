@@ -73,7 +73,7 @@ export function ThreadRowLink({
         onNavigate();
       }}
       className={cn(
-        "absolute inset-0 cursor-pointer",
+        "absolute inset-0 z-[1] cursor-pointer",
         focusRing &&
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         className,
