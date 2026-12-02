@@ -1,8 +1,9 @@
+import { sanitizeSubprocessEnv } from "./runtime-primitives.ts";
 import { experimental_execHostFile } from "@get-bb/plugin-sdk/process";
 import type { ProviderUsageResult } from "@get-bb/plugin-sdk/provider-bridge";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { resolveAntigravityCommand } from "./cli.ts";
+import { resolveAntigravityCommand, resolveAntigravityProfileArgs } from "./cli.ts";
 
 const USAGE_TIMEOUT_MS = 15_000;
 const USAGE_CACHE_TTL_MS = 60_000;
@@ -12,17 +13,17 @@ const PLUGIN_ID = "antigravity-cli";
 const agyBucketSchema = z.object({
   id: z.string().min(1).optional(),
   name: z.string().min(1),
-  window: z.string().optional(),
-  remaining_fraction: z.number().optional(),
-  remaining_amount: z.number().optional(),
+  window: z.string().min(1).optional(),
+  remaining_fraction: z.number().min(0).max(1).optional(),
+  remaining_amount: z.union([z.number(), z.string()]).optional(),
+  reset_time: z.string().min(1).optional(),
   disabled: z.boolean().optional(),
-  reset_time: z.string().nullable().optional(),
+  period: z.string().min(1).optional(),
 }).passthrough();
 
 const agyGroupSchema = z.object({
   name: z.string().min(1),
-  description: z.string().optional(),
-  buckets: z.array(agyBucketSchema).default([]),
+  buckets: z.array(agyBucketSchema),
 }).passthrough();
 
 const agyUsageCommandSchema = z.object({
@@ -33,26 +34,24 @@ const agyUsageCommandSchema = z.object({
   command: z.object({
     name: z.literal("usage"),
     data: z.object({
-      description: z.string().optional(),
-      groups: z.array(agyGroupSchema).default([]),
+      plan: z.string().min(1).optional(),
+      groups: z.array(agyGroupSchema),
       buckets: z.array(agyBucketSchema).optional(),
     }).passthrough(),
-  }).passthrough(),
+  }),
 }).passthrough();
 
 type AgyBucket = z.infer<typeof agyBucketSchema>;
-type AgyGroup = z.infer<typeof agyGroupSchema>;
 
 function clampUsedPercent(remainingFraction: number): number {
   if (!Number.isFinite(remainingFraction)) return 0;
-  const used = (1 - remainingFraction) * 100;
-  return Math.min(100, Math.max(0, Math.round(used)));
+  return Math.round(Math.min(100, Math.max(0, (1 - remainingFraction) * 100)));
 }
 
-function normalizeResetIso(resetTime: string | null | undefined): string | null {
-  if (!resetTime) return null;
-  const parsed = new Date(resetTime);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+function normalizeResetIso(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
 }
 
 function collapseWhitespace(text: string): string {
@@ -77,16 +76,37 @@ function shortenGroupName(groupName: string): string {
 }
 
 function formatWindowSuffix(bucket: AgyBucket): string {
-  const win = bucket.window?.trim().toLowerCase();
+  const win = bucket.window?.trim().toLowerCase() ?? bucket.period?.trim().toLowerCase();
   const normalizedName = collapseWhitespace(bucket.name);
   const lowerName = normalizedName.toLowerCase();
   if (win === "5h" || win === "five-hour" || lowerName.startsWith("five hour")) return "5h";
-  if (win === "weekly" || lowerName.includes("weekly")) return "7d";
-  if (win === "daily" || lowerName.includes("daily")) return "1d";
+  if (win === "weekly" || win === "7d" || lowerName.includes("weekly")) return "7d";
+  if (win === "daily" || win === "1d" || lowerName.includes("daily")) return "1d";
   if (win) return win;
   const withoutRemaining = stripTrailingToken(normalizedName, "remaining");
   const withoutLimit = stripTrailingToken(withoutRemaining, "limit");
   return withoutLimit.toLowerCase() === "limit" ? "" : withoutLimit;
+}
+
+function orderedUsageBuckets(buckets: AgyBucket[]): AgyBucket[] {
+  const visible = buckets.filter(
+    (bucket) => !bucket.disabled && (bucket.remaining_fraction !== undefined || bucket.remaining_amount === undefined),
+  );
+  const slots: number[] = [];
+  const fiveHour: AgyBucket[] = [];
+  const weekly: AgyBucket[] = [];
+  for (const [index, bucket] of visible.entries()) {
+    const period = formatWindowSuffix(bucket);
+    if (period !== "5h" && period !== "7d") continue;
+    slots.push(index);
+    const samePeriod = period === "5h" ? fiveHour : weekly;
+    samePeriod.push(bucket);
+  }
+  const ordered = fiveHour.concat(weekly);
+  slots.forEach((slot, index) => {
+    visible[slot] = ordered[index];
+  });
+  return visible;
 }
 
 export function formatBucketWindowLabel(groupName: string | null, bucket: AgyBucket): string {
@@ -97,11 +117,45 @@ export function formatBucketWindowLabel(groupName: string | null, bucket: AgyBuc
   return `${shortGroup} ${suffix}`;
 }
 
+function extractCommandFailureMessage(raw: string): string | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
+    if (
+      parsed.error &&
+      typeof parsed.error === "object" &&
+      "message" in parsed.error &&
+      typeof parsed.error.message === "string" &&
+      parsed.error.message.trim()
+    ) {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed.message === "string" && parsed.message.trim()) return parsed.message.trim();
+    if (typeof parsed.result === "string" && parsed.result.trim()) return parsed.result.trim();
+  } catch {
+    // Non-JSON error output.
+  }
+  const firstLine = raw.trim().split(/\r?\n/)[0]?.trim();
+  return firstLine || null;
+}
+
 export function normalizeAntigravityUsageOutput(stdout: string): ProviderUsageResult {
   const trimmed = stdout.trim();
-  let raw: unknown;
+  if (!trimmed) {
+    return {
+      supported: true,
+      usage: {
+        status: "error",
+        message: "Antigravity CLI returned empty usage output.",
+        planLabel: null,
+        accountEmail: null,
+      },
+    };
+  }
+
+  let json: unknown;
   try {
-    raw = JSON.parse(trimmed);
+    json = JSON.parse(trimmed);
   } catch {
     if (isUnauthenticatedFailure(trimmed)) return { supported: true, usage: { status: "unauthenticated" } };
     if (isExpiredFailure(trimmed)) return { supported: true, usage: { status: "expired" } };
@@ -109,14 +163,14 @@ export function normalizeAntigravityUsageOutput(stdout: string): ProviderUsageRe
       supported: true,
       usage: {
         status: "error",
-        message: "Antigravity CLI returned malformed usage JSON.",
+        message: extractCommandFailureMessage(trimmed) ?? "Antigravity CLI returned invalid usage JSON.",
         planLabel: null,
         accountEmail: null,
       },
     };
   }
 
-  const parsed = agyUsageCommandSchema.safeParse(raw);
+  const parsed = agyUsageCommandSchema.safeParse(json);
   if (!parsed.success) {
     if (isUnauthenticatedFailure(trimmed)) return { supported: true, usage: { status: "unauthenticated" } };
     if (isExpiredFailure(trimmed)) return { supported: true, usage: { status: "expired" } };
@@ -124,35 +178,13 @@ export function normalizeAntigravityUsageOutput(stdout: string): ProviderUsageRe
       supported: true,
       usage: {
         status: "error",
-        message: "Antigravity CLI usage response was malformed.",
+        message: extractCommandFailureMessage(trimmed) ?? "Antigravity CLI returned an unrecognized usage payload.",
         planLabel: null,
         accountEmail: null,
       },
     };
   }
 
-  const windows: Array<{
-    label: string;
-    usedPercent: number;
-    resetsAt: string | null;
-    kind: "custom";
-    model: null;
-  }> = [];
-
-  const appendBucket = (groupName: string | null, bucket: AgyBucket) => {
-    if (bucket.disabled === true) return;
-    if (bucket.remaining_fraction === undefined && bucket.remaining_amount !== undefined) return;
-    const remainingFraction = bucket.remaining_fraction ?? 0;
-    windows.push({
-      label: formatBucketWindowLabel(groupName, bucket),
-      usedPercent: clampUsedPercent(remainingFraction),
-      resetsAt: normalizeResetIso(bucket.reset_time),
-      kind: "custom",
-      model: null,
-    });
-  };
-
-  const data = parsed.data.command.data;
   if (
     (parsed.data.num_turns !== undefined && parsed.data.num_turns !== 0) ||
     (parsed.data.usage !== undefined &&
@@ -168,15 +200,26 @@ export function normalizeAntigravityUsageOutput(stdout: string): ProviderUsageRe
       },
     };
   }
-  if (data.groups.length > 0) {
-    for (const group of data.groups as AgyGroup[]) {
-      for (const bucket of group.buckets) {
-        appendBucket(group.name, bucket);
-      }
-    }
-  } else if (Array.isArray(data.buckets)) {
-    for (const bucket of data.buckets) {
-      appendBucket(null, bucket);
+
+  const windows: Array<{
+    label: string;
+    usedPercent: number;
+    resetsAt: string | null;
+    kind: "custom";
+    model: null;
+  }> = [];
+
+  const data = parsed.data.command.data;
+  const groups = data.groups.length ? data.groups : [{ name: null, buckets: data.buckets ?? [] }];
+  for (const group of groups) {
+    for (const bucket of orderedUsageBuckets(group.buckets)) {
+      windows.push({
+        label: formatBucketWindowLabel(group.name, bucket),
+        usedPercent: clampUsedPercent(bucket.remaining_fraction ?? 0),
+        resetsAt: normalizeResetIso(bucket.reset_time),
+        kind: "custom",
+        model: null,
+      });
     }
   }
 
@@ -184,8 +227,8 @@ export function normalizeAntigravityUsageOutput(stdout: string): ProviderUsageRe
     supported: true,
     usage: {
       status: "ok",
+      planLabel: data.plan?.trim() ?? null,
       accountEmail: null,
-      planLabel: null,
       windows,
     },
   };
@@ -195,8 +238,9 @@ function isUnauthenticatedFailure(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes("not signed in") ||
+    lower.includes("not logged in") ||
     lower.includes("authentication required") ||
-    lower.includes("login") && lower.includes("required") ||
+    (lower.includes("login") && lower.includes("required")) ||
     lower.includes("unauthenticated")
   );
 }
@@ -211,37 +255,56 @@ function isExpiredFailure(text: string): boolean {
   );
 }
 
+function isApiKeyQuotaFailure(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.includes("gemini_api_key") || lower.includes("no account quota");
+}
+
+function apiKeyQuotaResult(): ProviderUsageResult {
+  return {
+    supported: true,
+    usage: {
+      status: "error",
+      message: "GEMINI_API_KEY sign-in has no Antigravity subscription quota.",
+      planLabel: "GEMINI_API_KEY",
+      accountEmail: null,
+    },
+  };
+}
+
 export async function readAntigravityProviderUsage(options?: {
   command?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  execFile?: typeof experimental_execHostFile;
+  execFile?: (
+    ...args: Parameters<typeof experimental_execHostFile>
+  ) => Promise<Awaited<ReturnType<typeof experimental_execHostFile>>>;
   resolveCommand?: (command: string, opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => string | null;
 }): Promise<ProviderUsageResult> {
   const command = options?.command ?? "agy";
   const cwd = options?.cwd ?? process.cwd();
-  const env = options?.env ?? process.env;
+  const env = sanitizeSubprocessEnv(options?.env);
   const resolveCommand = options?.resolveCommand ?? resolveAntigravityCommand;
   const execFile = options?.execFile ?? experimental_execHostFile;
 
   try {
-    const resolvedCommand = command ? await resolveCommand(command, { cwd, env }) : null;
+    const resolvedCommand = command ? resolveCommand(command, { cwd, env }) : null;
     if (!resolvedCommand) {
       return { supported: true, usage: { status: "not_installed" } };
     }
-    const { stdout, stderr } = await execFile(
-      resolvedCommand,
-      ["-p", "/usage", "--output-format", "json"],
-      {
-        cwd,
-        env,
-        timeout: USAGE_TIMEOUT_MS,
-        maxBuffer: 1024 * 1024,
-      },
-    );
+    const usageArgs = ["-p", "/usage", "--output-format", "json", ...resolveAntigravityProfileArgs(env)];
+    const { stdout, stderr } = await execFile(resolvedCommand, usageArgs, {
+      cwd,
+      env,
+      timeout: USAGE_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
     const combined = `${stdout}\n${stderr}`;
     const normalized = normalizeAntigravityUsageOutput(stdout);
     const usage = normalized.usage as { status: string };
+    if (usage.status === "error" && isApiKeyQuotaFailure(combined)) {
+      return apiKeyQuotaResult();
+    }
     if (usage.status === "error" && isUnauthenticatedFailure(combined)) {
       return { supported: true, usage: { status: "unauthenticated" } };
     }
@@ -250,24 +313,34 @@ export async function readAntigravityProviderUsage(options?: {
     }
     return normalized;
   } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+    const errno = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (errno === "ENOENT") {
       return { supported: true, usage: { status: "not_installed" } };
     }
-    const stdout = error && typeof error === "object" && "stdout" in error && typeof error.stdout === "string" ? error.stdout : "";
-    const stderr = error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string" ? error.stderr : "";
+    const stdout =
+      error && typeof error === "object" && "stdout" in error && typeof error.stdout === "string" ? error.stdout : "";
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string" ? error.stderr : "";
     const message = error instanceof Error ? error.message : String(error);
     const combined = `${message}\n${stdout}\n${stderr}`;
+    if (isApiKeyQuotaFailure(combined)) {
+      return apiKeyQuotaResult();
+    }
     if (isUnauthenticatedFailure(combined)) {
       return { supported: true, usage: { status: "unauthenticated" } };
     }
     if (isExpiredFailure(combined)) {
       return { supported: true, usage: { status: "expired" } };
     }
+    if (stdout.trim()) {
+      const normalized = normalizeAntigravityUsageOutput(stdout);
+      if ((normalized.usage as { status: string }).status === "ok") return normalized;
+    }
     return {
       supported: true,
       usage: {
         status: "error",
-        message: "Antigravity CLI usage could not be collected.",
+        message: extractCommandFailureMessage(combined) || "Antigravity CLI usage could not be collected.",
         planLabel: null,
         accountEmail: null,
       },
@@ -276,7 +349,6 @@ export async function readAntigravityProviderUsage(options?: {
 }
 
 const baseUsageFields = {
-  plan: z.object({ id: z.string().min(1), multiplier: z.number().int().positive().nullable() }).nullable().default(null),
   accountEmail: z.string().nullable(),
   planLabel: z.string().nullable(),
 };
@@ -290,10 +362,12 @@ const usageResourceWindowSchema = z.object({
   usedPercent: z.number().nonnegative(),
   resetsAt: z.string().nullable(),
   model: z.string().nullable(),
-  cost: z.object({
-    usedUsdCents: z.number().nonnegative(),
-    limitUsdCents: z.number().positive(),
-  }).nullable(),
+  cost: z
+    .object({
+      usedUsdCents: z.number().nonnegative(),
+      limitUsdCents: z.number().positive(),
+    })
+    .nullable(),
 });
 
 const usageStateSchema = z.discriminatedUnion("status", [
@@ -349,23 +423,81 @@ const providerUsageSourceContract = defineRpcContract({
 
 const resourceIdTupleSchema = z.tuple([z.string().min(1), z.string().min(1)]);
 
-export function registerAntigravityUsageSource(bb: BbPluginApi) {
-  if (!bb.rpc || !bb.sdk) return;
+export interface AntigravityUsageSourceOptions {
+  /** Optional host-side non-secret auth metadata reader to auto-invalidate usage cache on login switches. */
+  readHostAuthStamp?: (hostId: string) => Promise<string | null>;
+}
+
+export function registerAntigravityUsageSource(
+  bb: BbPluginApi,
+  options?: AntigravityUsageSourceOptions,
+): { clearCache(hostId?: string): void; cachedResourceCount(): number } {
+  if (!bb.rpc || !bb.sdk) return { clearCache() {}, cachedResourceCount: () => 0 };
 
   type CachedObservation = z.infer<typeof getResourceOutputSchema>;
-  const cache = new Map<string, CachedObservation>();
-  const inflight = new Map<string, { refresh: boolean; promise: Promise<CachedObservation> }>();
+  interface ResourceCacheEntry {
+    observation: CachedObservation;
+    authStamp: string | null;
+    lastFreshGeneration: number;
+  }
+  const cache = new Map<string, ResourceCacheEntry>();
+  const inflight = new Map<
+    string,
+    {
+      refresh: boolean;
+      generation: number;
+      authStamp: string | null;
+      promise: Promise<CachedObservation>;
+    }
+  >();
+  let globalGeneration = 0;
+  const hostGenerations = new Map<string, number>();
+  let disposed = false;
 
-  const loadResource = async (resourceId: string, refresh: boolean): Promise<CachedObservation> => {
-    const [hostId, providerId] = resourceIdTupleSchema.parse(JSON.parse(resourceId));
-    const host = await bb.sdk.hosts.get({ hostId }).catch((error: unknown) => {
+  const generationForHost = (hostId: string): number => globalGeneration + (hostGenerations.get(hostId) ?? 0);
+
+  const readAuthStamp = async (hostId: string): Promise<string | null> => {
+    if (!options?.readHostAuthStamp) return null;
+    try {
+      const value = await options.readHostAuthStamp(hostId);
+      return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const evictResource = (resourceId: string): void => {
+    cache.delete(resourceId);
+  };
+
+  type HostLookupResult =
+    | { kind: "connected" }
+    | { kind: "disconnected" }
+    | { kind: "not_found" }
+    | { kind: "error" };
+
+  const lookupHost = async (hostId: string): Promise<HostLookupResult> => {
+    try {
+      const host = await bb.sdk.hosts.get({ hostId });
+      return host.status === "disconnected" ? { kind: "disconnected" } : { kind: "connected" };
+    } catch (error) {
       if (error instanceof Error && "status" in error && error.status === 404) {
-        cache.delete(resourceId);
-        throw new Error("Usage resource no longer exists.");
+        return { kind: "not_found" };
       }
-      throw error;
-    });
-    const previous = cache.get(resourceId);
+      return { kind: "error" };
+    }
+  };
+
+  const loadResource = async (
+    resourceId: string,
+    refresh: boolean,
+    expectedGeneration: number,
+    observedAuthStamp: string | null,
+    hostState: HostLookupResult,
+  ): Promise<CachedObservation> => {
+    const [hostId, providerId] = resourceIdTupleSchema.parse(JSON.parse(resourceId));
+    const entry = cache.get(resourceId);
+    const previous = entry?.observation;
     const unavailable = (message: string): CachedObservation =>
       getResourceOutputSchema.parse({
         accountKey: previous?.accountKey ?? null,
@@ -378,18 +510,31 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
         },
       });
 
-    if (host.status === "disconnected") {
-      return unavailable("Machine is disconnected.");
+    if (hostState.kind === "not_found") {
+      evictResource(resourceId);
+      throw new Error("Usage resource no longer exists.");
     }
+    if (hostState.kind === "disconnected") return unavailable("Machine is disconnected.");
+    if (hostState.kind === "error") return unavailable("Usage could not be collected from this machine.");
 
-    const providers = await bb.sdk.providers.list({ hostId, capability: "usage" });
-    if (!providers.some(p => p.id === providerId && p.pluginId === (bb.pluginId ?? PLUGIN_ID) && p.id === PROVIDER_ID)) {
-      cache.delete(resourceId);
+    let providers;
+    try {
+      providers = await bb.sdk.providers.list({ hostId, capability: "usage" });
+    } catch {
+      return unavailable("Usage could not be collected from this machine.");
+    }
+    if (!providers.some((p) => p.id === providerId && p.pluginId === (bb.pluginId ?? PLUGIN_ID) && p.id === PROVIDER_ID)) {
+      evictResource(resourceId);
       throw new Error("Usage resource no longer exists.");
     }
 
+    const needsGenerationRefresh = expectedGeneration > 0 && (entry?.lastFreshGeneration ?? 0) < expectedGeneration;
+    const previousAuthStamp = entry?.authStamp ?? null;
+    const authStampChanged = observedAuthStamp !== null && observedAuthStamp !== previousAuthStamp;
     if (
       !refresh &&
+      !needsGenerationRefresh &&
+      !authStampChanged &&
       previous?.usage.status === "ok" &&
       previous.observedAt !== null &&
       Date.now() - previous.observedAt < USAGE_CACHE_TTL_MS
@@ -398,7 +543,11 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
     }
 
     try {
-      const limits = await bb.sdk.system.usageLimits({ hostId, providerId, refresh });
+      const limits = await bb.sdk.system.usageLimits({
+        hostId,
+        providerId,
+        refresh: refresh || needsGenerationRefresh || authStampChanged,
+      });
       const rawUsage = limits[providerId];
       if (!rawUsage) {
         throw new Error("Provider returned no usage information.");
@@ -411,7 +560,6 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
           ...rawUsage,
           accountEmail: typeof rawRecord.accountEmail === "string" ? rawRecord.accountEmail : null,
           planLabel: typeof rawRecord.planLabel === "string" ? rawRecord.planLabel : null,
-          plan: null,
           ...(rawUsage.status === "ok"
             ? {
                 windows: rawUsage.windows.map((win, index) => ({
@@ -423,7 +571,16 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
             : {}),
         },
       });
-      cache.set(resourceId, result);
+      const postFetchAuthStamp = observedAuthStamp !== null ? await readAuthStamp(hostId) : null;
+      const stampMovedMidFetch =
+        postFetchAuthStamp !== null && observedAuthStamp !== null && postFetchAuthStamp !== observedAuthStamp;
+      if (!disposed && generationForHost(hostId) === expectedGeneration && !stampMovedMidFetch) {
+        cache.set(resourceId, {
+          observation: result,
+          authStamp: observedAuthStamp ?? entry?.authStamp ?? null,
+          lastFreshGeneration: rawUsage.status === "ok" ? expectedGeneration : entry?.lastFreshGeneration ?? 0,
+        });
+      }
       return result;
     } catch {
       return unavailable("Usage could not be collected from this machine.");
@@ -431,16 +588,24 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
   };
 
   const collectResource = async (resourceId: string, refresh: boolean): Promise<CachedObservation> => {
+    const [hostId] = resourceIdTupleSchema.parse(JSON.parse(resourceId));
+    const hostState = await lookupHost(hostId);
+    const currentAuthStamp = hostState.kind === "connected" ? await readAuthStamp(hostId) : null;
+    if (disposed) throw new Error("Usage source is disposed.");
+    const currentGeneration = generationForHost(hostId);
     const existing = inflight.get(resourceId);
     if (existing) {
-      if (!refresh || existing.refresh) return existing.promise;
+      const stampChanged = currentAuthStamp !== null && currentAuthStamp !== existing.authStamp;
+      if (existing.generation === currentGeneration && !stampChanged && (!refresh || existing.refresh)) {
+        return existing.promise;
+      }
       await existing.promise.catch(() => {});
       return collectResource(resourceId, refresh);
     }
-    const promise = loadResource(resourceId, refresh).finally(() => {
-      inflight.delete(resourceId);
+    const promise = loadResource(resourceId, refresh, currentGeneration, currentAuthStamp, hostState).finally(() => {
+      if (inflight.get(resourceId)?.promise === promise) inflight.delete(resourceId);
     });
-    inflight.set(resourceId, { refresh, promise });
+    inflight.set(resourceId, { refresh, generation: currentGeneration, authStamp: currentAuthStamp, promise });
     return promise;
   };
 
@@ -449,33 +614,54 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
     {
       async [LIST_RESOURCES_METHOD]() {
         const hosts = await bb.sdk.hosts.list();
-        const resources = (
-          await Promise.all(
-            hosts.map(async host => {
-              const providers = await bb.sdk.providers.list({ hostId: host.id, capability: "usage" });
-              return providers
-                .filter(p => p.pluginId === (bb.pluginId ?? PLUGIN_ID) && p.id === PROVIDER_ID)
-                .map(p => {
-                  const id = JSON.stringify([host.id, p.id]);
-                  return {
-                    id,
-                    accountKey: cache.get(id)?.accountKey ?? null,
-                    providerId: p.id,
-                    label: p.displayName,
-                    scope: {
-                      kind: "host" as const,
-                      hostId: host.id,
-                      hostName: host.name,
-                    },
-                  };
-                });
-            }),
-          )
-        ).flat();
+        const hostResults = await Promise.allSettled(
+          hosts.map(async (host) => {
+            const providers = await bb.sdk.providers.list({ hostId: host.id, capability: "usage" });
+            return providers
+              .filter((p) => p.pluginId === (bb.pluginId ?? PLUGIN_ID) && p.id === PROVIDER_ID)
+              .map((p) => {
+                const id = JSON.stringify([host.id, p.id]);
+                return {
+                  id,
+                  accountKey: cache.get(id)?.observation.accountKey ?? null,
+                  providerId: p.id,
+                  label: p.displayName,
+                  scope: {
+                    kind: "host" as const,
+                    hostId: host.id,
+                    hostName: host.name,
+                  },
+                };
+              });
+          }),
+        );
 
-        const validIds = new Set(resources.map(r => r.id));
+        const resources: Array<{
+          id: string;
+          accountKey: string | null;
+          providerId: string;
+          label: string;
+          scope: { kind: "host"; hostId: string; hostName: string };
+        }> = [];
+        const failedHostIds = new Set<string>();
+        hostResults.forEach((result, index) => {
+          if (result.status === "fulfilled") {
+            resources.push(...result.value);
+          } else {
+            failedHostIds.add(hosts[index].id);
+          }
+        });
+
+        const validIds = new Set(resources.map((r) => r.id));
         for (const cachedId of cache.keys()) {
-          if (!validIds.has(cachedId)) cache.delete(cachedId);
+          if (validIds.has(cachedId)) continue;
+          try {
+            const [cachedHostId] = resourceIdTupleSchema.parse(JSON.parse(cachedId));
+            if (failedHostIds.has(cachedHostId)) continue;
+          } catch {
+            // Fall through and evict malformed cache keys.
+          }
+          evictResource(cachedId);
         }
         return { resources };
       },
@@ -486,4 +672,32 @@ export function registerAntigravityUsageSource(bb: BbPluginApi) {
       experimental_description: "Host-local usage owned by the antigravity-cli provider plugin. Inventory reads metadata only. Independent of display plugins.",
     },
   );
+
+  bb.onDispose?.(() => {
+    disposed = true;
+    cache.clear();
+    inflight.clear();
+    hostGenerations.clear();
+  });
+
+  return {
+    cachedResourceCount: () => cache.size,
+    clearCache(hostId?: string) {
+      if (disposed) return;
+      if (!hostId) {
+        globalGeneration += 1;
+        cache.clear();
+        return;
+      }
+      hostGenerations.set(hostId, (hostGenerations.get(hostId) ?? 0) + 1);
+      for (const cachedId of [...cache.keys()]) {
+        try {
+          const [cachedHostId] = resourceIdTupleSchema.parse(JSON.parse(cachedId));
+          if (cachedHostId === hostId) evictResource(cachedId);
+        } catch {
+          // Ignore malformed keys here.
+        }
+      }
+    },
+  };
 }

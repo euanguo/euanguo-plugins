@@ -1,133 +1,290 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import { BoundedMap } from "./runtime-primitives.ts";
+import { registerAntigravityAuthReload } from "./auth-reload.ts";
 import { ANTIGRAVITY_ACP_DIALECT_ID } from "./dialect.ts";
+import { emptySwarmBoardSnapshot, hostContract, swarmRpcContract } from "./swarm-contract.ts";
 import { registerAntigravityUsageSource } from "./usage.ts";
 
-export const DEFAULT_COMMAND = "agy";
-export const DEFAULT_AGENT_TURN_QUIET_SECONDS = 30;
+export { swarmRpcContract };
 
-export function buildLaunchSpec(settings?: {
-  command?: unknown;
-  processPerSession?: unknown;
-  sandbox?: unknown;
-}) {
-  const command =
-    typeof settings?.command === "string" && settings.command.trim().length > 0
-      ? settings.command.trim()
-      : DEFAULT_COMMAND;
-  const processPerSession = settings?.processPerSession !== false;
-  const sandbox = settings?.sandbox === true;
-  return {
-    displayName: "Antigravity CLI",
-    command,
-    args: [
-      "acp",
-      ...(processPerSession ? ["--process-per-session"] : []),
-      "--disable-telemetry",
-      ...(sandbox ? ["--sandbox"] : []),
-    ],
-    env: {},
-  };
-}
+const PROVIDER_ID = "antigravity-cli";
+const MAX_THREAD_IDENTITY_CACHE = 256;
+const AUTH_STAMP_RPC_TIMEOUT_MS = 1_500;
+const DEFAULT_AGENT_TURN_QUIET_SECONDS = 30;
+const MIN_AGENT_TURN_QUIET_SECONDS = 5;
+const MAX_AGENT_TURN_QUIET_SECONDS = 300;
 
-export function normalizeQuietSeconds(value: unknown): number {
+function normalizeQuietSeconds(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return DEFAULT_AGENT_TURN_QUIET_SECONDS;
   }
-  return Math.min(300, Math.max(5, Math.round(value)));
+  return Math.min(MAX_AGENT_TURN_QUIET_SECONDS, Math.max(MIN_AGENT_TURN_QUIET_SECONDS, Math.round(value)));
+}
+
+const launchSpec = {
+  displayName: "Antigravity CLI",
+  command: "agy",
+  args: ["acp", "--disable-telemetry"],
+  env: {},
+  permissionCli: {
+    full: ["--dangerously-skip-permissions"],
+    insertAfterArgs: 1,
+  },
+};
+
+interface CachedThreadTarget {
+  providerThreadId: string;
+  hostId: string;
 }
 
 export default async function antigravity(bb: BbPluginApi) {
-  registerAntigravityUsageSource(bb);
+  const hostClient = bb.hosts?.experimental_client
+    ? bb.hosts.experimental_client({ contract: hostContract })
+    : null;
+  const usageSource = registerAntigravityUsageSource(bb, {
+    readHostAuthStamp: hostClient
+      ? async (hostId) => {
+          try {
+            const response = await hostClient.call(
+              "readAuthStateStamp",
+              {},
+              { hostId, signal: AbortSignal.timeout(AUTH_STAMP_RPC_TIMEOUT_MS) },
+            );
+            return response.stamp;
+          } catch {
+            return null;
+          }
+        }
+      : undefined,
+  });
+  registerAntigravityAuthReload(bb, {
+    providerId: PROVIDER_ID,
+    onReload: usageSource.clearCache,
+  });
+
+  if (hostClient && bb.rpc?.register) {
+    const threadIdentityCache = new BoundedMap<string, CachedThreadTarget>(MAX_THREAD_IDENTITY_CACHE);
+    let threadEventsRevision = 0;
+
+    function invalidateThreadTarget(threadId: string): void {
+      threadEventsRevision += 1;
+      threadIdentityCache.delete(threadId);
+    }
+
+    async function resolveThreadTarget(
+      threadId: string,
+      signal: AbortSignal,
+    ): Promise<CachedThreadTarget | null> {
+      const cached = threadIdentityCache.get(threadId);
+      if (cached) {
+        threadIdentityCache.touch(threadId);
+        return cached;
+      }
+
+      const revision = threadEventsRevision;
+      let detail: any;
+      try {
+        detail = await bb.sdk.threads.get({ threadId, include: "environment", signal });
+      } catch {
+        return null;
+      }
+
+      const thread = detail?.thread ?? detail;
+      if (!thread || thread.providerId !== PROVIDER_ID) {
+        return null;
+      }
+
+      let hostId: string | null =
+        typeof detail?.environment?.hostId === "string" && detail.environment.hostId.length > 0
+          ? detail.environment.hostId
+          : null;
+
+      if (!hostId && typeof thread.environmentId === "string" && thread.environmentId.length > 0) {
+        try {
+          const envDetail: any = await bb.sdk.environments.get({
+            environmentId: thread.environmentId,
+            signal,
+          });
+          const envObj = envDetail?.environment ?? envDetail;
+          if (typeof envObj?.hostId === "string" && envObj.hostId.length > 0) {
+            hostId = envObj.hostId;
+          }
+        } catch {
+          return null;
+        }
+      }
+
+      if (!hostId) return null;
+
+      let providerThreadId: string | null = null;
+      try {
+        const identityEvents = await bb.sdk.threads.events.list({
+          threadId,
+          types: ["thread/identity"],
+          order: "desc",
+          limit: "1",
+          signal,
+        });
+        const first = identityEvents[0] as { data?: { providerThreadId?: unknown } } | undefined;
+        if (typeof first?.data?.providerThreadId === "string" && first.data.providerThreadId.length > 0) {
+          providerThreadId = first.data.providerThreadId;
+        }
+      } catch {
+        return null;
+      }
+
+      if (!providerThreadId) return null;
+      const target = { providerThreadId, hostId };
+      if (revision === threadEventsRevision) threadIdentityCache.set(threadId, target);
+      return target;
+    }
+
+    bb.rpc.register(swarmRpcContract, {
+      async getSwarmBoard({ threadId }, context) {
+        const target = await resolveThreadTarget(threadId, context.experimental_signal);
+        if (!target) return emptySwarmBoardSnapshot(null);
+        try {
+          return await hostClient.call(
+            "readSwarmBoard",
+            { providerThreadId: target.providerThreadId },
+            { hostId: target.hostId, signal: context.experimental_signal },
+          );
+        } catch (error) {
+          bb.log?.debug?.(
+            `readSwarmBoard failed for ${threadId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return emptySwarmBoardSnapshot(target.providerThreadId);
+        }
+      },
+    });
+
+    bb.events?.on?.("experimental_thread.events", ({ thread }) => {
+      if (thread.providerId === PROVIDER_ID) {
+        invalidateThreadTarget(thread.id);
+        bb.rpc.experimental_invalidate([`swarm:${thread.id}`]);
+      }
+    });
+    bb.events?.on?.("thread.deleted", ({ thread }) => {
+      invalidateThreadTarget(thread.id);
+    });
+    bb.onDispose?.(() => {
+      threadEventsRevision += 1;
+      threadIdentityCache.clear();
+    });
+  }
+
   const settings = bb.settings.define({
     command: {
       type: "string",
       label: "Antigravity CLI command",
-      description:
-        "agy on PATH, or an absolute executable path shared by target machines.",
-      default: DEFAULT_COMMAND,
+      description: "Executable name or path for Antigravity CLI.",
+      default: "agy",
     },
     processPerSession: {
       type: "boolean",
-      label: "Isolate ACP worker per session",
-      description:
-        "Pass --process-per-session to agy acp so concurrent threads use isolated worker processes.",
+      label: "Run one CLI process per session",
+      description: "Pass --process-per-session to isolate each session in its own agy process.",
       default: true,
     },
     agentTurnQuietSeconds: {
       type: "number",
       label: "Async agent turn quiet timeout (seconds)",
       description:
-        "Wait this many seconds of silence (5-300) before settling background-resumed turns as idle.",
-      experimental_schema: z.number().finite().min(5).max(300),
+        "Keep Antigravity threads active for up to this many seconds while background commands, timers, or subagents are running (5-300).",
       default: DEFAULT_AGENT_TURN_QUIET_SECONDS,
     },
-    autoApprove: {
+    autoOpenSwarmBoard: {
       type: "boolean",
-      label: "Automatically approve ACP permission requests",
+      label: "Auto-open the Swarm tab when a swarm starts",
       description:
-        "Automatically answer Antigravity permission requests, including commands outside the CLI sandbox. Applies to new turns.",
-      default: false,
-    },
-    sandbox: {
-      type: "boolean",
-      label: "Request CLI terminal sandbox",
-      description:
-        "Add --sandbox for new threads. Otherwise use CLI settings. Requires a supported OS; the CLI may fall back to approval prompts. Full access can approve requests outside the sandbox.",
-      default: false,
-    },
-    subagentsDisabled: {
-      type: "boolean",
-      label: "Disable provider subagents",
-      description:
-        "Prevent Antigravity CLI from using its native subagent tools so agents use bb for delegation.",
-      default: false,
+        "Open the Swarm side-panel tab once when /swarm starts on a thread. Does not reopen if you close it or revisit older threads.",
+      default: true,
     },
     commandDescriptionsEnabled: {
       type: "boolean",
-      label: "Show command descriptions",
+      label: "Show plain-English command summaries",
       description:
-        "Display Antigravity tool summaries on command execution cards.",
+        "Use Antigravity's short description as each command card's title and show the raw shell command underneath.",
       default: true,
+    },
+    subagentsDisabled: {
+      type: "boolean",
+      label: "Use BB child threads instead of CLI subagents",
+      description:
+        "Disable Antigravity's built-in subagent tools so agents delegate through visible BB child threads instead. Does not affect /swarm.",
+      default: false,
+    },
+    acceptEditsApproval: {
+      type: "select",
+      label: "Accept edits approval policy",
+      description:
+        "Choose how Antigravity tool and command prompts are handled on new turns in Accept edits mode. Full access always approves all requests.",
+      options: ["ask", "auto-in-sandbox", "auto-all"],
+      experimental_optionLabels: {
+        ask: "Ask for each request",
+        "auto-in-sandbox": "Auto-approve in sandbox, ask on escape",
+        "auto-all": "Auto-approve all requests",
+      },
+      default: "ask",
+    },
+    sandbox: {
+      type: "boolean",
+      label: "Force CLI terminal sandbox on new threads",
+      description:
+        "Pass --sandbox to agy on new threads instead of inheriting your CLI default. Requires a supported OS; Full access can still approve commands outside the sandbox.",
+      default: false,
     },
     enabled: {
       type: "boolean",
-      label: "Enable Antigravity CLI",
-      description:
-        "Show Antigravity in the provider picker. Existing running turns are not stopped.",
+      label: "Enable Antigravity CLI provider",
+      description: "Expose Antigravity CLI as a provider in BB.",
       default: true,
     },
   });
 
-  const initial = await settings.get();
-  const baseSpec = buildLaunchSpec(initial);
-
   const register = () =>
     bb.providers.register({
-      id: "antigravity-cli",
+      id: PROVIDER_ID,
       displayName: "Antigravity CLI",
       icon: "./assets/provider.svg",
       family: "antigravity",
       strings: {
-        signInHint: `Run \`${baseSpec.command} acp --login\` on this machine, then retry.`,
-        expiredHint: `Run \`${baseSpec.command} acp --login\` on this machine to refresh your sign-in.`,
+        signInHint: "Run `agy acp --login` on this machine, then retry.",
+        expiredHint: "Run `agy acp --login` on this machine to refresh your sign-in.",
         installUrl: "https://antigravity.google/docs/getting-started?tab=cli",
+        planModeCopy: "Antigravity will research and plan before editing files.",
       },
       experimental_bridgeOptions: {
-        acpLaunchSpec: baseSpec,
+        acpLaunchSpec: launchSpec,
         acpDialect: ANTIGRAVITY_ACP_DIALECT_ID,
       },
       deriveProviderOptions({ settings: current }) {
+        const command =
+          typeof current.command === "string" && current.command.trim() ? current.command.trim() : "agy";
+        const approval =
+          typeof current.acceptEditsApproval === "string"
+            ? current.acceptEditsApproval
+            : current.autoApprove === true
+              ? "auto-in-sandbox"
+              : "ask";
+        const autoApprove = approval === "auto-in-sandbox" || approval === "auto-all";
+        const promptOnSandboxEscape = approval !== "auto-all";
         return {
-          autoApprove: current.autoApprove === true,
+          autoApprove,
+          promptOnSandboxEscape,
           providerSubagentsEnabled: current.subagentsDisabled !== true,
-          commandDescriptionsEnabled:
-            current.commandDescriptionsEnabled !== false,
-          agentTurnQuietSeconds: normalizeQuietSeconds(
-            current.agentTurnQuietSeconds,
-          ),
+          commandDescriptionsEnabled: current.commandDescriptionsEnabled !== false,
+          agentTurnQuietSeconds: normalizeQuietSeconds(current.agentTurnQuietSeconds),
           acpDialect: ANTIGRAVITY_ACP_DIALECT_ID,
-          acpLaunchSpec: buildLaunchSpec(current),
+          acpLaunchSpec: {
+            ...launchSpec,
+            command,
+            args: [
+              ...launchSpec.args,
+              ...(current.processPerSession !== false ? ["--process-per-session"] : []),
+              ...(current.sandbox === true ? ["--sandbox"] : []),
+            ],
+          },
         };
       },
       experimental_nativeSkillRoots: {
@@ -135,29 +292,45 @@ export default async function antigravity(bb: BbPluginApi) {
           ".gemini/antigravity-cli/skills",
           ".gemini/skills",
           ".gemini/config/skills",
+          ".agents/skills",
         ],
-        project: [".agents/skills", ".agent/skills"],
+        project: [
+          { path: ".agents/skills", ancestors: true },
+          ".agent/skills",
+        ],
       },
+      experimental_resolvesNativeRoots: true,
       experimental_visibility: "always",
-      maintenance: { health: true, usage: true, installation: false },
+      maintenance: { health: true, usage: true, installation: true },
       capabilities: {
         supportsServiceTier: false,
-        supportsNativeUserQuestion: false,
-        fork: "none",
-        supportsManualCompaction: false,
+        supportsNativeUserQuestion: true,
+        fork: "tip",
+        supportsManualCompaction: true,
         supportsThreadArchive: false,
         supportsThreadRename: false,
-        permissionModes: ["accept-edits", "full"],
+        permissionModes: ["accept-edits", "auto", "full"],
         reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
       },
-      composerActions: [],
-      models: { fallback: [], scope: "workspace" },
+      composerActions: ["plan"],
+      completedTurnDisplay: "flat",
+      models: { fallback: [], scope: "host" },
+      env: {
+        passthrough: [
+          "BB_ANTIGRAVITY_GEMINI_DIR",
+          "BB_ANTIGRAVITY_APP_DATA_DIR",
+          "BB_AGY_ACP_PROXY",
+          "AGY_CLI_AUTO_COMPACT_OVERRIDE",
+        ],
+      },
     });
 
-  let registration = initial.enabled ? register() : undefined;
+  const initial = await settings.get();
+  let registration = initial.enabled !== false ? register() : undefined;
   settings.onChange(({ enabled }) => {
-    if (Boolean(registration) === enabled) return;
+    const shouldEnable = enabled !== false;
+    if (Boolean(registration) === shouldEnable) return;
     registration?.dispose();
-    registration = enabled ? register() : undefined;
+    registration = shouldEnable ? register() : undefined;
   });
 }

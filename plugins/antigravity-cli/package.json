@@ -1,14 +1,32 @@
 {
   "name": "bb-plugin-antigravity-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "license": "MIT",
-  "description": "Use the installed Antigravity CLI as an ACP agent in BB, with background task promotion, extended async turn quiet hold, health probing, and per-session isolation.",
+  "description": "Antigravity CLI provider plugin for BB with ACP proxy session controls, 5h/7d quota tracking, Auto/Plan/Full modes, native question cards, tip fork, manual & auto compaction, live /swarm board, and full async turn stability.",
+  "keywords": [
+    "bb-plugin",
+    "antigravity",
+    "agy",
+    "gemini",
+    "quota",
+    "usage",
+    "reasoning",
+    "swarm",
+    "compact",
+    "fork",
+    "acp"
+  ],
   "files": [
     "server.ts",
     "host.ts",
+    "app.tsx",
     "cli.ts",
-    "health.ts",
+    "acp-proxy.ts",
+    "agy-fork.ts",
+    "auth-reload.ts",
+    "auth-state.ts",
+    "auto-compaction.ts",
     "background-tasks.ts",
     "turn-stability.ts",
     "subagents.ts",
@@ -16,6 +34,15 @@
     "prompt-mode.ts",
     "mode-controls.ts",
     "usage.ts",
+    "health.ts",
+    "maintenance.ts",
+    "native-roots.ts",
+    "profile-bindings.ts",
+    "quota-limit.ts",
+    "swarm-contract.ts",
+    "swarm-board.ts",
+    "thread-error-status.ts",
+    "runtime-primitives.ts",
     "dist/*.js",
     "dist/*.css",
     "dist/*.meta.json",
@@ -29,18 +56,19 @@
     "skills"
   ],
   "engines": {
-    "bb": ">=0.48",
-    "bbPluginSdk": ">=0.6.104 <0.7",
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157 <0.7",
     "node": ">=22"
   },
   "bb": {
     "name": "Antigravity CLI",
-    "description": "Chat with Antigravity in BB using your installed CLI, with background task tracking, async turn stability, quota & health checks, and session isolation.",
+    "description": "Chat with Antigravity CLI in BB with 5h/7d quotas, Auto/Plan/Full modes, native question cards, tip fork, /compact, reasoning levels, live /swarm board, and async turn stability.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
     "host": "./host.ts",
+    "app": "./app.tsx",
     "skills": [
       "skills"
     ]
@@ -49,14 +77,17 @@
     "build": "bb plugin build",
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node --experimental-strip-types scripts/smoke.mjs"
   },
   "dependencies": {
-    "@get-bb/plugin-sdk": "0.6.157"
+    "@get-bb/plugin-sdk": "0.6.157",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "^7.0.2"
   },
   "repository": {
     "type": "git",

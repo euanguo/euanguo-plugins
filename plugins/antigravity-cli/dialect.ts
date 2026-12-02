@@ -1,3 +1,5 @@
+import type { DeltaItemShape, DeltaPresentation } from "@get-bb/plugin-sdk/provider-bridge";
+import { BoundedMap } from "./runtime-primitives.ts";
 import {
   experimental_registerAcpDialect,
   type AcpDialect,
@@ -8,10 +10,7 @@ import {
 
 export type AcpToolUpdateEvent = AcpToolCallUpdateEvent;
 
-export interface AcpDialectToolIdentity {
-  name?: string;
-  kind?: AcpToolKind;
-}
+export type AcpDialectToolIdentity = AcpToolIdentity;
 
 export interface DialectPresentationBadge {
   label: string;
@@ -20,25 +19,7 @@ export interface DialectPresentationBadge {
   hint?: string;
 }
 
-export interface DialectPresentation {
-  label: {
-    pending: string;
-    completed: string;
-  };
-  icon: {
-    glyph: string;
-  };
-  title?: string;
-  subtitle?: string;
-  detail?: string;
-  badge?: {
-    glyph: string;
-    label: string;
-    hint: string;
-    tone: "destructive" | "neutral";
-  };
-  badges?: DialectPresentationBadge[];
-}
+export type DialectPresentation = DeltaPresentation;
 
 const PRESENTATION_DETAIL_MAX_LENGTH = 280;
 
@@ -52,7 +33,7 @@ export type AcpDialectToolClassification =
   | {
       kind: "command";
       presentation: DialectPresentation;
-      item?: Record<string, unknown>;
+      item: DeltaItemShape;
     }
   | {
       kind: "delegation";
@@ -61,17 +42,17 @@ export type AcpDialectToolClassification =
       background: boolean;
       childRef?: string;
       presentation: DialectPresentation;
-      item?: Record<string, unknown>;
+      item: DeltaItemShape;
     }
   | {
       kind: "tool_use";
       tool: string;
       detail?: string | null;
       presentation: DialectPresentation;
-      item?: Record<string, unknown>;
+      item: DeltaItemShape;
     };
 
-export const ANTIGRAVITY_ACP_DIALECT_ID = "antigravity";
+export const ANTIGRAVITY_ACP_DIALECT_ID = "antigravity-cli";
 
 export const CANONICAL_ANTIGRAVITY_TOOLS: ReadonlySet<string> = new Set([
   // Execution
@@ -101,6 +82,11 @@ export const CANONICAL_ANTIGRAVITY_TOOLS: ReadonlySet<string> = new Set([
   "define_subagent",
   "manage_subagents",
   "send_message",
+  // Swarm
+  "swarm",
+  "post_message",
+  "read_board",
+  "swarm_wait",
   // Background tasks & scheduling
   "manage_task",
   "schedule",
@@ -119,6 +105,41 @@ export function setCommandDescriptionsEnabled(enabled: boolean): void {
   commandDescriptionsEnabled = enabled;
 }
 
+export function applyThreadCommandDescriptionMessage(
+  message: any,
+  enabledByThread: ReadonlyMap<string, boolean>,
+  defaultEnabled = getCommandDescriptionsEnabled(),
+): boolean {
+  const params = message?.params;
+  if (
+    message?.method !== "thread/delta" ||
+    typeof params?.threadId !== "string" ||
+    !Array.isArray(params.deltas)
+  ) {
+    return false;
+  }
+
+  const enabled = enabledByThread.get(params.threadId) ?? defaultEnabled;
+  let modified = false;
+
+  for (const delta of params.deltas) {
+    if (delta?.item?.type === "command" && delta?.presentation && typeof delta.presentation === "object") {
+      if (
+        !enabled &&
+        typeof delta.item.command === "string" &&
+        delta.item.command.length > 0 &&
+        delta.presentation.detail === truncatePresentationDetail(delta.item.command)
+      ) {
+        delta.presentation.title = delta.item.command;
+        delete delta.presentation.detail;
+        modified = true;
+      }
+    }
+  }
+
+  return modified;
+}
+
 export function applyThreadCommandDescriptions(
   line: string,
   enabledByThread: ReadonlyMap<string, boolean>
@@ -129,40 +150,12 @@ export function applyThreadCommandDescriptions(
   } catch {
     return line;
   }
-
-  const params = message?.params;
-  if (
-    message?.method !== "thread/delta" ||
-    typeof params?.threadId !== "string" ||
-    !Array.isArray(params.deltas)
-  ) {
-    return line;
-  }
-
-  const enabled = enabledByThread.get(params.threadId) ?? getCommandDescriptionsEnabled();
-  let modified = false;
-
-  for (const delta of params.deltas) {
-    if (delta?.item?.type === "command" && delta?.presentation && typeof delta.presentation === "object") {
-      if (
-        !enabled &&
-        typeof delta.item.command === "string" &&
-        delta.item.command.length > 0 &&
-        (delta.presentation.subtitle === delta.item.command ||
-          delta.presentation.detail === truncatePresentationDetail(delta.item.command))
-      ) {
-        delta.presentation.title = delta.item.command;
-        delete delta.presentation.subtitle;
-        delete delta.presentation.detail;
-        modified = true;
-      }
-    }
-  }
-
-  return modified ? JSON.stringify(message) : line;
+  return applyThreadCommandDescriptionMessage(message, enabledByThread)
+    ? JSON.stringify(message)
+    : line;
 }
 
-function extractEventOutputText(event: AcpToolUpdateEvent): string {
+export function extractEventOutputText(event: { content?: unknown; rawOutput?: unknown }): string {
   const parts: string[] = [];
   function collect(val: unknown) {
     if (typeof val === "string") {
@@ -189,8 +182,8 @@ function extractEventOutputText(event: AcpToolUpdateEvent): string {
 // Event hook & deduplication
 type ToolUpdateListener = (event: AcpToolUpdateEvent) => void;
 const toolUpdateListeners = new Set<ToolUpdateListener>();
-const lastNotifiedSteps = new Map<string, { stepKey: string; hasInput: boolean; hasTitle: boolean; outputText: string }>();
-const normalizedExitCodes = new WeakMap< object, number >();
+const lastNotifiedSteps = new BoundedMap<string, { stepKey: string; hasInput: boolean; hasTitle: boolean; outputText: string }>(1000);
+const normalizedCommandResults = new WeakMap<object, { exitCode: number | null; cleanOutput: string }>();
 
 export function onToolUpdate(listener: ToolUpdateListener): () => void {
   toolUpdateListeners.add(listener);
@@ -260,7 +253,14 @@ function normalizeToolCandidate(raw: unknown): string | null {
   return null;
 }
 
-export function inferAntigravityToolName(event: AcpToolUpdateEvent): string | null {
+export function inferAntigravityToolName(event: {
+  name?: string;
+  title?: string;
+  kind?: string;
+  rawInput?: unknown;
+  _meta?: unknown;
+  sessionUpdate?: string;
+}): string | null {
   if (!event || typeof event !== "object") return null;
 
   // 1. Check event._meta
@@ -438,6 +438,123 @@ export function toolIdentity(event: AcpToolUpdateEvent): AcpDialectToolIdentity 
 
 // Output and exit code parsing
 const BACKGROUND_TASK_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/@-]*$/;
+
+export function isValidBackgroundTaskId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(id);
+}
+
+export function normalizeFileUri(value: string): string {
+  return value.trim().replace(/^file:\/\/\/([A-Za-z]:\/)/i, "$1").replace(/^file:\/\/\//i, "/");
+}
+
+export function structuredCommandExitCode(rawOutput: unknown): number | null {
+  if (!rawOutput || typeof rawOutput !== "object") return null;
+  for (const key of ["exitCode", "exit_code"]) {
+    const value: unknown = Reflect.get(rawOutput, key);
+    const numeric = typeof value === "string" && value.trim() ? Number(value) : value;
+    if (typeof numeric === "number" && Number.isSafeInteger(numeric)) return numeric;
+  }
+  return null;
+}
+
+const SAFE_OUTPUT_FILE_PATH = /^(?:file:\/\/\/|\/|[A-Za-z]:[\\/])[^\r\n"'`<>|?*]+$/;
+
+export function parseBackgroundCommandOutput(
+  event: { rawOutput?: unknown },
+  text: string,
+): { taskId: string; description?: string; outputFile?: string } | null {
+  if (structuredCommandExitCode(event.rawOutput) !== null) return null;
+  const scanned = scanAntigravityCommandWrapper(text);
+  if (!scanned.isBackgrounded || !scanned.backgroundTaskId) return null;
+  const outputFile =
+    scanned.taskLogFile && SAFE_OUTPUT_FILE_PATH.test(scanned.taskLogFile)
+      ? normalizeFileUri(scanned.taskLogFile)
+      : undefined;
+  return {
+    taskId: scanned.backgroundTaskId,
+    ...(scanned.taskDescription ? { description: scanned.taskDescription } : {}),
+    ...(outputFile ? { outputFile } : {}),
+  };
+}
+
+export const CLI_CANCELLATION = /Tool execution was canceled|Step was canceled|was canceled with result/i;
+type TaskOutcome = "completed" | "failed" | "interrupted";
+
+export function parseTaskAnnouncements(text: string): {
+  id: string;
+  type: "local_bash" | "local_subagent";
+  status: TaskOutcome;
+  summary?: string;
+}[] {
+  const markers = [
+    ...text.matchAll(
+      /^(?:Task id "([^"\r\n]+)" (finished with result:|was canceled|was killed|terminated|failed)|Subagent ([^\s"]+) has gone idle)/gim,
+    ),
+  ];
+  return markers.map((match, index) => {
+    if (match[3]) return { id: match[3], type: "local_subagent", status: "completed" };
+    const summary = text.slice(match.index + match[0].length, markers[index + 1]?.index ?? text.length).trim();
+    const canceled = /was canceled|was killed|terminated/i.test(match[2]) || CLI_CANCELLATION.test(summary);
+    const failed =
+      match[2].toLowerCase() === "failed" ||
+      /Command exited with code ([1-9]\d*)|Encountered error/i.test(summary);
+    return {
+      id: match[1],
+      type: "local_bash",
+      status: canceled ? "interrupted" : failed ? "failed" : "completed",
+      summary,
+    };
+  });
+}
+
+export function classifyManageTaskStatus(text: string, rawOutput?: unknown): TaskOutcome | null {
+  const statusText = text.split(/^Log output:/im, 1)[0];
+  if (CLI_CANCELLATION.test(statusText)) return "interrupted";
+  if (/Step is still running|status\s*[:=]\s*RUNNING\b/i.test(statusText)) return null;
+  const textualCode = /Command exited with code (-?\d+)\b/i.exec(statusText);
+  const exitCode = structuredCommandExitCode(rawOutput) ?? (textualCode ? Number(textualCode[1]) : null);
+  if (exitCode !== null) return exitCode === 0 ? "completed" : "failed";
+  if (/status\s*[:=]\s*(?:CANCELED|KILLED)\b/i.test(statusText)) return "interrupted";
+  if (/status\s*[:=]\s*(?:ERROR|FAILED)\b/i.test(statusText)) return "failed";
+  if (
+    /SCHEDULE_FINISHED|status\s*[:=]\s*(?:DONE|COMPLETED|STOPPED)\b|not running|not found|unknown task|finished with result/i.test(
+      statusText,
+    )
+  ) {
+    return "completed";
+  }
+  return null;
+}
+
+export function subagentConversationId(rawOutput: unknown, text: string): string | undefined {
+  const structured =
+    rawOutput && typeof rawOutput === "object" && "conversationId" in rawOutput
+      ? rawOutput.conversationId
+      : undefined;
+  const spawnedId = /\bSubagent spawned\b/i.test(text)
+    ? /\bconversationId:[ \t]*([^\s,]+)/i.exec(text)?.[1]
+    : undefined;
+  return [structured, /"conversationId"\s*:\s*"([^"]+)"/.exec(text)?.[1], spawnedId].find(
+    (value): value is string => typeof value === "string" && value.trim().length > 0,
+  );
+}
+
+export function containsTaskToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_/-])`).test(text);
+}
+
+export function parseSubagentList(rawOutput: unknown, text: string): (id: string) => boolean {
+  const empty =
+    /no active (?:direct )?subagents|\b0 active subagent|\[\s*\]\s*$/im.test(text) ||
+    (Array.isArray(rawOutput) && rawOutput.length === 0);
+  const lines = text.split("\n");
+  return (id: string): boolean => {
+    if (empty) return true;
+    const line = lines.find((candidate) => containsTaskToken(candidate, id));
+    return line !== undefined && /\b(?:idle|done|completed|killed|stopped)\b/i.test(line);
+  };
+}
 
 export interface AntigravityBackgroundTaskMetadata {
   exitCode: number | null;
@@ -647,15 +764,7 @@ export function extractAntigravityBackgroundTask(event: AcpToolUpdateEvent): Ant
     };
   }
 
-  let structuredExitCode: number | null = normalizedExitCodes.get(event) ?? null;
-  if (structuredExitCode === null && event.rawOutput && typeof event.rawOutput === "object") {
-    const raw = event.rawOutput as Record<string, unknown>;
-    if (typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode)) {
-      structuredExitCode = raw.exitCode;
-    } else if (typeof raw.exit_code === "number" && Number.isFinite(raw.exit_code)) {
-      structuredExitCode = raw.exit_code;
-    }
-  }
+  let structuredExitCode: number | null = normalizedCommandResults.get(event)?.exitCode ?? structuredCommandExitCode(event.rawOutput);
 
   const parts: string[] = [];
   function collect(val: unknown) {
@@ -716,11 +825,24 @@ export function parseAntigravityCommandOutput(rawText: string): {
   };
 }
 
+export function commandOutputText(
+  event: { rawOutput?: unknown; content?: unknown },
+  contentText = extractEventOutputText({ content: event.content }),
+): string {
+  const raw = event.rawOutput;
+  return (
+    contentText ||
+    (raw && typeof raw === "object" && "output" in raw && typeof (raw as Record<string, unknown>).output === "string"
+      ? ((raw as Record<string, unknown>).output as string)
+      : extractEventOutputText({ rawOutput: raw }))
+  );
+}
+
 // Normalization & Command Result
 export function normalizeCommandEvent(event: AcpToolUpdateEvent): AcpToolUpdateEvent {
   if (!event || typeof event !== "object") return event;
 
-  let normalized: AcpToolUpdateEvent = { ...event };
+  const normalized: AcpToolUpdateEvent = { ...event };
   const rawInput = event.rawInput as Record<string, unknown> | undefined;
 
   if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) {
@@ -744,20 +866,24 @@ export function normalizeCommandEvent(event: AcpToolUpdateEvent): AcpToolUpdateE
 
   // Normalize rawOutput if string or object
   let detectedExitCode: number | null = null;
+  let primaryCleanOutput = "";
   if (typeof normalized.rawOutput === "string") {
     const parsed = parseAntigravityCommandOutput(normalized.rawOutput);
     if (parsed.exitCode !== null) detectedExitCode = parsed.exitCode;
+    primaryCleanOutput = parsed.cleanOutput;
     normalized.rawOutput = parsed.cleanOutput;
   } else if (normalized.rawOutput && typeof normalized.rawOutput === "object") {
     const obj = { ...(normalized.rawOutput as Record<string, unknown>) };
     if (typeof obj.output === "string") {
       const parsed = parseAntigravityCommandOutput(obj.output);
       if (parsed.exitCode !== null) detectedExitCode = parsed.exitCode;
+      if (!primaryCleanOutput) primaryCleanOutput = parsed.cleanOutput;
       obj.output = parsed.cleanOutput;
     }
     if (typeof obj.stdout === "string") {
       const parsed = parseAntigravityCommandOutput(obj.stdout);
       if (parsed.exitCode !== null) detectedExitCode = parsed.exitCode;
+      if (!primaryCleanOutput) primaryCleanOutput = parsed.cleanOutput;
       obj.stdout = parsed.cleanOutput;
     }
     normalized.rawOutput = obj;
@@ -770,6 +896,7 @@ export function normalizeCommandEvent(event: AcpToolUpdateEvent): AcpToolUpdateE
       if (block.type === "content" && block.content && typeof block.content === "object" && typeof block.content.text === "string") {
         const parsed = parseAntigravityCommandOutput(block.content.text);
         if (parsed.exitCode !== null) detectedExitCode = parsed.exitCode;
+        primaryCleanOutput = parsed.cleanOutput;
         return {
           ...block,
           content: {
@@ -781,6 +908,7 @@ export function normalizeCommandEvent(event: AcpToolUpdateEvent): AcpToolUpdateE
       if (block.type === "text" && typeof block.text === "string") {
         const parsed = parseAntigravityCommandOutput(block.text);
         if (parsed.exitCode !== null) detectedExitCode = parsed.exitCode;
+        primaryCleanOutput = parsed.cleanOutput;
         return {
           ...block,
           text: parsed.cleanOutput,
@@ -790,43 +918,40 @@ export function normalizeCommandEvent(event: AcpToolUpdateEvent): AcpToolUpdateE
     });
   }
 
-  if (detectedExitCode !== null) {
-    normalizedExitCodes.set(normalized, detectedExitCode);
+  const effectiveExitCode = structuredCommandExitCode(event.rawOutput) ?? detectedExitCode;
+  if (effectiveExitCode !== null || primaryCleanOutput) {
+    normalizedCommandResults.set(normalized, {
+      exitCode: effectiveExitCode,
+      cleanOutput: primaryCleanOutput,
+    });
   }
 
   return normalized;
 }
 
-export function commandResult(event: AcpToolUpdateEvent): { exitCode?: number | null } | null {
-  if (!event || typeof event !== "object") return null;
+export function commandResult(event: AcpToolUpdateEvent): { exitCode?: number; output?: string } | undefined {
+  if (!event || typeof event !== "object") return undefined;
 
-  const cachedExitCode = normalizedExitCodes.get(event);
-  if (cachedExitCode !== undefined) {
-    return { exitCode: cachedExitCode };
+  const cached = normalizedCommandResults.get(event);
+  if (cached) {
+    if (cached.exitCode === null && !cached.cleanOutput) return undefined;
+    return {
+      ...(cached.exitCode === null ? {} : { exitCode: cached.exitCode }),
+      ...(cached.cleanOutput ? { output: cached.cleanOutput } : {}),
+    };
   }
 
-  if (event.rawOutput && typeof event.rawOutput === "object") {
-    const raw = event.rawOutput as Record<string, unknown>;
-    const code =
-      typeof raw.exitCode === "number"
-        ? raw.exitCode
-        : typeof raw.exit_code === "number"
-          ? raw.exit_code
-          : null;
-    if (code !== null) {
-      return { exitCode: code };
-    }
-  }
-
+  const structuredCode = structuredCommandExitCode(event.rawOutput);
   const outputText = extractEventOutputText(event);
-  if (outputText) {
-    const parsed = parseAntigravityCommandOutput(outputText);
-    if (parsed.exitCode !== null) {
-      return { exitCode: parsed.exitCode };
-    }
-  }
+  const parsed = outputText ? parseAntigravityCommandOutput(outputText) : null;
+  const exitCode = structuredCode ?? parsed?.exitCode ?? null;
+  const output = parsed?.cleanOutput ?? "";
 
-  return null;
+  if (exitCode === null && !output) return undefined;
+  return {
+    ...(exitCode === null ? {} : { exitCode }),
+    ...(output ? { output } : {}),
+  };
 }
 
 // Tool Classification
@@ -874,7 +999,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
               ...(commandLine
                 ? {
                     detail: truncatePresentationDetail(commandLine),
-                    subtitle: commandLine,
                   }
                 : {}),
             }
@@ -889,7 +1013,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
                 hint: "Command runs outside the sandbox",
                 tone: "destructive",
               },
-              badges: [{ label: "Outside of sandbox", tone: "destructive" }],
             }
           : {}),
       };
@@ -923,17 +1046,7 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
           ? rawInput.Prompt.trim()
           : undefined;
 
-      const outputText = extractEventOutputText(event);
-      const convMatch =
-        outputText.match(/"conversationId"\s*:\s*"([^"]+)"/) ??
-        (/\bSubagent spawned\b/i.test(outputText)
-          ? outputText.match(/\bconversationId:[ \t]*([^\s,]+)/i)
-          : null);
-      const conversationId =
-        convMatch?.[1] ??
-        (event.rawOutput && typeof event.rawOutput === "object" && typeof (event.rawOutput as Record<string, unknown>).conversationId === "string"
-          ? ((event.rawOutput as Record<string, unknown>).conversationId as string)
-          : undefined);
+      const conversationId = subagentConversationId(event.rawOutput, extractEventOutputText(event));
 
       const label = role || typeName || "Subagent";
 
@@ -959,7 +1072,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         ...(detailParts
           ? {
               detail: truncatePresentationDetail(detailParts),
-              subtitle: detailParts,
             }
           : {}),
       };
@@ -996,7 +1108,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         ...(description
           ? {
               detail: truncatePresentationDetail(description),
-              subtitle: description,
             }
           : {}),
       };
@@ -1043,7 +1154,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         ...(ids
           ? {
               detail: truncatePresentationDetail(ids),
-              subtitle: ids,
             }
           : {}),
       };
@@ -1078,7 +1188,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         ...(message
           ? {
               detail: truncatePresentationDetail(message.slice(0, 120)),
-              subtitle: message.slice(0, 120),
             }
           : {}),
       };
@@ -1169,7 +1278,6 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         ...(prompt
           ? {
               detail: truncatePresentationDetail(prompt.slice(0, 120)),
-              subtitle: prompt.slice(0, 120),
             }
           : {}),
       };
@@ -1206,6 +1314,193 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
       };
     }
 
+    case "swarm": {
+      const action =
+        typeof rawInput.action === "string" && rawInput.action.trim()
+          ? rawInput.action.trim().toLowerCase()
+          : undefined;
+      const name =
+        typeof rawInput.name === "string" && rawInput.name.trim() ? rawInput.name.trim() : undefined;
+      const titleText =
+        typeof rawInput.title === "string" && rawInput.title.trim() ? rawInput.title.trim() : undefined;
+      const model =
+        typeof rawInput.model === "string" && rawInput.model.trim() ? rawInput.model.trim() : undefined;
+      const workspace =
+        typeof rawInput.workspace === "string" && rawInput.workspace.trim()
+          ? rawInput.workspace.trim()
+          : undefined;
+      const brief =
+        typeof rawInput.brief === "string" && rawInput.brief.trim() ? rawInput.brief.trim() : undefined;
+      const count = typeof rawInput.n === "number" && Number.isFinite(rawInput.n) ? rawInput.n : undefined;
+      const tasksCount = Array.isArray(rawInput.tasks) ? rawInput.tasks.length : undefined;
+
+      let pending = "Updating swarm";
+      let completed = "Updated swarm";
+      let cardTitle = "Swarm";
+      let detailParts: string | undefined;
+      let glyph = "Users";
+
+      if (action === "title") {
+        pending = "Naming swarm";
+        completed = "Named swarm";
+        cardTitle = titleText ?? "Name swarm";
+      } else if (action === "add") {
+        pending = "Adding swarm worker";
+        completed = "Added swarm worker";
+        glyph = "Bot";
+        const shardCount = tasksCount ?? (count && count > 1 ? count : undefined);
+        cardTitle = name
+          ? shardCount
+            ? `${name} (${shardCount} workers)`
+            : name
+          : "Add swarm worker";
+        const meta: string[] = [];
+        if (model) meta.push(model);
+        if (workspace && workspace !== "inherit") meta.push(workspace);
+        if (brief) meta.push(brief.slice(0, 140));
+        if (meta.length > 0) detailParts = meta.join(" · ");
+      } else if (action === "kill") {
+        pending = "Stopping swarm worker";
+        completed = "Stopped swarm worker";
+        glyph = "Bot";
+        cardTitle = name ? `Stop ${name}` : "Stop swarm worker";
+      } else if (action === "status") {
+        pending = "Checking swarm status";
+        completed = "Checked swarm status";
+        cardTitle = "Swarm status";
+      } else if (action === "models") {
+        pending = "Listing swarm models";
+        completed = "Listed swarm models";
+        cardTitle = "Swarm models";
+      } else if (action === "model") {
+        pending = "Switching swarm model";
+        completed = "Switched swarm model";
+        glyph = "Bot";
+        cardTitle = name && model ? `${name} -> ${model}` : model ? `Switch model to ${model}` : "Switch swarm model";
+      } else if (action) {
+        cardTitle = `Swarm ${action}`;
+      }
+
+      const presentation: DialectPresentation = {
+        label: { pending, completed },
+        icon: { glyph },
+        title: cardTitle,
+        ...(detailParts
+          ? {
+              detail: truncatePresentationDetail(detailParts),
+            }
+          : {}),
+      };
+
+      return {
+        kind: "tool_use",
+        tool: "swarm",
+        detail: detailParts ?? cardTitle,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "swarm",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "post_message": {
+      const text =
+        typeof rawInput.text === "string" && rawInput.text.trim()
+          ? rawInput.text.trim()
+          : typeof rawInput.message === "string" && rawInput.message.trim()
+            ? rawInput.message.trim()
+            : undefined;
+      const channel =
+        typeof rawInput.channel === "string" && rawInput.channel.trim()
+          ? rawInput.channel.trim()
+          : undefined;
+      const firstLine = text ? text.split(/\r?\n/, 1)[0].trim() : undefined;
+      const cardTitle = firstLine
+        ? firstLine.length > 88
+          ? `${firstLine.slice(0, 85)}...`
+          : firstLine
+        : channel
+          ? `Post to #${channel}`
+          : "Post to swarm board";
+
+      const presentation: DialectPresentation = {
+        label: { pending: "Posting to swarm board", completed: "Posted to swarm board" },
+        icon: { glyph: "MessageSquare" },
+        title: cardTitle,
+        ...(text && text !== firstLine
+          ? {
+              detail: truncatePresentationDetail(text),
+            }
+          : {}),
+      };
+
+      return {
+        kind: "tool_use",
+        tool: "post_message",
+        detail: text ? truncatePresentationDetail(text) : channel ?? null,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "post_message",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "read_board": {
+      const sinceSeq =
+        typeof rawInput.since_seq === "number" && Number.isInteger(rawInput.since_seq)
+          ? rawInput.since_seq
+          : undefined;
+      const channel =
+        typeof rawInput.channel === "string" && rawInput.channel.trim()
+          ? rawInput.channel.trim()
+          : undefined;
+      const suffixParts: string[] = [];
+      if (channel) suffixParts.push(`#${channel}`);
+      if (sinceSeq !== undefined) suffixParts.push(`since #${sinceSeq}`);
+      const cardTitle = suffixParts.length > 0 ? `Read swarm board (${suffixParts.join(", ")})` : "Read swarm board";
+
+      const presentation: DialectPresentation = {
+        label: { pending: "Reading swarm board", completed: "Read swarm board" },
+        icon: { glyph: "MessageSquare" },
+        title: cardTitle,
+      };
+
+      return {
+        kind: "tool_use",
+        tool: "read_board",
+        detail: suffixParts.length > 0 ? suffixParts.join(", ") : null,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "read_board",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "swarm_wait": {
+      const presentation: DialectPresentation = {
+        label: { pending: "Waiting on swarm board", completed: "Resumed from swarm board" },
+        icon: { glyph: "Clock" },
+        title: "Wait for swarm updates",
+      };
+
+      return {
+        kind: "tool_use",
+        tool: "swarm_wait",
+        presentation,
+        item: {
+          type: "tool",
+          tool: "swarm_wait",
+          args: event.rawInput,
+        },
+      };
+    }
+
     default:
       return null;
   }
@@ -1214,19 +1509,18 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
 // Dialect registration
 export const antigravityAcpDialect: AcpDialect = {
   id: ANTIGRAVITY_ACP_DIALECT_ID,
-  toolIdentity: ((event: AcpToolUpdateEvent) => toolIdentity(event) ?? undefined) as any,
-  classifyToolCall: ((event: AcpToolUpdateEvent) => classifyToolCall(event) ?? undefined) as any,
+  toolIdentity: (event) => toolIdentity(event) ?? undefined,
+  classifyToolCall(event) {
+    const classified = classifyToolCall(event);
+    // The bridge adds a name to timeline events before classification. Approval events
+    // lack that name and need a tool item so the permission request carries the native ID.
+    if (classified?.item.type === "delegation" && event.name === undefined && event.status === undefined) {
+      return { item: { type: "tool", tool: "invoke_subagent", args: event.rawInput }, presentation: classified.presentation };
+    }
+    return classified ?? undefined;
+  },
   normalizeCommandEvent,
-  commandResult: ((event: AcpToolUpdateEvent) => {
-    const res = commandResult(event);
-    if (!res) return undefined;
-    const text = extractEventOutputText(event);
-    const clean = text ? parseAntigravityCommandOutput(text).cleanOutput : undefined;
-    return {
-      ...res,
-      ...(clean ? { output: clean } : {}),
-    };
-  }) as any,
+  commandResult,
 };
 
 let dialectRegistered = false;

@@ -21,8 +21,8 @@ import {
 } from '../dialect.ts';
 
 test('exports the correct dialect id and registers idempotently', () => {
-  assert.equal(ANTIGRAVITY_ACP_DIALECT_ID, 'antigravity');
-  assert.equal(antigravityAcpDialect.id, 'antigravity');
+  assert.equal(ANTIGRAVITY_ACP_DIALECT_ID, 'antigravity-cli');
+  assert.equal(antigravityAcpDialect.id, 'antigravity-cli');
 
   const registered1 = registerAntigravityAcpDialect();
   assert.equal(registered1, antigravityAcpDialect);
@@ -446,7 +446,7 @@ All tests passed!
   assert.equal(normalized.rawOutput, 'All tests passed!\n');
 });
 
-test('commandResult extracts exit code from rawOutput object or output text', () => {
+test('commandResult extracts exit code and clean output from rawOutput object or output text', () => {
   // From rawOutput object
   assert.deepEqual(
     commandResult({
@@ -454,7 +454,7 @@ test('commandResult extracts exit code from rawOutput object or output text', ()
       sessionUpdate: 'tool_call',
       rawOutput: { exitCode: 0, stdout: 'ok' },
     }),
-    { exitCode: 0 }
+    { exitCode: 0, output: 'ok' }
   );
 
   assert.deepEqual(
@@ -473,17 +473,17 @@ test('commandResult extracts exit code from rawOutput object or output text', ()
       sessionUpdate: 'tool_call',
       rawOutput: 'Command exited with code 1.\n\nCommand output:\nerror',
     }),
-    { exitCode: 1 }
+    { exitCode: 1, output: 'error' }
   );
 
-  // When no exit code is present
+  // When neither exit code nor output is present
   assert.equal(
     commandResult({
       toolCallId: 'cr_4',
       sessionUpdate: 'tool_call',
-      rawOutput: 'still running...',
+      rawOutput: '',
     }),
-    null
+    undefined
   );
 });
 
@@ -508,9 +508,7 @@ test('classifyToolCall: run_command with descriptions enabled and disabled', () 
   assert.equal(classified1.presentation.label.completed, 'Ran command');
   assert.equal(classified1.presentation.title, 'Check git status');
   assert.equal(classified1.presentation.detail, 'git status');
-  assert.equal(classified1.presentation.subtitle, 'git status');
   assert.equal(classified1.presentation.badge, undefined);
-  assert.equal(classified1.presentation.badges, undefined);
 
   // With BypassSandbox: true
   const event2 = {
@@ -529,16 +527,12 @@ test('classifyToolCall: run_command with descriptions enabled and disabled', () 
     hint: 'Command runs outside the sandbox',
     tone: 'destructive',
   });
-  assert.deepEqual(classified2.presentation.badges, [
-    { label: 'Outside of sandbox', tone: 'destructive' },
-  ]);
 
   // When command descriptions are disabled
   setCommandDescriptionsEnabled(false);
   const classified3 = classifyToolCall(event1);
   assert.equal(classified3.presentation.title, 'git status');
   assert.equal(classified3.presentation.detail, undefined);
-  assert.equal(classified3.presentation.subtitle, undefined);
 
   // Backgrounded command
   setCommandDescriptionsEnabled(true);
@@ -578,7 +572,7 @@ test('classifyToolCall: invoke_subagent builds delegation card', () => {
   assert.equal(classified.presentation.label.pending, 'Running subagent');
   assert.equal(classified.presentation.label.completed, 'Subagent launched');
   assert.equal(classified.presentation.title, 'Code Reviewer');
-  assert.equal(classified.presentation.subtitle, 'reviewer · gemini-1.5-pro · branch');
+  assert.equal(classified.presentation.detail, 'reviewer · gemini-1.5-pro · branch');
 
   // Fallback when Role is empty, Model/Workspace inherit
   const eventSimple = {
@@ -613,7 +607,7 @@ test('classifyToolCall: define_subagent', () => {
   assert.equal(classified.tool, 'define_subagent');
   assert.equal(classified.detail, 'Runs tests and collects failure reports');
   assert.equal(classified.presentation.title, 'Define subagent test-runner');
-  assert.equal(classified.presentation.subtitle, 'Runs tests and collects failure reports');
+  assert.equal(classified.presentation.detail, 'Runs tests and collects failure reports');
   assert.equal(classified.presentation.label.pending, 'Defining subagent');
   assert.equal(classified.presentation.label.completed, 'Defined subagent');
   assert.equal(classified.presentation.icon.glyph, 'Bot');
@@ -644,7 +638,7 @@ test('classifyToolCall: manage_subagents for list, kill, and kill_all', () => {
   assert.equal(killClassified.presentation.label.pending, 'Stopping subagents');
   assert.equal(killClassified.presentation.label.completed, 'Stopped subagents');
   assert.equal(killClassified.presentation.title, 'Stop subagents');
-  assert.equal(killClassified.presentation.subtitle, 'c1, c2');
+  assert.equal(killClassified.presentation.detail, 'c1, c2');
 
   // kill_all
   const killAllEvent = {
@@ -673,7 +667,7 @@ test('classifyToolCall: send_message', () => {
   assert.equal(classified.tool, 'send_message');
   assert.equal(classified.detail, 'subagent_42');
   assert.equal(classified.presentation.title, 'Message subagent_42');
-  assert.equal(classified.presentation.subtitle, 'Please stop execution and report findings.');
+  assert.equal(classified.presentation.detail, 'Please stop execution and report findings.');
   assert.equal(classified.presentation.label.pending, 'Messaging subagent');
   assert.equal(classified.presentation.label.completed, 'Messaged subagent');
   assert.equal(classified.presentation.icon.glyph, 'Bot');
@@ -713,7 +707,7 @@ test('classifyToolCall: schedule duration and cron', () => {
   assert.equal(timerClassified.tool, 'schedule');
   assert.equal(timerClassified.detail, '45s timer');
   assert.equal(timerClassified.presentation.title, 'Schedule (45s timer)');
-  assert.equal(timerClassified.presentation.subtitle, 'Check build status');
+  assert.equal(timerClassified.presentation.detail, 'Check build status');
   assert.equal(timerClassified.presentation.icon.glyph, 'Clock');
 
   // Cron
@@ -920,30 +914,27 @@ test('applyThreadCommandDescriptions isolates commandDescriptionsEnabled per thr
             presentation: {
               title: summary,
               detail: command,
-              subtitle: command,
             },
           },
         ],
       },
     });
 
-  // Thread with enabled = true retains summary title and subtitle
+  // Thread with enabled = true retains summary title and detail
   const lineEnabled = createDeltaLine('thread-enabled', 'git status', 'Check git status');
   const resultEnabled = applyThreadCommandDescriptions(lineEnabled, enabledByThread);
   assert.equal(resultEnabled, lineEnabled);
   const parsedEnabled = JSON.parse(resultEnabled);
   assert.equal(parsedEnabled.params.deltas[0].presentation.title, 'Check git status');
   assert.equal(parsedEnabled.params.deltas[0].presentation.detail, 'git status');
-  assert.equal(parsedEnabled.params.deltas[0].presentation.subtitle, 'git status');
 
-  // Thread with enabled = false replaces summary title with command line and deletes subtitle/detail
+  // Thread with enabled = false replaces summary title with command line and deletes detail
   const lineDisabled = createDeltaLine('thread-disabled', 'git status', 'Check git status');
   const resultDisabled = applyThreadCommandDescriptions(lineDisabled, enabledByThread);
   assert.notEqual(resultDisabled, lineDisabled);
   const parsedDisabled = JSON.parse(resultDisabled);
   assert.equal(parsedDisabled.params.deltas[0].presentation.title, 'git status');
   assert.equal(parsedDisabled.params.deltas[0].presentation.detail, undefined);
-  assert.equal(parsedDisabled.params.deltas[0].presentation.subtitle, undefined);
 
   // Fallback to getCommandDescriptionsEnabled() when thread not in map
   setCommandDescriptionsEnabled(true);

@@ -1,29 +1,29 @@
-# Provider capabilities
+# Features — Antigravity CLI (`antigravity-cli`)
 
-Verified against Antigravity CLI 1.5.1 and BB SDK 0.6.109 on Windows. A terminal CLI feature does not imply that the same feature is exposed through ACP.
+## Core ACP Session & Proxy Capabilities
+- **Official ACP Proxy (`acp-proxy.ts`)**:
+  - Preserves and re-injects BB system instructions across `session/new`, `session/load`, and `session/fork` via official `_meta.antigravity.systemPrompt.append`.
+  - Reports manual `/compact` failures cleanly, maps busy session contention cleanly, strips duplicate `ask_question` preambles, auto-approves `bb-bridge` MCP calls while keeping workspace boundaries intact, and re-points existing `bb-bridge` URLs when BB's local bridge port rotates.
+- **Tip Fork (`agy-fork.ts`)**:
+  - Uses native ACP `session/fork` when advertised by `agy`, and safely creates an isolated conversation copy from local SQLite + thread brain storage otherwise (`fork: "tip"`).
+- **Modes, Reasoning & Permissions**:
+  - `accept-edits` (`ask` / `auto-in-sandbox` / `auto-all` settings, backward-compatible with `autoApprove`), `auto` (native Auto with warning when OS sandbox/rollout is unavailable), `full` (`--dangerously-skip-permissions`), and `/plan`.
+  - Full reasoning level support (`low`, `medium`, `high`, `xhigh`, `max`).
 
-| Feature | Current integration |
-| --- | --- |
-| Streaming, tools, approvals | Shared BB ACP bridge + custom `antigravity` ACP dialect |
-| Background commands & agents | Live BB `backgroundTask` composer banner and sidebar indicator for backgrounded `run_command`, `schedule`, and `invoke_subagent` tasks, with settlement via `manage_task`, `manage_subagents`, completion notifications, and transcript tailing |
-| Subagent delegation control | Optional `subagentsDisabled` setting instructs agents to delegate via BB (`bb thread spawn --parent-self`) and blocks native subagent tool approvals |
-| Command & tool presentation | Displays `toolSummary` descriptions (`commandDescriptionsEnabled`), clean command output and exit codes, destructive **Outside of sandbox** badges (`BypassSandbox`), and native delegation cards |
-| Model and reasoning choices | Discovered from CLI; account dependent |
-| Plan/Build | One Mode selector, mapped to native Plan/Accept edits; duplicate Plan action removed |
-| Accept edits / Full access | Shared bridge permission policy |
-| CLI terminal sandbox | Inherits settings; optional request-sandbox flag for new threads |
-| Native skills in BB picker | Declared workspace and personal skill directories |
-| Separate child sessions | Distinct ACP session IDs verified; actual concurrent agent work not tested |
-| Existing session load | Native session/load verified; full BB restart recovery not tested |
-| Session fork/rewind | Disabled: CLI initialize does not advertise session/fork |
-| Manual compaction | Disabled: sending /compact returned conversational text; actual compaction not established |
-| Subscription quota/usage | Supported via `agy -p "/usage" --output-format json` and `provider-usage.v1` |
-| Native archive/rename | Disabled: bridge does not implement these operations |
-| BB Auto permission profile | Unsupported by the shared ACP bridge |
-| Native plugin-provided skills | Not resolved into BB's picker yet |
+## Background Tasks, Turn Stability & Compaction
+- **Background Tasks & Orphan Recovery (`background-tasks.ts`)**:
+  - Tracks backgrounded shell commands and native subagents across restarts with atomic file locking (`withTaskStateLock`), reconciles interrupted tasks on resume, detects orphaned `run_command` executions, and injects recovery messages on repeated silent failures.
+- **Async Turn Stability (`turn-stability.ts`)**:
+  - Configurable `agentTurnQuietSeconds` (`5-300`, default `30`) keeps async agent turns active until background timers/subagents settle.
+- **Compaction & Quotas (`auto-compaction.ts`, `quota-limit.ts`)**:
+  - Surfaces manual `/compact` and auto-compaction checkpoints in thread timelines, and buffers model/account quota exhaustion notices (`5h`/`7d` windows).
 
-The sandbox flag may have no effect on an unsupported OS. Full access can approve requests to run outside the sandbox. Native skills are discovered according to the [CLI skill locations](https://antigravity.google/docs/skills); [ACP documentation](https://antigravity.google/docs/ide/extensions/acp/) describes the supported session operations.
-
-Run `node scripts/smoke.mjs --capabilities --features --modes` for a no-prompt protocol check in a temporary workspace. This prints capability flags, verifies separate session IDs, reloads a session, and tests native Plan/Build transitions. It refuses incoming tool requests. It does not test actual parallel model execution or filesystem containment.
-
-The permission picker uses BB's fixed Accept edits / Full access profiles. CLI Default (ask before edits) is not exposed separately. Supporting it as a third BB permission profile requires a BB SDK/core extension; it is not equivalent to Auto.
+## Swarm Board UI, Skills & Maintenance
+- **Swarm Board (`app.tsx`, `swarm-board.ts`)**:
+  - Side-panel tab + thread context header summary showing coordinator plans, member phases, and live filterable board messages; auto-opens once when `/swarm` starts (`autoOpenSwarmBoard`).
+- **Sidebar Error Row Status (`thread-error-status.ts`)**:
+  - Keeps failed threads visibly marked in the sidebar even after reading.
+- **Profile & Auth Reload (`profile-bindings.ts`, `auth-state.ts`, `auth-reload.ts`)**:
+  - Binds each thread to its `--gemini-dir` / `--app-data-dir` profile and invalidates usage caches when active auth state changes (`statSync` metadata stamp only; no credential parsing).
+- **Maintenance & Native Skill Roots (`maintenance.ts`, `native-roots.ts`)**:
+  - Version verification (`>= 1.5.0`), official `agy update` / install guidance, and discovery of skills under `.gemini/config` & plugin manifests.

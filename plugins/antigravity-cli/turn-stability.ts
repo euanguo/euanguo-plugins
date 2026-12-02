@@ -38,7 +38,8 @@ interface ThreadTurnState {
 }
 
 const TERMINAL_TOOL_STATUSES = new Set(["completed", "failed", "cancelled"]);
-const PROMOTABLE_TOOLS = new Set(["run_command", "schedule", "invoke_subagent"]);
+const DEFAULT_PROMOTABLE_TOOLS = new Set(["run_command", "schedule", "invoke_subagent"]);
+const ASYNC_ONLY_PROMOTABLE_TOOLS = new Set(["schedule", "invoke_subagent"]);
 
 function isRecord(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -166,8 +167,10 @@ function parseToolOutcomeFromEvent(
 export function createTurnStabilityController(options: {
   onFlushBoundary?: (threadId: string, boundary: Record<string, unknown>) => void;
   hasActiveBackgroundTasks?: (threadId: string) => boolean;
+  promoteRunCommand?: boolean;
   now?: () => number;
 } = {}) {
+  const promotableTools = options.promoteRunCommand === false ? ASYNC_ONLY_PROMOTABLE_TOOLS : DEFAULT_PROMOTABLE_TOOLS;
   const now = options.now ?? Date.now;
   const threads = new Map<string, ThreadTurnState>();
   const acpTools = new Map<string, ToolSnapshot>();
@@ -316,7 +319,7 @@ export function createTurnStabilityController(options: {
       return { flushDeltas };
     }
 
-    if (method === "turn/steer") {
+    if (method === "turn/steer" || method === "thread/compact") {
       const state = getOrCreateThread(threadId);
       if (state.heldBoundary) {
         const boundary = state.heldBoundary;
@@ -363,15 +366,9 @@ export function createTurnStabilityController(options: {
     return { flushDeltas };
   }
 
-  function processStdoutLine(line: string): string[] {
-    let message: any;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return [line];
-    }
+  function processStdoutMessage(message: any): "drop" | "modified" | "unchanged" {
     if (message?.method !== "thread/delta" || typeof message?.params?.threadId !== "string" || !Array.isArray(message.params.deltas)) {
-      return [line];
+      return "unchanged";
     }
 
     const threadId = message.params.threadId as string;
@@ -480,7 +477,7 @@ export function createTurnStabilityController(options: {
         if (
           delta.status === "interrupted" &&
           !state.stopRequested &&
-          PROMOTABLE_TOOLS.has(toolName) &&
+          promotableTools.has(toolName) &&
           (!lastStatus || !TERMINAL_TOOL_STATUSES.has(lastStatus))
         ) {
           const desc = openInfo ?? describeTool(snapshot, delta);
@@ -547,10 +544,23 @@ export function createTurnStabilityController(options: {
       rewritten.push(delta);
     }
 
-    if (rewritten.length === 0) return [];
-    if (!modified) return [line];
+    if (rewritten.length === 0) return "drop";
+    if (!modified) return "unchanged";
     message.params.deltas = rewritten;
-    return [JSON.stringify(message)];
+    return "modified";
+  }
+
+  function processStdoutLine(line: string): string[] {
+    let message: any;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return [line];
+    }
+    const outcome = processStdoutMessage(message);
+    if (outcome === "drop") return [];
+    if (outcome === "modified") return [JSON.stringify(message)];
+    return [line];
   }
 
   function dispose(): void {
@@ -566,6 +576,7 @@ export function createTurnStabilityController(options: {
   return {
     noteToolUpdate,
     handleInboundRequest,
+    processStdoutMessage,
     processStdoutLine,
     dispose,
     getPromotedToolCount: (threadId: string) => countPromotedForThread(threadId),

@@ -227,7 +227,10 @@ test('stream completion buffers span chunks, remain isolated, and flush at text 
     }
     assert.equal(stdout(tr, 'b', { kind: flush }).length, 1);
     const deltas = stdout(tr, 'a', { kind: flush });
-    assert.equal(deltas.at(-1).status, 'failed'); assert.equal(tr.getActiveTasks('b').length, 1);
+    const expectedOrder = flush === 'turn.boundary' ? ['item.close', flush] : [flush, 'item.close'];
+    assert.deepEqual(deltas.map(delta => delta.kind), expectedOrder);
+    assert.equal(deltas.find(delta => delta.kind === 'item.close')?.status, 'failed');
+    assert.equal(tr.getActiveTasks('b').length, 1);
     assert.equal(stdout(tr, 'a', { kind: flush }).length, 1);
     tr.clearThread('b');
   }

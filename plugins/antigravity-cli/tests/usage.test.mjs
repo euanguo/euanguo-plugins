@@ -84,13 +84,6 @@ test('normalizes Antigravity per-model quota groups into BB usage windows', () =
   assert.equal(parsed.usage.status, 'ok');
   assert.deepEqual(parsed.usage.windows, [
     {
-      label: 'Gemini 7d',
-      usedPercent: 4,
-      resetsAt: '2026-11-11T18:50:51.000Z',
-      kind: 'custom',
-      model: null,
-    },
-    {
       label: 'Gemini 5h',
       usedPercent: 10,
       resetsAt: '2026-11-05T15:30:15.000Z',
@@ -98,9 +91,9 @@ test('normalizes Antigravity per-model quota groups into BB usage windows', () =
       model: null,
     },
     {
-      label: 'Claude/GPT 7d',
-      usedPercent: 83,
-      resetsAt: '2026-11-11T22:11:24.000Z',
+      label: 'Gemini 7d',
+      usedPercent: 4,
+      resetsAt: '2026-11-11T18:50:51.000Z',
       kind: 'custom',
       model: null,
     },
@@ -108,6 +101,13 @@ test('normalizes Antigravity per-model quota groups into BB usage windows', () =
       label: 'Claude/GPT 5h',
       usedPercent: 50,
       resetsAt: '2026-11-05T16:20:13.000Z',
+      kind: 'custom',
+      model: null,
+    },
+    {
+      label: 'Claude/GPT 7d',
+      usedPercent: 83,
+      resetsAt: '2026-11-11T22:11:24.000Z',
       kind: 'custom',
       model: null,
     },
@@ -285,7 +285,8 @@ test('registers discoverable provider-usage.v1 RPC handlers and returns host usa
   });
   assert.equal(getResult.usage.status, 'ok');
   assert.equal(getResult.usage.windows.length, 5);
-  assert.equal(getResult.usage.windows[0].label, 'Gemini 7d');
+  assert.equal(getResult.usage.windows[0].label, 'Gemini 5h');
+  assert.equal(getResult.usage.windows[1].label, 'Gemini 7d');
 });
 
 test('evicts cached usage when the provider is removed', async () => {

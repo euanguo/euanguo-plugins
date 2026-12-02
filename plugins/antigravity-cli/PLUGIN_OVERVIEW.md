@@ -1,17 +1,14 @@
 ## What you get
 
-Use your Antigravity CLI sign-in to work inside BB. Choose models discovered from the CLI, read streamed replies, and review tool approval requests in your thread. Choose Build or Plan in the Mode selector, and show or hide the provider in the plugin settings.
+Use your official Antigravity CLI sign-in to run threads inside BB with full ACP support:
 
-BB can list native personal and workspace Antigravity skills, show live background command and agent indicators above the composer and in the sidebar, render rich tool cards (with `toolSummary` descriptions, exit codes, and **Outside of sandbox** badges), optionally redirect subagent delegation to BB threads, and display per-model-group quota windows (`Gemini`, `Claude/GPT`, `Argon`) in BB's usage sidebar and settings. A separate setting requests the CLI terminal sandbox for new threads; off inherits CLI settings.
-
-## Permissions and sandbox
-
-Accept edits uses the CLI's native editing mode and forwards remaining ACP approval requests to BB. Full access automatically approves ACP permission requests, potentially including requests to execute outside the terminal sandbox. Plan is agent behavior, not enforced read-only access.
-
-The plugin inherits the CLI's sandbox configuration. Sandbox availability depends on your operating system and CLI version. See the [Antigravity sandbox documentation](https://antigravity.google/docs/sandbox/?tab=cli).
+- **Modes & Permissions**: `accept-edits` (**Build**, with `ask` / `auto-in-sandbox` / `auto-all` policies), `auto` (with sandbox fallback & warning), `full` (`--dangerously-skip-permissions`), and `/plan`.
+- **Reasoning & Models**: Host-scoped discovery from your signed-in CLI (`low`, `medium`, `high`, `xhigh`, `max`).
+- **Tip Fork & Compaction**: Fork from tip (`fork: "tip"`, native `session/fork` or isolated local SQLite snapshot + UUID swap) and run manual `/compact` or observe auto-compaction checkpoints.
+- **Usage, Quotas & Health**: Ordered `5h` -> `7d` usage windows via `agy -p /usage --output-format json`, automatic cache invalidation on profile/login switches, official installer/updater maintenance (`provider/health`, `provider/installation/*`), and quota exhaustion notices.
+- **Swarm Board & Thread UI**: Live **Swarm** side-panel tab and thread header summary reading read-only local swarm state, persistent error indicators in the sidebar, interactive `ask_question` cards, and live background task + silent-turn recovery.
+- **Skills & Turn Stability**: Resolves user/project and plugin-installed skill roots (`experimental_resolvesNativeRoots`), preserves custom/BB system prompts across ACP session reloads via official ACP proxy transport, and extends async agent turn quiet windows (`agentTurnQuietSeconds`).
 
 ## Requirements
 
-Requires BB 0.48+, Node.js 22+, a separately installed Antigravity CLI with `agy acp` on the agent host's PATH, and an eligible signed-in account. Provider quota or charges apply. The desktop application alone is insufficient; remote hosts need their own CLI installation and sign-in.
-
-Windows has been tested locally; macOS and Linux need validation. Automatic CLI installation, forks, and manual compaction are not supported.
+Requires BB 0.50+, Node.js 22+, and an official installed Antigravity CLI (`agy >= 1.5.0`) on the host PATH. All features rely exclusively on official CLI commands, standard ACP protocol messages, and read-only local thread metadata without bypassing credentials or vendor APIs.
