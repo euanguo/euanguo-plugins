@@ -38,6 +38,7 @@ const SAFE_REMOTE_PREFIXES = [
   "nousresearch/",
   "get-bb/",
   "ols-md/",
+  "catlog22/self-evolving-workflow",
 ];
 
 const IGNORED_PATH_PREFIXES = [

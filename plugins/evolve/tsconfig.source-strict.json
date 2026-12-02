@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true
+  },
+  "include": [
+    "server.ts",
+    "app.tsx",
+    "host.ts",
+    "host",
+    "server",
+    "bridge",
+    "components",
+    "hooks",
+    "lib",
+    "styles.d.ts"
+  ]
+}

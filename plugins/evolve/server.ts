@@ -1,0 +1,307 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { listSkillsFromDirectories } from "./bridge/overlay-manager.ts";
+import {
+  buildEvolveDynamicInstructions,
+  EVOLVE_TOOL_NAMES,
+  isInternalEvolveThread,
+} from "./bridge/runtime-context.ts";
+import type { UpstreamCoreBundle } from "./bridge/upstream-loader.ts";
+import {
+  EVOLVE_CODEGRAPH_CHANNEL,
+  EVOLVE_STATE_CHANNEL,
+} from "./lib/realtime-channels.ts";
+import { evolveRpcContract } from "./server/contract.ts";
+import { EVOLVE_MIGRATIONS } from "./server/db.ts";
+import { createEvolveService } from "./server/evolve-service.ts";
+import { registerEvolveToolsAndCli } from "./server/tools-and-cli.ts";
+
+export default function register(bb: BbPluginApi): void {
+  const db = bb.storage.database();
+  bb.storage.migrate(db, EVOLVE_MIGRATIONS);
+
+  const service = createEvolveService({ bb, db });
+  void service.loadSettings();
+
+  let cachedSkillNames: string[] = [
+    "evolve",
+    "ew-orchestrate",
+    "ew-knowledge",
+    "ew-odyssey",
+    "ew-swarm",
+    "ew-impeccable",
+    "ew-prototype",
+    "ew-skill-design",
+    "workflow-evolve",
+  ];
+
+  void service.getUpstream().then((upstream) => {
+    if (!upstream) return;
+    const discovered = listSkillsFromDirectories({
+      pluginRoot: service.pluginRoot,
+      evolveRoot: null,
+      upstream,
+    });
+    if (discovered.length > 0) {
+      cachedSkillNames = discovered.map((item) => item.name);
+    }
+  });
+
+  // Forward host CodeGraph progress signals into frontend realtime channel.
+  service.hostClient.experimental_onSignal("codegraphProgress", ({ payload }) => {
+    bb.realtime.publish(EVOLVE_CODEGRAPH_CHANNEL, payload);
+  });
+
+  bb.agents.configure((ctx) => {
+    if (isInternalEvolveThread(ctx)) {
+      return {
+        tools: [],
+        skills: [],
+      };
+    }
+
+    const match = service.syncCache.lookupSync({
+      bbProjectId: ctx.project.id,
+      bbProjectName: ctx.project.name,
+      gitRemoteUrl: ctx.project.gitRemoteUrl,
+      environmentPath: ctx.environment.path,
+    });
+
+    const settings = service.getSettings();
+    const { instructions } = buildEvolveDynamicInstructions({
+      snapshot: match.snapshot,
+      projectName: ctx.project.name,
+      environmentPath: ctx.environment.path,
+      branchName: ctx.environment.branchName ?? match.worktree?.branch ?? null,
+      budgetChars: settings.contextBudgetChars,
+      maxMemories: settings.maxInjectedMemories,
+    });
+
+    // Record lightweight binding asynchronously without blocking configure().
+    const matchedSnapshot = match.snapshot;
+    if (matchedSnapshot) {
+      queueMicrotask(() => {
+        try {
+          service.store.upsertThreadBinding({
+            threadId: ctx.thread.id,
+            projectKey: matchedSnapshot.projectKey,
+            worktreeKey: match.worktree?.worktreeKey ?? null,
+            worktreePath: ctx.environment.path,
+            branch: ctx.environment.branchName ?? match.worktree?.branch ?? null,
+            lastInjectedChars: instructions.length,
+          });
+        } catch {
+          // Ignore DB close on plugin unload
+        }
+      });
+    } else {
+      // Cold-start background project registration for next turn / UI view.
+      queueMicrotask(() => {
+        void service
+          .ensureProjectRegistered({
+            bbProjectId: ctx.project.id,
+            bbProjectName: ctx.project.name,
+            bbProjectRemote: ctx.project.gitRemoteUrl,
+            environmentId: ctx.environment.id,
+            environmentPath: ctx.environment.path,
+            branchName: ctx.environment.branchName,
+            hostId: ctx.host.id,
+          })
+          .catch(() => {});
+      });
+    }
+
+    return {
+      tools: [...EVOLVE_TOOL_NAMES],
+      skills: cachedSkillNames,
+      instructions,
+    };
+  });
+
+  bb.rpc.register(evolveRpcContract, {
+    async getDashboard() {
+      const [diagnostics, settings] = await Promise.all([
+        service.getDiagnostics(),
+        service.loadSettings(),
+      ]);
+      const projects = service.syncCache.listProjectSummaries(service.store);
+      const totalPendingCandidates = projects.reduce(
+        (sum, p) => sum + p.pendingCandidateCount,
+        0,
+      );
+      return {
+        diagnostics,
+        settings,
+        projects,
+        totalPendingCandidates,
+      };
+    },
+    async syncBbProjects() {
+      return service.syncBbProjects();
+    },
+    async getProjectDetail(input) {
+      return service.getProjectDetail(input.projectKey);
+    },
+    async searchMemory(input) {
+      return service.searchMemory(input);
+    },
+    async addMemory(input) {
+      const record = await service.addMemory(input);
+      return { record };
+    },
+    async updateMemoryStatus(input) {
+      const ok = await service.updateMemoryStatus(input);
+      return { ok };
+    },
+    async resolveCandidate(input) {
+      const candidate = await service.resolveCandidate(input);
+      return { candidate };
+    },
+    async getWikiPage(input) {
+      const page = await service.getWikiPage(input.projectKey, input.id);
+      return { page };
+    },
+    async upsertWikiPage(input) {
+      const pages = await service.upsertWikiPage(input);
+      return { ok: true, pages };
+    },
+    async rebuildWikiIndex(input) {
+      return service.rebuildAndLintWiki(input.projectKey);
+    },
+    async upsertOverlay(input) {
+      return service.upsertRuleOverlay(input);
+    },
+    async deleteOverlay(input) {
+      return service.deleteRuleOverlay(input.projectKey, input.id);
+    },
+    async createSession(input) {
+      const session = await service.createWorkflowSession(input);
+      return { session };
+    },
+    async indexCodegraph(input) {
+      return service.indexCodegraph(input);
+    },
+    async searchCodegraph(input) {
+      const hits = await service.searchCodegraph(input);
+      return { hits };
+    },
+    async inspectCodeSymbol(input) {
+      return service.inspectCodeSymbol(input);
+    },
+    async cleanCodegraph(input) {
+      const removedCount = await service.cleanCodegraph(input);
+      return { removedCount };
+    },
+    async getThreadContext(input) {
+      return service.getThreadContextSnapshot(input);
+    },
+    async triggerCloseout(input) {
+      const res = await service.handleThreadIdleOrArchived({
+        threadId: input.threadId,
+        trigger: "thread.idle",
+        forceModel: input.forceModel,
+      });
+      if (!res) {
+        throw new Error(`Unable to run Closeout capture on thread ${input.threadId}`);
+      }
+      return res;
+    },
+    async updateSettings(input) {
+      return service.updateSettings(input);
+    },
+    async setupNativeRuntime(input) {
+      return service.setupNativeRuntime(input.hostId);
+    },
+  });
+
+  const handleThreadStart = async ({
+    thread,
+  }: {
+    thread: { id: string; projectId: string; environmentId: string | null };
+  }) => {
+    try {
+      const [project, env] = await Promise.all([
+        bb.sdk.projects.get({ projectId: thread.projectId }).catch(() => null),
+        thread.environmentId
+          ? bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const cached = service.syncCache.lookupSync({
+        bbProjectId: project?.id ?? thread.projectId,
+        bbProjectName: project?.name ?? null,
+        gitRemoteUrl: project?.gitRemoteUrl ?? null,
+        environmentPath: env?.path ?? null,
+      });
+      if (cached.snapshot && (!env?.path || cached.worktree)) {
+        service.store.upsertThreadBinding({
+          threadId: thread.id,
+          projectKey: cached.snapshot.projectKey,
+          worktreeKey: cached.worktree?.worktreeKey ?? null,
+          worktreePath: env?.path ?? null,
+          branch: cached.worktree?.branch ?? env?.name ?? null,
+        });
+        return;
+      }
+      const reg = await service.ensureProjectRegistered({
+        bbProjectId: project?.id ?? thread.projectId,
+        bbProjectName: project?.name ?? null,
+        bbProjectRemote: project?.gitRemoteUrl ?? null,
+        environmentId: env?.id ?? thread.environmentId,
+        environmentPath: env?.path ?? null,
+        branchName: env?.name ?? null,
+        hostId: env?.hostId ?? null,
+      });
+      const refreshed = service.syncCache.lookupSync({
+        bbProjectId: project?.id ?? thread.projectId,
+        bbProjectName: project?.name ?? null,
+        gitRemoteUrl: project?.gitRemoteUrl ?? null,
+        environmentPath: env?.path ?? null,
+      });
+      service.store.upsertThreadBinding({
+        threadId: thread.id,
+        projectKey: reg.projectKey,
+        worktreeKey: reg.worktreeKey,
+        worktreePath: env?.path ?? null,
+        branch: refreshed.worktree?.branch ?? env?.name ?? null,
+      });
+      bb.realtime.publish(EVOLVE_STATE_CHANNEL, { projectKey: reg.projectKey });
+    } catch {
+      // Non-fatal lifecycle tracking
+    }
+  };
+
+  bb.events.on("thread.created", ({ thread }) => {
+    void handleThreadStart({ thread });
+  });
+  bb.events.on("thread.active", ({ thread }) => {
+    void handleThreadStart({ thread });
+  });
+  bb.events.on("thread.idle", ({ thread }) => {
+    void service
+      .handleThreadIdleOrArchived({ threadId: thread.id, trigger: "thread.idle" })
+      .catch(() => {});
+  });
+  bb.events.on("thread.archived", ({ thread }) => {
+    void service
+      .handleThreadIdleOrArchived({
+        threadId: thread.id,
+        trigger: "thread.archived",
+      })
+      .catch(() => {});
+  });
+  bb.events.on("experimental_environment.removed", ({ removal }) => {
+    void service.handleEnvironmentRemoved(removal.environmentId).catch(() => {});
+  });
+
+  registerEvolveToolsAndCli(bb, service);
+
+  // Initial background sync once server starts so left panel & agent context are warm.
+  setTimeout(() => {
+    void service.syncBbProjects().catch((error) => {
+      bb.log.warn(
+        `Initial Evolve BB project sync deferred: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }, 1500).unref?.();
+}
+
+export type { UpstreamCoreBundle };

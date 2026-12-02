@@ -1,0 +1,71 @@
+import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import "./components/ui/semantic-tones.css";
+import { EvolveSettingsSection } from "./components/settings/evolve-settings.tsx";
+import { EvolveSidebar } from "./components/sidebar/evolve-sidebar.tsx";
+import { EvolveContextCardRow } from "./components/thread-context/evolve-context-card-row.tsx";
+import { EvolveThreadTab } from "./components/thread-tab/evolve-thread-tab.tsx";
+import { EVOLVE_THREAD_TAB_REF } from "./components/thread-tab/tab-ref.ts";
+import { EvolveWorkbenchPage } from "./components/workbench/evolve-workbench-page.tsx";
+import { useEvolveDashboard } from "./hooks/use-evolve-data.ts";
+import { EVOLVE_PANEL_PATH } from "./lib/ui/subpath.ts";
+
+function useEvolvePendingBadge() {
+  const { data } = useEvolveDashboard();
+  const count = data?.totalPendingCandidates ?? 0;
+  if (count <= 0) return null;
+  return {
+    count,
+    label: `${count} 个待审 Evolve 候选记忆`,
+  };
+}
+
+export default definePluginApp((app) => {
+  app.slots.navPanel({
+    id: "evolve",
+    title: "Evolve",
+    icon: "Workflow",
+    path: EVOLVE_PANEL_PATH,
+    component: EvolveWorkbenchPage,
+    experimental_sidebar: EvolveSidebar,
+    experimental_useBadge: useEvolvePendingBadge,
+  });
+
+  app.slots.experimental_tab({
+    id: EVOLVE_THREAD_TAB_REF.id,
+    context: { kind: "thread" },
+    availability: "fixed",
+    title: "Evolve",
+    icon: "Workflow",
+    layout: "flush",
+    component: EvolveThreadTab,
+  });
+
+  app.slots.experimental_threadContextCardRow({
+    id: "evolve-summary",
+    group: "evolve",
+    order: 2,
+    component: EvolveContextCardRow,
+  });
+
+  app.slots.settingsSection({
+    id: "settings",
+    title: "Evolve 设置",
+    component: EvolveSettingsSection,
+  });
+
+  app.slots.sidebarFooterAction({
+    id: "evolve-settings",
+    title: "Evolve 设置",
+    icon: "Settings",
+    run: (context) => context.openSettings(),
+  });
+
+  app.slots.commandPaletteAction({
+    id: "open-evolve-thread-tab",
+    title: "Evolve: 打开当前线程上下文面板",
+    isAvailable: ({ threadId }) => threadId !== null,
+    run: ({ experimental_panel }) => {
+      experimental_panel.openTab({ tab: EVOLVE_THREAD_TAB_REF });
+    },
+  });
+});

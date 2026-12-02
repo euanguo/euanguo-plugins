@@ -57,3 +57,14 @@ Use neutral, obviously synthetic names when writing tests, fixtures, architectur
    node scripts/check-sanitization.mjs
    ```
    before committing or pushing changes, and MUST NOT echo company-specific terms even as negative examples inside tracked docs, tests, or scripts.
+
+---
+
+## 4. Architecture & Living Documentation Sync (架构同步规范)
+
+1. **Plugin Architecture Docs as Source of Truth**:
+   - `plugins/evolve/` follows [`plugins/evolve/docs/ARCHITECTURE.md`](plugins/evolve/docs/ARCHITECTURE.md) and [`plugins/evolve/AGENTS.md`](plugins/evolve/AGENTS.md).
+   - `plugins/harbor/` follows [`plugins/harbor/docs/DESIGN.md`](plugins/harbor/docs/DESIGN.md) and [`plugins/harbor/PLUGIN_OVERVIEW.md`](plugins/harbor/PLUGIN_OVERVIEW.md).
+   - Any iteration that changes project/worktree identity, SQLite/storage schemas, RPC/host contracts, agent tools/skills, UI navigation/panel flows, or `@bb-ui/*` component wiring MUST update the corresponding architecture doc in the same change.
+2. **Shared UI Registry Sync**:
+   - Whenever `packages/bb-ui/` or any plugin's `bb-ui.json` changes, run `node scripts/sync-bb-ui.mjs --sync-plugins` and verify `node scripts/sync-bb-ui.mjs --check` passes with 0 drift.

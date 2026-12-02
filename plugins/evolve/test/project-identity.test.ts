@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  computeProjectIdentity,
+  normalizeRemoteUrl,
+} from "../lib/domain/project-identity.ts";
+
+describe("project-identity", () => {
+  it("normalizes ssh, https, and trailing .git remote URLs identically", () => {
+    const a = normalizeRemoteUrl("git@github.com:example-org/Acme-App.git");
+    const b = normalizeRemoteUrl("https://github.com/example-org/acme-app.git");
+    const c = normalizeRemoteUrl("https://github.com/example-org/acme-app/");
+    assert.equal(a, "github.com/example-org/acme-app");
+    assert.equal(b, a);
+    assert.equal(c, a);
+  });
+
+  it("folds main repo and linked worktrees with or without remote into same projectKey", () => {
+    const mainLocal = computeProjectIdentity({
+      bbProjectId: "proj_main",
+      bbProjectName: "acme-app",
+      environmentPath: "/repos/acme-app",
+      hostFact: {
+        path: "/repos/acme-app",
+        realPath: "/repos/acme-app",
+        isDirectory: true,
+        isMainWorktree: true,
+        isLinkedWorktree: false,
+        isNestedRepository: false,
+        repositoryRoot: "/repos/acme-app",
+        commonDir: "/repos/acme-app/.git",
+        remoteUrl: null,
+        worktrees: [
+          {
+            path: "/repos/acme-app",
+            branch: "main",
+            head: null,
+            detached: false,
+            prunable: false,
+          },
+          {
+            path: "/repos/acme-app-wt-auth",
+            branch: "feat/auth",
+            head: null,
+            detached: false,
+            prunable: false,
+          },
+        ],
+      },
+    });
+
+    const linkedLocal = computeProjectIdentity({
+      bbProjectId: null,
+      bbProjectName: null,
+      environmentPath: "/repos/acme-app-wt-auth",
+      hostFact: {
+        path: "/repos/acme-app-wt-auth",
+        realPath: "/repos/acme-app-wt-auth",
+        isDirectory: true,
+        isMainWorktree: false,
+        isLinkedWorktree: true,
+        isNestedRepository: false,
+        repositoryRoot: "/repos/acme-app-wt-auth",
+        commonDir: "/repos/acme-app/.git",
+        remoteUrl: null,
+        worktrees: [
+          {
+            path: "/repos/acme-app",
+            branch: "main",
+            head: null,
+            detached: false,
+            prunable: false,
+          },
+          {
+            path: "/repos/acme-app-wt-auth",
+            branch: "feat/auth",
+            head: null,
+            detached: false,
+            prunable: false,
+          },
+        ],
+      },
+    });
+
+    assert.equal(mainLocal.projectKey, linkedLocal.projectKey);
+    assert.equal(mainLocal.identitySource, "git-common-dir");
+    assert.equal(linkedLocal.identitySource, "git-common-dir");
+    assert.notEqual(mainLocal.worktreeKey, linkedLocal.worktreeKey);
+    assert.equal(mainLocal.worktreeBranch, "main");
+    assert.equal(linkedLocal.worktreeBranch, "feat/auth");
+    assert.equal(mainLocal.isMainWorktree, true);
+    assert.equal(linkedLocal.isMainWorktree, false);
+  });
+
+  it("falls back to remote repo or path basename for ASCII slug when bbProjectName is CJK", () => {
+    const withRemote = computeProjectIdentity({
+      bbProjectId: "proj_cjk_1",
+      bbProjectName: "订单通知改造",
+      environmentPath: "/repos/worktree-ignored",
+      hostFact: {
+        path: "/repos/worktree-ignored",
+        realPath: "/repos/worktree-ignored",
+        isDirectory: true,
+        isMainWorktree: true,
+        isLinkedWorktree: false,
+        isNestedRepository: false,
+        repositoryRoot: "/repos/worktree-ignored",
+        commonDir: "/repos/worktree-ignored/.git",
+        remoteUrl: "https://github.com/example-org/sample-portal.git",
+        worktrees: [
+          {
+            path: "/repos/worktree-ignored",
+            branch: "main",
+            head: null,
+            detached: false,
+            prunable: false,
+          },
+        ],
+      },
+    });
+    assert.match(withRemote.projectKey, /^sample-portal-[0-9a-f]{12}$/);
+    assert.equal(withRemote.displayName, "订单通知改造");
+    assert.equal(withRemote.identitySource, "git-remote");
+
+    const localOnly = computeProjectIdentity({
+      bbProjectId: "proj_cjk_2",
+      bbProjectName: "结算流程重构",
+      environmentPath: "/repos/sandbox-repo",
+      hostFact: null,
+    });
+    assert.match(localOnly.projectKey, /^sandbox-repo-[0-9a-f]{12}$/);
+    assert.equal(localOnly.displayName, "结算流程重构");
+    assert.equal(localOnly.identitySource, "bb-project");
+
+    // Misfiled BB project pointing at same Git remote still produces identical projectKey
+    const misfiled = computeProjectIdentity({
+      bbProjectId: "proj_other",
+      bbProjectName: "wrong-bb-label",
+      environmentPath: "/repos/sample-portal-wt",
+      hostFact: {
+        path: "/repos/sample-portal-wt",
+        realPath: "/repos/sample-portal-wt",
+        isDirectory: true,
+        isMainWorktree: false,
+        isLinkedWorktree: true,
+        isNestedRepository: false,
+        repositoryRoot: "/repos/sample-portal-wt",
+        commonDir: "/repos/sample-portal/.git",
+        remoteUrl: "git@github.com:example-org/sample-portal.git",
+        worktrees: [],
+      },
+    });
+    assert.equal(misfiled.projectKey, withRemote.projectKey);
+  });
+});

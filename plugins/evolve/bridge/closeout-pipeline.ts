@@ -1,0 +1,399 @@
+import { existsSync } from "node:fs";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type {
+  CandidateItemDto,
+  CandidateKind,
+  CaptureRecordDto,
+  CloseoutMode,
+} from "../lib/schemas/evolve.ts";
+import type { createEvolveRepoStore } from "../server/db.ts";
+import type { ConversationMessage } from "../vendor/self-evolving-workflow/dist/memory.js";
+import type { LlmClient } from "../vendor/self-evolving-workflow/dist/upstream/llm.js";
+import { commitExternalRootChanges } from "./external-root.ts";
+import { upsertRuleOverlay } from "./overlay-manager.ts";
+import type { UpstreamCoreBundle } from "./upstream-loader.ts";
+
+export interface ExtractedTranscript {
+  readonly title: string | null;
+  readonly messages: ConversationMessage[];
+}
+
+function deterministicSignalsFromTranscript(
+  messages: readonly ConversationMessage[],
+  dirtyFiles: readonly string[],
+): Array<{
+  readonly kind: CandidateKind;
+  readonly title: string;
+  readonly content: string;
+  readonly evidence: string;
+}> {
+  const candidates: Array<{
+    readonly kind: CandidateKind;
+    readonly title: string;
+    readonly content: string;
+    readonly evidence: string;
+  }> = [];
+
+  const constraintPattern =
+    /(?:必须|禁止|不要|严禁|务必|记住|规则|约定|never|must not|always ensure|do not)/iu;
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    const text = msg.content.trim();
+    if (text.length < 16 || text.length > 600) continue;
+    if (constraintPattern.test(text) && candidates.length < 3) {
+      const compactTitle = text.split(/[\n。!?！？]/u)[0]?.slice(0, 64) || "工作约束信号";
+      candidates.push({
+        kind: "constraint",
+        title: compactTitle,
+        content: text,
+        evidence: `Extracted deterministically from user message ${msg.id}`,
+      });
+    }
+  }
+
+  if (dirtyFiles.length >= 3 && candidates.length === 0) {
+    const sample = dirtyFiles.slice(0, 6).join(", ");
+    candidates.push({
+      kind: "fact",
+      title: `工作区改动摘要 (${dirtyFiles.length} 个文件)`,
+      content: `本轮对话在工作区涉及 ${dirtyFiles.length} 个文件变更，包括: ${sample}`,
+      evidence: `Worktree dirty snapshot (${dirtyFiles.length} files)`,
+    });
+  }
+
+  return candidates;
+}
+
+export async function readThreadTranscriptViaSdk(
+  bb: BbPluginApi,
+  threadId: string,
+): Promise<ExtractedTranscript> {
+  const thread = await bb.sdk.threads.get({ threadId });
+  const messages: ConversationMessage[] = [];
+
+  try {
+    const outline = await bb.sdk.threads.conversationOutline({ threadId });
+    for (let i = 0; i < outline.items.length; i += 1) {
+      const item = outline.items[i];
+      if (!item?.preview.trim()) continue;
+      messages.push({
+        id: item.id,
+        role: item.role,
+        timestamp: Date.now() - (outline.items.length - i) * 1000,
+        content: item.preview,
+      });
+    }
+  } catch {
+    // Fallback if outline isn't available yet
+  }
+
+  try {
+    const lastOutput = await bb.sdk.threads.output({ threadId });
+    const text = lastOutput.output?.trim();
+    if (text) {
+      const last = messages.at(-1);
+      if (last?.role !== "assistant" || text.length > last.content.length) {
+        if (last?.role === "assistant") {
+          messages[messages.length - 1] = {
+            ...last,
+            content: text,
+          };
+        } else {
+          messages.push({
+            id: `out_${Date.now()}`,
+            role: "assistant",
+            timestamp: Date.now(),
+            content: text,
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore missing output
+  }
+
+  return {
+    title: thread.title ?? null,
+    messages,
+  };
+}
+
+/**
+ * Bridges upstream `LlmClient` directly into a hidden isolated BB thread
+ * so closeout harvest runs via the user's configured BB provider & model
+ * without requiring separate API keys.
+ */
+export function createBbHiddenThreadLlmClient(args: {
+  readonly bb: BbPluginApi;
+  readonly projectId: string;
+  readonly environmentId: string | null;
+  readonly providerId?: string | null;
+  readonly model?: string | null;
+  readonly timeoutMs?: number;
+}): LlmClient {
+  return {
+    async chat(params) {
+      const prompt = [
+        "[System Instructions]",
+        params.system,
+        "",
+        "[Task]",
+        params.prompt,
+      ].join("\n");
+
+      const spawned = await args.bb.sdk.threads.spawn({
+        projectId: args.projectId,
+        environment: args.environmentId
+          ? { type: "reuse", environmentId: args.environmentId }
+          : { type: "project-default" },
+        ...(args.providerId ? { providerId: args.providerId } : {}),
+        ...(args.model ? { model: args.model } : {}),
+        title: `Evolve Closeout (${params.label ?? "harvest"})`,
+        visibility: "hidden",
+        parentNotifications: "off",
+        permissionMode: "accept-edits",
+        pluginMetadata: {
+          evolveInternalRole: "closeout-extractor",
+        },
+        prompt,
+      });
+
+      try {
+        await args.bb.sdk.threads.wait({
+          threadId: spawned.id,
+          status: "idle",
+          timeoutMs: args.timeoutMs ?? 90_000,
+        });
+        const output = await args.bb.sdk.threads.output({
+          threadId: spawned.id,
+        });
+        return output.output ?? "[]";
+      } finally {
+        await args.bb.sdk.threads
+          .archive({ threadId: spawned.id })
+          .catch(() => {});
+      }
+    },
+  };
+}
+
+function mapUpstreamCandidateKind(
+  kind: string | undefined,
+): CandidateKind {
+  if (kind === "constraint") return "constraint";
+  if (kind === "workflow_issue") return "workflow_issue";
+  if (kind === "deterministic_check") return "rule_overlay";
+  return "decision";
+}
+
+export async function runCloseoutCapturePipeline(args: {
+  readonly bb: BbPluginApi;
+  readonly store: ReturnType<typeof createEvolveRepoStore>;
+  readonly upstream: UpstreamCoreBundle | null;
+  readonly projectKey: string;
+  readonly evolveRoot: string;
+  readonly bbProjectId: string | null;
+  readonly environmentId: string | null;
+  readonly worktreeKey: string | null;
+  readonly worktreeDirtyFiles: readonly string[];
+  readonly threadId: string;
+  readonly trigger: CaptureRecordDto["trigger"];
+  readonly closeoutMode: CloseoutMode;
+  readonly extractorProviderId: string | null;
+  readonly extractorModel: string | null;
+  readonly forceModel?: boolean;
+}): Promise<{
+  readonly capture: CaptureRecordDto;
+  readonly candidates: CandidateItemDto[];
+}> {
+  const transcript = await readThreadTranscriptViaSdk(args.bb, args.threadId);
+  const now = Date.now();
+  const dirtyCount = args.worktreeDirtyFiles.length;
+
+  const detSignals = deterministicSignalsFromTranscript(
+    transcript.messages,
+    args.worktreeDirtyFiles,
+  );
+  const createdCandidates: CandidateItemDto[] = [];
+
+  for (const sig of detSignals) {
+    const cand: CandidateItemDto = {
+      id: `cand_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      projectKey: args.projectKey,
+      worktreeKey: args.worktreeKey,
+      threadId: args.threadId,
+      source: "deterministic",
+      kind: sig.kind,
+      title: sig.title,
+      content: sig.content,
+      evidence: sig.evidence,
+      status: "pending",
+      createdAt: now,
+      resolvedAt: null,
+    };
+    args.store.insertCandidate(cand);
+    createdCandidates.push(cand);
+  }
+
+  let extractedWithModel = false;
+  const shouldRunModel =
+    args.forceModel ||
+    args.closeoutMode === "always_model" ||
+    (args.closeoutMode === "threshold_model" &&
+      (dirtyCount >= 2 || transcript.messages.length >= 4));
+
+  if (
+    shouldRunModel &&
+    args.upstream &&
+    args.bbProjectId &&
+    transcript.messages.length >= 2 &&
+    existsSync(args.evolveRoot)
+  ) {
+    try {
+      const wiki = new args.upstream.wiki.Wiki(args.evolveRoot);
+      const llm = createBbHiddenThreadLlmClient({
+        bb: args.bb,
+        projectId: args.bbProjectId,
+        environmentId: args.environmentId,
+        providerId: args.extractorProviderId,
+        model: args.extractorModel,
+      });
+
+      const harvest = await args.upstream.closeout.harvestConversation(
+        wiki,
+        args.projectKey,
+        {
+          host: "bb",
+          session: args.threadId,
+          messages: transcript.messages,
+        },
+        () => llm,
+      );
+      extractedWithModel = true;
+
+      for (const upstreamCand of harvest.candidates) {
+        const cand: CandidateItemDto = {
+          id: `hc_${harvest.id}_${upstreamCand.id}`,
+          projectKey: args.projectKey,
+          worktreeKey: args.worktreeKey,
+          threadId: args.threadId,
+          source: "upstream-harvest",
+          kind: mapUpstreamCandidateKind(upstreamCand.candidate_kind),
+          title:
+            upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
+            "Closeout 候选记忆",
+          content: upstreamCand.content,
+          evidence: upstreamCand.sources.join(", ") || null,
+          status: "pending",
+          createdAt: Date.now(),
+          resolvedAt: null,
+        };
+        args.store.insertCandidate(cand);
+        createdCandidates.push(cand);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      args.bb.log.warn(
+        `Evolve model closeout harvest skipped or failed (${args.threadId}): ${msg}`,
+      );
+    }
+  }
+
+  const summaryParts = [
+    `${transcript.messages.length} 条消息`,
+    `${dirtyCount} 个脏文件`,
+    extractedWithModel ? "已调用模型 Closeout 提炼" : "轻量确定性捕获",
+  ];
+
+  const capture: CaptureRecordDto = {
+    id: `cap_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    projectKey: args.projectKey,
+    worktreeKey: args.worktreeKey,
+    threadId: args.threadId,
+    threadTitle: transcript.title,
+    trigger: args.trigger,
+    dirtyFilesCount: dirtyCount,
+    summary: summaryParts.join(" · "),
+    extractedWithModel,
+    candidateCount: createdCandidates.length,
+    createdAt: now,
+  };
+  args.store.insertCapture(capture);
+
+  return { capture, candidates: createdCandidates };
+}
+
+export async function resolveCandidateAction(args: {
+  readonly store: ReturnType<typeof createEvolveRepoStore>;
+  readonly upstream: UpstreamCoreBundle;
+  readonly candidateId: string;
+  readonly evolveRoot: string;
+  readonly projectKey: string;
+  readonly action:
+    | "approve_memory"
+    | "promote_overlay"
+    | "promote_wiki"
+    | "reject";
+  readonly overrideTitle?: string;
+  readonly overrideContent?: string;
+}): Promise<CandidateItemDto> {
+  const existing = args.store.getCandidate(args.candidateId);
+  if (!existing) {
+    throw new Error(`Candidate not found: ${args.candidateId}`);
+  }
+  const title = args.overrideTitle?.trim() || existing.title;
+  const content = args.overrideContent?.trim() || existing.content;
+  const now = Date.now();
+
+  if (args.action === "approve_memory") {
+    const dbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
+    const mem = new args.upstream.memory.MemoryStore(dbPath);
+    try {
+      await mem.put({
+        content: title === content ? content : `${title}: ${content}`,
+        type: existing.kind,
+        scene: "bb-closeout",
+        session: existing.threadId ?? args.projectKey,
+        priority: existing.kind === "constraint" || existing.kind === "pitfall" ? 9 : 6,
+      });
+    } finally {
+      mem.close();
+    }
+    args.store.updateCandidateStatus(existing.id, "approved_memory", now);
+    return { ...existing, title, content, status: "approved_memory", resolvedAt: now };
+  }
+
+  if (args.action === "promote_overlay") {
+    upsertRuleOverlay(args.evolveRoot, {
+      title,
+      content,
+      enabled: true,
+      priority: existing.kind === "constraint" ? 80 : 60,
+      sourceCandidateId: existing.id,
+    });
+    args.store.updateCandidateStatus(existing.id, "promoted_overlay", now);
+    return { ...existing, title, content, status: "promoted_overlay", resolvedAt: now };
+  }
+
+  if (args.action === "promote_wiki") {
+    const wiki = new args.upstream.wiki.Wiki(args.evolveRoot);
+    const kbStore = new args.upstream.kb.KnowledgeStore([
+      { scope: "project", wiki },
+    ]);
+    await kbStore.add(
+      {
+        kind: existing.kind === "constraint" ? "constraint" : "reference",
+        title,
+        content,
+        sources: existing.threadId ? [`thread:${existing.threadId}`] : ["bb-closeout"],
+      },
+      { scope: "project", apply: true },
+    );
+    commitExternalRootChanges(args.evolveRoot, `docs(wiki): promote candidate ${existing.id}`);
+    args.store.updateCandidateStatus(existing.id, "promoted_wiki", now);
+    return { ...existing, title, content, status: "promoted_wiki", resolvedAt: now };
+  }
+
+  args.store.updateCandidateStatus(existing.id, "rejected", now);
+  return { ...existing, title, content, status: "rejected", resolvedAt: now };
+}

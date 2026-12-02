@@ -1,0 +1,38 @@
+# Evolve Plugin (`plugins/evolve`) Engineering & Architecture Sync Rules
+
+All work inside `plugins/evolve/` MUST preserve the zero-intrusion contract and keep [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) synchronized with the implementation.
+
+---
+
+## 1. Embed-Upstream & Zero-Intrusion Invariants
+
+1. **Embed & Bridge upstream, do not rewrite**: Core Memory, Hybrid Search, Wiki, KnowledgeStore, Topic Sessions/Runs, Closeout/Retrospective, CodeGraph, and built-in `skills/` MUST come from the embedded [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) upstream core under `vendor/self-evolving-workflow/` rather than reimplementing engines. Keep bridge adapters under `bridge/`, `host/`, and `server/`.
+2. **Never write into target business repositories**: `plugins/evolve` MUST NEVER create or edit `AGENTS.md`, `CLAUDE.md`, `skills/`, `.agents/`, `.claude/`, `.codex/`, `.evolve/`, `wiki/`, `.codegraph/`, or `.git/info/exclude` inside any user project or Git worktree.
+3. **External `evolveRoot` & sandbox storage**: All project-scoped upstream `.evolve/` DBs, `wiki/`, `overlays/`, and private `skills-repo` Git history live under `<pluginDataDir>/evolve-storage/projects/<projectKey>/` (managed via `data.db` registry & `ProjectSyncIndexCache`). Private external Git commits (`bridge/external-root.ts`) MUST inspect `git diff --cached --name-only` and commit with `-c commit.gpgsign=false -c core.hooksPath=/dev/null --no-verify` so untracked `.evolve/` DBs or global user hooks never break external commits.
+4. **Upstream contract & host artifact resilience**:
+   - BB copies standalone `dist/host.js` into isolated `~/.bb/plugin-host-artifacts/evolve/<digest>/` without `vendor/` or `node_modules/`. Always forward `pluginRootHint` from Server to Host RPCs on local hosts and probe `<hostDataDir>/native-runtime` cleanly for remote hosts / `--omit=optional` environments.
+   - Upstream `MemoryStore.list({ limit })` strictly requires integer `1 <= limit <= 100`.
+   - `computeProjectIdentity` derives ASCII slugs from canonical `normalizedRemote` / `commonDir` repo names first (never let CJK display names or misfiled BB project labels split a Git repo into multiple keys), and `syncBbProjects()` prunes empty superseded duplicate rows while never deleting rows with worktrees or persisted knowledge.
+5. **Harbor UI parity**: Subscribe to the full BB primitive kit via `bb-ui.json` + `node scripts/sync-bb-ui.mjs --sync-plugins`, import via `@bb-ui/*`, keep `defineRpcContract` browser-safe (`import type` helper), maintain `[data-bb-plugin="evolve"]` on Select/Popover portals + `light-dark(...)` tokens + `h-full overflow-y-auto` + responsive mobile project switcher, and only use verified BB host `experimental_Icon` names (`Workflow`, `GridView`, `Layers`, `FileText`, `SlidersHorizontal`, `ListTodo`, `Code`, `GitBranch`, `FolderGit`, `FolderSync`, `Lock`, `Loading`, `Clock`, `Check`, `Plus`, `Search`, `Trash2`, `Info`, `Pin`, `Settings`, `AlertTriangle`, `AlertCircle`).
+
+---
+
+## 2. Mandatory Architecture Sync Checklist
+
+Before completing any task that modifies `plugins/evolve/`, verify whether any of the following changed and update [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) in the **same** change:
+
+- Upstream `self-evolving-workflow` embedded version, exposed upstream modules, or directory layout -> update **Section 2 & 7**.
+- Project / Worktree resolution (`projectKey`, `git-common-dir`, `remoteUrl`), external `evolveRoot`, or sharing boundaries -> update **Section 3 & 4.1**.
+- `ProjectSyncIndexCache`, `bb.agents.configure` / `contributeInstructions`, `evolve_*` tools, bundled `skills/`, `bb evolve` CLI, or Closeout pipeline -> update **Section 4.2**.
+- Project Rule Overlays, private `<evolveRoot>` Git skill pinning, or CodeGraph external sandbox / optional native runtime handling -> update **Section 4.3 & 4.4**.
+- `bb-ui.json` items, portal/z-index coordination, `rpc-contract.ts`, left-rail `navPanel` / `experimental_sidebar`, thread right-panel `experimental_tab`, Composer integrations, or Settings -> update **Section 5 & 6**.
+- Milestone completion or scope changes -> update **Section 8** status.
+
+---
+
+## 3. Verification Gates
+
+Run before finishing any `plugins/evolve/` iteration (from repository root unless noted):
+- `node scripts/sync-bb-ui.mjs --check`
+- `node scripts/check-sanitization.mjs`
+- `cd plugins/evolve && npm run check` (runs `tsc --noEmit`, `tsconfig.source-strict.json`, `biome lint .`, `node --test`, and `bb plugin build .`)

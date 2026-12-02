@@ -1,0 +1,1437 @@
+import { existsSync, rmSync } from "node:fs";
+import path from "node:path";
+import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
+
+type BbEnvironmentItem = Awaited<
+  ReturnType<BbPluginApi["sdk"]["environments"]["list"]>
+>[number];
+import {
+  runCloseoutCapturePipeline,
+  resolveCandidateAction,
+} from "../bridge/closeout-pipeline.ts";
+import {
+  commitExternalRootChanges,
+  ensureExternalEvolveRoot,
+  resolveExternalProjectRoot,
+  resolveExternalStorageRoot,
+} from "../bridge/external-root.ts";
+import {
+  listSkillsFromDirectories,
+  readRuleOverlays,
+  removeRuleOverlay,
+  upsertRuleOverlay,
+} from "../bridge/overlay-manager.ts";
+import { buildEvolveDynamicInstructions } from "../bridge/runtime-context.ts";
+import {
+  mapWorkflowSessionDto,
+  ProjectSyncIndexCache,
+} from "../bridge/sync-index-cache.ts";
+import {
+  installNativeRuntimeOverlay,
+  loadUpstreamCore,
+  probeNativePackages,
+  readUpstreamMetadata,
+  resolvePluginRoot,
+  type UpstreamCoreBundle,
+} from "../bridge/upstream-loader.ts";
+import { evolveHostContract, evolveHostSignals } from "../host/contract.ts";
+import {
+  computeProjectIdentity,
+  type ObservedWorktreeFact,
+} from "../lib/domain/project-identity.ts";
+import {
+  EVOLVE_CANDIDATE_CHANNEL,
+  EVOLVE_CODEGRAPH_CHANNEL,
+  EVOLVE_SESSION_CHANNEL,
+  EVOLVE_STATE_CHANNEL,
+} from "../lib/realtime-channels.ts";
+import type {
+  CandidateItemDto,
+  CaptureRecordDto,
+  EvolveRuntimeDiagnosticsDto,
+  EvolveSettingsDto,
+  MemoryItemDto,
+  ProjectSummary,
+  ThreadContextSnapshotDto,
+  WikiPageDetailDto,
+  WikiPageSummaryDto,
+  WorkflowSessionDto,
+  WorktreeRecord,
+} from "../lib/schemas/evolve.ts";
+import { createEvolveRepoStore, type SqlDatabase } from "./db.ts";
+
+const SETTINGS_KV_KEY = "evolve:settings:v1";
+
+export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
+  closeoutMode: "threshold_model",
+  autoCaptureOnIdle: true,
+  contextBudgetChars: 10_000,
+  maxInjectedMemories: 12,
+  extractorProviderId: null,
+  extractorModel: null,
+};
+
+export interface EvolveServiceContext {
+  readonly bb: BbPluginApi;
+  readonly db: SqlDatabase;
+  readonly pluginRoot: string;
+  readonly storageRoot: string;
+  readonly store: ReturnType<typeof createEvolveRepoStore>;
+  readonly syncCache: ProjectSyncIndexCache;
+  readonly hostClient: ExperimentalHostClient<
+    typeof evolveHostContract,
+    typeof evolveHostSignals
+  >;
+  getSettings(): EvolveSettingsDto;
+  updateSettings(patch: Partial<EvolveSettingsDto>): Promise<EvolveSettingsDto>;
+  loadSettings(): Promise<EvolveSettingsDto>;
+  getUpstream(): Promise<UpstreamCoreBundle | null>;
+  getDiagnostics(): Promise<EvolveRuntimeDiagnosticsDto>;
+  syncBbProjects(): Promise<{
+    projects: ProjectSummary[];
+    syncedEnvironments: number;
+  }>;
+  ensureProjectRegistered(input: {
+    readonly bbProjectId?: string | null;
+    readonly bbProjectName?: string | null;
+    readonly bbProjectRemote?: string | null;
+    readonly environmentId?: string | null;
+    readonly environmentPath?: string | null;
+    readonly branchName?: string | null;
+    readonly hostId?: string | null;
+  }): Promise<{
+    readonly projectKey: string;
+    readonly worktreeKey: string | null;
+    readonly evolveRoot: string;
+  }>;
+  getProjectDetail(projectKey: string): Promise<{
+    project: ProjectSummary;
+    worktrees: WorktreeRecord[];
+    memories: MemoryItemDto[];
+    pendingCandidates: CandidateItemDto[];
+    resolvedCandidates: CandidateItemDto[];
+    wikiPages: WikiPageSummaryDto[];
+    overlays: ReturnType<typeof readRuleOverlays>;
+    skills: ReturnType<typeof listSkillsFromDirectories>;
+    sessions: WorkflowSessionDto[];
+    captures: CaptureRecordDto[];
+  }>;
+  searchMemory(args: {
+    projectKey: string;
+    query: string;
+    limit?: number;
+    type?: string;
+  }): Promise<{ strategy: string; results: MemoryItemDto[] }>;
+  addMemory(args: {
+    projectKey: string;
+    content: string;
+    type: string;
+    priority: number;
+    scene: string;
+    session?: string;
+  }): Promise<MemoryItemDto>;
+  updateMemoryStatus(args: {
+    projectKey: string;
+    id: string;
+    status: "active" | "archived" | "deleted";
+  }): Promise<boolean>;
+  resolveCandidate(args: {
+    projectKey: string;
+    candidateId: string;
+    action: "approve_memory" | "promote_overlay" | "promote_wiki" | "reject";
+    overrideTitle?: string;
+    overrideContent?: string;
+  }): Promise<CandidateItemDto>;
+  getWikiPage(projectKey: string, id: string): Promise<WikiPageDetailDto | null>;
+  upsertWikiPage(args: {
+    projectKey: string;
+    title: string;
+    content: string;
+    kind: "reference" | "constraint";
+    categories?: string[];
+  }): Promise<WikiPageSummaryDto[]>;
+  rebuildAndLintWiki(projectKey: string): Promise<{
+    pages: number;
+    edges: number;
+    lintFindingsCount: number;
+    lintReportText: string;
+  }>;
+  upsertRuleOverlay(args: {
+    projectKey: string;
+    id?: string;
+    title: string;
+    content: string;
+    enabled?: boolean;
+    priority?: number;
+    scopePaths?: string[];
+  }): Promise<{
+    overlays: ReturnType<typeof readRuleOverlays>;
+    commit: string;
+  }>;
+  deleteRuleOverlay(
+    projectKey: string,
+    id: string,
+  ): Promise<{
+    overlays: ReturnType<typeof readRuleOverlays>;
+    deleted: boolean;
+  }>;
+  createWorkflowSession(args: {
+    projectKey: string;
+    objective: string;
+    definitionOfDone: string;
+    command: string;
+  }): Promise<WorkflowSessionDto>;
+  indexCodegraph(args: {
+    projectKey: string;
+    worktreeKey: string;
+    mode: "sync" | "rebuild";
+  }): Promise<{
+    ok: boolean;
+    nodeCount: number;
+    edgeCount: number;
+    fileCount: number;
+    error: string | null;
+  }>;
+  searchCodegraph(args: {
+    projectKey: string;
+    worktreeKey: string;
+    query: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      id: string;
+      name: string;
+      qualifiedName: string | null;
+      kind: string;
+      filePath: string;
+      startLine: number;
+      endLine: number;
+      score: number;
+      signature: string | null;
+    }>
+  >;
+  inspectCodeSymbol(args: {
+    projectKey: string;
+    worktreeKey: string;
+    symbolId: string;
+    direction: "callers" | "callees";
+  }): Promise<{
+    symbol: {
+      id: string;
+      name: string;
+      qualifiedName: string | null;
+      kind: string;
+      filePath: string;
+      startLine: number;
+      endLine: number;
+      score: number;
+      signature: string | null;
+      content: string;
+    };
+    neighbors: Array<{
+      id: string;
+      name: string;
+      kind: string;
+      filePath: string;
+      startLine: number;
+      edgeKind: string;
+    }>;
+  }>;
+  cleanCodegraph(args: {
+    projectKey: string;
+    worktreeKey: string | null;
+  }): Promise<number>;
+  handleEnvironmentRemoved(environmentId: string): Promise<void>;
+  handleThreadIdleOrArchived(args: {
+    threadId: string;
+    trigger: "thread.idle" | "thread.archived";
+    forceModel?: boolean;
+  }): Promise<{
+    capture: CaptureRecordDto;
+    candidates: CandidateItemDto[];
+  } | null>;
+  getThreadContextSnapshot(args: {
+    threadId: string;
+    environmentId?: string | null;
+    environmentPath?: string | null;
+    projectId?: string | null;
+  }): Promise<ThreadContextSnapshotDto>;
+  setupNativeRuntime(hostId?: string): Promise<{
+    serverOk: boolean;
+    hostOk: boolean;
+    error: string | null;
+    diagnostics: EvolveRuntimeDiagnosticsDto;
+  }>;
+}
+
+export function createEvolveService(args: {
+  readonly bb: BbPluginApi;
+  readonly db: SqlDatabase;
+}): EvolveServiceContext {
+  const { bb, db } = args;
+  const pluginRoot = resolvePluginRoot(import.meta.url);
+  const storageRoot = resolveExternalStorageRoot({
+    dbName: (db as { name?: string }).name,
+    experimentalDataDir: bb.server.experimental_dataDir,
+    pluginId: bb.pluginId,
+  });
+  const store = createEvolveRepoStore(db);
+  const syncCache = new ProjectSyncIndexCache();
+  syncCache.primeFromStore(store);
+
+  const hostClient = bb.hosts.experimental_client({
+    contract: evolveHostContract,
+    experimental_signals: evolveHostSignals,
+  });
+
+  let cachedSettings: EvolveSettingsDto = { ...DEFAULT_EVOLVE_SETTINGS };
+  let upstreamErrorMsg: string | null = null;
+
+  const getUpstream = async (): Promise<UpstreamCoreBundle | null> => {
+    try {
+      const bundle = await loadUpstreamCore({ pluginRoot, storageRoot });
+      upstreamErrorMsg = null;
+      return bundle;
+    } catch (error) {
+      upstreamErrorMsg = error instanceof Error ? error.message : String(error);
+      bb.log.warn(`Failed to load embedded self-evolving-workflow core: ${upstreamErrorMsg}`);
+      return null;
+    }
+  };
+
+  const publishProjectChange = (
+    channel: string,
+    projectKey: string,
+    extra: Record<string, unknown> = {},
+  ) => {
+    bb.realtime.publish(channel, { projectKey, ...extra });
+    bb.realtime.publish(EVOLVE_STATE_CHANNEL, { projectKey, ...extra });
+  };
+
+  const getMustProject = (projectKey: string) => {
+    const proj = store.getProject(projectKey);
+    if (!proj) {
+      throw new Error(`Unknown Evolve projectKey: ${projectKey}`);
+    }
+    return proj;
+  };
+
+  const loadSettings = async (): Promise<EvolveSettingsDto> => {
+    try {
+      const raw = await bb.storage.kv.get<Partial<EvolveSettingsDto>>(SETTINGS_KV_KEY);
+      cachedSettings = {
+        closeoutMode: raw?.closeoutMode ?? DEFAULT_EVOLVE_SETTINGS.closeoutMode,
+        autoCaptureOnIdle:
+          raw?.autoCaptureOnIdle ?? DEFAULT_EVOLVE_SETTINGS.autoCaptureOnIdle,
+        contextBudgetChars:
+          raw?.contextBudgetChars ?? DEFAULT_EVOLVE_SETTINGS.contextBudgetChars,
+        maxInjectedMemories:
+          raw?.maxInjectedMemories ?? DEFAULT_EVOLVE_SETTINGS.maxInjectedMemories,
+        extractorProviderId:
+          raw?.extractorProviderId ?? DEFAULT_EVOLVE_SETTINGS.extractorProviderId,
+        extractorModel: raw?.extractorModel ?? DEFAULT_EVOLVE_SETTINGS.extractorModel,
+      };
+    } catch {
+      cachedSettings = { ...DEFAULT_EVOLVE_SETTINGS };
+    }
+    return cachedSettings;
+  };
+
+  const updateSettings = async (
+    patch: Partial<EvolveSettingsDto>,
+  ): Promise<EvolveSettingsDto> => {
+    const current = await loadSettings();
+    const next: EvolveSettingsDto = {
+      ...current,
+      ...patch,
+      contextBudgetChars: Math.min(
+        28_000,
+        Math.max(1000, patch.contextBudgetChars ?? current.contextBudgetChars),
+      ),
+      maxInjectedMemories: Math.min(
+        30,
+        Math.max(1, patch.maxInjectedMemories ?? current.maxInjectedMemories),
+      ),
+    };
+    cachedSettings = next;
+    await bb.storage.kv.set(SETTINGS_KV_KEY, next);
+    bb.realtime.publish(EVOLVE_STATE_CHANNEL, { settingsUpdated: true });
+    return next;
+  };
+
+  const getDiagnostics = async (): Promise<EvolveRuntimeDiagnosticsDto> => {
+    const metadata = readUpstreamMetadata(pluginRoot);
+    const probe = probeNativePackages({ pluginRoot, storageRoot });
+    const upstream = await getUpstream();
+    let hostCodegraphOk = probe.codegraphAvailable;
+    let hostCodegraphErr = probe.codegraphError;
+
+    try {
+      const hosts = await bb.sdk.hosts.list();
+      const firstOnline = hosts.find((h) => h.lifecycle.phase === "active");
+      if (firstOnline) {
+        const res = await hostClient.call(
+          "probeRuntime",
+          { pluginRootHint: pluginRoot },
+          { hostId: firstOnline.id, timeoutMs: 8000 },
+        );
+        hostCodegraphOk = res.codegraphAvailable;
+        hostCodegraphErr = res.codegraphError;
+      }
+    } catch {
+      // Keep local probe fallback when no host is connected yet.
+    }
+
+    return {
+      upstreamName: metadata.name,
+      upstreamVersion: metadata.version,
+      upstreamCommit: metadata.commit,
+      upstreamLoaded: upstream !== null,
+      upstreamError: upstreamErrorMsg,
+      jiebaAvailable: probe.jiebaAvailable,
+      codegraphAvailable: hostCodegraphOk,
+      codegraphError: hostCodegraphErr,
+      pluginRoot,
+      storageRoot,
+    };
+  };
+
+  const registerObservedEnvironment = async (args: {
+    readonly bbProjectId: string | null;
+    readonly bbProjectName: string | null;
+    readonly bbProjectRemote: string | null;
+    readonly environmentId: string | null;
+    readonly environmentPath: string | null;
+    readonly branchName: string | null;
+    readonly hostId: string | null;
+    readonly hostFact: ObservedWorktreeFact | null;
+    readonly upstream: UpstreamCoreBundle | null;
+  }) => {
+    const resolved = computeProjectIdentity({
+      bbProjectId: args.bbProjectId,
+      bbProjectName: args.bbProjectName,
+      bbProjectRemote: args.bbProjectRemote,
+      environmentPath: args.environmentPath,
+      hostFact: args.hostFact,
+    });
+    const offlineFallbackMatch =
+      resolved.identitySource === "bb-project" && args.bbProjectId
+        ? store.findProjectByBbProjectId(args.bbProjectId)
+        : null;
+    const effectiveProjectKey =
+      offlineFallbackMatch?.project_key ?? resolved.projectKey;
+    const evolveRoot = resolveExternalProjectRoot(storageRoot, effectiveProjectKey);
+    const existingSameKey = store.getProject(effectiveProjectKey);
+    const repoBase = resolved.normalizedRemote
+      ? (resolved.normalizedRemote.split("/").pop() ?? "").toLowerCase()
+      : "";
+    const keepExistingMeta =
+      existingSameKey !== null &&
+      repoBase.length > 0 &&
+      existingSameKey.display_name.toLowerCase() === repoBase &&
+      (args.bbProjectName ?? "").trim().toLowerCase() !== repoBase;
+
+    store.upsertProject({
+      projectKey: effectiveProjectKey,
+      displayName: keepExistingMeta
+        ? existingSameKey.display_name
+        : offlineFallbackMatch?.display_name ?? resolved.displayName,
+      bbProjectId: keepExistingMeta
+        ? existingSameKey.bb_project_id
+        : args.bbProjectId ?? offlineFallbackMatch?.bb_project_id ?? null,
+      identitySource:
+        offlineFallbackMatch?.identity_source ?? resolved.identitySource,
+      normalizedRemote:
+        resolved.normalizedRemote ??
+        offlineFallbackMatch?.normalized_remote ??
+        null,
+      commonDir: resolved.commonDir ?? offlineFallbackMatch?.common_dir ?? null,
+      evolveRoot,
+    });
+
+    if (args.upstream) {
+      ensureExternalEvolveRoot({
+        evolveRoot,
+        pluginRoot,
+        upstream: args.upstream,
+      });
+    }
+
+    if (args.environmentPath) {
+      store.upsertWorktree({
+        worktreeKey: resolved.worktreeKey,
+        projectKey: effectiveProjectKey,
+        hostId: args.hostId ?? "local",
+        environmentId: args.environmentId,
+        path: resolved.worktreePath,
+        branch: resolved.worktreeBranch ?? args.branchName,
+        isMainWorktree: resolved.isMainWorktree,
+      });
+    }
+
+    // Also register any extra git worktrees discovered on disk (even unmanaged ones!)
+    if (args.hostFact && args.hostFact.worktrees.length > 0) {
+      const mainPath = args.hostFact.worktrees[0]?.path ?? null;
+      for (const wt of args.hostFact.worktrees) {
+        if (wt.prunable) continue;
+        const wtId = computeProjectIdentity({
+          bbProjectId: args.bbProjectId,
+          bbProjectName: resolved.displayName,
+          bbProjectRemote: resolved.normalizedRemote,
+          environmentPath: wt.path,
+          hostFact: {
+            ...args.hostFact,
+            path: wt.path,
+            realPath: wt.path,
+            isMainWorktree: mainPath === wt.path,
+            isLinkedWorktree: mainPath !== wt.path,
+          },
+        });
+        store.upsertWorktree({
+          worktreeKey: wtId.worktreeKey,
+          projectKey: effectiveProjectKey,
+          hostId: args.hostId ?? "local",
+          environmentId:
+            args.environmentPath &&
+            wtId.worktreePath === resolved.worktreePath
+              ? args.environmentId
+              : null,
+          path: wtId.worktreePath,
+          branch: wt.branch,
+          isMainWorktree: mainPath === wt.path,
+        });
+      }
+    }
+
+    syncCache.refreshProject({
+      projectKey: effectiveProjectKey,
+      store,
+      upstream: args.upstream,
+    });
+
+    return {
+      projectKey: effectiveProjectKey,
+      worktreeKey: args.environmentPath ? resolved.worktreeKey : null,
+      evolveRoot,
+    };
+  };
+
+  const ensureProjectRegistered: EvolveServiceContext["ensureProjectRegistered"] = async (
+    input,
+  ) => {
+    const upstream = await getUpstream();
+    let fact: ObservedWorktreeFact | null = null;
+    if (input.hostId && input.environmentPath) {
+      try {
+        const res = await hostClient.call(
+          "resolveWorkspaceFacts",
+          { paths: [input.environmentPath] },
+          { hostId: input.hostId, timeoutMs: 10_000 },
+        );
+        fact = res.facts[0] ?? null;
+      } catch {
+        fact = null;
+      }
+    }
+    return registerObservedEnvironment({
+      bbProjectId: input.bbProjectId ?? null,
+      bbProjectName: input.bbProjectName ?? null,
+      bbProjectRemote: input.bbProjectRemote ?? null,
+      environmentId: input.environmentId ?? null,
+      environmentPath: input.environmentPath ?? null,
+      branchName: input.branchName ?? null,
+      hostId: input.hostId ?? null,
+      hostFact: fact,
+      upstream,
+    });
+  };
+
+  const syncBbProjects: EvolveServiceContext["syncBbProjects"] = async () => {
+    const upstream = await getUpstream();
+    const [bbProjects, bbEnvironments] = await Promise.all([
+      bb.sdk.projects.list().catch(() => []),
+      bb.sdk.environments.list().catch(() => [] as BbEnvironmentItem[]),
+    ]);
+
+    const projectById = new Map(bbProjects.map((p) => [p.id, p]));
+    const pathsByHost = new Map<string, string[]>();
+    for (const env of bbEnvironments) {
+      if (!env.path) continue;
+      const list = pathsByHost.get(env.hostId) ?? [];
+      list.push(env.path);
+      pathsByHost.set(env.hostId, list);
+    }
+
+    const factByHostPath = new Map<string, ObservedWorktreeFact>();
+    for (const [hostId, paths] of pathsByHost.entries()) {
+      try {
+        const res = await hostClient.call(
+          "resolveWorkspaceFacts",
+          { paths: paths.slice(0, 200) },
+          { hostId, timeoutMs: 15_000 },
+        );
+        for (const f of res.facts) {
+          factByHostPath.set(`${hostId}::${f.path}`, f);
+        }
+      } catch {
+        // Offline machine: fallback cleanly to BB project metadata below.
+      }
+    }
+
+    let syncedEnvironments = 0;
+    for (const env of bbEnvironments) {
+      if (!env.path) continue;
+      const proj = projectById.get(env.projectId);
+      const fact = factByHostPath.get(`${env.hostId}::${env.path}`) ?? null;
+      await registerObservedEnvironment({
+        bbProjectId: env.projectId,
+        bbProjectName: proj?.name ?? env.name ?? null,
+        bbProjectRemote: proj?.gitRemoteUrl ?? null,
+        environmentId: env.id,
+        environmentPath: env.path,
+        branchName: env.name ?? null,
+        hostId: env.hostId,
+        hostFact: fact,
+        upstream,
+      });
+      syncedEnvironments += 1;
+    }
+
+    // Ensure projects without active environments still register if they have sources/id.
+    for (const proj of bbProjects) {
+      const existing = store.findProjectByBbProjectId(proj.id);
+      if (existing) continue;
+      const defaultSource = proj.sources?.find((s) => s.isDefault) ?? proj.sources?.[0];
+      const fact = defaultSource
+        ? factByHostPath.get(`${defaultSource.hostId}::${defaultSource.path}`) ?? null
+        : null;
+      await registerObservedEnvironment({
+        bbProjectId: proj.id,
+        bbProjectName: proj.name,
+        bbProjectRemote: proj.gitRemoteUrl ?? null,
+        environmentId: null,
+        environmentPath: defaultSource?.path ?? null,
+        branchName: null,
+        hostId: defaultSource?.hostId ?? null,
+        hostFact: fact,
+        upstream,
+      });
+    }
+
+    // Prune empty superseded duplicate project rows (e.g. offline bb-project fallbacks or old slug rows)
+    const allStoredProjects = store.listProjects();
+    const worktreeCountByKey = new Map<string, number>(
+      allStoredProjects.map((p) => [p.project_key, store.listWorktrees(p.project_key).length]),
+    );
+    const projectsRootPrefix = path.resolve(storageRoot, "projects") + path.sep;
+    for (const proj of allStoredProjects) {
+      if ((worktreeCountByKey.get(proj.project_key) ?? 0) > 0) continue;
+      const hasCandidates =
+        store.listCandidates({ projectKey: proj.project_key, status: "all", limit: 1 }).length > 0;
+      const hasCaptures =
+        store.listCaptures({ projectKey: proj.project_key, limit: 1 }).length > 0;
+      const hasOverlays = readRuleOverlays(proj.evolve_root).length > 0;
+      const hasMemDb =
+        upstream !== null && existsSync(upstream.memory.defaultMemoryDbPath(proj.evolve_root));
+      if (hasCandidates || hasCaptures || hasOverlays || hasMemDb) continue;
+
+      const hashSuffix = proj.project_key.slice(-13);
+      const superseded = allStoredProjects.some((other) => {
+        if (other.project_key === proj.project_key) return false;
+        const otherWtCount = worktreeCountByKey.get(other.project_key) ?? 0;
+        if (otherWtCount === 0) return false;
+        if (proj.normalized_remote && other.normalized_remote === proj.normalized_remote) return true;
+        if (proj.common_dir && other.common_dir === proj.common_dir) return true;
+        if (proj.bb_project_id && other.bb_project_id === proj.bb_project_id) return true;
+        if (/^-[0-9a-f]{12}$/.test(hashSuffix) && other.project_key.endsWith(hashSuffix)) {
+          return true;
+        }
+        return false;
+      });
+      if (!superseded) continue;
+
+      store.deleteProject(proj.project_key);
+      syncCache.removeProject(proj.project_key);
+      const resolvedRoot = path.resolve(proj.evolve_root);
+      if (resolvedRoot.startsWith(projectsRootPrefix) && existsSync(resolvedRoot)) {
+        rmSync(resolvedRoot, { recursive: true, force: true });
+      }
+    }
+
+    const projects = syncCache.listProjectSummaries(store);
+    bb.realtime.publish(EVOLVE_STATE_CHANNEL, { synced: true });
+    return { projects, syncedEnvironments };
+  };
+
+  return {
+    bb,
+    db,
+    pluginRoot,
+    storageRoot,
+    store,
+    syncCache,
+    hostClient,
+    getSettings: () => cachedSettings,
+    updateSettings,
+    loadSettings,
+    getUpstream,
+    getDiagnostics,
+    syncBbProjects,
+    ensureProjectRegistered,
+
+    async getProjectDetail(projectKey) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (upstream) {
+        ensureExternalEvolveRoot({
+          evolveRoot: proj.evolve_root,
+          pluginRoot,
+          upstream,
+        });
+      }
+      syncCache.refreshProject({ projectKey, store, upstream });
+      const summary = syncCache
+        .listProjectSummaries(store)
+        .find((p) => p.projectKey === projectKey);
+      if (!summary) {
+        throw new Error(`Project summary missing after refresh: ${projectKey}`);
+      }
+
+      const worktrees = store.listWorktrees(projectKey);
+      const pendingCandidates = store.listCandidates({
+        projectKey,
+        status: "pending",
+        limit: 100,
+      });
+      const resolvedCandidates = store
+        .listCandidates({ projectKey, status: "all", limit: 100 })
+        .filter((c) => c.status !== "pending")
+        .slice(0, 50);
+      const captures = store.listCaptures({ projectKey, limit: 30 });
+      const overlays = readRuleOverlays(proj.evolve_root);
+
+      let memories: MemoryItemDto[] = [];
+      let wikiPages: WikiPageSummaryDto[] = [];
+      let skills: ReturnType<typeof listSkillsFromDirectories> = [];
+      let sessions: WorkflowSessionDto[] = [];
+
+      if (upstream && existsSync(proj.evolve_root)) {
+        const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+        if (existsSync(dbPath)) {
+          const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+          try {
+            memories = mem.list({ status: "active", limit: 100 }).results.map((r) => ({
+              id: r.id,
+              content: r.content,
+              type: r.type,
+              scene: r.scene,
+              session: r.session,
+              priority: r.priority,
+              status: r.status,
+              sourceMessageIds: r.sourceMessageIds,
+              createdAt: r.createdAt,
+              updatedAt: r.updatedAt,
+              version: r.version,
+            }));
+          } finally {
+            mem.close();
+          }
+        }
+
+        const rawPages = upstream.wiki.readWikiPages(proj.evolve_root, false);
+        wikiPages = rawPages.map((p) => ({
+          id: p.id,
+          title: p.title,
+          type: p.type,
+          path: p.path,
+          snippet: p.snippet || p.body.slice(0, 180),
+          updatedAt: p.updatedAt,
+          tags: p.tags,
+          links: p.links,
+          sources: p.sources,
+        }));
+
+        skills = listSkillsFromDirectories({
+          pluginRoot,
+          evolveRoot: proj.evolve_root,
+          upstream,
+        });
+
+        const wfDb = upstream.workflowRuntime.workflowDbPath(proj.evolve_root);
+        if (existsSync(wfDb)) {
+          const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
+          try {
+            const listed = wfStore.list();
+            sessions = listed.map((item) =>
+              mapWorkflowSessionDto(wfStore.status(item.id)),
+            );
+          } finally {
+            wfStore.close();
+          }
+        }
+      }
+
+      return {
+        project: summary,
+        worktrees,
+        memories,
+        pendingCandidates,
+        resolvedCandidates,
+        wikiPages,
+        overlays,
+        skills,
+        sessions,
+        captures,
+      };
+    },
+
+    async searchMemory({ projectKey, query, limit, type }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        return { strategy: "unavailable", results: [] };
+      }
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) {
+        return { strategy: "empty", results: [] };
+      }
+      const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+      try {
+        if (!query.trim()) {
+          const safeLimit = Math.min(Math.max(1, Math.trunc(limit ?? 50)), 100);
+          const listed = mem.list({
+            limit: safeLimit,
+            ...(type ? { type } : {}),
+            status: "active",
+          });
+          return {
+            strategy: "list",
+            results: listed.results.map((r) => ({
+              id: r.id,
+              content: r.content,
+              type: r.type,
+              scene: r.scene,
+              session: r.session,
+              priority: r.priority,
+              status: r.status,
+              sourceMessageIds: r.sourceMessageIds,
+              createdAt: r.createdAt,
+              updatedAt: r.updatedAt,
+              version: r.version,
+            })),
+          };
+        }
+        const searched = await mem.search(query, {
+          limit: limit ?? 30,
+          ...(type ? { type } : {}),
+          status: "active",
+        });
+        return {
+          strategy: searched.strategy,
+          results: searched.results.map((r) => ({
+            id: r.id,
+            content: r.content,
+            type: r.type,
+            scene: r.scene,
+            session: r.session,
+            priority: r.priority,
+            status: r.status,
+            sourceMessageIds: r.sourceMessageIds,
+            createdAt: r.createdAt,
+            updatedAt: r.updatedAt,
+            version: r.version,
+            score: r.score,
+          })),
+        };
+      } finally {
+        mem.close();
+      }
+    },
+
+    async addMemory({ projectKey, content, type, priority, scene, session }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const rec = await mem.put({
+          content,
+          type,
+          priority,
+          scene,
+          session: session ?? projectKey,
+        });
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return {
+          id: rec.id,
+          content: rec.content,
+          type: rec.type,
+          scene: rec.scene,
+          session: rec.session,
+          priority: rec.priority,
+          status: rec.status,
+          sourceMessageIds: rec.sourceMessageIds,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt,
+          version: rec.version,
+        };
+      } finally {
+        mem.close();
+      }
+    },
+
+    async updateMemoryStatus({ projectKey, id, status }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return false;
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return false;
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const ok =
+          status === "deleted"
+            ? mem.delete(id)
+            : Boolean(await mem.update(id, { status }));
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return ok;
+      } finally {
+        mem.close();
+      }
+    },
+
+    async resolveCandidate({
+      projectKey,
+      candidateId,
+      action,
+      overrideTitle,
+      overrideContent,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const updated = await resolveCandidateAction({
+        store,
+        upstream,
+        candidateId,
+        evolveRoot: proj.evolve_root,
+        projectKey,
+        action,
+        overrideTitle,
+        overrideContent,
+      });
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, projectKey, { candidateId });
+      return updated;
+    },
+
+    async getWikiPage(projectKey, id) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return null;
+      const pages = upstream.wiki.readWikiPages(proj.evolve_root, false);
+      const found = pages.find((p) => p.id === id);
+      if (!found) return null;
+      return {
+        id: found.id,
+        title: found.title,
+        type: found.type,
+        path: found.path,
+        snippet: found.snippet || found.body.slice(0, 180),
+        updatedAt: found.updatedAt,
+        tags: found.tags,
+        links: found.links,
+        sources: found.sources,
+        body: found.body,
+      };
+    },
+
+    async upsertWikiPage({ projectKey, title, content, kind, categories }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const kbStore = new upstream.kb.KnowledgeStore([{ scope: "project", wiki }]);
+      await kbStore.add(
+        {
+          kind,
+          title,
+          content,
+          ...(categories ? { categories } : {}),
+          sources: ["bb-workbench"],
+        },
+        { scope: "project", apply: true },
+      );
+      commitExternalRootChanges(proj.evolve_root, `docs(wiki): update ${title}`);
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+      return upstream.wiki.readWikiPages(proj.evolve_root, false).map((p) => ({
+        id: p.id,
+        title: p.title,
+        type: p.type,
+        path: p.path,
+        snippet: p.snippet || p.body.slice(0, 180),
+        updatedAt: p.updatedAt,
+        tags: p.tags,
+        links: p.links,
+        sources: p.sources,
+      }));
+    },
+
+    async rebuildAndLintWiki(projectKey) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const built = wiki.build();
+      const lint = upstream.knowledgeLint.lintKnowledge({
+        root: proj.evolve_root,
+        scope: "project",
+        layers: [{ scope: "project", wiki }],
+      });
+      const lintReportText = upstream.knowledgeLint.renderKbLintCompact(lint);
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+      return {
+        pages: built.pages,
+        edges: built.edges,
+        lintFindingsCount: lint.findings.length,
+        lintReportText,
+      };
+    },
+
+    async upsertRuleOverlay({
+      projectKey,
+      id,
+      title,
+      content,
+      enabled,
+      priority,
+      scopePaths,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (upstream) {
+        ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      }
+      const res = upsertRuleOverlay(proj.evolve_root, {
+        id,
+        title,
+        content,
+        enabled,
+        priority,
+        scopePaths,
+      });
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+      return { overlays: res.overlays, commit: res.commit };
+    },
+
+    async deleteRuleOverlay(projectKey, id) {
+      const proj = getMustProject(projectKey);
+      const res = removeRuleOverlay(proj.evolve_root, id);
+      const upstream = await getUpstream();
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+      return { overlays: res.overlays, deleted: res.deleted };
+    },
+
+    async createWorkflowSession({ projectKey, objective, definitionOfDone, command }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      const headCommit = ensureExternalEvolveRoot({
+        evolveRoot: proj.evolve_root,
+        pluginRoot,
+        upstream,
+      });
+      // Validate skill binds cleanly against our external private Git repo!
+      try {
+        upstream.workflowSkills.bindWorkflowSkill(
+          proj.evolve_root,
+          command,
+          headCommit,
+        );
+      } catch {
+        // Allow generic session creation even when custom command falls outside fixed list
+      }
+      const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
+      try {
+        const sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const stepId = `step_${command.replace(/[^a-z0-9]+/giu, "_")}`;
+        wfStore.open(
+          sessionId,
+          objective,
+          definitionOfDone,
+          [{ id: stepId, command, args: [] }],
+          { actor: "bb-user" },
+        );
+        const dto = mapWorkflowSessionDto(wfStore.status(sessionId));
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_SESSION_CHANNEL, projectKey, { sessionId });
+        return dto;
+      } finally {
+        wfStore.close();
+      }
+    },
+
+    async indexCodegraph({ projectKey, worktreeKey, mode }) {
+      const worktrees = store.listWorktrees(projectKey);
+      const wt = worktrees.find((item) => item.worktreeKey === worktreeKey);
+      if (!wt) {
+        throw new Error(`Worktree not found: ${worktreeKey}`);
+      }
+      store.updateWorktreeCodegraph({
+        worktreeKey,
+        status: "indexing",
+        nodeCount: wt.codegraphNodeCount,
+        edgeCount: wt.codegraphEdgeCount,
+        fileCount: wt.codegraphFileCount,
+        updatedAt: wt.codegraphUpdatedAt,
+        error: null,
+      });
+      publishProjectChange(EVOLVE_CODEGRAPH_CHANNEL, projectKey, { worktreeKey });
+
+      const res = await hostClient.call(
+        "codegraphIndex",
+        {
+          projectKey,
+          worktreeKey,
+          worktreePath: wt.path,
+          mode,
+          pluginRootHint: pluginRoot,
+        },
+        { hostId: wt.hostId, timeoutMs: 180_000 },
+      );
+
+      store.updateWorktreeCodegraph({
+        worktreeKey,
+        status: res.ok ? "ready" : "error",
+        nodeCount: res.nodeCount,
+        edgeCount: res.edgeCount,
+        fileCount: res.fileCount,
+        updatedAt: res.updatedAt,
+        error: res.error,
+      });
+      const upstream = await getUpstream();
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_CODEGRAPH_CHANNEL, projectKey, { worktreeKey });
+      return {
+        ok: res.ok,
+        nodeCount: res.nodeCount,
+        edgeCount: res.edgeCount,
+        fileCount: res.fileCount,
+        error: res.error,
+      };
+    },
+
+    async searchCodegraph({ projectKey, worktreeKey, query, limit }) {
+      const wt = store
+        .listWorktrees(projectKey)
+        .find((item) => item.worktreeKey === worktreeKey);
+      if (!wt) return [];
+      const res = await hostClient.call(
+        "codegraphSearch",
+        {
+          projectKey,
+          worktreeKey,
+          query,
+          limit,
+          pluginRootHint: pluginRoot,
+        },
+        { hostId: wt.hostId, timeoutMs: 20_000 },
+      );
+      return res.hits;
+    },
+
+    async inspectCodeSymbol({ projectKey, worktreeKey, symbolId, direction }) {
+      const wt = store
+        .listWorktrees(projectKey)
+        .find((item) => item.worktreeKey === worktreeKey);
+      if (!wt) {
+        throw new Error(`Worktree not found: ${worktreeKey}`);
+      }
+      return hostClient.call(
+        "codegraphNeighbors",
+        {
+          projectKey,
+          worktreeKey,
+          symbolId,
+          direction,
+          depth: 1,
+          pluginRootHint: pluginRoot,
+        },
+        { hostId: wt.hostId, timeoutMs: 20_000 },
+      );
+    },
+
+    async cleanCodegraph({ projectKey, worktreeKey }) {
+      const worktrees = store.listWorktrees(projectKey);
+      const targets = worktreeKey
+        ? worktrees.filter((w) => w.worktreeKey === worktreeKey)
+        : worktrees;
+      const hostIds = [...new Set(targets.map((w) => w.hostId))];
+      let total = 0;
+      for (const hostId of hostIds) {
+        const res = await hostClient.call(
+          "codegraphClean",
+          { projectKey, worktreeKey },
+          { hostId, timeoutMs: 15_000 },
+        );
+        total += res.removedCount;
+      }
+      for (const wt of targets) {
+        store.updateWorktreeCodegraph({
+          worktreeKey: wt.worktreeKey,
+          status: "unindexed",
+          nodeCount: 0,
+          edgeCount: 0,
+          fileCount: 0,
+          updatedAt: null,
+          error: null,
+        });
+      }
+      const upstream = await getUpstream();
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_CODEGRAPH_CHANNEL, projectKey, { worktreeKey });
+      return total;
+    },
+
+    async handleEnvironmentRemoved(environmentId) {
+      const wt = store.findWorktreeByEnvironmentId(environmentId);
+      if (!wt) return;
+      await hostClient
+        .call(
+          "codegraphClean",
+          { projectKey: wt.projectKey, worktreeKey: wt.worktreeKey },
+          { hostId: wt.hostId, timeoutMs: 10_000 },
+        )
+        .catch(() => {});
+      store.deleteWorktree(wt.worktreeKey);
+      const upstream = await getUpstream();
+      syncCache.refreshProject({ projectKey: wt.projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, wt.projectKey);
+    },
+
+    async handleThreadIdleOrArchived({ threadId, trigger, forceModel }) {
+      if (!forceModel && !cachedSettings.autoCaptureOnIdle) return null;
+
+      const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+      if (!thread) return null;
+
+      // Skip internal Evolve closeout extractor threads cleanly.
+      const meta = await bb.sdk.threads
+        .getPluginMetadata({ threadId, pluginId: bb.pluginId })
+        .catch(() => null);
+      if (
+        meta?.metadata &&
+        typeof meta.metadata === "object" &&
+        !Array.isArray(meta.metadata) &&
+        (meta.metadata as Record<string, unknown>).evolveInternalRole ===
+          "closeout-extractor"
+      ) {
+        return null;
+      }
+
+      const [project, environment] = await Promise.all([
+        bb.sdk.projects.get({ projectId: thread.projectId }).catch(() => null),
+        thread.environmentId
+          ? bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const reg = await ensureProjectRegistered({
+        bbProjectId: project?.id ?? thread.projectId,
+        bbProjectName: project?.name ?? null,
+        bbProjectRemote: project?.gitRemoteUrl ?? null,
+        environmentId: environment?.id ?? thread.environmentId ?? null,
+        environmentPath: environment?.path ?? null,
+        branchName: environment?.name ?? null,
+        hostId: environment?.hostId ?? null,
+      });
+
+      let dirtyFiles: string[] = [];
+      if (environment?.hostId && environment?.path) {
+        try {
+          const activity = await hostClient.call(
+            "getWorktreeActivity",
+            { worktreePath: environment.path },
+            { hostId: environment.hostId, timeoutMs: 8000 },
+          );
+          dirtyFiles = activity.dirtyFiles;
+        } catch {
+          dirtyFiles = [];
+        }
+      }
+
+      const upstream = await getUpstream();
+      const result = await runCloseoutCapturePipeline({
+        bb,
+        store,
+        upstream,
+        projectKey: reg.projectKey,
+        evolveRoot: reg.evolveRoot,
+        bbProjectId: project?.id ?? thread.projectId,
+        environmentId: environment?.id ?? thread.environmentId ?? null,
+        worktreeKey: reg.worktreeKey,
+        worktreeDirtyFiles: dirtyFiles,
+        threadId,
+        trigger,
+        closeoutMode: cachedSettings.closeoutMode,
+        extractorProviderId: cachedSettings.extractorProviderId,
+        extractorModel: cachedSettings.extractorModel,
+        forceModel,
+      });
+
+      syncCache.refreshProject({ projectKey: reg.projectKey, store, upstream });
+      publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, reg.projectKey, { threadId });
+      return result;
+    },
+
+    async getThreadContextSnapshot({
+      threadId,
+      environmentId,
+      environmentPath,
+      projectId,
+    }) {
+      const binding = store.getThreadBinding(threadId);
+      const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+      const resolvedProjId = projectId ?? thread?.projectId ?? null;
+      const resolvedEnvId = environmentId ?? thread?.environmentId ?? null;
+
+      let env: BbEnvironmentItem | null = null;
+      if (resolvedEnvId) {
+        env = await bb.sdk.environments
+          .get({ environmentId: resolvedEnvId })
+          .catch(() => null);
+      }
+      const proj = resolvedProjId
+        ? await bb.sdk.projects.get({ projectId: resolvedProjId }).catch(() => null)
+        : null;
+
+      let projectKey = binding?.projectKey ?? null;
+      let worktreeKey = binding?.worktreeKey ?? null;
+      const worktreePath =
+        env?.path ?? environmentPath ?? binding?.worktreePath ?? null;
+      const branch = env?.name ?? binding?.branch ?? null;
+
+      if (!projectKey && (proj || worktreePath)) {
+        const reg = await ensureProjectRegistered({
+          bbProjectId: proj?.id ?? resolvedProjId,
+          bbProjectName: proj?.name ?? null,
+          bbProjectRemote: proj?.gitRemoteUrl ?? null,
+          environmentId: env?.id ?? resolvedEnvId,
+          environmentPath: worktreePath,
+          branchName: branch,
+          hostId: env?.hostId ?? null,
+        });
+        projectKey = reg.projectKey;
+        worktreeKey = reg.worktreeKey;
+      }
+
+      const snapshot = projectKey ? syncCache.getSnapshot(projectKey) : null;
+      const worktreeRow = snapshot?.worktrees.find(
+        (w) =>
+          (worktreeKey && w.worktreeKey === worktreeKey) ||
+          (worktreePath && w.path === worktreePath),
+      );
+      const resolvedBranch = worktreeRow?.branch ?? branch;
+
+      const built = buildEvolveDynamicInstructions({
+        snapshot,
+        projectName: proj?.name ?? snapshot?.displayName ?? null,
+        environmentPath: worktreePath,
+        branchName: resolvedBranch,
+        budgetChars: cachedSettings.contextBudgetChars,
+        maxMemories: cachedSettings.maxInjectedMemories,
+      });
+
+      const upstream = await getUpstream();
+      const skills = listSkillsFromDirectories({
+        pluginRoot,
+        evolveRoot: snapshot?.evolveRoot ?? null,
+        upstream: upstream as UpstreamCoreBundle,
+      });
+
+      return {
+        threadId,
+        projectKey: snapshot?.projectKey ?? projectKey,
+        projectName: snapshot?.displayName ?? proj?.name ?? null,
+        worktreeKey: worktreeRow?.worktreeKey ?? worktreeKey,
+        worktreePath: worktreeRow?.path ?? worktreePath,
+        worktreeBranch: resolvedBranch,
+        evolveRoot: snapshot?.evolveRoot ?? null,
+        zeroIntrusionVerified: true,
+        injectedInstructions: built.instructions,
+        injectedChars: built.instructions.length,
+        injectedSkills: skills.map((s) => s.name),
+        activeOverlays: built.appliedOverlays,
+        topConstraints: [...(snapshot?.topConstraints ?? [])].slice(
+          0,
+          cachedSettings.maxInjectedMemories,
+        ),
+        pendingCandidates: snapshot?.pendingCandidatesCount ?? 0,
+        recentCaptures: store.listCaptures({
+          ...(projectKey ? { projectKey } : {}),
+          threadId,
+          limit: 10,
+        }),
+        boundSessionId: binding?.sessionId ?? snapshot?.openSessions[0]?.id ?? null,
+        codegraphStatus: worktreeRow?.codegraphStatus ?? null,
+      };
+    },
+
+    async setupNativeRuntime(hostId) {
+      const serverRes = await installNativeRuntimeOverlay({
+        pluginRoot,
+        storageRoot,
+      });
+      let hostOk = serverRes.ok;
+      let hostErr: string | null = null;
+      try {
+        const targetHostId =
+          hostId ??
+          (await bb.sdk.hosts.list()).find((h) => h.lifecycle.phase === "active")
+            ?.id;
+        if (targetHostId) {
+          const meta = readUpstreamMetadata(pluginRoot);
+          const hRes = await hostClient.call(
+            "setupCodegraphRuntime",
+            { pluginRootHint: pluginRoot, upstreamVersion: meta.version },
+            { hostId: targetHostId, timeoutMs: 180_000 },
+          );
+          hostOk = hRes.ok;
+          hostErr = hRes.error;
+        }
+      } catch (error) {
+        hostOk = false;
+        hostErr = error instanceof Error ? error.message : String(error);
+      }
+
+      const diagnostics = await getDiagnostics();
+      bb.realtime.publish(EVOLVE_STATE_CHANNEL, { runtimeUpdated: true });
+      return {
+        serverOk: serverRes.ok,
+        hostOk,
+        error: serverRes.error ?? hostErr,
+        diagnostics,
+      };
+    },
+  };
+}

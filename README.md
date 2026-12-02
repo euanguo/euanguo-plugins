@@ -16,6 +16,7 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 | --- | --- | --- |
 | Antigravity CLI | [`plugins/antigravity-cli`](plugins/antigravity-cli) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, tip fork, `/compact`, live `/swarm` board, background task tracking, and extended async quiet hold. |
 | ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, and component states. |
+| Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout & sandboxed CodeGraph across all Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Cockpit & Parallel Workbench for BB: active/parked features, Feature Hub & Delivery Matrix, decoupled projects/workspaces, and agent access control. |
 | Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
 | Nest *(legacy)* | [`plugins/nested-sidebar`](plugins/nested-sidebar) | Legacy group-first sidebar superseded by Harbor (Harbor includes one-click migration from Nest). |
@@ -27,6 +28,7 @@ Install Harbor or other BB plugins from the BB Plugin Marketplace or directly fr
 ```sh
 bb plugin install harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin antigravity-cli
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin nested-sidebar
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
