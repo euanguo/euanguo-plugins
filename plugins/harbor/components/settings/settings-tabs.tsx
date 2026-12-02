@@ -32,8 +32,8 @@ export function SettingsTabs({
       <TabsList
         aria-label="Harbor settings sections"
         className={cn(
-          "grid h-auto w-full grid-cols-3 gap-1 p-1",
-          "sm:flex sm:w-[152px] sm:shrink-0 sm:flex-col sm:items-stretch sm:justify-start sm:bg-transparent sm:p-0",
+          "flex h-auto w-full items-center justify-between gap-0.5 overflow-x-auto p-1",
+          "sm:flex sm:w-[152px] sm:shrink-0 sm:flex-col sm:items-stretch sm:justify-start sm:overflow-visible sm:bg-transparent sm:p-0",
         )}
       >
         {sections.map((section) => (
@@ -41,12 +41,12 @@ export function SettingsTabs({
             key={section.id}
             value={section.id}
             className={cn(
-              "justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium",
-              "sm:justify-between sm:rounded-md sm:px-2.5 sm:py-2 sm:text-left",
+              "shrink-0 justify-center gap-1 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap",
+              "sm:w-full sm:justify-between sm:rounded-md sm:px-2.5 sm:py-2 sm:text-left sm:text-xs",
               "sm:data-[state=active]:bg-muted sm:data-[state=active]:text-foreground sm:data-[state=active]:shadow-none",
             )}
           >
-            <span className="truncate">{section.label}</span>
+            <span>{section.label}</span>
             {section.badgeCount !== undefined && section.badgeCount > 0 ? (
               <Pill variant="outline" size="sm" className="shrink-0">
                 {section.badgeCount}

@@ -265,7 +265,7 @@ export const ThreadCard = memo(function ThreadCard({
    * width they consume, and each target remains a separate hit area.
    */
   const trailingClusterClassName = cn(
-    "relative z-10 ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none",
+    "relative z-10 ml-auto flex max-w-full min-w-0 shrink flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 pointer-events-none",
     !selectionMode && "[&_a]:pointer-events-auto [&_button]:pointer-events-auto",
   );
   const childChipStatus = familyStatusPresentation(familyState.kind);
@@ -333,7 +333,7 @@ export const ThreadCard = memo(function ThreadCard({
         </>
       )}
       {showCompactInlineLocation ? (
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden">
           {showProjectChip && projectIdentity !== undefined ? (
             <InlineProjectChip
               name={projectIdentity.name}
@@ -363,7 +363,10 @@ export const ThreadCard = memo(function ThreadCard({
       {hasRootMetadata ? (
         <div
           data-harbor-root-metadata=""
-          className="flex h-4 min-w-0 items-center gap-1 whitespace-nowrap leading-none"
+          className={cn(
+            "flex h-4 max-w-full min-w-0 items-center gap-1 whitespace-nowrap leading-none",
+            clusterRidesTheTitle && "overflow-hidden",
+          )}
         >
           {showDiffElement ? <ChangeCounts changes={changes} /> : null}
           {showPrElement && pullRequest ? (
@@ -467,7 +470,7 @@ export const ThreadCard = memo(function ThreadCard({
           data-harbor-root-card=""
           {...reveal.handlers}
           className={cn(
-            "group/root @container relative flex min-w-0 items-center gap-x-1 rounded-md pl-1.5 pr-2.5 transition-colors duration-150 ease-out motion-reduce:transition-none",
+            "group/root @container relative flex min-w-0 items-center gap-x-1 overflow-hidden rounded-md pl-1.5 pr-2.5 transition-colors duration-150 ease-out motion-reduce:transition-none",
           clusterRidesTheTitle ? "min-h-5" : "min-h-10",
           "py-1",
           rootIsActive
@@ -625,7 +628,7 @@ export const ThreadCard = memo(function ThreadCard({
               <div
                 data-harbor-root-detail-row=""
                 className={cn(
-                  "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-2xs",
+                  "mt-0.5 flex min-h-4 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs",
                   familyState.receded
                     ? "text-muted-foreground/55"
                     : "text-muted-foreground",

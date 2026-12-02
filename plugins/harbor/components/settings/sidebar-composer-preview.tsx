@@ -248,12 +248,12 @@ function PreviewThreadRow({
       </div>
 
       {showDetailRow ? (
-        <div className="mt-1 flex items-center gap-1.5 pl-4 text-[11px] text-muted-foreground">
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-4 text-[11px] text-muted-foreground">
           {showProject && preferences.rowShowProjectBadge ? (
             <InlineProjectChip name={projectName} color={projectColor} />
           ) : null}
           {preferences.rowShowBranch ? (
-            <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono">
+            <span className="inline-flex min-w-[4.5rem] max-w-full items-center gap-1 truncate font-mono">
               <Icon name="FolderGit" className="size-2.5 shrink-0" aria-hidden />
               <span className="truncate">{branch}</span>
             </span>
@@ -316,8 +316,8 @@ export function SidebarRowPreview({
       style={harborPreferenceStyle(preferences)}
       className="rounded-lg border border-border/70 bg-muted/20 p-3"
     >
-      <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
-        <span className="font-medium uppercase tracking-wider">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+        <span className="shrink-0 font-medium uppercase tracking-wider">
           Live sidebar preview
         </span>
         <span className="font-mono">
