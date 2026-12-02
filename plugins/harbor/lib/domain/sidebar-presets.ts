@@ -40,7 +40,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   featureRowShowNewThread: true,
   featureRowShowHub: true,
   featureRowShowDisclosure: true,
-  showFeaturesSurface: true,
+  showFeaturesSurface: "always",
   showGroupTabs: true,
   worktreeGrouping: "multi-only",
   showPinnedSection: true,
@@ -52,6 +52,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   rowShowPullRequest: true,
   rowShowProvider: true,
   rowShowTime: true,
+  rowStatusLabel: "smart",
   rowShowProjectBadge: true,
   showModeSwitcher: true,
   showBulkSelectButton: true,
@@ -95,7 +96,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
     appearance: {
       ...FULL_BLOCKS_BASE,
       rowDensity: "compact",
-      showFeaturesSurface: false,
+      showFeaturesSurface: "auto",
       worktreeGrouping: "always",
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
@@ -105,13 +106,13 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "minimal-inbox",
     label: "Minimal Inbox",
-    tagline: "Cross-project Needs-attention / Working / Recent triage in 1-line rows.",
+    tagline: "Cross-project Needs-you / Working / Unread / Recent triage in 1-line rows.",
     summaryChips: ["Focus lanes", "1-line compact", "Branch + Host", "Quiet chrome"],
     sidebarMode: "focus",
     appearance: {
       ...FULL_BLOCKS_BASE,
       rowDensity: "compact",
-      showFeaturesSurface: false,
+      showFeaturesSurface: "auto",
       showGroupTabs: false,
       worktreeGrouping: "flat",
       showWorkingSection: true,
@@ -132,7 +133,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       ...FULL_BLOCKS_BASE,
       rowDensity: "compact",
       statusDisplay: "off",
-      showFeaturesSurface: false,
+      showFeaturesSurface: "off",
       showGroupTabs: false,
       worktreeGrouping: "flat",
       showPinnedSection: false,
@@ -198,6 +199,7 @@ export function extractPresetBlocksFromPreferences(
     rowShowPullRequest: preferences.rowShowPullRequest,
     rowShowProvider: preferences.rowShowProvider,
     rowShowTime: preferences.rowShowTime,
+    rowStatusLabel: preferences.rowStatusLabel,
     rowShowProjectBadge: preferences.rowShowProjectBadge,
     showModeSwitcher: preferences.showModeSwitcher,
     showBulkSelectButton: preferences.showBulkSelectButton,
@@ -376,7 +378,7 @@ export function resolveSidebarCapabilities(input: {
     showWorkingSectionNote: isTree
       ? null
       : isFocus
-        ? "Built directly into Focus mode as the Working lane."
+        ? "Built directly into Focus mode as the Needs you and Working lanes."
         : "Workspaces mode surfaces live runs directly on workspace cards.",
     showPinnedSectionApplicable: !isWorkspaces,
     showPinnedSectionNote: isWorkspaces
@@ -384,8 +386,8 @@ export function resolveSidebarCapabilities(input: {
       : null,
     projectBadgeApplicable: !isWorkspaces,
     projectBadgeNote: isWorkspaces
-      ? "Shown on Focus, Working, and Pinned rows across projects."
-      : "Shown in cross-project lists (Focus lanes, Working strip, and Pinned).",
+      ? "Shown on Focus, Active, and Pinned rows across projects."
+      : "Shown in cross-project lists (Focus lanes, Active strip, and Pinned).",
     groupHeaderElementsApplicable: !isFocus && showGroupHeaders,
     groupHeaderElementsNote: isFocus
       ? "Focus mode organizes by status lanes rather than group headers."

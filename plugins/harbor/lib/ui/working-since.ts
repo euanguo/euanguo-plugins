@@ -1,6 +1,8 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { threadIsWorking } from "../domain/inbox.ts";
-import { relativeTimeLabel } from "../domain/relative-time.ts";
+import { statusWithDuration } from "../domain/relative-time.ts";
+
+export { statusWithDuration };
 
 /**
  * When each live thread started its current stretch of work, by thread id.
@@ -66,23 +68,6 @@ export function reconcileWorkingSince(
   }
   if (next.size !== previous.size) changed = true;
   return changed ? next : previous;
-}
-
-/**
- * "Working · 5m" once a minute has passed; bare "Working" before that.
- *
- * Reuses the age buckets so a duration and an age read alike. Under a minute
- * the age label says "now", which is the wrong word after a status, so the
- * duration is left off instead.
- */
-export function statusWithDuration(
-  label: string,
-  startedAt: number | undefined,
-  now: number,
-): string {
-  if (startedAt === undefined) return label;
-  const elapsed = relativeTimeLabel(startedAt, now);
-  return elapsed === "now" ? label : `${label} · ${elapsed}`;
 }
 
 export function readWorkingSince(

@@ -1,13 +1,14 @@
-import type {
-  PluginSidebarThread,
-  PluginSidebarThreadIndicator,
-} from "@get-bb/plugin-sdk/app";
+import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/ui/utils";
 import { semanticStateToneClass } from "@/lib/domain/attention-state";
-import { relativeTimeLabel } from "@/lib/domain/relative-time";
-import { threadIsWorking } from "@/lib/domain/inbox";
-import { statusWithDuration } from "@/lib/ui/working-since";
+import { resolveStatusSlot, threadStatus } from "@/lib/domain/status-slot";
+import type {
+  RowStatusLabelMode,
+  StatusDisplay,
+} from "@/lib/schemas/settings";
 import { useWorkingSinceContext } from "@/hooks/use-working-since";
+
+export { threadStatus, type ThreadStatus } from "@/lib/domain/status-slot";
 
 /**
  * The row's trailing slot for content that is actually rendered.
@@ -29,156 +30,109 @@ export const STATUS_SLOT_CLASS = "flex shrink-0 items-center justify-end";
 export const TRAILING_GLYPH_BOX_CLASS =
   "flex size-3.5 shrink-0 items-center justify-center";
 
+const WAITING_AGE_CLASS =
+  "tabular-nums text-2xs font-medium text-[color:var(--harbor-status-waiting,var(--warning-text,var(--warning)))] opacity-90";
+const FAILED_AGE_CLASS =
+  "tabular-nums text-2xs font-medium text-destructive/90";
+const WARNING_BADGE_CLASS =
+  "bg-amber-500/12 text-[color:var(--harbor-status-waiting,var(--warning-text,var(--warning)))]";
+
 /**
- * Status OR age, never both: the glyph already implies the row is current, and
- * the age only earns its place once the thread has nothing to say.
+ * Orthogonal trailing status / duration / relative-age slot.
  *
- * A live status carries how long the work has run ("Working · 5m"), so the
- * slot answers "is it stuck?" as well as "what is it doing?". The clock the
- * sidebar hands down is quantized to the minute, so the label does not churn
- * between renders.
+ * When a left status indicator (`dot` | `icon`) is already visible and
+ * `rowStatusLabel === "smart"`, avoids duplicating `Unread` / `Working` text:
+ * unread renders relative age (`12m`), live runs render a compact elapsed
+ * timer (`<1m`, `5m`), and blocking runs render severity-tinted relative age.
  */
 export function StatusOrTime({
   thread,
   now,
+  statusDisplay = "dot",
+  rowStatusLabel = "smart",
 }: {
   thread: PluginSidebarThread;
   /** Quantized clock, shared by every row in one render. */
   now: number;
+  /** Left status marker visibility, used by `smart` mode to avoid repeating dots. */
+  statusDisplay?: StatusDisplay;
+  /** Explicit status label display mode (`smart` | `always` | `off`). */
+  rowStatusLabel?: RowStatusLabelMode;
 }) {
   const workingSince = useWorkingSinceContext();
-  const status = threadStatus(thread);
-  if (status !== null) {
-    const label = status.showsDuration
-      ? statusWithDuration(status.label, workingSince.get(thread.id), now)
-      : status.label;
-    const customAria =
-      thread.indicatorLabel !== null && thread.indicatorLabel !== label;
+  const resolved = resolveStatusSlot({
+    thread,
+    now,
+    workingStartedAt: workingSince.get(thread.id),
+    statusDisplay,
+    rowStatusLabel,
+  });
+
+  if (resolved.kind === "duration") {
     return (
       <span
-        className={cn(
-          "max-w-full truncate rounded px-1 text-2xs font-semibold",
-          status.showsDuration && "tabular-nums",
-          status.tone,
-        )}
+        title={resolved.tooltip ?? undefined}
+        className="max-w-full truncate rounded bg-primary/10 px-1 text-2xs font-medium tabular-nums text-primary"
       >
-        {customAria ? (
+        {resolved.ariaLabel ? (
           <>
-            <span className="sr-only">{thread.indicatorLabel}</span>
-            <span aria-hidden>{label}</span>
+            <span className="sr-only">{resolved.ariaLabel}</span>
+            <span aria-hidden>{resolved.text}</span>
           </>
         ) : (
-          label
+          resolved.text
         )}
       </span>
     );
   }
+
+  if (resolved.kind === "badge") {
+    const toneClass =
+      resolved.tone === "destructive"
+        ? semanticStateToneClass("destructive")
+        : resolved.tone === "warning"
+          ? WARNING_BADGE_CLASS
+          : resolved.tone === "muted"
+            ? semanticStateToneClass("muted")
+            : semanticStateToneClass("primary");
+    return (
+      <span
+        title={resolved.tooltip ?? undefined}
+        className={cn(
+          "max-w-full truncate rounded px-1 text-2xs font-semibold",
+          threadStatus(thread)?.showsDuration && "tabular-nums",
+          toneClass,
+        )}
+      >
+        {resolved.ariaLabel ? (
+          <>
+            <span className="sr-only">{resolved.ariaLabel}</span>
+            <span aria-hidden>{resolved.text}</span>
+          </>
+        ) : (
+          resolved.text
+        )}
+      </span>
+    );
+  }
+
+  const ageClass =
+    resolved.tone === "waiting-age"
+      ? WAITING_AGE_CLASS
+      : resolved.tone === "failed-age"
+        ? FAILED_AGE_CLASS
+        : "tabular-nums text-2xs text-muted-foreground";
+
   return (
-    <span className="tabular-nums text-2xs text-muted-foreground">
-      {relativeTimeLabel(thread.updatedAt, now)}
+    <span title={resolved.tooltip ?? undefined} className={ageClass}>
+      {resolved.ariaLabel ? (
+        <>
+          <span className="sr-only">{resolved.ariaLabel}</span>
+          <span aria-hidden>{resolved.text}</span>
+        </>
+      ) : (
+        resolved.text
+      )}
     </span>
   );
-}
-
-export interface ThreadStatus {
-  label: string;
-  indicator: PluginSidebarThreadIndicator;
-  tone: string;
-  /** Live work gets a running duration; a verdict or a request does not. */
-  showsDuration: boolean;
-}
-
-/**
- * A readable status for the row. Live work wins over a stale unread-success
- * indicator, while a failure and a raised hand remain higher priority.
- */
-export function threadStatus(
-  thread: PluginSidebarThread,
-): ThreadStatus | null {
-  if (thread.hasPendingInteraction || thread.indicator === "waiting-for-input") {
-    return {
-      label: "Needs you",
-      indicator: "waiting-for-input",
-      tone: semanticStateToneClass("destructive"),
-      showsDuration: false,
-    };
-  }
-  if (thread.indicator === "unread-error") {
-    return {
-      label: "Failed",
-      indicator: "unread-error",
-      tone: semanticStateToneClass("destructive"),
-      showsDuration: false,
-    };
-  }
-  if (threadIsWorking(thread)) {
-    return {
-      label: "Working",
-      indicator: "runtime",
-      tone: semanticStateToneClass("primary"),
-      showsDuration: true,
-    };
-  }
-  if (thread.isUnread || thread.indicator === "unread-success") {
-    return {
-      label: "Unread",
-      indicator: "unread-success",
-      tone: semanticStateToneClass("primary"),
-      showsDuration: false,
-    };
-  }
-
-  switch (thread.indicator) {
-    case "draft":
-      return {
-        label: "Draft",
-        indicator: "draft",
-        tone: semanticStateToneClass("muted"),
-        showsDuration: false,
-      };
-    case "working-draft":
-      return {
-        label: "Drafting",
-        indicator: "working-draft",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    case "workflow":
-      return {
-        label: "Workflow",
-        indicator: "workflow",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    case "background-agent":
-      return {
-        label: "Agent",
-        indicator: "background-agent",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    case "background-command":
-      return {
-        label: "Command",
-        indicator: "background-command",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    case "plan-mode":
-      return {
-        label: "Planning",
-        indicator: "plan-mode",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    case "runtime":
-      return {
-        label: "Working",
-        indicator: "runtime",
-        tone: semanticStateToneClass("primary"),
-        showsDuration: true,
-      };
-    default:
-      return null;
-  }
 }

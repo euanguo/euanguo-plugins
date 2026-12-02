@@ -39,7 +39,7 @@ describe("resolveHarborPreferences", () => {
       hub: true,
       disclosure: true,
     });
-    assert.equal(prefs.showFeaturesSurface, true);
+    assert.equal(prefs.showFeaturesSurface, "always");
     assert.equal(prefs.showGroupTabs, true);
     assert.equal(prefs.worktreeGrouping, "multi-only");
     assert.equal(prefs.showPinnedSection, true);
@@ -51,6 +51,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowPullRequest, true);
     assert.equal(prefs.rowShowProvider, true);
     assert.equal(prefs.rowShowTime, true);
+    assert.equal(prefs.rowStatusLabel, "smart");
     assert.equal(prefs.rowShowProjectBadge, true);
     assert.equal(prefs.showModeSwitcher, true);
     assert.equal(prefs.showBulkSelectButton, true);
@@ -76,7 +77,7 @@ describe("resolveHarborPreferences", () => {
 
   it("resolves explicit composable sidebar overrides cleanly", () => {
     const prefs = resolveHarborPreferences({
-      showFeaturesSurface: false,
+      showFeaturesSurface: "auto",
       showGroupTabs: false,
       worktreeGrouping: "always",
       showPinnedSection: false,
@@ -88,6 +89,7 @@ describe("resolveHarborPreferences", () => {
       rowShowPullRequest: false,
       rowShowProvider: false,
       rowShowTime: false,
+      rowStatusLabel: "off",
       rowShowProjectBadge: false,
       showModeSwitcher: false,
       showBulkSelectButton: false,
@@ -110,7 +112,7 @@ describe("resolveHarborPreferences", () => {
       rowShowConflictBadge: false,
       dedupeWorktreeRows: false,
     });
-    assert.equal(prefs.showFeaturesSurface, false);
+    assert.equal(prefs.showFeaturesSurface, "auto");
     assert.equal(prefs.showGroupTabs, false);
     assert.equal(prefs.worktreeGrouping, "always");
     assert.equal(prefs.showPinnedSection, false);
@@ -122,7 +124,10 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowPullRequest, false);
     assert.equal(prefs.rowShowProvider, false);
     assert.equal(prefs.rowShowTime, false);
+    assert.equal(prefs.rowStatusLabel, "off");
     assert.equal(prefs.rowShowProjectBadge, false);
+    assert.equal(resolveHarborPreferences({ showFeaturesSurface: true }).showFeaturesSurface, "always");
+    assert.equal(resolveHarborPreferences({ showFeaturesSurface: false }).showFeaturesSurface, "off");
     assert.equal(prefs.showModeSwitcher, false);
     assert.equal(prefs.showBulkSelectButton, false);
     assert.equal(prefs.showGroupManageButton, false);
@@ -155,11 +160,13 @@ describe("resolveHarborPreferences", () => {
       projectBadgeDisplay: "emoji",
       headerWorkspaceTabs: 123,
       rowShowChildThreads: "nested",
+      rowStatusLabel: "verbose",
       dedupeWorktreeRows: "sometimes",
     });
     assert.equal(prefs.worktreeGrouping, "multi-only");
     assert.equal(prefs.rowHostDisplay, "remote-only");
-    assert.equal(prefs.showFeaturesSurface, true);
+    assert.equal(prefs.showFeaturesSurface, "always");
+    assert.equal(prefs.rowStatusLabel, "smart");
     assert.equal(prefs.rowShowProvider, true);
     assert.equal(prefs.showModeSwitcher, true);
     assert.equal(prefs.projectBadgeDisplay, "icon");

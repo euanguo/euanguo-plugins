@@ -16,6 +16,8 @@ export const PALETTE_PRESET_OPTIONS = [
 ] as const;
 export const ROW_DENSITY_OPTIONS = ["compact", "detailed"] as const;
 export const STATUS_DISPLAY_OPTIONS = ["dot", "icon", "off"] as const;
+export const ROW_STATUS_LABEL_MODES = ["smart", "always", "off"] as const;
+export const FEATURES_SURFACE_MODES = ["auto", "always", "off"] as const;
 export const WORKTREE_LABEL_OPTIONS = [
   "alias-over-branch",
   "alias-and-branch",
@@ -67,6 +69,8 @@ export const SIDEBAR_PRESET_IDS = [
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
 export type RowDensity = (typeof ROW_DENSITY_OPTIONS)[number];
 export type StatusDisplay = (typeof STATUS_DISPLAY_OPTIONS)[number];
+export type RowStatusLabelMode = (typeof ROW_STATUS_LABEL_MODES)[number];
+export type FeaturesSurfaceMode = (typeof FEATURES_SURFACE_MODES)[number];
 export type WorktreeLabelOption = (typeof WORKTREE_LABEL_OPTIONS)[number];
 export type ChildExpansionOption = (typeof CHILD_EXPANSION_OPTIONS)[number];
 export type ChildThreadDisplayMode = (typeof CHILD_THREAD_DISPLAY_OPTIONS)[number];
@@ -101,6 +105,12 @@ export const DEFAULT_FEATURE_BASE_BRANCH = "";
 export const MAX_FEATURE_TEMPLATE_LENGTH = 200;
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
+
+/** Accepts legacy booleans (`true` -> `"always"`, `false` -> `"off"`) cleanly. */
+export const featuresSurfaceModeSchema = z.preprocess(
+  (value) => (value === true ? "always" : value === false ? "off" : value),
+  z.enum(FEATURES_SURFACE_MODES),
+);
 
 export const appearanceSchema = z.object({
   palettePreset: z.enum(PALETTE_PRESET_OPTIONS).default("Default"),
@@ -143,7 +153,7 @@ export const appearanceSchema = z.object({
   featureRowShowNewThread: z.boolean().default(true),
   featureRowShowHub: z.boolean().default(true),
   featureRowShowDisclosure: z.boolean().default(true),
-  showFeaturesSurface: z.boolean().default(true),
+  showFeaturesSurface: featuresSurfaceModeSchema.default("always"),
   showGroupTabs: z.boolean().default(true),
   worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS).default("multi-only"),
   showPinnedSection: z.boolean().default(true),
@@ -155,6 +165,7 @@ export const appearanceSchema = z.object({
   rowShowPullRequest: z.boolean().default(true),
   rowShowProvider: z.boolean().default(true),
   rowShowTime: z.boolean().default(true),
+  rowStatusLabel: z.enum(ROW_STATUS_LABEL_MODES).default("smart"),
   rowShowProjectBadge: z.boolean().default(true),
   showModeSwitcher: z.boolean().default(true),
   showBulkSelectButton: z.boolean().default(true),

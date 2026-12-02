@@ -12,7 +12,7 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 51);
+    assert.equal(APPEARANCE_KEYS.length, 52);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
@@ -72,6 +72,15 @@ describe("appearance:v2 domain model", () => {
     assert.equal(validAppearanceValue("headerWorkspaceTabs", "never"), false);
     assert.equal(validAppearanceValue("rowShowChildThreads", "chip-only"), true);
     assert.equal(validAppearanceValue("rowShowChildThreads", "flat"), false);
+    assert.equal(validAppearanceValue("rowStatusLabel", "smart"), true);
+    assert.equal(validAppearanceValue("rowStatusLabel", "always"), true);
+    assert.equal(validAppearanceValue("rowStatusLabel", "off"), true);
+    assert.equal(validAppearanceValue("rowStatusLabel", "verbose"), false);
+    assert.equal(validAppearanceValue("showFeaturesSurface", "auto"), true);
+    assert.equal(normalizeAppearanceValue("showFeaturesSurface", true), "always");
+    assert.equal(normalizeAppearanceValue("showFeaturesSurface", false), "off");
+    assert.equal(normalizeAppearanceValue("showFeaturesSurface", "auto"), "auto");
+    assert.equal(normalizeAppearanceValue("showFeaturesSurface", "bad"), undefined);
     assert.equal(normalizeAppearanceValue("showModeSwitcher", false), false);
     assert.equal(normalizeAppearanceValue("showModeSwitcher", "yes"), undefined);
     assert.equal(normalizeAppearanceValue("dedupeWorktreeRows", false), false);

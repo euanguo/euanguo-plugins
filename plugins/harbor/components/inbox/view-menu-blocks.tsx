@@ -17,9 +17,11 @@ import {
 import {
   CHILD_EXPANSION_OPTIONS,
   CHILD_THREAD_DISPLAY_OPTIONS,
+  FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   PROJECT_BADGE_DISPLAY_OPTIONS,
+  ROW_STATUS_LABEL_MODES,
   SIDEBAR_MODES,
   STATUS_DISPLAY_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -27,9 +29,11 @@ import {
   type AppearanceKey,
   type ChildExpansionOption,
   type ChildThreadDisplayMode,
+  type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
   type ProjectBadgeDisplayMode,
+  type RowStatusLabelMode,
   type SidebarMode,
   type StatusDisplay,
   type WorktreeGroupingMode,
@@ -58,6 +62,18 @@ const HOST_BADGE_LABELS: Readonly<Record<HostBadgeMode, string>> = {
 const STATUS_DISPLAY_LABELS: Readonly<Record<StatusDisplay, string>> = {
   dot: "Colored dot",
   icon: "Status icon",
+  off: "Hidden",
+};
+
+const ROW_STATUS_LABEL_LABELS: Readonly<Record<RowStatusLabelMode, string>> = {
+  smart: "Smart (hide redundant)",
+  always: "Always show text",
+  off: "Time only",
+};
+
+const FEATURES_SURFACE_LABELS: Readonly<Record<FeaturesSurfaceMode, string>> = {
+  auto: "Auto (when active)",
+  always: "Always visible",
   off: "Hidden",
 };
 
@@ -233,10 +249,13 @@ export function ViewMenuPresetsAndBlocks({
         />
         <MenuCheckboxItem
           label="Features cockpit"
-          checked={preferences.showFeaturesSurface}
+          checked={preferences.showFeaturesSurface !== "off"}
           keepOpen
           onSelect={() =>
-            toggle("showFeaturesSurface", preferences.showFeaturesSurface)
+            onPatchAppearance({
+              showFeaturesSurface:
+                preferences.showFeaturesSurface === "off" ? "always" : "off",
+            })
           }
         />
         <MenuCheckboxItem
@@ -263,7 +282,7 @@ export function ViewMenuPresetsAndBlocks({
         />
         {capabilities.showWorkingSectionApplicable ? (
           <MenuCheckboxItem
-            label="Isolate Working section"
+            label="Isolate Active section"
             checked={preferences.showWorkingSection}
             keepOpen
             onSelect={() =>
@@ -306,14 +325,6 @@ export function ViewMenuPresetsAndBlocks({
             }
           />
           <MenuCheckboxItem
-            label="Features cockpit"
-            checked={preferences.showFeaturesSurface}
-            keepOpen
-            onSelect={() =>
-              toggle("showFeaturesSurface", preferences.showFeaturesSurface)
-            }
-          />
-          <MenuCheckboxItem
             label="Group tabs strip"
             checked={preferences.showGroupTabs}
             keepOpen
@@ -345,6 +356,26 @@ export function ViewMenuPresetsAndBlocks({
               toggle("enableHoverPreview", preferences.enableHoverPreview)
             }
           />
+          <MenuSeparator />
+          <MenuLabel>Features cockpit</MenuLabel>
+          <MenuRadioGroup
+            value={preferences.showFeaturesSurface}
+            onValueChange={(next) => {
+              if (
+                FEATURES_SURFACE_MODES.includes(next as FeaturesSurfaceMode)
+              ) {
+                onPatchAppearance({ showFeaturesSurface: next });
+              }
+            }}
+          >
+            {FEATURES_SURFACE_MODES.map((option) => (
+              <MenuRadioItem
+                key={option}
+                value={option}
+                label={FEATURES_SURFACE_LABELS[option]}
+              />
+            ))}
+          </MenuRadioGroup>
           <MenuSeparator />
           <MenuLabel>Header workspace tabs</MenuLabel>
           <MenuRadioGroup
@@ -609,6 +640,26 @@ export function ViewMenuPresetsAndBlocks({
                 key={option}
                 value={option}
                 label={STATUS_DISPLAY_LABELS[option]}
+              />
+            ))}
+          </MenuRadioGroup>
+          <MenuSeparator />
+          <MenuLabel>Trailing status text</MenuLabel>
+          <MenuRadioGroup
+            value={preferences.rowStatusLabel}
+            onValueChange={(next) => {
+              if (
+                ROW_STATUS_LABEL_MODES.includes(next as RowStatusLabelMode)
+              ) {
+                onPatchAppearance({ rowStatusLabel: next });
+              }
+            }}
+          >
+            {ROW_STATUS_LABEL_MODES.map((option) => (
+              <MenuRadioItem
+                key={option}
+                value={option}
+                label={ROW_STATUS_LABEL_LABELS[option]}
               />
             ))}
           </MenuRadioGroup>

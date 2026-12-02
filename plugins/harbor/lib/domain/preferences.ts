@@ -4,12 +4,14 @@ import {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
+  ROW_STATUS_LABEL_MODES,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -17,11 +19,13 @@ import {
   type ChildExpansionOption,
   type ChildThreadDisplayMode,
   type FeatureRowIcon,
+  type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
   type RowDensity,
+  type RowStatusLabelMode,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
@@ -35,12 +39,14 @@ export {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
+  ROW_STATUS_LABEL_MODES,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -48,11 +54,13 @@ export {
   type ChildExpansionOption,
   type ChildThreadDisplayMode,
   type FeatureRowIcon,
+  type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
   type RowDensity,
+  type RowStatusLabelMode,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
@@ -212,8 +220,8 @@ export interface HarborPreferences {
   featureDefaultBase: string;
   /** Which trailing icons stay visible on Feature rows vs collapsing into right-click/hover. */
   featureRowIcons: FeatureRowIconsPreference;
-  /** Whether the Features cockpit switch & surface are shown in the sidebar. */
-  showFeaturesSurface: boolean;
+  /** When the Features cockpit switch & surface appear (`auto` shows when ongoing Features exist). */
+  showFeaturesSurface: FeaturesSurfaceMode;
   /** Whether the horizontal Group tabs strip is drawn above the project/focus list. */
   showGroupTabs: boolean;
   /** How worktrees are structured inside Project Tree mode. */
@@ -236,7 +244,9 @@ export interface HarborPreferences {
   rowShowProvider: boolean;
   /** Whether relative time / running duration appears on rows. */
   rowShowTime: boolean;
-  /** Whether cross-project lists (`Focus`, `Pinned`, `Working`) show a compact project pill. */
+  /** Whether text status pills appear in the trailing time slot (`smart` avoids duplicating dots). */
+  rowStatusLabel: RowStatusLabelMode;
+  /** Whether cross-project lists (`Focus`, `Pinned`, `Active`) show a compact project pill. */
   rowShowProjectBadge: boolean;
   /** Whether the bottom mode switcher strip (`Tree | Workspaces | Focus`) is rendered. */
   showModeSwitcher: boolean;
@@ -376,6 +386,17 @@ export function normalizeFeatureDefaultBase(value: unknown): string | null {
   return trimmed;
 }
 
+export function normalizeFeaturesSurfaceMode(
+  value: unknown,
+): FeaturesSurfaceMode | null {
+  if (value === true) return "always";
+  if (value === false) return "off";
+  return typeof value === "string" &&
+    FEATURES_SURFACE_MODES.includes(value as FeaturesSurfaceMode)
+    ? (value as FeaturesSurfaceMode)
+    : null;
+}
+
 export function resolvePalette(preset: PalettePreset): SemanticPalette {
   return PALETTE_PRESETS[preset];
 }
@@ -431,7 +452,8 @@ export function resolveHarborPreferences(
       hub: readBoolean(values?.featureRowShowHub, true),
       disclosure: readBoolean(values?.featureRowShowDisclosure, true),
     },
-    showFeaturesSurface: readBoolean(values?.showFeaturesSurface, true),
+    showFeaturesSurface:
+      normalizeFeaturesSurfaceMode(values?.showFeaturesSurface) ?? "always",
     showGroupTabs: readBoolean(values?.showGroupTabs, true),
     worktreeGrouping: readOption(
       values?.worktreeGrouping,
@@ -451,6 +473,11 @@ export function resolveHarborPreferences(
     rowShowPullRequest: readBoolean(values?.rowShowPullRequest, true),
     rowShowProvider: readBoolean(values?.rowShowProvider, true),
     rowShowTime: readBoolean(values?.rowShowTime, true),
+    rowStatusLabel: readOption(
+      values?.rowStatusLabel,
+      ROW_STATUS_LABEL_MODES,
+      "smart",
+    ),
     rowShowProjectBadge: readBoolean(values?.rowShowProjectBadge, true),
     showModeSwitcher: readBoolean(values?.showModeSwitcher, true),
     showBulkSelectButton: readBoolean(values?.showBulkSelectButton, true),

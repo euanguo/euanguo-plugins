@@ -83,8 +83,25 @@ import {
   type FocusLane,
   type WorkingEntry,
 } from "./focus-view.ts";
-import type { WorktreeGroupingMode } from "../schemas/settings.ts";
+import type {
+  FeaturesSurfaceMode,
+  WorktreeGroupingMode,
+} from "../schemas/settings.ts";
 import type { SidebarMode } from "./organization.ts";
+
+/**
+ * Resolves whether the Features cockpit switcher & surface are active:
+ * `"always"` enables unconditionally, `"off"` hides cleanly, and `"auto"`
+ * activates whenever there is at least one ongoing (active or parked) Feature.
+ */
+export function resolveFeaturesSurfaceVisible(input: {
+  readonly mode: FeaturesSurfaceMode | boolean;
+  readonly features: readonly Feature[];
+}): boolean {
+  if (input.mode === "always" || input.mode === true) return true;
+  if (input.mode === "off" || input.mode === false) return false;
+  return ownedFeatureIds(input.features).size > 0;
+}
 
 export interface InboxViewPreferences {
   readonly organizationMode: OrganizationMode;
@@ -160,8 +177,8 @@ export interface InboxViewInput {
    * entrance to the same work, with a folder name instead of the feature's.
    */
   readonly featureProjectIds?: readonly string[];
-  /** Whether the Features surface is enabled (when false, forces Projects view without hiding feature threads). */
-  readonly showFeaturesSurface?: boolean;
+  /** Features surface visibility mode (`auto` shows whenever active/parked features exist; `off` forces Projects view). */
+  readonly showFeaturesSurface?: FeaturesSurfaceMode | boolean;
   /** How worktrees are structured per project (`multi-only`, `always`, `flat`). */
   readonly worktreeGrouping?: WorktreeGroupingMode;
   /** Whether pinned conversations lift into a dedicated top section. */
@@ -244,12 +261,16 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     surface: requestedSurface = "projects",
     featureFilter = "all",
     workspaceChanges,
-    showFeaturesSurface = true,
+    showFeaturesSurface = "always",
     worktreeGrouping = "multi-only",
     showPinnedSection = true,
     showWorkingSection = false,
   } = input;
-  const surface = showFeaturesSurface ? requestedSurface : "projects";
+  const featuresSurfaceVisible = resolveFeaturesSurfaceVisible({
+    mode: showFeaturesSurface,
+    features,
+  });
+  const surface = featuresSurfaceVisible ? requestedSurface : "projects";
 
   const visible = visibleInboxThreads(threads, parkedThreadIds);
   const active: PluginSidebarThread[] = [];
@@ -280,7 +301,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       now,
     }),
   }));
-  const containerProjectIds = showFeaturesSurface
+  const containerProjectIds = featuresSurfaceVisible
     ? new Set(featureProjectIds)
     : new Set<string>();
   const projectUnfilteredGroups = allProjectGroups.filter(
@@ -336,15 +357,15 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       tabStats.set(assignedGroupId, entry);
     }
   }
-  const ownedFeatures = showFeaturesSurface
+  const ownedFeatures = featuresSurfaceVisible
     ? ownedFeatureIds(features)
     : new Set<string>();
-  const featureOrder = showFeaturesSurface
+  const featureOrder = featuresSurfaceVisible
     ? sortFeatures(
         features.filter((feature) => ownedFeatures.has(feature.id)),
       ).map((feature) => feature.id)
     : [];
-  const featureWorkspaceKeys = showFeaturesSurface
+  const featureWorkspaceKeys = featuresSurfaceVisible
     ? new Set(
         workspaceIndex.list
           .filter((workspace) => inActiveFeature(workspace, ownedFeatures))

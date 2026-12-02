@@ -32,6 +32,7 @@ import { usePagedRows } from "@/hooks/use-paged-rows";
 import { useReorder } from "@/hooks/use-reorder";
 import { WorkingSinceContext } from "@/hooks/use-working-since";
 import { groupScopeKey } from "@/lib/domain/groups";
+import { resolveFeaturesSurfaceVisible } from "@/lib/domain/inbox-view";
 import {
   SIDEBAR_MODE_LABELS,
   SIDEBAR_MODE_SHORT_LABELS,
@@ -74,7 +75,11 @@ export function ThreadInbox({
 
   useInboxPalette({ lifecycle, threads, patchViewState });
 
-  const effectiveSurface = preferences.showFeaturesSurface
+  const featuresSurfaceVisible = resolveFeaturesSurfaceVisible({
+    mode: preferences.showFeaturesSurface,
+    features: sources.featuresApi.features,
+  });
+  const effectiveSurface = featuresSurfaceVisible
     ? viewState.surface
     : "projects";
 
@@ -174,7 +179,7 @@ export function ThreadInbox({
                 announcement={reorderAnnouncement || sidebarAnnouncement}
                 firstLevel={firstLevel}
                 surface={effectiveSurface}
-                showFeaturesSurface={preferences.showFeaturesSurface}
+                showFeaturesSurface={featuresSurfaceVisible}
                 onSurfaceChange={(surface) => patchViewState({ surface })}
                 features={{
                   ...treeModel.featureSummary,
@@ -284,7 +289,10 @@ export function ThreadInbox({
                 shelves={{
                   shown: showParkedShelves, snoozed, settled, pendingSettled,
                   showSnoozed, showSettled, activeThreadId, lifecycle, navigate: onNavigate,
-                  now, showTime: preferences.rowShowTime, settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
+                  now, showTime: preferences.rowShowTime,
+                  statusDisplay: preferences.statusDisplay,
+                  rowStatusLabel: preferences.rowStatusLabel,
+                  settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
                   searching, settledPages: settledPaged.page,
                   toggleSnoozed: () => patchViewState({ snoozedOpen: !showSnoozed }),
                   toggleSettled: () => patchViewState({ settledOpen: !showSettled }),

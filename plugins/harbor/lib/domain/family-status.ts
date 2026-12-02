@@ -119,6 +119,22 @@ export function familyStatusPresentation(
   return PRESENTATIONS[kind];
 }
 
+/** Typographic weight and contrast hierarchy so unread/blocked titles stand out cleanly without text badges. */
+export function familyTitleClass(kind: FamilyStatusKind): string {
+  switch (kind) {
+    case "failed":
+    case "needs-you":
+    case "unread":
+      return "font-medium text-foreground";
+    case "working":
+      return "text-foreground";
+    case "inactive":
+      return "text-foreground/90";
+    case "stale":
+      return "text-muted-foreground";
+  }
+}
+
 type WorkingActivityKind =
   | "runtime"
   | "workflow"

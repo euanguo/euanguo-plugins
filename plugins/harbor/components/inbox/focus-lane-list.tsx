@@ -13,9 +13,9 @@ const RECENT_LANE_PAGE_MULTIPLIER = 3;
 /**
  * Cross-project status-lane view for `sidebarMode === "focus"`.
  *
- * Groups conversations into `Needs attention`, `Working`, and `Recent` while
- * delegating every row to Harbor's shared `FamilyRow` so row-level composable
- * elements, child disclosures, pins, and split actions stay identical across modes.
+ * Groups conversations into `Needs you`, `Working`, `Unread`, and `Recent`
+ * while delegating every row to Harbor's shared `FamilyRow` so row-level
+ * composable elements, child disclosures, pins, and split actions stay identical.
  */
 export function FocusLaneList({
   lanes,

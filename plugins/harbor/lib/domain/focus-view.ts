@@ -11,7 +11,7 @@ import { familyStatus, type FamilyStatusKind } from "./family-status.ts";
 import type { ProjectThreadGroup, ThreadFamily } from "./inbox.ts";
 import { familyUpdatedAt } from "./thread-management.ts";
 
-export type FocusLaneId = "attention" | "working" | "recent";
+export type FocusLaneId = "needs-you" | "working" | "unread" | "recent";
 
 export interface FocusEntry {
   readonly family: ThreadFamily;
@@ -33,17 +33,11 @@ export interface WorkingEntry {
   readonly updatedAt: number;
 }
 
-const ATTENTION_KINDS: ReadonlySet<FamilyStatusKind> = new Set([
-  "failed",
-  "needs-you",
-  "unread",
-]);
-
 const URGENCY_RANK: Readonly<Record<FamilyStatusKind, number>> = {
   failed: 0,
   "needs-you": 1,
-  unread: 2,
-  working: 3,
+  working: 2,
+  unread: 3,
   inactive: 4,
   stale: 5,
 };
@@ -62,16 +56,19 @@ function compareAttentionEntries(left: FocusEntry, right: FocusEntry): number {
 }
 
 /**
- * Group visible families into three cross-project triage lanes:
- * `Needs attention` (failed / needs-you / unread), `Working`, and `Recent`.
+ * Group visible families into four distinct cross-project triage lanes:
+ * `Needs you` (failed / needs-you blockers), `Working` (active execution),
+ * `Unread` (completed activity awaiting review), and `Recent`.
+ * Empty lanes are omitted automatically.
  */
 export function buildFocusLanes(input: {
   readonly projectGroups: readonly ProjectThreadGroup[];
   readonly now: number;
   readonly excludeRootIds?: ReadonlySet<string>;
 }): FocusLane[] {
-  const attention: FocusEntry[] = [];
+  const needsYou: FocusEntry[] = [];
   const working: FocusEntry[] = [];
+  const unread: FocusEntry[] = [];
   const recent: FocusEntry[] = [];
   const excluded = input.excludeRootIds;
 
@@ -86,22 +83,32 @@ export function buildFocusLanes(input: {
         statusKind,
         updatedAt: familyUpdatedAt(family),
       };
-      if (ATTENTION_KINDS.has(statusKind)) attention.push(entry);
-      else if (statusKind === "working") working.push(entry);
-      else recent.push(entry);
+      if (statusKind === "failed" || statusKind === "needs-you") {
+        needsYou.push(entry);
+      } else if (statusKind === "working") {
+        working.push(entry);
+      } else if (statusKind === "unread") {
+        unread.push(entry);
+      } else {
+        recent.push(entry);
+      }
     }
   }
 
-  attention.sort(compareAttentionEntries);
+  needsYou.sort(compareAttentionEntries);
   working.sort(compareEntriesByRecency);
+  unread.sort(compareEntriesByRecency);
   recent.sort(compareEntriesByRecency);
 
   const lanes: FocusLane[] = [];
-  if (attention.length > 0) {
-    lanes.push({ id: "attention", label: "Needs attention", entries: attention });
+  if (needsYou.length > 0) {
+    lanes.push({ id: "needs-you", label: "Needs you", entries: needsYou });
   }
   if (working.length > 0) {
     lanes.push({ id: "working", label: "Working", entries: working });
+  }
+  if (unread.length > 0) {
+    lanes.push({ id: "unread", label: "Unread", entries: unread });
   }
   if (recent.length > 0) {
     lanes.push({ id: "recent", label: "Recent", entries: recent });
@@ -110,8 +117,8 @@ export function buildFocusLanes(input: {
 }
 
 /**
- * Extract active working / attention families for the optional `Working` strip
- * above the project tree in Tree mode.
+ * Extract active blocking and running families for the optional `Active` strip
+ * above the project tree in Tree mode (`failed > needs-you > working`).
  */
 export function buildWorkingEntries(input: {
   readonly projectGroups: readonly ProjectThreadGroup[];

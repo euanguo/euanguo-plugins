@@ -24,12 +24,14 @@ import {
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
+  ROW_STATUS_LABEL_MODES,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   normalizeFeatureBranchTemplate,
   normalizeFeatureDefaultBase,
+  normalizeFeaturesSurfaceMode,
 } from "./preferences.ts";
 
 /** The key the whole record lives under. One kv row, read and written whole. */
@@ -56,7 +58,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   featureRowShowNewThread: true,
   featureRowShowHub: true,
   featureRowShowDisclosure: true,
-  showFeaturesSurface: true,
+  showFeaturesSurface: "always",
   showGroupTabs: true,
   worktreeGrouping: "multi-only",
   showPinnedSection: true,
@@ -68,6 +70,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   rowShowPullRequest: true,
   rowShowProvider: true,
   rowShowTime: true,
+  rowStatusLabel: "smart",
   rowShowProjectBadge: true,
   showModeSwitcher: true,
   showBulkSelectButton: true,
@@ -133,6 +136,10 @@ export function validAppearanceValue(
       return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
     case "rowShowChildThreads":
       return isOption(value, CHILD_THREAD_DISPLAY_OPTIONS);
+    case "rowStatusLabel":
+      return isOption(value, ROW_STATUS_LABEL_MODES);
+    case "showFeaturesSurface":
+      return normalizeFeaturesSurfaceMode(value) !== null;
     case "pageSize":
       return (
         typeof value === "number" &&
@@ -153,7 +160,6 @@ export function validAppearanceValue(
     case "featureRowShowNewThread":
     case "featureRowShowHub":
     case "featureRowShowDisclosure":
-    case "showFeaturesSurface":
     case "showGroupTabs":
     case "showPinnedSection":
     case "showWorkingSection":
@@ -205,6 +211,11 @@ export function normalizeAppearanceValue<K extends AppearanceKey>(
   }
   if (key === "featureDefaultBase") {
     return (normalizeFeatureDefaultBase(value) ?? undefined) as
+      | AppearanceValues[K]
+      | undefined;
+  }
+  if (key === "showFeaturesSurface") {
+    return (normalizeFeaturesSurfaceMode(value) ?? undefined) as
       | AppearanceValues[K]
       | undefined;
   }

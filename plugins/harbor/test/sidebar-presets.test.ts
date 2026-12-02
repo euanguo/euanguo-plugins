@@ -22,7 +22,7 @@ describe("sidebar presets and element capabilities", () => {
       SIDEBAR_PRESETS.map((preset) => preset.id),
       ["work-cockpit", "dual-host-focus", "minimal-inbox", "ultra-zen"],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 42);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 43);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -48,8 +48,13 @@ describe("sidebar presets and element capabilities", () => {
       );
     }
 
+    const workCockpit = getSidebarPreset("work-cockpit");
+    assert.equal(workCockpit.appearance.showFeaturesSurface, "always");
+    assert.equal(workCockpit.appearance.rowStatusLabel, "smart");
+
     const ultraZen = getSidebarPreset("ultra-zen");
     assert.equal(ultraZen.appearance.statusDisplay, "off");
+    assert.equal(ultraZen.appearance.showFeaturesSurface, "off");
     assert.equal(ultraZen.appearance.showModeSwitcher, false);
     assert.equal(ultraZen.appearance.showPinnedSection, false);
     assert.equal(ultraZen.appearance.projectBadgeDisplay, "dot");
@@ -57,7 +62,12 @@ describe("sidebar presets and element capabilities", () => {
 
     const dualHost = getSidebarPreset("dual-host-focus");
     assert.equal(dualHost.appearance.rowDensity, "compact");
+    assert.equal(dualHost.appearance.showFeaturesSurface, "auto");
     assert.equal(dualHost.appearance.dedupeWorktreeRows, true);
+
+    const minimalInbox = getSidebarPreset("minimal-inbox");
+    assert.equal(minimalInbox.appearance.showFeaturesSurface, "auto");
+    assert.equal(minimalInbox.appearance.rowStatusLabel, "smart");
     const tweaked = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,

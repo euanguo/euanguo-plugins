@@ -82,6 +82,24 @@ describe("sidebar preset store & schemas", () => {
     ]);
     assert.equal(resolved.length, 1);
     assert.equal(resolved[0]?.id, "custom-one");
+
+    const { rowStatusLabel: _omitted, ...legacyBlocks } = validSnapshot.blocks;
+    const legacyResolved = resolveStoredSidebarPresets([
+      {
+        ...validItem,
+        id: "custom-legacy",
+        snapshot: {
+          ...validSnapshot,
+          blocks: {
+            ...legacyBlocks,
+            showFeaturesSurface: false,
+          },
+        },
+      },
+    ]);
+    assert.equal(legacyResolved.length, 1);
+    assert.equal(legacyResolved[0]?.snapshot.blocks.showFeaturesSurface, "off");
+    assert.equal(legacyResolved[0]?.snapshot.blocks.rowStatusLabel, "smart");
   });
 
   it("supports serialized create, unique slugging, update, rename, delete, and max cap", async () => {

@@ -6,7 +6,10 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { buildFocusLanes } from "../lib/domain/focus-view.ts";
 import type { Feature } from "../lib/domain/features.ts";
-import { buildInboxView } from "../lib/domain/inbox-view.ts";
+import {
+  buildInboxView,
+  resolveFeaturesSurfaceVisible,
+} from "../lib/domain/inbox-view.ts";
 import type { WorkspacePaths } from "../lib/domain/workspace.ts";
 import { testWorkspaceIndex } from "./_workspace-index.ts";
 
@@ -65,7 +68,7 @@ function project(id: string, name = id): PluginSidebarProject {
 }
 
 describe("Focus mode, Working strip, and modular sidebar view elements", () => {
-  it("groups conversations into Needs attention, Working, and Recent lanes cleanly", () => {
+  it("groups conversations into Needs you, Working, Unread, and Recent lanes cleanly", () => {
     const lanes = buildFocusLanes({
       now: 10_000,
       projectGroups: [
@@ -74,6 +77,14 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
           families: [
             {
               root: thread("t_idle_new", "proj_a", { updatedAt: 9_000 }),
+              children: [],
+            },
+            {
+              root: thread("t_unread", "proj_a", {
+                isUnread: true,
+                indicator: "unread-success",
+                updatedAt: 8_500,
+              }),
               children: [],
             },
             {
@@ -104,7 +115,11 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
 
     assert.deepEqual(
       lanes.map((lane) => lane.id),
-      ["attention", "working", "recent"],
+      ["needs-you", "working", "unread", "recent"],
+    );
+    assert.deepEqual(
+      lanes.map((lane) => lane.label),
+      ["Needs you", "Working", "Unread", "Recent"],
     );
     assert.deepEqual(
       lanes[0]?.entries.map((e) => e.family.root.id),
@@ -116,7 +131,25 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
     );
     assert.deepEqual(
       lanes[2]?.entries.map((e) => e.family.root.id),
+      ["t_unread"],
+    );
+    assert.deepEqual(
+      lanes[3]?.entries.map((e) => e.family.root.id),
       ["t_idle_new"],
+    );
+
+    const idleOnly = buildFocusLanes({
+      now: 10_000,
+      projectGroups: [
+        {
+          project: project("proj_a", "acme-app"),
+          families: [{ root: thread("t_idle_new", "proj_a"), children: [] }],
+        },
+      ],
+    });
+    assert.deepEqual(
+      idleOnly.map((lane) => lane.id),
+      ["recent"],
     );
   });
 
@@ -269,6 +302,30 @@ describe("Focus mode, Working strip, and modular sidebar view elements", () => {
     assert.deepEqual(
       view.focusLanes.flatMap((lane) => lane.entries.map((e) => e.family.root.id)),
       ["t_feat"],
+    );
+
+    assert.equal(
+      resolveFeaturesSurfaceVisible({ mode: "auto", features: [] }),
+      false,
+    );
+    assert.equal(
+      resolveFeaturesSurfaceVisible({ mode: "auto", features }),
+      true,
+    );
+    assert.equal(
+      resolveFeaturesSurfaceVisible({
+        mode: "auto",
+        features: features.map((feature) => ({ ...feature, state: "archived" as const })),
+      }),
+      false,
+    );
+    assert.equal(
+      resolveFeaturesSurfaceVisible({ mode: "always", features: [] }),
+      true,
+    );
+    assert.equal(
+      resolveFeaturesSurfaceVisible({ mode: "off", features }),
+      false,
     );
   });
 

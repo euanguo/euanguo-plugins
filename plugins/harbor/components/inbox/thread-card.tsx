@@ -46,7 +46,10 @@ import {
 } from "@/components/inbox/tree-row-handlers-context";
 import { Icon } from "@bb-ui/icon";
 import { HarborTooltip } from "@/components/ui/tooltip";
-import { familyStatusPresentation } from "@/lib/domain/family-status";
+import {
+  familyStatusPresentation,
+  familyTitleClass,
+} from "@/lib/domain/family-status";
 import {
   threadDisplayTitle,
   type ThreadFamily,
@@ -335,7 +338,12 @@ export const ThreadCard = memo(function ThreadCard({
             ) : null}
             {showRootTime ? (
               <span data-harbor-root-time="" className="flex h-4 items-center">
-                <StatusOrTime thread={thread} now={now} />
+                <StatusOrTime
+                  thread={thread}
+                  now={now}
+                  statusDisplay={preferences.statusDisplay}
+                  rowStatusLabel={preferences.rowStatusLabel}
+                />
               </span>
             ) : null}
           </>
@@ -655,7 +663,8 @@ export const ThreadCard = memo(function ThreadCard({
             <span
               title={title}
               className={cn(
-                "min-w-0 flex-1 truncate text-sm text-foreground",
+                "min-w-0 flex-1 truncate text-sm",
+                familyTitleClass(familyState.kind),
                 clusterRidesTheTitle && "min-w-[38%]",
               )}
             >

@@ -4,14 +4,23 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 
+import { FamilyStatusIcon } from "@/components/inbox/family-status";
 import { StatusOrTime } from "@/components/inbox/status-slot";
 import { ThreadRowMenu } from "@/components/inbox/thread-menu-items";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
 import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { Icon, type IconName } from "@bb-ui/icon";
+import {
+  familyStatus,
+  familyTitleClass,
+} from "@/lib/domain/family-status";
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { snoozeWakeLabel } from "@/lib/domain/lifecycle";
 import { relativeTimeLabel } from "@/lib/domain/relative-time";
+import type {
+  RowStatusLabelMode,
+  StatusDisplay,
+} from "@/lib/schemas/settings";
 import { cn } from "@/lib/ui/utils";
 
 export type CompactThreadRowProps =
@@ -21,6 +30,8 @@ export type CompactThreadRowProps =
       active: boolean;
       now: number;
       showTime?: boolean;
+      statusDisplay?: StatusDisplay;
+      rowStatusLabel?: RowStatusLabelMode;
       onNavigate: () => void;
     }
   | {
@@ -31,6 +42,8 @@ export type CompactThreadRowProps =
       wakeAt: number | null;
       now: number;
       showTime?: boolean;
+      statusDisplay?: StatusDisplay;
+      rowStatusLabel?: RowStatusLabelMode;
       onNavigate: () => void;
       onRestore: () => void;
     }
@@ -55,13 +68,19 @@ export const CompactThreadRow = memo(function CompactThreadRow(
   const coarse = usePointerCoarse();
   const title = threadDisplayTitle(thread);
   const active = variant === "archived" ? false : props.active;
+  const statusDisplay: StatusDisplay =
+    variant === "archived" ? "off" : (props.statusDisplay ?? "dot");
+  const rowStatusLabel: RowStatusLabelMode =
+    variant === "archived" ? "off" : (props.rowStatusLabel ?? "smart");
+  const rowState = familyStatus([thread], now);
 
   if (variant === "loose") {
     return (
       <ThreadRowMenu thread={thread}>
         <div
           className={cn(
-            "group/compact relative flex h-7 items-center gap-2 rounded-md pl-4 pr-1.5 text-xs",
+            "group/compact relative flex h-7 items-center gap-1.5 rounded-md pr-1.5 text-xs",
+            statusDisplay === "off" ? "pl-3" : "pl-2",
             active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
           )}
         >
@@ -74,12 +93,27 @@ export const CompactThreadRow = memo(function CompactThreadRow(
             splitSource={false}
             className="rounded-md"
           />
-          <span className="pointer-events-none relative min-w-0 flex-1 truncate text-foreground/85">
+          <FamilyStatusIcon
+            status={rowState}
+            variant={statusDisplay}
+            className="size-4"
+          />
+          <span
+            className={cn(
+              "pointer-events-none relative min-w-0 flex-1 truncate",
+              familyTitleClass(rowState.kind),
+            )}
+          >
             {title}
           </span>
           {showTime ? (
             <span className="pointer-events-none relative shrink-0">
-              <StatusOrTime thread={thread} now={now} />
+              <StatusOrTime
+                thread={thread}
+                now={now}
+                statusDisplay={statusDisplay}
+                rowStatusLabel={rowStatusLabel}
+              />
             </span>
           ) : null}
         </div>
@@ -102,11 +136,12 @@ export const CompactThreadRow = memo(function CompactThreadRow(
   const row = (
     <li
       className={cn(
-        "list-none relative flex items-center gap-2 rounded-md",
+        "list-none relative flex items-center gap-1.5 rounded-md",
         isArchived
           ? "group/archived h-7 px-1.5 text-2xs"
           : cn(
-              "group/slim h-8 px-2.5 text-xs",
+              "group/slim h-8 pr-2.5 text-xs",
+              statusDisplay === "off" ? "pl-2.5" : "pl-2",
               active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
               !active && layout !== null && "bg-sidebar-accent/25",
             ),
@@ -121,12 +156,22 @@ export const CompactThreadRow = memo(function CompactThreadRow(
         splitSource={!isArchived}
         className="rounded-md"
       />
+      {!isArchived ? (
+        <FamilyStatusIcon
+          status={rowState}
+          variant={statusDisplay}
+          className="size-4"
+        />
+      ) : null}
       <span
         className={cn(
           "pointer-events-none relative min-w-0 flex-1 truncate",
           isArchived
             ? "text-muted-foreground"
-            : "text-foreground group-hover/slim:text-foreground",
+            : cn(
+                familyTitleClass(rowState.kind),
+                "group-hover/slim:text-foreground",
+              ),
         )}
       >
         {title}
@@ -148,7 +193,12 @@ export const CompactThreadRow = memo(function CompactThreadRow(
           ) : props.shelf === "snoozed" && props.wakeAt !== null ? (
             snoozeWakeLabel(props.wakeAt, now)
           ) : (
-            <StatusOrTime thread={thread} now={now} />
+            <StatusOrTime
+              thread={thread}
+              now={now}
+              statusDisplay={statusDisplay}
+              rowStatusLabel={rowStatusLabel}
+            />
           )}
         </span>
       ) : null}

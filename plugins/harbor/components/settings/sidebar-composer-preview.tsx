@@ -213,6 +213,28 @@ function PreviewThreadRow({
       (preferences.rowShowChildThreads === "tree" &&
         !preferences.defaultChildrenExpanded));
 
+  const previewStatusText = (() => {
+    if (preferences.rowStatusLabel === "off") return timeLabel;
+    if (
+      preferences.rowStatusLabel === "always" ||
+      preferences.statusDisplay === "off"
+    ) {
+      return statusKind === "working" ? `Working · ${timeLabel}` : "Needs you";
+    }
+    return timeLabel;
+  })();
+  const previewStatusTone =
+    preferences.rowStatusLabel === "always" ||
+    preferences.statusDisplay === "off"
+      ? statusKind === "working"
+        ? "rounded bg-primary/10 px-1 font-semibold text-primary"
+        : "rounded bg-amber-500/12 px-1 font-semibold text-[color:var(--harbor-status-waiting)]"
+      : statusKind === "working" && preferences.rowStatusLabel === "smart"
+        ? "rounded bg-primary/10 px-1 font-medium text-primary"
+        : statusKind === "waiting" && preferences.rowStatusLabel === "smart"
+          ? "font-medium text-[color:var(--harbor-status-waiting)]"
+          : "text-muted-foreground";
+
   const line1End = (
     <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
       {pinned && preferences.rowShowPinBadge ? (
@@ -223,8 +245,8 @@ function PreviewThreadRow({
         />
       ) : null}
       {preferences.rowShowTime ? (
-        <span className="font-mono text-[10px] text-muted-foreground">
-          {timeLabel}
+        <span className={cn("font-mono text-[10px]", previewStatusTone)}>
+          {previewStatusText}
         </span>
       ) : null}
     </span>
@@ -453,10 +475,11 @@ export function SidebarRowPreview({
             </div>
           ) : null}
 
-          {preferences.showFeaturesSurface ? (
+          {preferences.showFeaturesSurface !== "off" ? (
             <div className="flex items-center gap-1 rounded bg-muted/50 p-0.5 text-[10px]">
               <span className="flex-1 rounded px-1.5 py-0.5 text-center text-muted-foreground">
                 Features
+                {preferences.showFeaturesSurface === "auto" ? " · auto" : ""}
               </span>
               <span className="flex-1 rounded bg-background px-1.5 py-0.5 text-center font-medium text-foreground shadow-xs">
                 Projects
@@ -572,7 +595,7 @@ export function SidebarRowPreview({
           {sidebarMode === "focus" ? (
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
-                <span>Needs attention</span>
+                <span>Needs you</span>
                 <span className="h-px flex-1 bg-border/60" />
                 <span>1</span>
               </div>

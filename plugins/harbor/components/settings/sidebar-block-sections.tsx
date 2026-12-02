@@ -310,10 +310,15 @@ export function SidebarBlockSections({
             value={preferences.showModeSwitcher}
             onChange={(showModeSwitcher) => setAppearance({ showModeSwitcher })}
           />
-          <SettingsToggle
-            label="Show Features cockpit"
-            hint="Display the Features | Projects switch and multi-repo cockpit."
+          <SegmentedChoice
+            label="Features cockpit"
+            hint="Auto shows Features | Projects when ongoing Features exist; Always keeps empty-state creation accessible; Off folds into Projects."
             value={preferences.showFeaturesSurface}
+            options={[
+              { value: "auto", label: "Auto" },
+              { value: "always", label: "Always" },
+              { value: "off", label: "Off" },
+            ]}
             onChange={(showFeaturesSurface) =>
               setAppearance({ showFeaturesSurface })
             }
@@ -389,10 +394,10 @@ export function SidebarBlockSections({
             }
           />
           <SettingsToggle
-            label="Isolate Working section"
+            label="Isolate Active section"
             hint={
               capabilities.showWorkingSectionNote ??
-              "Collect live working/attention rows into a top strip in Tree mode."
+              "Collect live working and waiting rows into a top Active strip in Tree mode."
             }
             value={preferences.showWorkingSection}
             disabled={!capabilities.showWorkingSectionApplicable}
@@ -536,7 +541,7 @@ export function SidebarBlockSections({
       {showGroup("rows") ? (
         <CollapsibleBlockGroup
           title="Thread Rows & Subthreads"
-          countLabel="17 blocks"
+          countLabel="18 blocks"
           expanded={expandedGroups.rows}
           forcedOpen={activeCategory === "rows"}
           onToggle={() => toggleGroup("rows")}
@@ -561,6 +566,17 @@ export function SidebarBlockSections({
               { value: "off", label: "Off" },
             ]}
             onChange={(statusDisplay) => setAppearance({ statusDisplay })}
+          />
+          <SegmentedChoice
+            label="Trailing status text"
+            hint="Avoid duplicating left dots: Smart shows time on Unread/blocked rows and compact timers on active runs."
+            value={preferences.rowStatusLabel}
+            options={[
+              { value: "smart", label: "Smart" },
+              { value: "always", label: "Always" },
+              { value: "off", label: "Time only" },
+            ]}
+            onChange={(rowStatusLabel) => setAppearance({ rowStatusLabel })}
           />
           <SegmentedChoice
             label="Machine badge"
@@ -658,7 +674,7 @@ export function SidebarBlockSections({
             label="Show project pill in cross-project lists"
             hint={
               capabilities.projectBadgeNote ??
-              "Identify which project owns each row inside Pinned, Working, and Focus lanes."
+              "Identify which project owns each row inside Pinned, Active, and Focus lanes."
             }
             value={preferences.rowShowProjectBadge}
             disabled={!capabilities.projectBadgeApplicable}

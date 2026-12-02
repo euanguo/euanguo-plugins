@@ -20,3 +20,20 @@ export function relativeTimeLabel(timestamp: number, now: number): string {
   if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)}d`;
   return `${Math.floor(elapsed / (7 * DAY))}w`;
 }
+
+/**
+ * "Working · 5m" once a minute has passed; bare "Working" before that.
+ *
+ * Reuses the age buckets so a duration and an age read alike. Under a minute
+ * the age label says "now", which is the wrong word after a status, so the
+ * duration is left off instead.
+ */
+export function statusWithDuration(
+  label: string,
+  startedAt: number | undefined,
+  now: number,
+): string {
+  if (startedAt === undefined) return label;
+  const elapsed = relativeTimeLabel(startedAt, now);
+  return elapsed === "now" ? label : `${label} · ${elapsed}`;
+}

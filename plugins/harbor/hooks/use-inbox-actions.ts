@@ -188,7 +188,7 @@ export function useInboxActions(input: {
           viewPreferences.setOrganizationMode(order.organizationMode);
           viewPreferences.setScopeStrip(order.scopeStrip);
         }
-        if (!userPreset.snapshot.blocks.showFeaturesSurface) {
+        if (userPreset.snapshot.blocks.showFeaturesSurface === "off") {
           patchViewState({ surface: "projects" });
         }
         sidebarPresets.setLastAppliedPresetId(userPreset.id);
@@ -199,7 +199,7 @@ export function useInboxActions(input: {
       const preset = getSidebarPreset(presetId as SidebarPresetId);
       void setAppearance(blocksToAppearancePatch(preset.appearance));
       viewPreferences.setSidebarMode(preset.sidebarMode);
-      if (!preset.appearance.showFeaturesSurface) {
+      if (preset.appearance.showFeaturesSurface === "off") {
         patchViewState({ surface: "projects" });
       }
       sidebarPresets.setLastAppliedPresetId(preset.id);

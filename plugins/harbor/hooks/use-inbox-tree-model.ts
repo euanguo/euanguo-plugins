@@ -16,7 +16,7 @@ import {
   machineSections,
   organizationFor,
 } from "@/lib/domain/organization";
-import { buildInboxView } from "@/lib/domain/inbox-view";
+import { buildInboxView, resolveFeaturesSurfaceVisible } from "@/lib/domain/inbox-view";
 import { buildWorkspaceIndex } from "@/lib/domain/workspace-index";
 import { useWorkspaceChangeCounts } from "@/lib/ui/workspace-change-counts";
 import {
@@ -101,7 +101,10 @@ export function useInboxTreeModel(input: {
     [],
   );
 
-  const effectiveSurface = preferences.showFeaturesSurface
+  const effectiveSurface = resolveFeaturesSurfaceVisible({
+    mode: preferences.showFeaturesSurface,
+    features: sources.featuresApi.features,
+  })
     ? viewState.surface
     : "projects";
 

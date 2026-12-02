@@ -6,9 +6,9 @@ import type { WorkingEntry } from "@/lib/domain/focus-view";
 import { workingSectionCollapseKey } from "@/lib/ui/view-state";
 
 /**
- * Optional top strip isolating live working/attention families inside Tree mode.
+ * Optional top strip isolating live active and blocked families inside Tree mode.
  *
- * Mirrors T3 Code's Working section while preserving Harbor's `FamilyRow` card
+ * Mirrors T3 Code's Active strip while preserving Harbor's `FamilyRow` card
  * interactions, subagents, pins, and context menus.
  */
 export function WorkingSection({
@@ -25,7 +25,7 @@ export function WorkingSection({
 
   return (
     <section
-      aria-label="Working conversations"
+      aria-label="Active conversations"
       data-harbor-working-section=""
       className="mb-1.5"
     >
@@ -40,7 +40,7 @@ export function WorkingSection({
           className="size-3 shrink-0 opacity-70"
           aria-hidden
         />
-        <span>Working</span>
+        <span>Active</span>
         <span className="h-px flex-1 bg-sidebar-border" />
         <span className="tabular-nums text-muted-foreground/70">
           {entries.length}

@@ -59,8 +59,10 @@ export const ChildThreadRow = memo(function ChildThreadRow({
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const listId = useId();
   const { primaryHostId, distinctHostCount, hostsById } = useTreeActions();
-  const needsYou = thread.hasPendingInteraction;
-  const isWorking = !needsYou && threadIsWorking(thread);
+  const needsYou =
+    thread.hasPendingInteraction || thread.indicator === "waiting-for-input";
+  const isFailed = thread.indicator === "unread-error";
+  const isWorking = !needsYou && !isFailed && threadIsWorking(thread);
   const detailed = preferences.rowDensity === "detailed";
   const showChildBranch =
     preferences.rowShowBranch && Boolean(thread.environment?.branchName);
@@ -92,9 +94,13 @@ export const ChildThreadRow = memo(function ChildThreadRow({
         defaultExpanded: preferences.defaultChildrenExpanded,
       }));
   const showChildTree = preferences.rowShowChildThreads === "tree";
-  const showChildCount = preferences.rowShowChildThreads !== "off";
+  const showChildStatusFlag =
+    (needsYou || isFailed || isWorking) &&
+    (preferences.rowStatusLabel === "always" ||
+      (preferences.rowStatusLabel === "smart" &&
+        preferences.statusDisplay === "off"));
   const showChildRail =
-    showChildTime || showChildProvider || (showChildCount && branches.length > 0);
+    showChildStatusFlag || showChildTime || showChildProvider;
   const needsYouRowTint = needsYou && !isActive && layout === null;
 
   return (
@@ -140,7 +146,12 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 title={title}
-                className="min-w-0 flex-1 truncate text-xs text-foreground"
+                className={cn(
+                  "min-w-0 flex-1 truncate text-xs",
+                  needsYou || isFailed || thread.isUnread
+                    ? "font-medium text-foreground"
+                    : "text-foreground/90",
+                )}
               >
                 {title}
               </span>
@@ -159,11 +170,12 @@ export const ChildThreadRow = memo(function ChildThreadRow({
           </div>
           {showChildRail ? (
             <div className="relative z-10 flex shrink-0 items-center gap-1.5 leading-none">
-              {needsYou ? (
-                <ChildStatusFlag status={familyStatusPresentation("needs-you")} />
-              ) : null}
-              {isWorking ? (
-                <ChildStatusFlag status={familyStatusPresentation("working")} />
+              {showChildStatusFlag ? (
+                <ChildStatusFlag
+                  status={familyStatusPresentation(
+                    needsYou ? "needs-you" : isFailed ? "failed" : "working",
+                  )}
+                />
               ) : null}
               {showChildTime ? (
                 <span className="flex h-4 items-center font-mono tabular-nums text-2xs text-muted-foreground/60">

@@ -2,7 +2,7 @@ import { memo, useId } from "react";
 
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
 import { FamilyRow } from "@/components/inbox/family-row";
-import { FamilyStatusIcon, StatusDot } from "@/components/inbox/family-status";
+import { FamilyStatusIcon } from "@/components/inbox/family-status";
 import { PageControls } from "@/components/inbox/page-controls";
 import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
 import {
@@ -268,12 +268,6 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     {row.showDiffCounts ? (
                       <ChangeCounts changes={row.changes} />
                     ) : null}
-                    {row.statusDisplay === "off" || node.rollup.unread === 0 ? null : (
-                      <StatusDot
-                        status={familyStatusPresentation("unread")}
-                        title={`${node.rollup.unread} unread`}
-                      />
-                    )}
                   </span>
                   {rowActions}
                 </>
