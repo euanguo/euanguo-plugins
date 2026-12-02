@@ -18,6 +18,7 @@ import { useCoalescedRealtime } from "@/hooks/use-coalesced-realtime";
 import { useFeatures } from "@/hooks/use-features";
 import { useProjectColors } from "@/hooks/use-project-colors";
 import { useRepoFacts } from "@/hooks/use-repo-facts";
+import { useSidebarPresets } from "@/hooks/use-sidebar-presets";
 import { useViewPreferences } from "@/hooks/use-view-preferences";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import {
@@ -29,8 +30,11 @@ import { APPEARANCE_DEFAULTS } from "@/lib/domain/appearance";
 import { inferPrimaryHostId } from "@/lib/domain/host-identity";
 import { DEFAULT_SIDEBAR_MODE } from "@/lib/domain/organization";
 import { errorMessage } from "@/lib/domain/rpc-error";
-import { getSidebarPreset } from "@/lib/domain/sidebar-presets";
-import type { SidebarPresetId } from "@/lib/schemas/settings";
+import {
+  blocksToAppearancePatch,
+  getSidebarPreset,
+} from "@/lib/domain/sidebar-presets";
+import { SIDEBAR_PRESET_IDS, type SidebarPresetId } from "@/lib/schemas/settings";
 import type { harborRpcContract } from "@/server/contract";
 
 export function HarborSettingsSection() {
@@ -40,6 +44,7 @@ export function HarborSettingsSection() {
     useAppearance();
   const { threads, projects } = useSidebarThreads();
   const viewPreferences = useViewPreferences();
+  const sidebarPresets = useSidebarPresets();
   const projectColors = useProjectColors();
   const facts = useRepoFacts();
   const paths = useWorkspacePaths();
@@ -54,12 +59,42 @@ export function HarborSettingsSection() {
     [paths, threads],
   );
   const handleApplyPreset = useCallback(
-    (presetId: SidebarPresetId) => {
-      const preset = getSidebarPreset(presetId);
-      void set(preset.appearance);
-      viewPreferences.setSidebarMode(preset.sidebarMode);
+    (presetId: string) => {
+      const customPreset = sidebarPresets.presets.find(
+        (preset) => preset.id === presetId,
+      );
+      if (customPreset !== undefined) {
+        void set(blocksToAppearancePatch(customPreset.snapshot.blocks));
+        viewPreferences.setSidebarMode(customPreset.snapshot.sidebarMode);
+        if (customPreset.snapshot.viewOrder !== null) {
+          viewPreferences.setProjectSort(
+            customPreset.snapshot.viewOrder.projectSort,
+          );
+          viewPreferences.setThreadSort(
+            customPreset.snapshot.viewOrder.threadSort,
+          );
+          viewPreferences.setWorktreeSort(
+            customPreset.snapshot.viewOrder.worktreeSort,
+          );
+          viewPreferences.setOrganizationMode(
+            customPreset.snapshot.viewOrder.organizationMode,
+          );
+          viewPreferences.setScopeStrip(
+            customPreset.snapshot.viewOrder.scopeStrip,
+          );
+        }
+        sidebarPresets.setLastAppliedPresetId(customPreset.id);
+        return;
+      }
+
+      if ((SIDEBAR_PRESET_IDS as readonly string[]).includes(presetId)) {
+        const preset = getSidebarPreset(presetId as SidebarPresetId);
+        void set(preset.appearance);
+        viewPreferences.setSidebarMode(preset.sidebarMode);
+        sidebarPresets.setLastAppliedPresetId(preset.id);
+      }
     },
-    [set, viewPreferences.setSidebarMode],
+    [set, sidebarPresets, viewPreferences],
   );
   const {
     features,
@@ -158,9 +193,24 @@ export function HarborSettingsSection() {
           values={values}
           preferences={preferences}
           sidebarMode={viewPreferences.sidebarMode}
+          viewOrder={{
+            projectSort: viewPreferences.projectSort,
+            threadSort: viewPreferences.threadSort,
+            worktreeSort: viewPreferences.worktreeSort,
+            organizationMode: viewPreferences.organizationMode,
+            scopeStrip: viewPreferences.scopeStrip,
+          }}
           hostCount={hostCount}
+          userPresets={sidebarPresets.presets}
+          presetBusy={sidebarPresets.busy}
+          presetError={sidebarPresets.error}
+          lastAppliedPresetId={sidebarPresets.lastAppliedPresetId}
           setSidebarMode={viewPreferences.setSidebarMode}
           onApplyPreset={handleApplyPreset}
+          onSavePreset={sidebarPresets.savePreset}
+          onRenamePreset={sidebarPresets.renamePreset}
+          onDeletePreset={sidebarPresets.deletePreset}
+          onClearPresetError={sidebarPresets.clearError}
           setAppearance={(patch) => {
             void set(patch);
           }}
@@ -175,6 +225,7 @@ export function HarborSettingsSection() {
               throw new Error("Could not save reset appearance settings");
             }
             viewPreferences.setSidebarMode(DEFAULT_SIDEBAR_MODE);
+            sidebarPresets.setLastAppliedPresetId("work-cockpit");
           }}
         />
       ),

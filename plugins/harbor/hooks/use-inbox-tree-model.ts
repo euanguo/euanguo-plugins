@@ -20,6 +20,7 @@ import { buildInboxView } from "@/lib/domain/inbox-view";
 import { buildWorkspaceIndex } from "@/lib/domain/workspace-index";
 import { useWorkspaceChangeCounts } from "@/lib/ui/workspace-change-counts";
 import {
+  publishHeaderWorkspaceTabsMode,
   publishSidebarMode,
   publishWorkspaceIndex,
   useActiveNewChat,
@@ -88,12 +89,14 @@ export function useInboxTreeModel(input: {
   useEffect(() => {
     publishWorkspaceIndex(workspaceIndex);
     publishSidebarMode(viewPreferences.sidebarMode);
-  }, [viewPreferences.sidebarMode, workspaceIndex]);
+    publishHeaderWorkspaceTabsMode(preferences.headerWorkspaceTabs);
+  }, [preferences.headerWorkspaceTabs, viewPreferences.sidebarMode, workspaceIndex]);
 
   useEffect(
     () => () => {
       publishWorkspaceIndex(null);
       publishSidebarMode(null);
+      publishHeaderWorkspaceTabsMode(null);
     },
     [],
   );

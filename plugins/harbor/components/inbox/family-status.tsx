@@ -125,13 +125,14 @@ export function FamilyStatusIcon({
    * narrower coloured dot. Both keep the same tooltip, drag handle, and
    * keyboard reordering, so the compact form loses no behaviour.
    */
-  variant?: "icon" | "dot";
+  variant?: "icon" | "dot" | "off";
   className?: string;
   draggable?: boolean;
   reorderHelp?: string;
   onDragStart?: DragEventHandler<HTMLElement>;
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
 }) {
+  if (variant === "off") return null;
   const help = reorderHelp
     ? `${status.label}: ${status.description} ${reorderHelp}`
     : `${status.label}: ${status.description}`;

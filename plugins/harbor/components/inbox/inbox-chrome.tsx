@@ -26,11 +26,9 @@ import {
   type HarborPreferences,
 } from "@/lib/domain/preferences";
 import { SIDEBAR_MODE_LABELS, type SidebarMode } from "@/lib/domain/organization";
-import {
-  SIDEBAR_PRESETS,
-  detectActiveSidebarPreset,
-} from "@/lib/domain/sidebar-presets";
-import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
+import { matchSidebarPreset } from "@/lib/domain/sidebar-presets";
+import type { AppearanceKey } from "@/lib/schemas/settings";
+import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
 import {
   FEATURE_FILTER_DESCRIPTIONS,
   FEATURE_FILTER_LABELS,
@@ -109,10 +107,15 @@ export interface InboxChromeProps {
     readonly onGroupByRepositoryChange: (enabled: boolean) => void;
     readonly showUnregisteredWorktrees: boolean;
     readonly onShowUnregisteredWorktreesChange: (enabled: boolean) => void;
+    readonly userPresets: readonly UserSidebarPreset[];
+    readonly lastAppliedPresetId: string | null;
     readonly onPatchAppearance: (
       patch: Partial<Record<AppearanceKey, unknown>>,
     ) => void;
-    readonly onApplyPreset: (presetId: SidebarPresetId) => void;
+    readonly onApplyPreset: (presetId: string) => void;
+    readonly onChangeSidebarMode: (mode: SidebarMode) => void;
+    readonly onRequestSavePreset: () => void;
+    readonly onUpdateUserPreset: (preset: UserSidebarPreset) => void;
     readonly onCollapseAll: () => void;
     readonly onReset: () => void;
   };
@@ -138,15 +141,24 @@ export function InboxChrome({
     visibleRowIconCount < FEATURE_ROW_ICON_ITEMS.length;
   const featureViewOptionsActive =
     features.sort !== "activity" || hasHiddenRowIcons;
-  const activePreset = detectActiveSidebarPreset(
-    view.harborPreferences,
-    firstLevel,
-  );
+  const activePresetMatch = matchSidebarPreset({
+    preferences: view.harborPreferences,
+    sidebarMode: firstLevel,
+    userPresets: view.userPresets,
+    viewOrder: {
+      projectSort: view.preferences.projectSort,
+      threadSort: view.preferences.threadSort,
+      worktreeSort: view.preferences.worktreeSort,
+      organizationMode: view.preferences.organizationMode,
+      scopeStrip: view.preferences.scopeStrip,
+    },
+  });
   const presetLabel =
-    activePreset === "custom"
-      ? SIDEBAR_MODE_LABELS[firstLevel]
-      : (SIDEBAR_PRESETS.find((preset) => preset.id === activePreset)?.label ??
-        SIDEBAR_MODE_LABELS[firstLevel]);
+    activePresetMatch.kind === "user"
+      ? activePresetMatch.preset.name
+      : activePresetMatch.kind === "builtin"
+        ? activePresetMatch.preset.label
+        : SIDEBAR_MODE_LABELS[firstLevel];
 
   const viewMenu = (
     <ViewMenu
@@ -171,14 +183,20 @@ export function InboxChrome({
         view.onShowUnregisteredWorktreesChange
       }
       preferences={view.harborPreferences}
+      userPresets={view.userPresets}
+      lastAppliedPresetId={view.lastAppliedPresetId}
       onPatchAppearance={view.onPatchAppearance}
       onApplyPreset={view.onApplyPreset}
+      onChangeSidebarMode={view.onChangeSidebarMode}
+      onRequestSavePreset={view.onRequestSavePreset}
+      onUpdateUserPreset={view.onUpdateUserPreset}
       onCollapseAll={view.onCollapseAll}
       onResetView={view.onReset}
     />
   );
 
-  const selectToggle = threadSelectionAllowed ? (
+  const selectToggle =
+    threadSelectionAllowed && view.harborPreferences.showBulkSelectButton ? (
     <button
       type="button"
       aria-label={selection.active ? "Thread selection active" : "Select threads"}
@@ -250,6 +268,7 @@ export function InboxChrome({
               onSelect={tabs.onSelect}
               onManage={tabs.onManage}
               scopeStrip={view.preferences.scopeStrip}
+              showManageButton={view.harborPreferences.showGroupManageButton}
             >
               {selection.active ? null : viewMenu}
               {selectToggle}

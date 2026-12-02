@@ -18,8 +18,11 @@ import {
 import { resolvePageSize } from "./paging.ts";
 import {
   CHILD_EXPANSION_OPTIONS,
+  CHILD_THREAD_DISPLAY_OPTIONS,
+  HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   PALETTE_PRESET_OPTIONS,
+  PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
@@ -66,6 +69,25 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   rowShowProvider: true,
   rowShowTime: true,
   rowShowProjectBadge: true,
+  showModeSwitcher: true,
+  showBulkSelectButton: true,
+  showGroupManageButton: true,
+  headerWorkspaceTabs: "auto",
+  enableHoverPreview: true,
+  showGroupHeaders: true,
+  groupShowIcon: true,
+  groupShowRollup: true,
+  projectBadgeDisplay: "icon",
+  projectShowRollup: true,
+  projectShowQuickActions: true,
+  showInactiveWorktrees: true,
+  showFeatureLinkRow: true,
+  workspaceShowThreadCount: true,
+  workspaceShowQuickActions: true,
+  rowShowSubagents: true,
+  rowShowChildThreads: "tree",
+  rowShowPinBadge: true,
+  rowShowConflictBadge: true,
 };
 
 export const APPEARANCE_KEYS = Object.keys(
@@ -104,6 +126,12 @@ export function validAppearanceValue(
       return isOption(value, WORKTREE_GROUPING_OPTIONS);
     case "rowHostDisplay":
       return isOption(value, HOST_BADGE_MODES);
+    case "headerWorkspaceTabs":
+      return isOption(value, HEADER_WORKSPACE_TABS_OPTIONS);
+    case "projectBadgeDisplay":
+      return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
+    case "rowShowChildThreads":
+      return isOption(value, CHILD_THREAD_DISPLAY_OPTIONS);
     case "pageSize":
       return (
         typeof value === "number" &&
@@ -135,6 +163,22 @@ export function validAppearanceValue(
     case "rowShowProvider":
     case "rowShowTime":
     case "rowShowProjectBadge":
+    case "showModeSwitcher":
+    case "showBulkSelectButton":
+    case "showGroupManageButton":
+    case "enableHoverPreview":
+    case "showGroupHeaders":
+    case "groupShowIcon":
+    case "groupShowRollup":
+    case "projectShowRollup":
+    case "projectShowQuickActions":
+    case "showInactiveWorktrees":
+    case "showFeatureLinkRow":
+    case "workspaceShowThreadCount":
+    case "workspaceShowQuickActions":
+    case "rowShowSubagents":
+    case "rowShowPinBadge":
+    case "rowShowConflictBadge":
       return typeof value === "boolean";
   }
 }

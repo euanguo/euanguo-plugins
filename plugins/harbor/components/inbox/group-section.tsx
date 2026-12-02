@@ -37,6 +37,7 @@ export function GroupSection({
   node,
   groups,
   groupKind = "group",
+  hideHeader = false,
   groupAssignment,
   onAssignGroup,
   onNewThreadInProject,
@@ -48,6 +49,7 @@ export function GroupSection({
   node: GroupNode;
   groups: readonly ProjectGroup[];
   groupKind?: "group" | "machine";
+  hideHeader?: boolean;
   groupAssignment?: Readonly<Record<string, string>>;
   onAssignGroup: (projectId: string, groupId: string | null) => void;
   onNewThreadInProject: (projectId: string, projectName: string) => void;
@@ -71,7 +73,7 @@ export function GroupSection({
   const groupKey = isMachine
     ? machineSectionCollapseKey(node.groupId)
     : (node.groupId ?? UNGROUPED_SCOPE_KEY);
-  const expanded = !viewState.isGroupCollapsed(groupKey);
+  const expanded = hideHeader || !viewState.isGroupCollapsed(groupKey);
   const setExpanded = (open: boolean) =>
     viewState.setGroupCollapsed(groupKey, !open);
   const listId = useId();
@@ -80,63 +82,69 @@ export function GroupSection({
   const effectiveReorder = isMachine
     ? { ...projectReorder, enabled: false }
     : projectReorder;
+  const showIcon = treeActions.preferences.groupShowIcon;
+  const showRollup = treeActions.preferences.groupShowRollup;
 
   return (
     <section aria-label={node.name} className="mb-1">
-      <GroupRowMenu
-        name={node.name}
-        groupId={editableGroupId}
-        expanded={expanded}
-        canMoveUp={
-          editableGroupId !== null && groups[0]?.id !== editableGroupId
-        }
-        canMoveDown={
-          editableGroupId !== null &&
-          groups[groups.length - 1]?.id !== editableGroupId
-        }
-        onToggleExpanded={() => setExpanded(!expanded)}
-        onMove={(delta) => treeActions.onGroupMove?.(editableGroupId ?? "", delta)}
-        onRename={(name) => treeActions.onRenameGroup(editableGroupId ?? "", name)}
-        onRemove={() => treeActions.onRemoveGroup(editableGroupId ?? "")}
-      >
-        <div className="group/group flex h-6.5 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/50">
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={listId}
-            onClick={() => setExpanded(!expanded)}
-            title={node.name}
-            className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <GroupIcon
-              name={node.icon}
-              className="size-3.5 text-muted-foreground/80"
-              ariaHidden
-            />
-            <span className="min-w-0 flex-1 truncate text-2xs font-semibold text-foreground/90">
-              {node.name}
-            </span>
-          </button>
-          <RowActions>
-            {expanded ? null : (
-              <RollupJump
-                rollup={node.rollup}
-                onJump={(threadId) => {
-                  actions.open(threadId);
-                  treeActions.onNavigate();
-                }}
-                onFallback={() => setExpanded(true)}
+      {hideHeader ? null : (
+        <GroupRowMenu
+          name={node.name}
+          groupId={editableGroupId}
+          expanded={expanded}
+          canMoveUp={
+            editableGroupId !== null && groups[0]?.id !== editableGroupId
+          }
+          canMoveDown={
+            editableGroupId !== null &&
+            groups[groups.length - 1]?.id !== editableGroupId
+          }
+          onToggleExpanded={() => setExpanded(!expanded)}
+          onMove={(delta) => treeActions.onGroupMove?.(editableGroupId ?? "", delta)}
+          onRename={(name) => treeActions.onRenameGroup(editableGroupId ?? "", name)}
+          onRemove={() => treeActions.onRemoveGroup(editableGroupId ?? "")}
+        >
+          <div className="group/group flex h-6.5 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/50">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={listId}
+              onClick={() => setExpanded(!expanded)}
+              title={node.name}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {showIcon ? (
+                <GroupIcon
+                  name={node.icon}
+                  className="size-3.5 text-muted-foreground/80"
+                  ariaHidden
+                />
+              ) : null}
+              <span className="min-w-0 flex-1 truncate text-2xs font-semibold text-foreground/90">
+                {node.name}
+              </span>
+            </button>
+            <RowActions>
+              {expanded || !showRollup ? null : (
+                <RollupJump
+                  rollup={node.rollup}
+                  onJump={(threadId) => {
+                    actions.open(threadId);
+                    treeActions.onNavigate();
+                  }}
+                  onFallback={() => setExpanded(true)}
+                />
+              )}
+              <RowDisclosure
+                label={`${expanded ? "Collapse" : "Expand"} ${node.name}`}
+                expanded={expanded}
+                controls={listId}
+                onToggle={() => setExpanded(!expanded)}
               />
-            )}
-            <RowDisclosure
-              label={`${expanded ? "Collapse" : "Expand"} ${node.name}`}
-              expanded={expanded}
-              controls={listId}
-              onToggle={() => setExpanded(!expanded)}
-            />
-          </RowActions>
-        </div>
-      </GroupRowMenu>
+            </RowActions>
+          </div>
+        </GroupRowMenu>
+      )}
       {/*
         The container stays mounted and the rows come and go inside it: that is
         what lets auto-animate play the same per-row entry and exit a loaded

@@ -79,7 +79,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   const label = isCard ? row.rowLabel.label : row.ref.label;
   const showRollup = !isCard && (!row.expanded || paged.hasMore);
 
-  const rowActions = isCard ? (
+  const rowActions = !row.showQuickActions ? null : isCard ? (
     <RowActions className="relative">
       <RowActionButton
         label={
@@ -224,6 +224,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                   <span className="pointer-events-none relative flex size-4 shrink-0 items-center justify-center">
                     <WorkspaceGlyph
                       kind={row.glyphKind}
+                      statusDisplay={row.statusDisplay}
                       node={node}
                       pullRequest={row.pullRequest}
                       workspace={row.ref}
@@ -246,7 +247,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     {displayLabelOverride ?? row.rowLabel.label}
                   </span>
                   <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
-                    {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                    {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
                     {row.showHostBadge && row.hostName !== null ? (
                       <HostDeviceBadge
                         hostName={row.hostName}
@@ -254,7 +255,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                         remote={row.isRemoteHost}
                       />
                     ) : null}
-                    {row.threadCount > 1 ? (
+                    {row.showThreadCount && row.threadCount > 1 ? (
                       <span
                         className="inline-flex items-center gap-0.5 text-muted-foreground/80"
                         title={`${row.threadCount} conversations`}
@@ -266,7 +267,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     {row.showDiffCounts ? (
                       <ChangeCounts changes={row.changes} />
                     ) : null}
-                    {node.rollup.unread === 0 ? null : (
+                    {row.statusDisplay === "off" || node.rollup.unread === 0 ? null : (
                       <StatusDot
                         status={familyStatusPresentation("unread")}
                         title={`${node.rollup.unread} unread`}
@@ -291,7 +292,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                               ? `${displayPrefix} · ${row.rowLabel.label}`
                               : row.rowLabel.label)}
                         </span>
-                        {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                        {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
                         {row.showHostBadge && row.hostName !== null ? (
                           <HostDeviceBadge
                             hostName={row.hostName}
@@ -345,7 +346,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                           {row.rowLabel.detail}
                         </span>
                       )}
-                      {row.hasConflict ? <WorkspaceConflictBadge /> : null}
+                      {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
                       {row.showHostBadge && row.hostName !== null ? (
                         <HostDeviceBadge
                           hostName={row.hostName}
@@ -364,6 +365,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
             </div>
           </RowMenu>
         }
+        disabled={!row.enableHoverPreview}
         label={row.preview.label}
         subtitle={row.preview.subtitle}
         summary={row.preview.summary}
@@ -425,16 +427,18 @@ export const WorkspaceRow = memo(function WorkspaceRow({
 
 function WorkspaceGlyph({
   kind,
+  statusDisplay,
   node,
   pullRequest,
   workspace,
 }: {
   kind: ReturnType<typeof workspaceGlyphKind>;
+  statusDisplay: "dot" | "icon" | "off";
   node: WorkspaceNode;
   pullRequest: WorkspacePullRequest | null;
   workspace: Workspace;
 }) {
-  if (kind === "status") {
+  if (kind === "status" && statusDisplay !== "off") {
     return (
       <FamilyStatusIcon
         status={familyStatusPresentation(node.rollup.kind)}

@@ -24,6 +24,7 @@ import { useSettledThreads } from "@/hooks/use-settled-threads";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useThreadView } from "@/hooks/use-thread-view";
 import { useViewPreferences, type ViewPreferencesApi } from "@/hooks/use-view-preferences";
+import { useSidebarPresets, type SidebarPresetsApi } from "@/hooks/use-sidebar-presets";
 import { useWorkingSince } from "@/hooks/use-working-since";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import { useWorkspacePullRequests } from "@/lib/ui/workspace-pull-requests";
@@ -75,6 +76,7 @@ export interface InboxSources {
   readonly lifecycle: LifecycleApi;
   readonly order: HarborOrderApi;
   readonly viewPreferences: ViewPreferencesApi;
+  readonly sidebarPresets: SidebarPresetsApi;
 }
 
 export function useInboxSources(input: {
@@ -141,6 +143,7 @@ export function useInboxSources(input: {
   const lifecycle = useLifecycle(threads);
   const order = useHarborOrder();
   const viewPreferences = useViewPreferences();
+  const sidebarPresets = useSidebarPresets();
   const providerInfoById = useMemo<
     ReadonlyMap<string, ProviderGlyphInfo>
   >(
@@ -192,6 +195,7 @@ export function useInboxSources(input: {
       lifecycle,
       order,
       viewPreferences,
+      sidebarPresets,
     }),
     [
       view,
@@ -224,6 +228,7 @@ export function useInboxSources(input: {
       lifecycle,
       order,
       viewPreferences,
+      sidebarPresets,
     ],
   );
 }

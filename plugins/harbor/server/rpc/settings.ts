@@ -20,10 +20,12 @@ import {
   ORDER_CHANNEL,
   PROJECT_COLOR_CHANNEL,
   PROJECT_ICON_CHANNEL,
+  SIDEBAR_PRESETS_CHANNEL,
   VIEW_PREFERENCE_CHANNEL,
 } from "../../lib/realtime-channels.ts";
 import type { AgentAccessStore } from "../../lib/stores/agent-access-store.ts";
 import type { AppearanceStore } from "../../lib/stores/appearance-store.ts";
+import type { SidebarPresetStore } from "../../lib/stores/sidebar-preset-store.ts";
 import {
   dismissNestMigrationTip,
   inspectNestMigration,
@@ -289,6 +291,7 @@ export interface SettingsHandlerDeps {
   readonly bb: BbPluginApi;
   readonly db: Database.Database;
   readonly appearance: AppearanceStore;
+  readonly sidebarPresets: SidebarPresetStore;
   readonly viewPreferences: ReturnType<typeof createViewPreferenceStore>;
   readonly agentAccess: AgentAccessStore;
   readonly projectColors: ReturnType<typeof createProjectColorStore>;
@@ -304,6 +307,10 @@ export function settingsHandlers(
 ): HarborRpcHandlers<
   | "getAppearance"
   | "setAppearance"
+  | "listSidebarPresets"
+  | "saveSidebarPreset"
+  | "renameSidebarPreset"
+  | "deleteSidebarPreset"
   | "previewNestMigration"
   | "applyNestMigration"
   | "dismissNestMigrationTip"
@@ -322,6 +329,7 @@ export function settingsHandlers(
     bb,
     db,
     appearance,
+    sidebarPresets,
     viewPreferences,
     projectColors,
     refreshFeatures,
@@ -338,6 +346,36 @@ export function settingsHandlers(
       bb.realtime.publish(APPEARANCE_CHANNEL, {});
       bb.rpc?.experimental_invalidate?.(["appearance"]);
       return next;
+    },
+
+    async listSidebarPresets() {
+      return { presets: await sidebarPresets.list() };
+    },
+
+    async saveSidebarPreset(input) {
+      const result = await sidebarPresets.save(input);
+      bb.realtime.publish(SIDEBAR_PRESETS_CHANNEL, { id: result.preset.id });
+      bb.rpc?.experimental_invalidate?.(["sidebarPresets"]);
+      return result;
+    },
+
+    async renameSidebarPreset(input) {
+      const result = await sidebarPresets.rename(input);
+      if (result === null) {
+        throw new Error(`Sidebar preset "${input.id}" was not found.`);
+      }
+      bb.realtime.publish(SIDEBAR_PRESETS_CHANNEL, { id: result.preset.id });
+      bb.rpc?.experimental_invalidate?.(["sidebarPresets"]);
+      return result;
+    },
+
+    async deleteSidebarPreset({ id }) {
+      const result = await sidebarPresets.remove(id);
+      if (result.deleted) {
+        bb.realtime.publish(SIDEBAR_PRESETS_CHANNEL, { id });
+        bb.rpc?.experimental_invalidate?.(["sidebarPresets"]);
+      }
+      return result;
     },
 
     async previewNestMigration() {

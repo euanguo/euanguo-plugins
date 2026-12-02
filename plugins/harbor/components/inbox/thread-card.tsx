@@ -234,6 +234,7 @@ export const ThreadCard = memo(function ThreadCard({
     rowActionsRevealed,
     showBranchElement,
     showChildrenChip,
+    showConflictBadge,
     showCompactInlineLocation,
     showDiffElement,
     showHostBadge,
@@ -349,7 +350,7 @@ export const ThreadCard = memo(function ThreadCard({
               {thread.environment.branchName}
             </span>
           ) : null}
-          {hasConflict ? <WorkspaceConflictBadge /> : null}
+          {showConflictBadge ? <WorkspaceConflictBadge /> : null}
           {showHostBadge && resolvedHostName !== null ? (
             <HostDeviceBadge
               hostName={resolvedHostName}
@@ -385,29 +386,19 @@ export const ThreadCard = memo(function ThreadCard({
             <SubagentBadge count={thread.activity.backgroundAgents} />
           ) : null}
           {showChildrenChip ? (
-            <HarborTooltip content={childDisclosureLabel}>
-              <button
-                type="button"
+            preferences.rowShowChildThreads === "chip-only" ? (
+              <span
                 data-harbor-child-status={childChipStatus.kind}
-                aria-label={childChipLabel}
-                aria-expanded={expanded}
-                aria-controls={childListId}
-                disabled={selectionMode}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  toggleChildren();
-                }}
-                className={cn(
-                  STATE_CHIP_CLASS,
-                  "relative cursor-pointer outline-none",
-                  "pointer-events-auto transition-colors duration-150 ease-out hover:bg-current/20 focus-visible:ring-1 focus-visible:ring-ring motion-reduce:transition-none",
-                  selectionMode && "pointer-events-none opacity-40",
-                )}
+                title={`${childThreads.length} child thread${childThreads.length === 1 ? "" : "s"}`}
+                className={STATE_CHIP_CLASS}
                 style={{ color: familyStatusColor(childChipStatus) }}
               >
                 <DiscCluster threads={childThreads} compact />
                 <span className="tabular-nums">{childThreads.length}</span>
+                <span className="sr-only">
+                  {" "}
+                  child thread{childThreads.length === 1 ? "" : "s"}
+                </span>
                 {showProviderElement ? (
                   <span className="flex items-center -space-x-0.5">
                     {childProviderIds.map((providerId) => (
@@ -421,16 +412,55 @@ export const ThreadCard = memo(function ThreadCard({
                     ))}
                   </span>
                 ) : null}
-                <Icon
-                  name="ChevronDown"
+              </span>
+            ) : (
+              <HarborTooltip content={childDisclosureLabel}>
+                <button
+                  type="button"
+                  data-harbor-child-status={childChipStatus.kind}
+                  aria-label={childChipLabel}
+                  aria-expanded={expanded}
+                  aria-controls={childListId}
+                  disabled={selectionMode}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    toggleChildren();
+                  }}
                   className={cn(
-                    "size-3 transition-transform duration-150 ease-out motion-reduce:transition-none",
-                    expanded && "rotate-180",
+                    STATE_CHIP_CLASS,
+                    "relative cursor-pointer outline-none",
+                    "pointer-events-auto transition-colors duration-150 ease-out hover:bg-current/20 focus-visible:ring-1 focus-visible:ring-ring motion-reduce:transition-none",
+                    selectionMode && "pointer-events-none opacity-40",
                   )}
-                  aria-hidden
-                />
-              </button>
-            </HarborTooltip>
+                  style={{ color: familyStatusColor(childChipStatus) }}
+                >
+                  <DiscCluster threads={childThreads} compact />
+                  <span className="tabular-nums">{childThreads.length}</span>
+                  {showProviderElement ? (
+                    <span className="flex items-center -space-x-0.5">
+                      {childProviderIds.map((providerId) => (
+                        <ProviderGlyph
+                          key={providerId}
+                          providerId={providerId}
+                          provider={providerInfoById.get(providerId)}
+                          className="size-3"
+                          interactive={false}
+                        />
+                      ))}
+                    </span>
+                  ) : null}
+                  <Icon
+                    name="ChevronDown"
+                    className={cn(
+                      "size-3 transition-transform duration-150 ease-out motion-reduce:transition-none",
+                      expanded && "rotate-180",
+                    )}
+                    aria-hidden
+                  />
+                </button>
+              </HarborTooltip>
+            )
           ) : showProviderElement ? (
             <ProviderGlyph
               providerId={thread.providerId}
@@ -647,7 +677,7 @@ export const ThreadCard = memo(function ThreadCard({
                   showHost={showHostBadge}
                   hostMeta={hostMeta}
                   remoteHost={isRemoteHost}
-                  conflict={hasConflict}
+                  conflict={showConflictBadge}
                 />
                 <span className={trailingClusterClassName}>
                   {rootTrailingCluster}

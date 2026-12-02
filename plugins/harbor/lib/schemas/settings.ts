@@ -15,13 +15,16 @@ export const PALETTE_PRESET_OPTIONS = [
   "Colorblind-friendly",
 ] as const;
 export const ROW_DENSITY_OPTIONS = ["compact", "detailed"] as const;
-export const STATUS_DISPLAY_OPTIONS = ["dot", "icon"] as const;
+export const STATUS_DISPLAY_OPTIONS = ["dot", "icon", "off"] as const;
 export const WORKTREE_LABEL_OPTIONS = [
   "alias-over-branch",
   "alias-and-branch",
   "branch-only",
 ] as const;
 export const CHILD_EXPANSION_OPTIONS = ["expanded", "collapsed"] as const;
+export const CHILD_THREAD_DISPLAY_OPTIONS = ["tree", "chip-only", "off"] as const;
+export const PROJECT_BADGE_DISPLAY_OPTIONS = ["icon", "swatch", "dot", "off"] as const;
+export const HEADER_WORKSPACE_TABS_OPTIONS = ["auto", "always", "off"] as const;
 export const WORKSPACE_OWNERSHIP_OPTIONS = ["filesystem", "claimed"] as const;
 
 export const PROJECT_SORT_MODES = [
@@ -58,6 +61,7 @@ export const SIDEBAR_PRESET_IDS = [
   "work-cockpit",
   "dual-host-focus",
   "minimal-inbox",
+  "ultra-zen",
 ] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
@@ -65,6 +69,9 @@ export type RowDensity = (typeof ROW_DENSITY_OPTIONS)[number];
 export type StatusDisplay = (typeof STATUS_DISPLAY_OPTIONS)[number];
 export type WorktreeLabelOption = (typeof WORKTREE_LABEL_OPTIONS)[number];
 export type ChildExpansionOption = (typeof CHILD_EXPANSION_OPTIONS)[number];
+export type ChildThreadDisplayMode = (typeof CHILD_THREAD_DISPLAY_OPTIONS)[number];
+export type ProjectBadgeDisplayMode = (typeof PROJECT_BADGE_DISPLAY_OPTIONS)[number];
+export type HeaderWorkspaceTabsMode = (typeof HEADER_WORKSPACE_TABS_OPTIONS)[number];
 export type WorkspaceOwnershipMode =
   (typeof WORKSPACE_OWNERSHIP_OPTIONS)[number];
 export type WorktreeGroupingMode = (typeof WORKTREE_GROUPING_OPTIONS)[number];
@@ -149,6 +156,25 @@ export const appearanceSchema = z.object({
   rowShowProvider: z.boolean().default(true),
   rowShowTime: z.boolean().default(true),
   rowShowProjectBadge: z.boolean().default(true),
+  showModeSwitcher: z.boolean().default(true),
+  showBulkSelectButton: z.boolean().default(true),
+  showGroupManageButton: z.boolean().default(true),
+  headerWorkspaceTabs: z.enum(HEADER_WORKSPACE_TABS_OPTIONS).default("auto"),
+  enableHoverPreview: z.boolean().default(true),
+  showGroupHeaders: z.boolean().default(true),
+  groupShowIcon: z.boolean().default(true),
+  groupShowRollup: z.boolean().default(true),
+  projectBadgeDisplay: z.enum(PROJECT_BADGE_DISPLAY_OPTIONS).default("icon"),
+  projectShowRollup: z.boolean().default(true),
+  projectShowQuickActions: z.boolean().default(true),
+  showInactiveWorktrees: z.boolean().default(true),
+  showFeatureLinkRow: z.boolean().default(true),
+  workspaceShowThreadCount: z.boolean().default(true),
+  workspaceShowQuickActions: z.boolean().default(true),
+  rowShowSubagents: z.boolean().default(true),
+  rowShowChildThreads: z.enum(CHILD_THREAD_DISPLAY_OPTIONS).default("tree"),
+  rowShowPinBadge: z.boolean().default(true),
+  rowShowConflictBadge: z.boolean().default(true),
 });
 
 export type AppearanceValues = z.infer<typeof appearanceSchema>;

@@ -1,6 +1,7 @@
 import { Icon } from "@bb-ui/icon";
 import { cn } from "@/lib/ui/utils";
 import { TOGGLE_OFF_CLASS, TOGGLE_ON_CLASS } from "@/components/inbox/control-styles";
+import { ViewMenuPresetsAndBlocks } from "@/components/inbox/view-menu-blocks";
 import {
   Menu,
   MenuCheckboxItem,
@@ -18,18 +19,12 @@ import {
   type SidebarMode,
 } from "@/lib/domain/organization";
 import {
-  SIDEBAR_PRESETS,
-  detectActiveSidebarPreset,
+  matchSidebarPreset,
   resolveSidebarCapabilities,
 } from "@/lib/domain/sidebar-presets";
-import {
-  HOST_BADGE_MODES,
-  WORKTREE_GROUPING_OPTIONS,
-  type HarborPreferences,
-  type HostBadgeMode,
-  type WorktreeGroupingMode,
-} from "@/lib/domain/preferences";
-import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
+import type { HarborPreferences } from "@/lib/domain/preferences";
+import type { AppearanceKey } from "@/lib/schemas/settings";
+import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
 import {
   SCOPE_STRIP_LABELS,
   SCOPE_STRIP_MODES,
@@ -57,28 +52,12 @@ import {
 } from "@/lib/domain/sort-modes";
 
 /**
- * The view menu: how the tree below is drawn.
+ * The view menu: presets, layout mode, composable sidebar blocks, and filters.
  *
- * It replaced a plain status filter, because filtering, sorting, and folding
- * are the same kind of decision and the sidebar has room for one control. Every
- * top-level row is a submenu, and each one reports its current value on the
- * trigger, so the menu does not have to be opened to read the tree's order.
- *
- * Display toggles (row layout, which metadata shows) stay in Settings:
- * they are `bb.settings`, which the frontend can read but not write, so a menu
- * item could not change them.
+ * Keeps everyday preset switching, fine-grained block toggling, filtering,
+ * and sorting together in one compact trigger while syncing directly with
+ * Harbor's Settings page.
  */
-const WORKTREE_GROUPING_LABELS: Readonly<Record<WorktreeGroupingMode, string>> = {
-  "multi-only": "Multi-worktree only",
-  always: "Always show worktrees",
-  flat: "Flatten into thread rows",
-};
-
-const HOST_BADGE_LABELS: Readonly<Record<HostBadgeMode, string>> = {
-  off: "Off",
-  "remote-only": "Remote machines only",
-  always: "Always show",
-};
 
 export function ViewMenu({
   sidebarMode,
@@ -100,8 +79,13 @@ export function ViewMenu({
   showUnregisteredWorktrees,
   onShowUnregisteredWorktreesChange,
   preferences,
+  userPresets,
+  lastAppliedPresetId,
   onPatchAppearance,
   onApplyPreset,
+  onChangeSidebarMode,
+  onRequestSavePreset,
+  onUpdateUserPreset,
   onCollapseAll,
   onResetView,
 }: {
@@ -124,8 +108,13 @@ export function ViewMenu({
   showUnregisteredWorktrees: boolean;
   onShowUnregisteredWorktreesChange: (enabled: boolean) => void;
   preferences: HarborPreferences;
+  userPresets: readonly UserSidebarPreset[];
+  lastAppliedPresetId: string | null;
   onPatchAppearance: (patch: Partial<Record<AppearanceKey, unknown>>) => void;
-  onApplyPreset: (presetId: SidebarPresetId) => void;
+  onApplyPreset: (presetId: string) => void;
+  onChangeSidebarMode: (mode: SidebarMode) => void;
+  onRequestSavePreset: () => void;
+  onUpdateUserPreset?: (preset: UserSidebarPreset) => void;
   onCollapseAll: () => void;
   onResetView: () => void;
 }) {
@@ -144,16 +133,25 @@ export function ViewMenu({
   const worktreeSortLabel = WORKTREE_SORT_LABELS[worktreeSort];
   const organizationLabel = ORGANIZATION_LABELS[organizationMode];
   const scopeStripLabel = SCOPE_STRIP_LABELS[scopeStrip];
-  const activePreset = detectActiveSidebarPreset(preferences, sidebarMode);
-  const presetLabel =
-    activePreset === "custom"
-      ? "Custom"
-      : (SIDEBAR_PRESETS.find((preset) => preset.id === activePreset)?.label ??
-        "Custom");
+  const activePresetMatch = matchSidebarPreset({
+    preferences,
+    sidebarMode,
+    userPresets,
+    viewOrder: {
+      projectSort,
+      threadSort,
+      worktreeSort,
+      organizationMode,
+      scopeStrip,
+    },
+  });
   const capabilities = resolveSidebarCapabilities({
     sidebarMode,
     rowHostDisplay: preferences.rowHostDisplay,
     hostCount,
+    showGroupTabs: preferences.showGroupTabs,
+    showGroupHeaders: preferences.showGroupHeaders,
+    rowShowChildThreads: preferences.rowShowChildThreads,
   });
   const active =
     filter !== "all" ||
@@ -193,142 +191,19 @@ export function ViewMenu({
         </button>
       }
     >
-      <MenuSub label="Layout preset" icon="GridView" hint={presetLabel}>
-        <MenuRadioGroup
-          value={activePreset}
-          onValueChange={(next) => {
-            if (
-              SIDEBAR_PRESETS.some((preset) => preset.id === next)
-            ) {
-              onApplyPreset(next as SidebarPresetId);
-            }
-          }}
-        >
-          {SIDEBAR_PRESETS.map((preset) => (
-            <MenuRadioItem
-              key={preset.id}
-              value={preset.id}
-              label={preset.label}
-            />
-          ))}
-        </MenuRadioGroup>
-      </MenuSub>
-
-      <MenuSub label="Sidebar elements" icon="Layers" hint={preferences.rowDensity}>
-        <MenuCheckboxItem
-          label="Show Features cockpit"
-          checked={preferences.showFeaturesSurface}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({
-              showFeaturesSurface: !preferences.showFeaturesSurface,
-            })
-          }
-        />
-        <MenuCheckboxItem
-          label="Show Group tabs"
-          checked={preferences.showGroupTabs}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({ showGroupTabs: !preferences.showGroupTabs })
-          }
-        />
-        {capabilities.showWorkingSectionApplicable ? (
-          <MenuCheckboxItem
-            label="Isolate Working section"
-            checked={preferences.showWorkingSection}
-            keepOpen
-            onSelect={() =>
-              onPatchAppearance({
-                showWorkingSection: !preferences.showWorkingSection,
-              })
-            }
-          />
-        ) : null}
-        {capabilities.showPinnedSectionApplicable ? (
-          <MenuCheckboxItem
-            label="Show Pinned at top"
-            checked={preferences.showPinnedSection}
-            keepOpen
-            onSelect={() =>
-              onPatchAppearance({
-                showPinnedSection: !preferences.showPinnedSection,
-              })
-            }
-          />
-        ) : null}
-        <MenuCheckboxItem
-          label="Compact 1-line rows"
-          checked={preferences.rowDensity === "compact"}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({
-              rowDensity:
-                preferences.rowDensity === "compact" ? "detailed" : "compact",
-            })
-          }
-        />
-        <MenuCheckboxItem
-          label="Show uncommitted diffs (+A -D)"
-          checked={preferences.rowShowDiffCounts}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({
-              rowShowDiffCounts: !preferences.rowShowDiffCounts,
-            })
-          }
-        />
-        <MenuCheckboxItem
-          label="Show branch / worktree on rows"
-          checked={preferences.rowShowBranch}
-          keepOpen
-          onSelect={() =>
-            onPatchAppearance({ rowShowBranch: !preferences.rowShowBranch })
-          }
-        />
-        {capabilities.worktreeGroupingApplicable ? (
-          <>
-            <MenuSeparator />
-            <MenuRadioGroup
-              value={preferences.worktreeGrouping}
-              onValueChange={(next) => {
-                if (
-                  WORKTREE_GROUPING_OPTIONS.includes(
-                    next as WorktreeGroupingMode,
-                  )
-                ) {
-                  onPatchAppearance({ worktreeGrouping: next });
-                }
-              }}
-            >
-              {WORKTREE_GROUPING_OPTIONS.map((option) => (
-                <MenuRadioItem
-                  key={option}
-                  value={option}
-                  label={WORKTREE_GROUPING_LABELS[option]}
-                />
-              ))}
-            </MenuRadioGroup>
-          </>
-        ) : null}
-        <MenuSeparator />
-        <MenuRadioGroup
-          value={preferences.rowHostDisplay}
-          onValueChange={(next) => {
-            if (HOST_BADGE_MODES.includes(next as HostBadgeMode)) {
-              onPatchAppearance({ rowHostDisplay: next });
-            }
-          }}
-        >
-          {HOST_BADGE_MODES.map((option) => (
-            <MenuRadioItem
-              key={option}
-              value={option}
-              label={`Device: ${HOST_BADGE_LABELS[option]}`}
-            />
-          ))}
-        </MenuRadioGroup>
-      </MenuSub>
+      <ViewMenuPresetsAndBlocks
+        sidebarMode={sidebarMode}
+        preferences={preferences}
+        userPresets={userPresets}
+        activePresetMatch={activePresetMatch}
+        lastAppliedPresetId={lastAppliedPresetId}
+        capabilities={capabilities}
+        onPatchAppearance={onPatchAppearance}
+        onApplyPreset={onApplyPreset}
+        onChangeSidebarMode={onChangeSidebarMode}
+        onRequestSavePreset={onRequestSavePreset}
+        onUpdateUserPreset={onUpdateUserPreset}
+      />
 
       <MenuSeparator />
 

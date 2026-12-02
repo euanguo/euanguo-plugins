@@ -376,6 +376,7 @@ export const FeatureNode = memo(function FeatureNode({
       >
         <InfoCard
           trigger={row}
+          disabled={!treeActions.preferences.enableHoverPreview}
           label={preview.label}
           subtitle={preview.subtitle}
           summary={preview.summary}

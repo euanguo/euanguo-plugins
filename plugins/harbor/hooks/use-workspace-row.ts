@@ -112,6 +112,10 @@ export function useWorkspaceRow({
   const showDiffCounts = treeActions.preferences.rowShowDiffCounts;
   const showPullRequest =
     treeActions.preferences.rowShowPullRequest && pullRequest !== null;
+  const showThreadCount = treeActions.preferences.workspaceShowThreadCount;
+  const showQuickActions = treeActions.preferences.workspaceShowQuickActions;
+  const enableHoverPreview = treeActions.preferences.enableHoverPreview;
+  const statusDisplay = treeActions.preferences.statusDisplay;
   const glyphKind = workspaceGlyphKind({
     rollupKind: node.rollup.kind,
     hasPullRequest: showPullRequest,
@@ -150,9 +154,9 @@ export function useWorkspaceRow({
     ref.hostId !== null &&
     (treeActions.primaryHostId ?? null) !== null &&
     ref.hostId !== treeActions.primaryHostId;
-  const hasConflict = ref.environmentIds.some((id) =>
-    live.activeConflictEnvIds.has(id),
-  );
+  const showConflictBadge =
+    treeActions.preferences.rowShowConflictBadge &&
+    ref.environmentIds.some((id) => live.activeConflictEnvIds.has(id));
   const preview = buildWorkspaceHoverPreview({
     title: rowLabel.label,
     ref,
@@ -283,9 +287,10 @@ export function useWorkspaceRow({
     canReorder,
     changes,
     dragStarted,
+    enableHoverPreview,
     expanded,
     glyphKind,
-    hasConflict,
+    showConflictBadge,
     hostMeta,
     hostName,
     isRemoteHost,
@@ -311,7 +316,10 @@ export function useWorkspaceRow({
     showDiffCounts,
     showHostBadge,
     showPullRequest,
+    showQuickActions,
+    showThreadCount,
     stacked: variant === "group" && rowLabel.detail !== null && rowLabel.stacked,
+    statusDisplay,
     threadCount,
     treeActions,
     workspaceMenu,

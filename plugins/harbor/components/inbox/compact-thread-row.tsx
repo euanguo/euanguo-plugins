@@ -20,6 +20,7 @@ export type CompactThreadRowProps =
       thread: PluginSidebarThread;
       active: boolean;
       now: number;
+      showTime?: boolean;
       onNavigate: () => void;
     }
   | {
@@ -29,6 +30,7 @@ export type CompactThreadRowProps =
       shelf: "snoozed" | "settled";
       wakeAt: number | null;
       now: number;
+      showTime?: boolean;
       onNavigate: () => void;
       onRestore: () => void;
     }
@@ -36,6 +38,7 @@ export type CompactThreadRowProps =
       variant: "archived";
       thread: PluginSidebarThread;
       now: number;
+      showTime?: boolean;
       onNavigate: () => void;
       onRestore: () => void;
     };
@@ -47,7 +50,7 @@ export type CompactThreadRowProps =
 export const CompactThreadRow = memo(function CompactThreadRow(
   props: CompactThreadRowProps,
 ) {
-  const { variant, thread, now, onNavigate } = props;
+  const { variant, thread, now, showTime = true, onNavigate } = props;
   const { layout } = useSidebarThreadSplit(thread.id);
   const coarse = usePointerCoarse();
   const title = threadDisplayTitle(thread);
@@ -74,9 +77,11 @@ export const CompactThreadRow = memo(function CompactThreadRow(
           <span className="pointer-events-none relative min-w-0 flex-1 truncate text-foreground/85">
             {title}
           </span>
-          <span className="pointer-events-none relative shrink-0">
-            <StatusOrTime thread={thread} now={now} />
-          </span>
+          {showTime ? (
+            <span className="pointer-events-none relative shrink-0">
+              <StatusOrTime thread={thread} now={now} />
+            </span>
+          ) : null}
         </div>
       </ThreadRowMenu>
     );
@@ -126,25 +131,27 @@ export const CompactThreadRow = memo(function CompactThreadRow(
       >
         {title}
       </span>
-      <span
-        className={cn(
-          "pointer-events-none shrink-0 tabular-nums",
-          isArchived
-            ? "relative text-muted-foreground/50"
-            : cn(
-                "text-2xs text-muted-foreground/60 transition-opacity duration-150 ease-out motion-reduce:transition-none",
-                coarse ? "opacity-0" : "group-hover/slim:opacity-0",
-              ),
-        )}
-      >
-        {isArchived ? (
-          relativeTimeLabel(thread.updatedAt, now)
-        ) : props.shelf === "snoozed" && props.wakeAt !== null ? (
-          snoozeWakeLabel(props.wakeAt, now)
-        ) : (
-          <StatusOrTime thread={thread} now={now} />
-        )}
-      </span>
+      {showTime ? (
+        <span
+          className={cn(
+            "pointer-events-none shrink-0 tabular-nums",
+            isArchived
+              ? "relative text-muted-foreground/50"
+              : cn(
+                  "text-2xs text-muted-foreground/60 transition-opacity duration-150 ease-out motion-reduce:transition-none",
+                  coarse ? "opacity-0" : "group-hover/slim:opacity-0",
+                ),
+          )}
+        >
+          {isArchived ? (
+            relativeTimeLabel(thread.updatedAt, now)
+          ) : props.shelf === "snoozed" && props.wakeAt !== null ? (
+            snoozeWakeLabel(props.wakeAt, now)
+          ) : (
+            <StatusOrTime thread={thread} now={now} />
+          )}
+        </span>
+      ) : null}
       <button
         type="button"
         aria-label={restoreLabel}

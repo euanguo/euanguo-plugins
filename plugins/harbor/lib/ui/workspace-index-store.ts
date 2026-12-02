@@ -15,6 +15,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { SidebarMode } from "../domain/organization.ts";
+import type { HeaderWorkspaceTabsMode } from "../domain/preferences.ts";
 import type { WorkspaceIndex } from "../domain/workspace-index.ts";
 
 export type ActiveNewChatTarget =
@@ -23,6 +24,7 @@ export type ActiveNewChatTarget =
 
 let workspaceIndex: WorkspaceIndex | null = null;
 let sidebarMode: SidebarMode | null = null;
+let headerWorkspaceTabs: HeaderWorkspaceTabsMode | null = null;
 let activeNewChat: ActiveNewChatTarget | null = null;
 const listeners = new Set<() => void>();
 
@@ -58,6 +60,10 @@ function getSidebarMode(): SidebarMode | null {
   return sidebarMode;
 }
 
+function getHeaderWorkspaceTabsMode(): HeaderWorkspaceTabsMode | null {
+  return headerWorkspaceTabs;
+}
+
 export function getActiveNewChat(): ActiveNewChatTarget | null {
   return activeNewChat;
 }
@@ -71,6 +77,14 @@ export function publishWorkspaceIndex(index: WorkspaceIndex | null): void {
 export function publishSidebarMode(mode: SidebarMode | null): void {
   if (sidebarMode === mode) return;
   sidebarMode = mode;
+  notify();
+}
+
+export function publishHeaderWorkspaceTabsMode(
+  mode: HeaderWorkspaceTabsMode | null,
+): void {
+  if (headerWorkspaceTabs === mode) return;
+  headerWorkspaceTabs = mode;
   notify();
 }
 
@@ -92,6 +106,14 @@ export function useSharedWorkspaceIndex(): WorkspaceIndex | null {
 
 export function useSharedSidebarMode(): SidebarMode | null {
   return useSyncExternalStore(subscribe, getSidebarMode, getSidebarMode);
+}
+
+export function useSharedHeaderWorkspaceTabsMode(): HeaderWorkspaceTabsMode | null {
+  return useSyncExternalStore(
+    subscribe,
+    getHeaderWorkspaceTabsMode,
+    getHeaderWorkspaceTabsMode,
+  );
 }
 
 export function useActiveNewChat(): ActiveNewChatTarget | null {

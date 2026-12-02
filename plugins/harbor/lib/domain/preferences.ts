@@ -1,20 +1,26 @@
 import {
   CHILD_EXPANSION_OPTIONS,
+  CHILD_THREAD_DISPLAY_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
+  PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
+  type ChildThreadDisplayMode,
   type FeatureRowIcon,
+  type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
   type PalettePreset,
+  type ProjectBadgeDisplayMode,
   type RowDensity,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
@@ -25,21 +31,27 @@ import { resolvePageSize } from "./paging.ts";
 
 export {
   CHILD_EXPANSION_OPTIONS,
+  CHILD_THREAD_DISPLAY_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
+  HEADER_WORKSPACE_TABS_OPTIONS,
   HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
+  PROJECT_BADGE_DISPLAY_OPTIONS,
   ROW_DENSITY_OPTIONS,
   STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
+  type ChildThreadDisplayMode,
   type FeatureRowIcon,
+  type HeaderWorkspaceTabsMode,
   type HostBadgeMode,
   type PalettePreset,
+  type ProjectBadgeDisplayMode,
   type RowDensity,
   type StatusDisplay,
   type WorkspaceOwnershipMode,
@@ -226,6 +238,44 @@ export interface HarborPreferences {
   rowShowTime: boolean;
   /** Whether cross-project lists (`Focus`, `Pinned`, `Working`) show a compact project pill. */
   rowShowProjectBadge: boolean;
+  /** Whether the bottom mode switcher strip (`Tree | Workspaces | Focus`) is rendered. */
+  showModeSwitcher: boolean;
+  /** Whether the toolbar bulk thread-selection toggle button is rendered. */
+  showBulkSelectButton: boolean;
+  /** Whether the toolbar Group Manager button is rendered beside Group tabs. */
+  showGroupManageButton: boolean;
+  /** When the conversation tab strip appears above thread timelines. */
+  headerWorkspaceTabs: HeaderWorkspaceTabsMode;
+  /** Whether rich hover preview cards open on project, workspace, and feature rows. */
+  enableHoverPreview: boolean;
+  /** Whether Group / Machine section headers are drawn above projects. */
+  showGroupHeaders: boolean;
+  /** Whether icons are shown inside group headers. */
+  groupShowIcon: boolean;
+  /** Whether folded group headers show attention rollup pills. */
+  groupShowRollup: boolean;
+  /** Visual style for project left badges (`icon | swatch | dot | off`). */
+  projectBadgeDisplay: ProjectBadgeDisplayMode;
+  /** Whether project headers show attention rollup pills. */
+  projectShowRollup: boolean;
+  /** Whether project headers display inline +, menu, and chevron buttons. */
+  projectShowQuickActions: boolean;
+  /** Whether folded `N inactive worktrees` sections appear under projects. */
+  showInactiveWorktrees: boolean;
+  /** Whether `In N Feature` link lines appear below project workspaces/threads. */
+  showFeatureLinkRow: boolean;
+  /** Whether Workspaces cards show conversation count badges. */
+  workspaceShowThreadCount: boolean;
+  /** Whether Workspaces & worktree group rows render inline action buttons. */
+  workspaceShowQuickActions: boolean;
+  /** Whether active background subagent count badges appear on thread rows. */
+  rowShowSubagents: boolean;
+  /** How spawned child threads render (`tree | chip-only | off`). */
+  rowShowChildThreads: ChildThreadDisplayMode;
+  /** Whether pinned threads render inline pin icons. */
+  rowShowPinBadge: boolean;
+  /** Whether shared-workspace multi-thread conflict markers (`⚠`) render. */
+  rowShowConflictBadge: boolean;
 }
 
 const DEFAULT_PALETTE = {
@@ -400,6 +450,37 @@ export function resolveHarborPreferences(
     rowShowProvider: readBoolean(values?.rowShowProvider, true),
     rowShowTime: readBoolean(values?.rowShowTime, true),
     rowShowProjectBadge: readBoolean(values?.rowShowProjectBadge, true),
+    showModeSwitcher: readBoolean(values?.showModeSwitcher, true),
+    showBulkSelectButton: readBoolean(values?.showBulkSelectButton, true),
+    showGroupManageButton: readBoolean(values?.showGroupManageButton, true),
+    headerWorkspaceTabs: readOption(
+      values?.headerWorkspaceTabs,
+      HEADER_WORKSPACE_TABS_OPTIONS,
+      "auto",
+    ),
+    enableHoverPreview: readBoolean(values?.enableHoverPreview, true),
+    showGroupHeaders: readBoolean(values?.showGroupHeaders, true),
+    groupShowIcon: readBoolean(values?.groupShowIcon, true),
+    groupShowRollup: readBoolean(values?.groupShowRollup, true),
+    projectBadgeDisplay: readOption(
+      values?.projectBadgeDisplay,
+      PROJECT_BADGE_DISPLAY_OPTIONS,
+      "icon",
+    ),
+    projectShowRollup: readBoolean(values?.projectShowRollup, true),
+    projectShowQuickActions: readBoolean(values?.projectShowQuickActions, true),
+    showInactiveWorktrees: readBoolean(values?.showInactiveWorktrees, true),
+    showFeatureLinkRow: readBoolean(values?.showFeatureLinkRow, true),
+    workspaceShowThreadCount: readBoolean(values?.workspaceShowThreadCount, true),
+    workspaceShowQuickActions: readBoolean(values?.workspaceShowQuickActions, true),
+    rowShowSubagents: readBoolean(values?.rowShowSubagents, true),
+    rowShowChildThreads: readOption(
+      values?.rowShowChildThreads,
+      CHILD_THREAD_DISPLAY_OPTIONS,
+      "tree",
+    ),
+    rowShowPinBadge: readBoolean(values?.rowShowPinBadge, true),
+    rowShowConflictBadge: readBoolean(values?.rowShowConflictBadge, true),
   };
 }
 

@@ -73,6 +73,7 @@ export interface InboxTreePanelProps {
     readonly focusLanes: readonly FocusLane[];
     readonly focusPageSize: number;
     readonly groups: readonly ProjectGroup[];
+    readonly showGroupHeaders: boolean;
     readonly organizationMode: OrganizationMode;
     readonly groupAssignment: Readonly<Record<string, string>>;
     readonly assignGroup: (projectId: string, groupId: string | null) => void;
@@ -107,6 +108,7 @@ export interface InboxTreePanelProps {
     readonly lifecycle: ReturnType<typeof useLifecycle>;
     readonly navigate: () => void;
     readonly now: number;
+    readonly showTime: boolean;
     readonly settledLimit: number;
     readonly settledPageSize: number;
     readonly searching: boolean;
@@ -214,6 +216,7 @@ export function InboxTreePanel({
                   key={node.groupId ?? "__ungrouped__"}
                   node={node}
                   groups={tree.groups}
+                  hideHeader={!tree.showGroupHeaders}
                   groupKind={isMachineMode ? "machine" : "group"}
                   groupAssignment={tree.groupAssignment}
                   onAssignGroup={tree.assignGroup}
@@ -238,6 +241,7 @@ export function InboxTreePanel({
                 lifecycle={shelves.lifecycle}
                 onNavigate={shelves.navigate}
                 now={shelves.now}
+                showTime={shelves.showTime}
               />
               <ParkedShelf
                 label="Settled"
@@ -250,6 +254,7 @@ export function InboxTreePanel({
                 lifecycle={shelves.lifecycle}
                 onNavigate={shelves.navigate}
                 now={shelves.now}
+                showTime={shelves.showTime}
                 settledLimit={shelves.settledLimit}
                 settledPageSize={shelves.settledPageSize}
                 searching={shelves.searching}

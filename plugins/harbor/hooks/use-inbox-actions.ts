@@ -5,18 +5,28 @@ import type { useRpc } from "@get-bb/plugin-sdk/app";
 import type { harborRpcContract } from "@/server/contract";
 import type { useAppearance } from "@/hooks/use-appearance";
 import type { useGroups } from "@/hooks/use-groups";
+import type { SidebarPresetsApi } from "@/hooks/use-sidebar-presets";
 import type { useViewPreferences } from "@/hooks/use-view-preferences";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import {
   ALL_FEATURE_ROW_ICONS_PATCH,
   featureRowIconPatch,
   type FeatureRowIcon,
+  type HarborPreferences,
 } from "@/lib/domain/preferences";
 import type { ProjectThreadGroup } from "@/lib/domain/inbox";
 import { DEFAULT_ORGANIZATION_MODE } from "@/lib/domain/organization";
 import { DEFAULT_SCOPE_STRIP_MODE } from "@/lib/domain/scope-strip";
-import { getSidebarPreset } from "@/lib/domain/sidebar-presets";
-import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
+import {
+  blocksToAppearancePatch,
+  extractPresetSnapshot,
+  getSidebarPreset,
+} from "@/lib/domain/sidebar-presets";
+import {
+  SIDEBAR_PRESET_IDS,
+  type AppearanceKey,
+  type SidebarPresetId,
+} from "@/lib/schemas/settings";
 import {
   UNGROUPED_SCOPE_KEY,
   type HarborViewState,
@@ -33,16 +43,24 @@ export interface InboxActions {
   setFeatureRowIcon(icon: FeatureRowIcon, visible: boolean): void;
   resetFeatureRowIcons(): void;
   patchAppearance(patch: Partial<Record<AppearanceKey, unknown>>): void;
-  applySidebarPreset(presetId: SidebarPresetId): void;
+  applySidebarPreset(presetId: string): void;
+  saveSidebarPresetFromCurrent(input: {
+    id?: string;
+    name: string;
+    description?: string;
+    includeViewOrder?: boolean;
+  }): Promise<boolean>;
   collapseAll(): void;
   resetView(): void;
 }
 
 export function useInboxActions(input: {
   readonly rpc: ReturnType<typeof useRpc<typeof harborRpcContract>>;
+  readonly preferences: HarborPreferences;
   readonly setAppearance: ReturnType<typeof useAppearance>["set"];
   readonly groupsApi: ReturnType<typeof useGroups>;
   readonly viewPreferences: ReturnType<typeof useViewPreferences>;
+  readonly sidebarPresets: SidebarPresetsApi;
   readonly unfilteredProjectGroups: readonly ProjectThreadGroup[];
   readonly machineSectionKeys: readonly string[];
   readonly featureIds: readonly string[];
@@ -51,9 +69,11 @@ export function useInboxActions(input: {
 }): InboxActions {
   const {
     rpc,
+    preferences,
     setAppearance,
     groupsApi,
     viewPreferences,
+    sidebarPresets,
     unfilteredProjectGroups,
     machineSectionKeys,
     featureIds,
@@ -155,16 +175,83 @@ export function useInboxActions(input: {
   );
 
   const applySidebarPreset = useCallback(
-    (presetId: SidebarPresetId) => {
-      const preset = getSidebarPreset(presetId);
-      void setAppearance(preset.appearance);
+    (presetId: string) => {
+      const userPreset = sidebarPresets.presets.find((item) => item.id === presetId);
+      if (userPreset !== undefined) {
+        void setAppearance(blocksToAppearancePatch(userPreset.snapshot.blocks));
+        viewPreferences.setSidebarMode(userPreset.snapshot.sidebarMode);
+        const order = userPreset.snapshot.viewOrder;
+        if (order !== null && order !== undefined) {
+          viewPreferences.setProjectSort(order.projectSort);
+          viewPreferences.setThreadSort(order.threadSort);
+          viewPreferences.setWorktreeSort(order.worktreeSort);
+          viewPreferences.setOrganizationMode(order.organizationMode);
+          viewPreferences.setScopeStrip(order.scopeStrip);
+        }
+        if (!userPreset.snapshot.blocks.showFeaturesSurface) {
+          patchViewState({ surface: "projects" });
+        }
+        sidebarPresets.setLastAppliedPresetId(userPreset.id);
+        announce(`Applied ${userPreset.name} preset.`);
+        return;
+      }
+      if (!SIDEBAR_PRESET_IDS.includes(presetId as SidebarPresetId)) return;
+      const preset = getSidebarPreset(presetId as SidebarPresetId);
+      void setAppearance(blocksToAppearancePatch(preset.appearance));
       viewPreferences.setSidebarMode(preset.sidebarMode);
       if (!preset.appearance.showFeaturesSurface) {
         patchViewState({ surface: "projects" });
       }
+      sidebarPresets.setLastAppliedPresetId(preset.id);
       announce(`Applied ${preset.label} preset.`);
     },
-    [announce, patchViewState, setAppearance, viewPreferences.setSidebarMode],
+    [
+      announce,
+      patchViewState,
+      setAppearance,
+      sidebarPresets,
+      viewPreferences,
+    ],
+  );
+
+  const saveSidebarPresetFromCurrent = useCallback(
+    async ({
+      id,
+      name,
+      description,
+      includeViewOrder = false,
+    }: {
+      id?: string;
+      name: string;
+      description?: string;
+      includeViewOrder?: boolean;
+    }) => {
+      const snapshot = extractPresetSnapshot({
+        preferences,
+        sidebarMode: viewPreferences.sidebarMode,
+        viewOrder: includeViewOrder
+          ? {
+              projectSort: viewPreferences.projectSort,
+              threadSort: viewPreferences.threadSort,
+              worktreeSort: viewPreferences.worktreeSort,
+              organizationMode: viewPreferences.organizationMode,
+              scopeStrip: viewPreferences.scopeStrip,
+            }
+          : null,
+      });
+      const saved = await sidebarPresets.savePreset({
+        ...(id === undefined ? {} : { id }),
+        name,
+        ...(description === undefined ? {} : { description }),
+        snapshot,
+      });
+      if (saved !== null) {
+        announce(`Saved preset ${saved.name}.`);
+        return true;
+      }
+      return false;
+    },
+    [announce, preferences, sidebarPresets, viewPreferences],
   );
 
   const collapseAll = useCallback(() => {
@@ -219,6 +306,7 @@ export function useInboxActions(input: {
     resetFeatureRowIcons,
     patchAppearance,
     applySidebarPreset,
+    saveSidebarPresetFromCurrent,
     collapseAll,
     resetView,
   };

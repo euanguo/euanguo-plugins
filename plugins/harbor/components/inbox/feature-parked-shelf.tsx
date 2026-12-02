@@ -161,6 +161,7 @@ function ParkedFeatureRow({
   return (
     <InfoCard
       trigger={triggerRow}
+      disabled={!treeActions.preferences.enableHoverPreview}
       label={feature.name}
       rows={[
         { label: "Status", value: "Parked" },

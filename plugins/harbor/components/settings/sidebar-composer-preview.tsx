@@ -5,7 +5,6 @@ import {
 } from "@/components/inbox/row-metadata";
 import { BadgeSwatch } from "@/components/ui/badge-swatch";
 import { Icon } from "@bb-ui/icon";
-import { Pill } from "@bb-ui/pill";
 import { SIDEBAR_MODE_LABELS, type SidebarMode } from "@/lib/domain/organization";
 import {
   type HarborPreferences,
@@ -15,12 +14,14 @@ import {
   automaticProjectColor,
   projectBadgeLetter,
 } from "@/lib/domain/project-colors";
-import {
-  SIDEBAR_PRESETS,
-  detectActiveSidebarPreset,
-} from "@/lib/domain/sidebar-presets";
-import type { SidebarPresetId } from "@/lib/schemas/settings";
 import { cn } from "@/lib/ui/utils";
+
+export type PreviewBlockCategory =
+  | "all"
+  | "shell"
+  | "headers"
+  | "rows"
+  | "defaults";
 
 function previewLocationText(
   mode: HarborPreferences["worktreeLabel"],
@@ -40,10 +41,11 @@ function PreviewStatusIndicator({
   colorVar,
   label,
 }: {
-  mode: HarborPreferences["statusDisplay"];
-  colorVar: string;
-  label: string;
+  readonly mode: HarborPreferences["statusDisplay"];
+  readonly colorVar: string;
+  readonly label: string;
 }) {
+  if (mode === "off") return null;
   if (mode === "icon") {
     return (
       <span
@@ -68,82 +70,78 @@ function PreviewStatusIndicator({
   );
 }
 
-/** One-click curated Preset cards with live match detection. */
-export function SidebarPresetSelector({
-  preferences,
-  sidebarMode,
-  onApplyPreset,
+function PreviewProjectBadge({
+  mode,
+  name,
+  color,
+  autoIcons,
 }: {
-  readonly preferences: HarborPreferences;
-  readonly sidebarMode: SidebarMode;
-  readonly onApplyPreset: (presetId: SidebarPresetId) => void;
+  readonly mode: HarborPreferences["projectBadgeDisplay"];
+  readonly name: string;
+  readonly color: string;
+  readonly autoIcons: boolean;
 }) {
-  const activePreset = detectActiveSidebarPreset(preferences, sidebarMode);
-
+  if (mode === "off") return null;
+  if (mode === "dot") {
+    return (
+      <span
+        aria-hidden="true"
+        className="size-2 shrink-0 rounded-full"
+        style={{ backgroundColor: color }}
+      />
+    );
+  }
+  if (mode === "swatch" || !autoIcons) {
+    return (
+      <span
+        aria-hidden="true"
+        className="size-3 shrink-0 rounded-[3px] border border-border/40"
+        style={{ backgroundColor: color }}
+      />
+    );
+  }
   return (
-    <section className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Sidebar Presets
-          </h3>
-          <p className="mt-0.5 text-2xs text-muted-foreground">
-            Start from a workflow profile, then customize individual structure or row elements below.
-          </p>
-        </div>
-        {activePreset === "custom" ? (
-          <Pill variant="outline" className="shrink-0 text-2xs">
-            Custom
-          </Pill>
-        ) : null}
-      </div>
+    <BadgeSwatch backgroundColor={color} className="size-4 text-[9px]">
+      {projectBadgeLetter(name)}
+    </BadgeSwatch>
+  );
+}
 
-      <div className="grid gap-2 sm:grid-cols-3">
-        {SIDEBAR_PRESETS.map((preset) => {
-          const selected = activePreset === preset.id;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onApplyPreset(preset.id)}
-              className={cn(
-                "flex flex-col items-start justify-between gap-2 rounded-lg border p-3 text-left transition-colors",
-                selected
-                  ? "border-primary bg-primary/8"
-                  : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/35",
-              )}
-            >
-              <div className="w-full space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-foreground">
-                    {preset.label}
-                  </span>
-                  {selected ? (
-                    <span className="text-2xs font-medium text-primary">
-                      Active
-                    </span>
-                  ) : null}
-                </div>
-                <p className="text-2xs leading-relaxed text-muted-foreground">
-                  {preset.tagline}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {preset.summaryChips.map((chip) => (
-                  <span
-                    key={chip}
-                    className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                  >
-                    {chip}
-                  </span>
-                ))}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-    </section>
+function PreviewZoneWrapper({
+  zone,
+  label,
+  activeCategory,
+  onSelectCategory,
+  children,
+}: {
+  readonly zone: Exclude<PreviewBlockCategory, "all" | "defaults">;
+  readonly label: string;
+  readonly activeCategory?: PreviewBlockCategory;
+  readonly onSelectCategory?: (category: PreviewBlockCategory) => void;
+  readonly children: React.ReactNode;
+}) {
+  const highlighted = activeCategory === zone;
+  if (!onSelectCategory) {
+    return <div className="space-y-1">{children}</div>;
+  }
+  return (
+    <div
+      className={cn(
+        "relative space-y-1 rounded border p-1 transition-colors",
+        highlighted
+          ? "border-primary/60 bg-primary/5"
+          : "border-transparent hover:border-border/60 hover:bg-muted/20",
+      )}
+    >
+      <button
+        type="button"
+        aria-pressed={highlighted}
+        aria-label={`Jump to ${label} blocks`}
+        onClick={() => onSelectCategory(highlighted ? "all" : zone)}
+        className="absolute inset-0 z-10 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      />
+      {children}
+    </div>
   );
 }
 
@@ -156,6 +154,10 @@ function PreviewThreadRow({
   remoteHostName,
   diffCounts,
   prNumber,
+  providerLabel,
+  subagentCount,
+  pinned,
+  conflict,
   showProject,
   projectName,
   projectColor,
@@ -169,6 +171,10 @@ function PreviewThreadRow({
   readonly remoteHostName: string | null;
   readonly diffCounts: { readonly insertions: number; readonly deletions: number };
   readonly prNumber: number | null;
+  readonly providerLabel: string;
+  readonly subagentCount: number;
+  readonly pinned: boolean;
+  readonly conflict: boolean;
   readonly showProject: boolean;
   readonly projectName: string;
   readonly projectColor: string;
@@ -187,7 +193,18 @@ function PreviewThreadRow({
       preferences.rowShowDiffCounts ||
       (preferences.rowShowPullRequest && prNumber !== null) ||
       preferences.rowShowProvider ||
+      (preferences.rowShowSubagents && subagentCount > 0) ||
       (showProject && preferences.rowShowProjectBadge));
+
+  const showChildTree =
+    hasSubthread &&
+    preferences.rowShowChildThreads === "tree" &&
+    preferences.defaultChildrenExpanded;
+  const showChildChip =
+    hasSubthread &&
+    (preferences.rowShowChildThreads === "chip-only" ||
+      (preferences.rowShowChildThreads === "tree" &&
+        !preferences.defaultChildrenExpanded));
 
   return (
     <div className="group rounded px-1.5 py-1 hover:bg-muted/40">
@@ -201,9 +218,28 @@ function PreviewThreadRow({
           }
           label={statusKind}
         />
+        {pinned && preferences.rowShowPinBadge ? (
+          <Icon
+            name="Pin"
+            className="size-2.5 shrink-0 text-amber-500"
+            aria-hidden
+          />
+        ) : null}
+        {conflict && preferences.rowShowConflictBadge ? (
+          <Icon
+            name="AlertTriangle"
+            className="size-3 shrink-0 text-destructive"
+            aria-hidden
+          />
+        ) : null}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {title}
         </span>
+        {showChildChip ? (
+          <span className="shrink-0 rounded bg-muted px-1 py-0.2 text-[9px] text-muted-foreground">
+            1 sub
+          </span>
+        ) : null}
 
         {!showDetailRow ? (
           <div className="flex shrink-0 items-center gap-1">
@@ -221,6 +257,16 @@ function PreviewThreadRow({
                 remote={isRemote}
                 compact={preferences.rowShowBranch}
               />
+            ) : null}
+            {preferences.rowShowProvider ? (
+              <span className="rounded bg-muted/60 px-1 text-[9px] text-muted-foreground">
+                {providerLabel}
+              </span>
+            ) : null}
+            {preferences.rowShowSubagents && subagentCount > 0 ? (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                +{subagentCount}
+              </span>
             ) : null}
             {preferences.rowShowDiffCounts ? (
               <ChangeCounts changes={diffCounts} />
@@ -261,6 +307,16 @@ function PreviewThreadRow({
           {showHost ? (
             <HostDeviceBadge hostName={hostName} remote={isRemote} />
           ) : null}
+          {preferences.rowShowProvider ? (
+            <span className="rounded bg-muted/60 px-1 text-[10px]">
+              {providerLabel}
+            </span>
+          ) : null}
+          {preferences.rowShowSubagents && subagentCount > 0 ? (
+            <span className="font-mono text-[10px]">
+              +{subagentCount} subagents
+            </span>
+          ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {preferences.rowShowDiffCounts ? (
               <ChangeCounts changes={diffCounts} />
@@ -275,7 +331,7 @@ function PreviewThreadRow({
         </div>
       ) : null}
 
-      {hasSubthread && preferences.defaultChildrenExpanded ? (
+      {showChildTree ? (
         <div className="mt-0.5 ml-4 border-l border-border/60 pl-2.5">
           <div className="flex items-center gap-2 py-0.5 text-xs">
             <PreviewStatusIndicator
@@ -298,13 +354,20 @@ function PreviewThreadRow({
   );
 }
 
-/** Multi-element live preview reflecting mode, chrome, and row elements together. */
+/**
+ * Interactive multi-zone live preview reflecting shell, headers, and row blocks.
+ * Clicking a preview zone jumps directly to that building-block category below.
+ */
 export function SidebarRowPreview({
   preferences,
   sidebarMode,
+  activeCategory,
+  onSelectCategory,
 }: {
   readonly preferences: HarborPreferences;
   readonly sidebarMode: SidebarMode;
+  readonly activeCategory?: PreviewBlockCategory;
+  readonly onSelectCategory?: (category: PreviewBlockCategory) => void;
 }) {
   const sampleColor = automaticProjectColor("acme-app");
   const secondaryColor = automaticProjectColor("sample-portal");
@@ -319,175 +382,224 @@ export function SidebarRowPreview({
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
         <span className="shrink-0 font-medium uppercase tracking-wider">
           Live sidebar preview
+          {onSelectCategory ? (
+            <span className="ml-1.5 font-normal normal-case tracking-normal opacity-75">
+              · click a region to jump to its blocks
+            </span>
+          ) : null}
         </span>
         <span className="font-mono">
-          {SIDEBAR_MODE_LABELS[sidebarMode]} · {preferences.rowDensity} ·{" "}
-          {preferences.palettePreset}
+          {SIDEBAR_MODE_LABELS[sidebarMode]} · {preferences.rowDensity}
         </span>
       </div>
 
-      <div className="space-y-1.5 rounded-md border border-border/60 bg-background/90 px-2.5 py-2">
-        {preferences.showFeaturesSurface ? (
-          <div className="flex items-center gap-1 rounded bg-muted/50 p-0.5 text-[10px]">
-            <span className="flex-1 rounded px-1.5 py-0.5 text-center text-muted-foreground">
-              Features
-            </span>
-            <span className="flex-1 rounded bg-background px-1.5 py-0.5 text-center font-medium text-foreground shadow-xs">
-              Projects
-            </span>
-          </div>
-        ) : null}
-
-        {preferences.showGroupTabs ? (
-          <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-            <span className="rounded bg-sidebar-accent px-1.5 py-0.5 font-medium text-foreground">
-              All
-            </span>
-            <span className="rounded px-1.5 py-0.5">Core</span>
-            <span className="rounded px-1.5 py-0.5">Personal</span>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-            <span className="font-medium">
-              {SIDEBAR_MODE_LABELS[sidebarMode]}
-            </span>
-            <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
-          </div>
-        )}
-
-        {sidebarMode === "focus" ? (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
-              <span>Needs attention</span>
-              <span className="h-px flex-1 bg-border/60" />
-              <span>1</span>
-            </div>
-            <PreviewThreadRow
-              preferences={preferences}
-              title="Approve database migration lock"
-              branch="fix/sync-daemon"
-              statusKind="waiting"
-              timeLabel="2m"
-              remoteHostName="studio-desktop"
-              diffCounts={{ insertions: 18, deletions: 4 }}
-              prNumber={19}
-              showProject
-              projectName="sample-portal"
-              projectColor={secondaryColor}
-              hasSubthread={false}
-            />
-            <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
-              <span>Working</span>
-              <span className="h-px flex-1 bg-border/60" />
-              <span>1</span>
-            </div>
-            <PreviewThreadRow
-              preferences={preferences}
-              title="Add idempotent retry backoff"
-              branch={locationText}
-              statusKind="working"
-              timeLabel="3m"
-              remoteHostName={null}
-              diffCounts={{ insertions: 42, deletions: 8 }}
-              prNumber={42}
-              showProject
-              projectName="acme-app"
-              projectColor={sampleColor}
-              hasSubthread
-            />
-          </div>
-        ) : sidebarMode === "workspaces" ? (
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              {preferences.autoProjectIcons ? (
-                <BadgeSwatch
-                  backgroundColor={sampleColor}
-                  className="size-4 text-[9px]"
-                >
-                  {projectBadgeLetter("acme-app")}
-                </BadgeSwatch>
-              ) : (
-                <Icon
-                  name="FolderGit"
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden
-                />
-              )}
-              <span>acme-app</span>
-            </div>
-            <div className="flex items-center gap-1.5 rounded bg-sidebar-accent/70 px-1.5 py-1 text-xs">
-              <PreviewStatusIndicator
-                mode={preferences.statusDisplay}
-                colorVar="var(--harbor-status-working)"
-                label="working"
-              />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
-                {locationText}
+      <div className="space-y-1.5 rounded-md border border-border/60 bg-background/90 px-2 py-2">
+        <PreviewZoneWrapper
+          zone="shell"
+          label="Shell & Chrome"
+          activeCategory={activeCategory}
+          onSelectCategory={onSelectCategory}
+        >
+          {preferences.headerWorkspaceTabs !== "off" ? (
+            <div className="flex items-center gap-1 border-b border-border/40 pb-1 text-[9px] text-muted-foreground">
+              <Icon name="FolderGit" className="size-2.5 opacity-75" aria-hidden />
+              <span className="rounded bg-muted/70 px-1.5 py-0.5 font-medium text-foreground">
+                main
               </span>
-              {preferences.rowHostDisplay !== "off" ? (
-                <HostDeviceBadge
-                  hostName="studio-desktop"
-                  remote
-                />
-              ) : null}
-              {preferences.rowShowDiffCounts ? (
-                <ChangeCounts changes={{ insertions: 42, deletions: 8 }} />
-              ) : null}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              {preferences.autoProjectIcons ? (
-                <BadgeSwatch
-                  backgroundColor={sampleColor}
-                  className="size-4 text-[9px]"
-                >
-                  {projectBadgeLetter("acme-app")}
-                </BadgeSwatch>
-              ) : (
-                <Icon
-                  name="FolderGit"
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden
-                />
-              )}
-              <span>acme-app</span>
-              <span className="text-muted-foreground/60">·</span>
-              <span className="font-mono text-[10px]">
-                {preferences.groupByRepository ? "grouped" : preferences.worktreeGrouping}
+              <span className="rounded px-1.5 py-0.5">sandbox</span>
+              <span className="ml-auto font-mono opacity-60">
+                header: {preferences.headerWorkspaceTabs}
               </span>
             </div>
+          ) : null}
 
-            {preferences.worktreeGrouping === "always" ? (
-              <div className="flex items-center gap-1.5 pl-2 text-[11px] text-muted-foreground">
-                <Icon name="FolderGit" className="size-3 shrink-0" aria-hidden />
-                <span className="truncate font-mono">{locationText}</span>
-                {preferences.rowShowDiffCounts ? (
-                  <ChangeCounts
-                    changes={{ insertions: 42, deletions: 8 }}
-                    className="ml-auto"
-                  />
+          {preferences.showFeaturesSurface ? (
+            <div className="flex items-center gap-1 rounded bg-muted/50 p-0.5 text-[10px]">
+              <span className="flex-1 rounded px-1.5 py-0.5 text-center text-muted-foreground">
+                Features
+              </span>
+              <span className="flex-1 rounded bg-background px-1.5 py-0.5 text-center font-medium text-foreground shadow-xs">
+                Projects
+              </span>
+            </div>
+          ) : null}
+
+          {preferences.showGroupTabs ? (
+            <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+              <div className="flex min-w-0 items-center gap-1">
+                <span className="rounded bg-sidebar-accent px-1.5 py-0.5 font-medium text-foreground">
+                  All
+                </span>
+                <span className="rounded px-1.5 py-0.5">Core</span>
+                <span className="rounded px-1.5 py-0.5">Personal</span>
+                {preferences.showGroupManageButton ? (
+                  <Icon name="Edit" className="size-2.5 opacity-70" aria-hidden />
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
+                {preferences.showBulkSelectButton ? (
+                  <Icon name="ListTodo" className="size-3" aria-hidden />
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+              <span className="font-medium">
+                {SIDEBAR_MODE_LABELS[sidebarMode]}
+              </span>
+              <div className="flex items-center gap-1">
+                <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
+                {preferences.showBulkSelectButton ? (
+                  <Icon name="ListTodo" className="size-3" aria-hidden />
+                ) : null}
+              </div>
+            </div>
+          )}
+        </PreviewZoneWrapper>
+
+        {sidebarMode !== "focus" ? (
+          <PreviewZoneWrapper
+            zone="headers"
+            label="Groups & Projects"
+            activeCategory={activeCategory}
+            onSelectCategory={onSelectCategory}
+          >
+            {preferences.showGroupHeaders ? (
+              <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
+                {preferences.groupShowIcon ? (
+                  <Icon name="Folder02" className="size-2.5 shrink-0" aria-hidden />
+                ) : null}
+                <span>Core</span>
+                {preferences.groupShowRollup ? (
+                  <span className="ml-auto font-mono text-[9px] opacity-75">
+                    2 live · 3 repos
+                  </span>
                 ) : null}
               </div>
             ) : null}
 
-            <PreviewThreadRow
-              preferences={preferences}
-              title="Add idempotent retry backoff to webhook worker"
-              branch={locationText}
-              statusKind="working"
-              timeLabel="3m"
-              remoteHostName="studio-desktop"
-              diffCounts={{ insertions: 42, deletions: 8 }}
-              prNumber={42}
-              showProject={false}
-              projectName="acme-app"
-              projectColor={sampleColor}
-              hasSubthread
-            />
-          </div>
-        )}
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+              <PreviewProjectBadge
+                mode={preferences.projectBadgeDisplay}
+                name="acme-app"
+                color={sampleColor}
+                autoIcons={preferences.autoProjectIcons}
+              />
+              <span className="truncate text-foreground">acme-app</span>
+              {preferences.projectShowRollup ? (
+                <span className="rounded bg-muted px-1 text-[9px]">1 live</span>
+              ) : null}
+              {preferences.projectShowQuickActions ? (
+                <Icon name="Plus" className="ml-auto size-3 opacity-70" aria-hidden />
+              ) : null}
+            </div>
+
+            {sidebarMode === "workspaces" ||
+            preferences.worktreeGrouping === "always" ? (
+              <div className="flex items-center gap-1.5 rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                <PreviewStatusIndicator
+                  mode={preferences.statusDisplay}
+                  colorVar="var(--harbor-status-working)"
+                  label="working"
+                />
+                <span className="min-w-0 flex-1 truncate font-mono">
+                  {locationText}
+                </span>
+                {preferences.workspaceShowThreadCount ? (
+                  <span className="font-mono text-[9px]">3</span>
+                ) : null}
+                {preferences.rowHostDisplay !== "off" ? (
+                  <HostDeviceBadge hostName="studio-desktop" remote />
+                ) : null}
+                {preferences.rowShowDiffCounts ? (
+                  <ChangeCounts changes={{ insertions: 42, deletions: 8 }} />
+                ) : null}
+                {preferences.workspaceShowQuickActions ? (
+                  <Icon name="Plus" className="size-3 opacity-70" aria-hidden />
+                ) : null}
+              </div>
+            ) : null}
+          </PreviewZoneWrapper>
+        ) : null}
+
+        <PreviewZoneWrapper
+          zone="rows"
+          label="Thread Rows"
+          activeCategory={activeCategory}
+          onSelectCategory={onSelectCategory}
+        >
+          {sidebarMode === "focus" ? (
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
+                <span>Needs attention</span>
+                <span className="h-px flex-1 bg-border/60" />
+                <span>1</span>
+              </div>
+              <PreviewThreadRow
+                preferences={preferences}
+                title="Approve database migration lock"
+                branch="fix/sync-daemon"
+                statusKind="waiting"
+                timeLabel="2m"
+                remoteHostName="studio-desktop"
+                diffCounts={{ insertions: 18, deletions: 4 }}
+                prNumber={19}
+                providerLabel="Claude"
+                subagentCount={0}
+                pinned={false}
+                conflict
+                showProject
+                projectName="sample-portal"
+                projectColor={secondaryColor}
+                hasSubthread={false}
+              />
+            </div>
+          ) : null}
+
+          <PreviewThreadRow
+            preferences={preferences}
+            title="Add idempotent retry backoff to webhook worker"
+            branch={locationText}
+            statusKind="working"
+            timeLabel="3m"
+            remoteHostName="studio-desktop"
+            diffCounts={{ insertions: 42, deletions: 8 }}
+            prNumber={42}
+            providerLabel="Codex"
+            subagentCount={2}
+            pinned
+            conflict={false}
+            showProject={sidebarMode === "focus"}
+            projectName="acme-app"
+            projectColor={sampleColor}
+            hasSubthread
+          />
+        </PreviewZoneWrapper>
+
+        {preferences.showModeSwitcher ? (
+          <PreviewZoneWrapper
+            zone="shell"
+            label="Shell & Chrome"
+            activeCategory={activeCategory}
+            onSelectCategory={onSelectCategory}
+          >
+            <div className="flex items-center justify-around border-t border-border/50 pt-1 text-[10px] text-muted-foreground">
+              {(["threads", "workspaces", "focus"] as const).map((mode) => (
+                <span
+                  key={mode}
+                  className={cn(
+                    "rounded px-2 py-0.5",
+                    sidebarMode === mode &&
+                      "bg-muted font-medium text-foreground",
+                  )}
+                >
+                  {SIDEBAR_MODE_LABELS[mode]}
+                </span>
+              ))}
+            </div>
+          </PreviewZoneWrapper>
+        ) : null}
       </div>
     </div>
   );

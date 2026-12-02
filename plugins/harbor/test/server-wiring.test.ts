@@ -302,6 +302,76 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       const afterDelete = (await rpc.listLifecycle?.({})) as { rows: unknown[] };
       assert.equal(afterDelete.rows.length, 0);
 
+      const initialPresets = (await rpc.listSidebarPresets?.({})) as {
+        presets: unknown[];
+      };
+      assert.deepEqual(initialPresets.presets, []);
+
+      const savedPreset = (await rpc.saveSidebarPreset?.({
+        name: "Smoke Focus",
+        description: "Clean test layout",
+        snapshot: {
+          sidebarMode: "focus",
+          blocks: {
+            ...updatedAppearance,
+            statusDisplay: "off",
+            worktreeLabel: "alias-over-branch",
+            defaultChildExpansion: "collapsed",
+            showQuickActions: false,
+            featureRowShowRepoCount: false,
+            featureRowShowNewThread: false,
+            featureRowShowHub: false,
+            featureRowShowDisclosure: false,
+            showFeaturesSurface: false,
+            showGroupTabs: false,
+            worktreeGrouping: "flat",
+            showPinnedSection: false,
+            showWorkingSection: false,
+            showParkedShelves: false,
+            rowHostDisplay: "off",
+            rowShowBranch: false,
+            rowShowDiffCounts: false,
+            rowShowPullRequest: false,
+            rowShowProvider: false,
+            rowShowTime: false,
+            rowShowProjectBadge: false,
+            showModeSwitcher: false,
+            showBulkSelectButton: false,
+            showGroupManageButton: false,
+            headerWorkspaceTabs: "off",
+            enableHoverPreview: false,
+            showGroupHeaders: false,
+            groupShowIcon: false,
+            groupShowRollup: false,
+            projectBadgeDisplay: "off",
+            projectShowRollup: false,
+            projectShowQuickActions: false,
+            showInactiveWorktrees: false,
+            showFeatureLinkRow: false,
+            workspaceShowThreadCount: false,
+            workspaceShowQuickActions: false,
+            rowShowSubagents: false,
+            rowShowChildThreads: "off",
+            rowShowPinBadge: false,
+            rowShowConflictBadge: false,
+          },
+          viewOrder: null,
+        },
+      })) as { preset: { id: string; name: string }; presets: unknown[] };
+      assert.equal(savedPreset.preset.name, "Smoke Focus");
+      assert.equal(savedPreset.presets.length, 1);
+
+      const renamedPreset = (await rpc.renameSidebarPreset?.({
+        id: savedPreset.preset.id,
+        name: "Smoke Focus 2",
+      })) as { preset: { id: string; name: string }; presets: unknown[] };
+      assert.equal(renamedPreset.preset.name, "Smoke Focus 2");
+
+      const deletedPreset = (await rpc.deleteSidebarPreset?.({
+        id: savedPreset.preset.id,
+      })) as { presets: unknown[] };
+      assert.equal(deletedPreset.presets.length, 0);
+
       const cli = harness.getCliSpec();
       assert.ok(cli);
       assert.equal(cli.name, "harbor");

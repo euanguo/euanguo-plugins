@@ -12,7 +12,7 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 31);
+    assert.equal(APPEARANCE_KEYS.length, 50);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
@@ -64,6 +64,16 @@ describe("appearance:v2 domain model", () => {
       validAppearanceValue("featureBranchTemplate", "bad\u0000name"),
       false,
     );
+    assert.equal(validAppearanceValue("statusDisplay", "off"), true);
+    assert.equal(validAppearanceValue("statusDisplay", "spinner"), false);
+    assert.equal(validAppearanceValue("projectBadgeDisplay", "swatch"), true);
+    assert.equal(validAppearanceValue("projectBadgeDisplay", "emoji"), false);
+    assert.equal(validAppearanceValue("headerWorkspaceTabs", "always"), true);
+    assert.equal(validAppearanceValue("headerWorkspaceTabs", "never"), false);
+    assert.equal(validAppearanceValue("rowShowChildThreads", "chip-only"), true);
+    assert.equal(validAppearanceValue("rowShowChildThreads", "flat"), false);
+    assert.equal(normalizeAppearanceValue("showModeSwitcher", false), false);
+    assert.equal(normalizeAppearanceValue("showModeSwitcher", "yes"), undefined);
 
     assert.equal(normalizeAppearanceValue("pageSize", 0), 1);
     assert.equal(normalizeAppearanceValue("pageSize", 999), 100);

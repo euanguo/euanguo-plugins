@@ -53,6 +53,7 @@ export function GroupTabs({
   panelId,
   onSelect,
   onManage,
+  showManageButton = true,
   scopeStrip,
   leading,
   children,
@@ -61,6 +62,7 @@ export function GroupTabs({
   activeKey: string;
   onSelect: (scope: GroupScope) => void;
   onManage: () => void;
+  showManageButton?: boolean;
   /** Whether the strip may fall back to tiles, or must keep the names. */
   scopeStrip: ScopeStripMode;
   /**
@@ -173,20 +175,22 @@ export function GroupTabs({
       {children === undefined ? null : (
         <span className="flex shrink-0 items-center gap-0.5">{children}</span>
       )}
-      <button
-        type="button"
-        aria-label="Manage groups"
-        title="Manage groups"
-        onClick={onManage}
-        data-bb-icon-button=""
-        className={cn(
-          "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground",
-          "hover:bg-sidebar-accent hover:text-foreground",
-          "focus-visible:outline-none focus-visible:bg-sidebar-accent focus-visible:text-foreground",
-        )}
-      >
-        <Icon name="Folder02" className="size-3.5" aria-hidden />
-      </button>
+      {showManageButton ? (
+        <button
+          type="button"
+          aria-label="Manage groups"
+          title="Manage groups"
+          onClick={onManage}
+          data-bb-icon-button=""
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground",
+            "hover:bg-sidebar-accent hover:text-foreground",
+            "focus-visible:outline-none focus-visible:bg-sidebar-accent focus-visible:text-foreground",
+          )}
+        >
+          <Icon name="Folder02" className="size-3.5" aria-hidden />
+        </button>
+      ) : null}
     </div>
   );
 }

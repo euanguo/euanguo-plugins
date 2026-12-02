@@ -93,6 +93,7 @@ import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
 import { wireFeatures } from "./server/feature/wiring.ts";
 import { createAppearanceStore } from "./lib/stores/appearance-store.ts";
+import { createSidebarPresetStore } from "./lib/stores/sidebar-preset-store.ts";
 import { settingsHandlers } from "./server/rpc/settings.ts";
 import { sidebarHandlers } from "./server/rpc/sidebar.ts";
 import { workspaceHandlers } from "./server/rpc/workspaces.ts";
@@ -110,6 +111,7 @@ const WORKSPACE_FACTS_TIMEOUT_MS = 15_000;
 export default function plugin(bb: BbPluginApi) {
   const agentAccess = createAgentAccessStore(bb);
   const appearance = createAppearanceStore(bb);
+  const sidebarPresets = createSidebarPresetStore(bb);
 
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -275,6 +277,7 @@ export default function plugin(bb: BbPluginApi) {
       bb,
       db,
       appearance,
+      sidebarPresets,
       viewPreferences,
       agentAccess,
       projectColors,

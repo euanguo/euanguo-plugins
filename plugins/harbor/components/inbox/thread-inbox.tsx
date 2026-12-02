@@ -11,6 +11,7 @@ import { InboxTreePanel } from "@/components/inbox/inbox-tree-panel";
 import { NestMigrationModal } from "@/components/inbox/nest-migration-modal";
 import { NestMigrationTip } from "@/components/inbox/nest-migration-tip";
 import { NewThreadDialog } from "@/components/inbox/new-thread-dialog";
+import { SavePresetDialog } from "@/components/inbox/save-preset-dialog";
 import { SegmentedBar } from "@/components/inbox/segmented-bar";
 import {
   TreeActionsProvider,
@@ -54,6 +55,7 @@ export function ThreadInbox({
   const patchViewState = viewStateStore.patch;
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
   const [migrationModalOpen, setMigrationModalOpen] = useState(false);
+  const [savePresetOpen, setSavePresetOpen] = useState(false);
   const featureDialogs = useFeatureDialogs();
   const nestMigration = useNestMigration();
   const projectPaths = new Map(
@@ -123,9 +125,17 @@ export function ThreadInbox({
   });
   const featureIds = sources.featuresApi.features.map((feature) => feature.id);
   const inboxActions = useInboxActions({
-    rpc: sources.rpc, setAppearance: sources.setAppearance, groupsApi, viewPreferences, unfilteredProjectGroups,
-    machineSectionKeys: treeModel.machineSectionKeys, featureIds,
-    patchViewState, announce: setReorderAnnouncement,
+    rpc: sources.rpc,
+    preferences,
+    setAppearance: sources.setAppearance,
+    groupsApi,
+    viewPreferences,
+    sidebarPresets: sources.sidebarPresets,
+    unfilteredProjectGroups,
+    machineSectionKeys: treeModel.machineSectionKeys,
+    featureIds,
+    patchViewState,
+    announce: setReorderAnnouncement,
   });
   const { sidebarAnnouncement, projectReorder, treeActions, treeLiveState } = useInboxTreeContexts({
     sources, treeModel, featureSurface, reorder, inboxActions,
@@ -200,8 +210,23 @@ export function ThreadInbox({
                   onGroupByRepositoryChange: inboxActions.setGroupByRepository,
                   showUnregisteredWorktrees: preferences.showUnregisteredWorktrees,
                   onShowUnregisteredWorktreesChange: inboxActions.setShowUnregisteredWorktrees,
+                  userPresets: sources.sidebarPresets.presets,
+                  lastAppliedPresetId: sources.sidebarPresets.lastAppliedPresetId,
                   onPatchAppearance: inboxActions.patchAppearance,
                   onApplyPreset: inboxActions.applySidebarPreset,
+                  onChangeSidebarMode: viewPreferences.setSidebarMode,
+                  onRequestSavePreset: () => {
+                    sources.sidebarPresets.clearError();
+                    setSavePresetOpen(true);
+                  },
+                  onUpdateUserPreset: (preset) => {
+                    void inboxActions.saveSidebarPresetFromCurrent({
+                      id: preset.id,
+                      name: preset.name,
+                      description: preset.description,
+                      includeViewOrder: preset.snapshot.viewOrder !== null,
+                    });
+                  },
                   onCollapseAll: inboxActions.collapseAll,
                   onReset: inboxActions.resetView,
                 }}
@@ -250,6 +275,7 @@ export function ThreadInbox({
                   focusLanes,
                   focusPageSize: preferences.pageSize,
                   groups: groupsApi.groups,
+                  showGroupHeaders: preferences.showGroupHeaders,
                   organizationMode: viewPreferences.organizationMode,
                   groupAssignment: groupsApi.assignment, assignGroup: inboxActions.assignGroup,
                   seedFromProject: newThread.seedFromProject, seedNewWorktree: newThread.seedNewWorktree,
@@ -258,7 +284,7 @@ export function ThreadInbox({
                 shelves={{
                   shown: showParkedShelves, snoozed, settled, pendingSettled,
                   showSnoozed, showSettled, activeThreadId, lifecycle, navigate: onNavigate,
-                  now, settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
+                  now, showTime: preferences.rowShowTime, settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
                   searching, settledPages: settledPaged.page,
                   toggleSnoozed: () => patchViewState({ snoozedOpen: !showSnoozed }),
                   toggleSettled: () => patchViewState({ settledOpen: !showSettled }),
@@ -277,32 +303,34 @@ export function ThreadInbox({
                   });
                 }}
               />
-              <SegmentedBar<SidebarMode>
-                ariaLabel="Organize the sidebar by"
-                className="border-t border-sidebar-border/70"
-                value={viewPreferences.sidebarMode}
-                onChange={viewPreferences.setSidebarMode}
-                items={[
-                  {
-                    value: "threads",
-                    label: SIDEBAR_MODE_SHORT_LABELS.threads,
-                    icon: "Layers",
-                    title: SIDEBAR_MODE_LABELS.threads,
-                  },
-                  {
-                    value: "workspaces",
-                    label: SIDEBAR_MODE_SHORT_LABELS.workspaces,
-                    icon: "FolderGit",
-                    title: SIDEBAR_MODE_LABELS.workspaces,
-                  },
-                  {
-                    value: "focus",
-                    label: SIDEBAR_MODE_SHORT_LABELS.focus,
-                    icon: "Target",
-                    title: SIDEBAR_MODE_LABELS.focus,
-                  },
-                ]}
-              />
+              {preferences.showModeSwitcher ? (
+                <SegmentedBar<SidebarMode>
+                  ariaLabel="Organize the sidebar by"
+                  className="border-t border-sidebar-border/70"
+                  value={viewPreferences.sidebarMode}
+                  onChange={viewPreferences.setSidebarMode}
+                  items={[
+                    {
+                      value: "threads",
+                      label: SIDEBAR_MODE_SHORT_LABELS.threads,
+                      icon: "Layers",
+                      title: SIDEBAR_MODE_LABELS.threads,
+                    },
+                    {
+                      value: "workspaces",
+                      label: SIDEBAR_MODE_SHORT_LABELS.workspaces,
+                      icon: "FolderGit",
+                      title: SIDEBAR_MODE_LABELS.workspaces,
+                    },
+                    {
+                      value: "focus",
+                      label: SIDEBAR_MODE_SHORT_LABELS.focus,
+                      icon: "Target",
+                      title: SIDEBAR_MODE_LABELS.focus,
+                    },
+                  ]}
+                />
+              ) : null}
               <BulkDeleteDialog
                 open={bulkDelete.bulkPreview !== null}
                 preview={bulkDelete.bulkPreview}
@@ -331,6 +359,16 @@ export function ThreadInbox({
                 open={migrationModalOpen}
                 migration={nestMigration}
                 onClose={() => setMigrationModalOpen(false)}
+              />
+              <SavePresetDialog
+                open={savePresetOpen}
+                mode="save"
+                busy={sources.sidebarPresets.busy}
+                error={sources.sidebarPresets.error}
+                onClose={() => setSavePresetOpen(false)}
+                onSubmit={(values) =>
+                  inboxActions.saveSidebarPresetFromCurrent(values)
+                }
               />
             </div>
           </TreeLiveStateProvider>

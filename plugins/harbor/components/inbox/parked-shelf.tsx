@@ -21,6 +21,7 @@ export function ParkedShelf({
   lifecycle,
   onNavigate,
   now,
+  showTime = true,
   settledLimit,
   settledPageSize,
   searching,
@@ -38,6 +39,7 @@ export function ParkedShelf({
   lifecycle: ReturnType<typeof useLifecycle>;
   onNavigate: () => void;
   now: number;
+  showTime?: boolean;
   settledLimit?: number;
   settledPageSize?: number;
   searching?: boolean;
@@ -85,6 +87,7 @@ export function ParkedShelf({
                 shelf={shelf}
                 wakeAt={lifecycle.wakeAtFor(thread)}
                 now={now}
+                showTime={showTime}
                 onNavigate={onNavigate}
                 onRestore={() =>
                   shelf === "snoozed"

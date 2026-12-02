@@ -289,48 +289,64 @@ export const ProjectNode = memo(function ProjectNode({
           }}
           className="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
-        <ProjectBadge
-          projectId={node.project.id}
-          name={node.project.name}
-          badge={badge}
-          icon={projectIcons.get(node.project.id)}
-        />
+        {treeActions.preferences.projectBadgeDisplay === "icon" ||
+        treeActions.preferences.projectBadgeDisplay === "swatch" ? (
+          <ProjectBadge
+            projectId={node.project.id}
+            name={node.project.name}
+            badge={badge}
+            icon={
+              treeActions.preferences.projectBadgeDisplay === "icon"
+                ? projectIcons.get(node.project.id)
+                : undefined
+            }
+          />
+        ) : treeActions.preferences.projectBadgeDisplay === "dot" ? (
+          <span
+            aria-hidden
+            className="pointer-events-none relative size-2 shrink-0 rounded-full"
+            style={{ backgroundColor: badge.backgroundColor }}
+          />
+        ) : null}
         <span className="pointer-events-none relative min-w-0 flex-1 truncate text-xs font-semibold text-foreground/90">
           {node.project.name}
         </span>
-        <RowActions>
-          {showRollup ? (
-            <RollupJump
-              rollup={node.rollup}
-              onJump={(threadId) => {
-                actions.open(threadId);
-                treeActions.onNavigate();
-              }}
-              onFallback={() => setExpanded(!expanded)}
-            />
-          ) : null}
-          {/* Starting a thread is the common move, so it keeps its own button
-              rather than hiding behind the menu. */}
-          <RowActionButton
-            label={`New thread in ${node.project.name}`}
-            icon="Plus"
-            onClick={() =>
-              onNewThreadInProject(node.project.id, node.project.name)
-            }
-          />
-          <RowMenuButton
-            label={`Actions for ${node.project.name}`}
-            items={projectMenu.items}
-          />
-          {/* The arrow says the project is open, and is the way to change it
-              without hunting for the name button. */}
-          <RowDisclosure
-            label={`${expanded ? "Collapse" : "Expand"} ${node.project.name}`}
-            expanded={expanded}
-            controls={listId}
-            onToggle={() => setExpanded(!expanded)}
-          />
-        </RowActions>
+        {treeActions.preferences.projectShowQuickActions ||
+        (treeActions.preferences.projectShowRollup && showRollup) ? (
+          <RowActions>
+            {treeActions.preferences.projectShowRollup && showRollup ? (
+              <RollupJump
+                rollup={node.rollup}
+                onJump={(threadId) => {
+                  actions.open(threadId);
+                  treeActions.onNavigate();
+                }}
+                onFallback={() => setExpanded(!expanded)}
+              />
+            ) : null}
+            {treeActions.preferences.projectShowQuickActions ? (
+              <>
+                <RowActionButton
+                  label={`New thread in ${node.project.name}`}
+                  icon="Plus"
+                  onClick={() =>
+                    onNewThreadInProject(node.project.id, node.project.name)
+                  }
+                />
+                <RowMenuButton
+                  label={`Actions for ${node.project.name}`}
+                  items={projectMenu.items}
+                />
+                <RowDisclosure
+                  label={`${expanded ? "Collapse" : "Expand"} ${node.project.name}`}
+                  expanded={expanded}
+                  controls={listId}
+                  onToggle={() => setExpanded(!expanded)}
+                />
+              </>
+            ) : null}
+          </RowActions>
+        ) : null}
     </div>
     </RowMenu>
   );
@@ -408,6 +424,7 @@ export const ProjectNode = memo(function ProjectNode({
     >
       <InfoCard
         trigger={projectRow}
+        disabled={!treeActions.preferences.enableHoverPreview}
         label={preview.label}
         subtitle={preview.subtitle}
         summary={preview.summary}
@@ -439,14 +456,15 @@ export const ProjectNode = memo(function ProjectNode({
                 />
               ))}
               {visibleLoose.map((family) => (
-                <CompactThreadRow
-                  key={family.root.id}
-                  variant="loose"
-                  thread={family.root}
-                  active={live.activeThreadId === family.root.id}
-                  now={live.now}
-                  onNavigate={treeActions.onNavigate}
-                />
+                  <CompactThreadRow
+                    key={family.root.id}
+                    variant="loose"
+                    thread={family.root}
+                    active={live.activeThreadId === family.root.id}
+                    now={live.now}
+                    showTime={treeActions.preferences.rowShowTime}
+                    onNavigate={treeActions.onNavigate}
+                  />
               ))}
               {!live.searching && (paged.hasMore || paged.page > 1) ? (
                 <PageControls {...paged.controlsProps} className="ml-4" />
@@ -499,7 +517,9 @@ export const ProjectNode = memo(function ProjectNode({
           ) : null}
         </div>
       )}
-      {expanded && node.inactiveWorkspaces.length > 0 ? (
+      {expanded &&
+      treeActions.preferences.showInactiveWorktrees &&
+      node.inactiveWorkspaces.length > 0 ? (
         <InactiveWorkspacesDisclosure
           projectId={node.project.id}
           projectName={node.project.name}
@@ -512,7 +532,9 @@ export const ProjectNode = memo(function ProjectNode({
           onClosePrune={() => setPruneOpen(false)}
         />
       ) : null}
-      {expanded && inFeatures !== null ? (
+      {expanded &&
+      treeActions.preferences.showFeatureLinkRow &&
+      inFeatures !== null ? (
         <InFeaturesLine
           count={inFeatures.count}
           onReveal={() => treeActions.onRevealFeature?.(inFeatures.featureId)}

@@ -23,6 +23,7 @@ import { HarborTooltipProvider } from "@/components/ui/tooltip";
 import { Icon } from "@bb-ui/icon";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useSidebarMode } from "@/hooks/use-sidebar-mode";
+import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 import { formatLineCount } from "@/lib/domain/workspace";
@@ -58,6 +59,7 @@ export function WorkspaceTabs({
 }: ExperimentalThreadHeaderRowProps) {
   const index = useWorkspaceIndex();
   const mode = useSidebarMode();
+  const headerTabsMode = useSharedHeaderWorkspaceTabsMode() ?? "auto";
   const rpc = useRpc<typeof harborRpcContract>();
   const [removing, setRemoving] = useState(false);
   const { threads } = useSidebarThreads();
@@ -105,7 +107,9 @@ export function WorkspaceTabs({
     }
   }, [settle, tabs, threadId]);
 
-  if (mode !== "workspaces" || workspace === undefined) return null;
+  if (headerTabsMode === "off") return null;
+  if (headerTabsMode === "auto" && mode !== "workspaces") return null;
+  if (workspace === undefined) return null;
   if (tabs.length === 0) return null;
 
   const chats = tabs.map((tab) => tab.thread);

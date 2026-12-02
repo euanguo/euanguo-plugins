@@ -52,6 +52,25 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowProvider, true);
     assert.equal(prefs.rowShowTime, true);
     assert.equal(prefs.rowShowProjectBadge, true);
+    assert.equal(prefs.showModeSwitcher, true);
+    assert.equal(prefs.showBulkSelectButton, true);
+    assert.equal(prefs.showGroupManageButton, true);
+    assert.equal(prefs.headerWorkspaceTabs, "auto");
+    assert.equal(prefs.enableHoverPreview, true);
+    assert.equal(prefs.showGroupHeaders, true);
+    assert.equal(prefs.groupShowIcon, true);
+    assert.equal(prefs.groupShowRollup, true);
+    assert.equal(prefs.projectBadgeDisplay, "icon");
+    assert.equal(prefs.projectShowRollup, true);
+    assert.equal(prefs.projectShowQuickActions, true);
+    assert.equal(prefs.showInactiveWorktrees, true);
+    assert.equal(prefs.showFeatureLinkRow, true);
+    assert.equal(prefs.workspaceShowThreadCount, true);
+    assert.equal(prefs.workspaceShowQuickActions, true);
+    assert.equal(prefs.rowShowSubagents, true);
+    assert.equal(prefs.rowShowChildThreads, "tree");
+    assert.equal(prefs.rowShowPinBadge, true);
+    assert.equal(prefs.rowShowConflictBadge, true);
   });
 
   it("resolves explicit composable sidebar overrides cleanly", () => {
@@ -69,6 +88,25 @@ describe("resolveHarborPreferences", () => {
       rowShowProvider: false,
       rowShowTime: false,
       rowShowProjectBadge: false,
+      showModeSwitcher: false,
+      showBulkSelectButton: false,
+      showGroupManageButton: false,
+      headerWorkspaceTabs: "off",
+      enableHoverPreview: false,
+      showGroupHeaders: false,
+      groupShowIcon: false,
+      groupShowRollup: false,
+      projectBadgeDisplay: "dot",
+      projectShowRollup: false,
+      projectShowQuickActions: false,
+      showInactiveWorktrees: false,
+      showFeatureLinkRow: false,
+      workspaceShowThreadCount: false,
+      workspaceShowQuickActions: false,
+      rowShowSubagents: false,
+      rowShowChildThreads: "chip-only",
+      rowShowPinBadge: false,
+      rowShowConflictBadge: false,
     });
     assert.equal(prefs.showFeaturesSurface, false);
     assert.equal(prefs.showGroupTabs, false);
@@ -83,6 +121,25 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.rowShowProvider, false);
     assert.equal(prefs.rowShowTime, false);
     assert.equal(prefs.rowShowProjectBadge, false);
+    assert.equal(prefs.showModeSwitcher, false);
+    assert.equal(prefs.showBulkSelectButton, false);
+    assert.equal(prefs.showGroupManageButton, false);
+    assert.equal(prefs.headerWorkspaceTabs, "off");
+    assert.equal(prefs.enableHoverPreview, false);
+    assert.equal(prefs.showGroupHeaders, false);
+    assert.equal(prefs.groupShowIcon, false);
+    assert.equal(prefs.groupShowRollup, false);
+    assert.equal(prefs.projectBadgeDisplay, "dot");
+    assert.equal(prefs.projectShowRollup, false);
+    assert.equal(prefs.projectShowQuickActions, false);
+    assert.equal(prefs.showInactiveWorktrees, false);
+    assert.equal(prefs.showFeatureLinkRow, false);
+    assert.equal(prefs.workspaceShowThreadCount, false);
+    assert.equal(prefs.workspaceShowQuickActions, false);
+    assert.equal(prefs.rowShowSubagents, false);
+    assert.equal(prefs.rowShowChildThreads, "chip-only");
+    assert.equal(prefs.rowShowPinBadge, false);
+    assert.equal(prefs.rowShowConflictBadge, false);
   });
 
   it("falls back safely on invalid composable preference values", () => {
@@ -91,11 +148,19 @@ describe("resolveHarborPreferences", () => {
       rowHostDisplay: 42,
       showFeaturesSurface: "yes",
       rowShowProvider: "no",
+      showModeSwitcher: "hide",
+      projectBadgeDisplay: "emoji",
+      headerWorkspaceTabs: 123,
+      rowShowChildThreads: "nested",
     });
     assert.equal(prefs.worktreeGrouping, "multi-only");
     assert.equal(prefs.rowHostDisplay, "remote-only");
     assert.equal(prefs.showFeaturesSurface, true);
     assert.equal(prefs.rowShowProvider, true);
+    assert.equal(prefs.showModeSwitcher, true);
+    assert.equal(prefs.projectBadgeDisplay, "icon");
+    assert.equal(prefs.headerWorkspaceTabs, "auto");
+    assert.equal(prefs.rowShowChildThreads, "tree");
   });
 
   it("ignores malformed or removed v1 values safely", () => {

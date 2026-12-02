@@ -83,15 +83,18 @@ export const ChildThreadRow = memo(function ChildThreadRow({
   const showChildTime = detailed && preferences.rowShowTime;
   const showChildProvider = detailed && preferences.rowShowProvider;
   const nestedExpanded =
-    branches.some((branch) => branchHoldsThread(branch, activeThreadId)) ||
-    resolveFamilyExpanded({
-      childCount: branches.length,
-      forceExpanded: false,
-      override: viewState.familyOverride(thread.id) ?? expandedOverride,
-      defaultExpanded: preferences.defaultChildrenExpanded,
-    });
+    preferences.rowShowChildThreads === "tree" &&
+    (branches.some((branch) => branchHoldsThread(branch, activeThreadId)) ||
+      resolveFamilyExpanded({
+        childCount: branches.length,
+        forceExpanded: false,
+        override: viewState.familyOverride(thread.id) ?? expandedOverride,
+        defaultExpanded: preferences.defaultChildrenExpanded,
+      }));
+  const showChildTree = preferences.rowShowChildThreads === "tree";
+  const showChildCount = preferences.rowShowChildThreads !== "off";
   const showChildRail =
-    showChildTime || showChildProvider || branches.length > 0;
+    showChildTime || showChildProvider || (showChildCount && branches.length > 0);
   const needsYouRowTint = needsYou && !isActive && layout === null;
 
   return (
@@ -130,7 +133,9 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             ariaLabel={title}
             className="rounded-md"
           />
-          <ThreadStateGlyph thread={thread} />
+          {preferences.statusDisplay === "off" ? null : (
+            <ThreadStateGlyph thread={thread} />
+          )}
           <div className="pointer-events-none relative min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
               <span
@@ -173,7 +178,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
               ) : null}
             </div>
           ) : null}
-          {branches.length > 0 ? (
+          {showChildTree && branches.length > 0 ? (
             <NestedDisclosure
               label={title}
               count={branches.length}
@@ -187,7 +192,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             />
           ) : null}
         </div>
-        {branches.length > 0 ? (
+        {showChildTree && branches.length > 0 ? (
           <ul
             id={listId}
             ref={attachNestedListAutoAnimateRef}

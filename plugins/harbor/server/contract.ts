@@ -52,6 +52,12 @@ import {
   worktreeSortSchema,
 } from "../lib/schemas/settings.ts";
 import {
+  deleteSidebarPresetInputSchema,
+  renameSidebarPresetInputSchema,
+  saveSidebarPresetInputSchema,
+  userSidebarPresetSchema,
+} from "../lib/schemas/sidebar-preset.ts";
+import {
   MAX_ARCHIVED_SHELF_ROWS,
   MAX_GROUPS,
   MAX_GROUP_NAME_LENGTH,
@@ -148,6 +154,34 @@ export const harborRpcContract = defineRpcContract({
   setAppearance: {
     input: appearancePatchSchema,
     output: appearanceSchema,
+  },
+  listSidebarPresets: {
+    input: z.object({}),
+    output: z.object({
+      presets: z.array(userSidebarPresetSchema).readonly(),
+    }),
+    tags: () => ["sidebarPresets"],
+  },
+  saveSidebarPreset: {
+    input: saveSidebarPresetInputSchema,
+    output: z.object({
+      preset: userSidebarPresetSchema,
+      presets: z.array(userSidebarPresetSchema).readonly(),
+    }),
+  },
+  renameSidebarPreset: {
+    input: renameSidebarPresetInputSchema,
+    output: z.object({
+      preset: userSidebarPresetSchema,
+      presets: z.array(userSidebarPresetSchema).readonly(),
+    }),
+  },
+  deleteSidebarPreset: {
+    input: deleteSidebarPresetInputSchema,
+    output: z.object({
+      deleted: z.boolean(),
+      presets: z.array(userSidebarPresetSchema).readonly(),
+    }),
   },
   previewNestMigration: {
     input: z.object({}),
