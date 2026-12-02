@@ -54,6 +54,24 @@ npm run build
 
 Run `node ../../scripts/check-sanitization.mjs` from the repository root before committing.
 
+## Reference Projects & Credits
+
+This plugin (`v0.3.0`) builds upon and synthesizes architecture and upstream work across the BB Antigravity ecosystem (each under its respective MIT license unless noted otherwise):
+
+- **[`tymshe/bb-plugin-antigravity-plus`](https://github.com/tymshe/bb-plugin-antigravity-plus)** (`v0.2.15`, MIT — Tim Sherstyuk):
+  Primary architecture reference for the `v0.3.0` upgrade: stdio ACP proxy (`acp-proxy.ts`) with native system prompt re-injection (`_meta.antigravity.systemPrompt.append`), `/compact` outcome validation & `session_busy` handling, `bb-bridge` MCP tool auto-approval & URL re-pointing, `ask_question` card cleanup, tip forking (`agy-fork.ts`), ordered `5h`/`7d` quota reporting & quota-exhaustion buffering (`quota-limit.ts`), non-secret `stat`-based auth reload (`auth-state.ts`, `auth-reload.ts`), profile binding (`profile-bindings.ts`), CLI maintenance checks (`maintenance.ts`), orphan background-command recovery (`background-tasks.ts`), bounded primitives (`runtime-primitives.ts`), live `/swarm` board UI (`app.tsx`, `swarm-board.ts`), and sidebar error status badges (`thread-error-status.ts`).
+- **[`dionis-d/bb-plugin-antigravity`](https://github.com/dionis-d/bb-plugin-antigravity)** (formerly `ols-md/bb-plugin-antigravity`, `v0.1.15`, MIT — `dionis-d`, incorporating upstream contributions from `AdzeB` and `mturilin`):
+  Foundational BB Antigravity ACP provider design (`v0.1.x`–`v0.2.0` lineage): base ACP dialect classification, sandbox diagnostic wrapper scanning, background task state persistence, `xhigh`/`max` reasoning levels, profile override forwarding, and initial ACP proxy proposals.
+- **[`vidurb/bb-plugin-antigravity-native`](https://github.com/vidurb/bb-plugin-antigravity-native)** (`v0.2.1`):
+  Referenced for native ACP mode mapping patterns, avoiding extra `additionalWorkspaceWriteRoots` overrides against `agy`, and native skill/quota integration conventions.
+- **[`get-bb/bb`](https://github.com/get-bb/bb)** (official BB core & SDK `@get-bb/plugin-sdk` — PRs `#8377`, `#8456`, `#8310`, `#8454`, issue `#8383`):
+  Referenced for built-in ACP dialect namespace separation (avoiding collision with built-in `"antigravity"`), `bb-bridge` tool authorization boundaries, `permissionCli.insertAfterArgs`, and native skill/plugin root resolution (`experimental_resolvesNativeRoots` / `resolveNativeRoots`).
+
+### Excluded Techniques (Strict Anti-Ban Boundary)
+
+- **[`polza-ai/bb-plugin-antigravity`](https://github.com/polza-ai/bb-plugin-antigravity)** (`v0.2.5`) was **inspected and intentionally excluded** wherever features touch multi-account Google OAuth pooling or custom `CLOUD_CODE_URL` endpoint relays.
+- Google's Antigravity Terms of Service & automated risk systems aggressively suspend accounts (`403 PERMISSION_DENIED` / ToS violations) when OAuth credentials are harvested, pooled, rotated across accounts, or routed through non-official API endpoints/wrappers. Therefore `antigravity-cli` invokes **only** the official `agy` CLI and official installer/updater scripts with read-only local metadata inspection.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE) and [SECURITY.md](./SECURITY.md).

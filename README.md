@@ -14,7 +14,7 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
-| Antigravity CLI | [`plugins/antigravity-cli`](plugins/antigravity-cli) | Runs Antigravity CLI (`agy acp`) in BB with per-session isolation, background task promotion, extended async quiet hold, and usage/health checks. |
+| Antigravity CLI | [`plugins/antigravity-cli`](plugins/antigravity-cli) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, tip fork, `/compact`, live `/swarm` board, background task tracking, and extended async quiet hold. |
 | ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, and component states. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Cockpit & Parallel Workbench for BB: active/parked features, Feature Hub & Delivery Matrix, decoupled projects/workspaces, and agent access control. |
 | Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
