@@ -12,10 +12,8 @@
  */
 
 import type { ThreadFamily } from "./inbox.ts";
-import { orderFamilies } from "./ordering.ts";
 import type { StatusRollup } from "./rollup.ts";
-import type { ProjectNode, WorkspaceNode } from "./tree.ts";
-import { NO_WORKSPACE_KEY, type Workspace } from "./workspace-index.ts";
+import type { Workspace } from "./workspace-index.ts";
 
 export type WorkspaceOpenTarget =
   | { readonly kind: "thread"; readonly threadId: string }
@@ -62,32 +60,6 @@ export function workspaceOpenTarget(input: {
   return earliest === null ? { kind: "new-chat" } : { kind: "thread", threadId: earliest.id };
 }
 
-/**
- * A project's rows in the workspaces view.
- *
- * One row per workspace, checkout first, in the order the tree already worked
- * out. A conversation with no workspace — the personal project's, mostly — has
- * no row to stand behind, so it is drawn as a compact row of its own, newest
- * activity first, since there is no workspace order to keep.
- */
-export interface ProjectWorkspaceRows {
-  readonly workspaces: readonly WorkspaceNode[];
-  readonly loose: readonly ThreadFamily[];
-}
-
-export function projectWorkspaceRows(node: ProjectNode, now: number): ProjectWorkspaceRows {
-  const loose = node.workspaces.find((workspace) => workspace.ref.key === NO_WORKSPACE_KEY);
-  return {
-    workspaces: node.workspaces.filter((workspace) => workspace.ref.key !== NO_WORKSPACE_KEY),
-    loose: orderFamilies(loose?.families ?? [], {
-      manual: undefined,
-      mode: "updated-desc",
-      now,
-    }),
-  };
-}
-
-/** What a workspace row's leading glyph should show. */
 export const WORKSPACE_GLYPH_KINDS = ["status", "pull-request", "type"] as const;
 export type WorkspaceGlyphKind = (typeof WORKSPACE_GLYPH_KINDS)[number];
 

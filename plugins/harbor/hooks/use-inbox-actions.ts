@@ -281,7 +281,6 @@ export function useInboxActions(input: {
       ],
       expandedWorkspaces: [],
       expandedFeatures: [],
-      expandedPersonalProjects: [],
       expandedInactiveProjects: [],
     });
   }, [

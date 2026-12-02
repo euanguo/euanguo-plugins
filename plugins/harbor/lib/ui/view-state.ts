@@ -93,15 +93,6 @@ export interface HarborViewState {
    */
   readonly archivedProjects: readonly string[];
   /**
-   * Personal projects the user opened in the workspaces view.
-   *
-   * Folded is the default there: the personal project is a long tail of
-   * one-off conversations, and the workspaces above it are the work. The set
-   * stores the opened ones, like `expandedWorkspaces`. The thread view keeps
-   * the ordinary project default and does not read this.
-   */
-  readonly expandedPersonalProjects: readonly string[];
-  /**
    * Features the user opened, where collapsed is the default across both views
    * so active conversations in the feature root stay compact.
    */
@@ -132,7 +123,6 @@ export function defaultViewState(): HarborViewState {
     expandedFamilies: [],
     collapsedFamilies: [],
     archivedProjects: [],
-    expandedPersonalProjects: [],
     expandedFeatures: [],
     expandedInactiveProjects: [],
     parkedFeaturesOpen: false,
@@ -223,7 +213,6 @@ export function decodeViewState(raw: string | null): HarborViewState {
     // knows, simply stops being drawn: the read is per field, like every other
     // list here.
     archivedProjects: readIds(parsed.archivedProjects),
-    expandedPersonalProjects: readIds(parsed.expandedPersonalProjects),
     expandedFeatures: readIds(parsed.expandedFeatures),
     expandedInactiveProjects: readIds(parsed.expandedInactiveProjects),
     parkedFeaturesOpen: parsed.parkedFeaturesOpen === true,
@@ -265,7 +254,6 @@ export function writeViewState(
         expandedFamilies: [...state.expandedFamilies],
         collapsedFamilies: [...state.collapsedFamilies],
         archivedProjects: [...state.archivedProjects],
-        expandedPersonalProjects: [...state.expandedPersonalProjects],
         expandedFeatures: [...state.expandedFeatures],
         expandedInactiveProjects: [...state.expandedInactiveProjects],
         parkedFeaturesOpen: state.parkedFeaturesOpen,

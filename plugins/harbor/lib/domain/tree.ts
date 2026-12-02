@@ -381,7 +381,10 @@ function buildProjectNode(input: ProjectRow & {
   const inFeatures =
     leadFeatureId === null ? null : { count: featureIds.length, featureId: leadFeatureId };
   if (familiesByKey.has(NO_WORKSPACE_KEY)) {
-    refsByKey.set(NO_WORKSPACE_KEY, NO_WORKSPACE_REF);
+    refsByKey.set(NO_WORKSPACE_KEY, {
+      ...NO_WORKSPACE_REF,
+      label: project.isPersonal ? "Personal workspace" : "Workspace",
+    });
   }
 
   const refs = disambiguateWorkspaceLabels([...refsByKey.values()]);

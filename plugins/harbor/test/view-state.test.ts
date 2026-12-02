@@ -58,7 +58,6 @@ describe("view state persistence", () => {
       collapsedProjects: ["proj_1"],
       expandedWorkspaces: ["env_1", longWorkspaceKey],
       expandedFamilies: ["thr_1"],
-      expandedPersonalProjects: ["proj_personal"],
       expandedInactiveProjects: ["proj_inactive"],
       parkedFeaturesOpen: true,
       snoozedOpen: true,

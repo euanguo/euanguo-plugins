@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { normalizeWorkspacePath } from "../lib/domain/workspace-key.ts";
+import {
+  normalizeWorkspacePath,
+  personalWorkspaceKey,
+} from "../lib/domain/workspace-key.ts";
 import {
   disambiguateWorkspaceLabels,
   shouldShowWorkspaces,
@@ -186,9 +189,37 @@ describe("workspace identity", () => {
     assert.match(ref.label, /Unresolved/);
   });
 
-  it("keeps personal and absent environments out of workspace rows", () => {
+  it("maps personal-workspace environments to a real shared workspace while preserving NO_WORKSPACE_REF when absent", () => {
     assert.equal(workspaceRefOf(thread(null)).kind, "personal");
-    assert.equal(workspaceRefOf(thread({ id: "scratch", name: null, branchName: null, providerId: "personal-workspace", workspaceDisplayKind: "other" })).kind, "personal");
+    const ref = workspaceRefOf(
+      thread({
+        id: "scratch",
+        name: null,
+        branchName: null,
+        providerId: "personal-workspace",
+        workspaceDisplayKind: "other",
+      }),
+    );
+    assert.equal(ref.kind, "personal");
+    assert.equal(ref.key, personalWorkspaceKey("host_fixture", "proj_fixture"));
+    assert.equal(ref.label, "Personal workspace");
+
+    const local: WorkspaceRef = {
+      ...ref,
+      key: personalWorkspaceKey("host_local", "proj_personal"),
+      hostId: "host_local",
+    };
+    const remote: WorkspaceRef = {
+      ...ref,
+      key: personalWorkspaceKey("host_remote", "proj_personal"),
+      hostId: "host_remote",
+      environmentId: "env_remote",
+      environmentIds: ["env_remote"],
+    };
+    assert.deepEqual(
+      disambiguateWorkspaceLabels([local, remote]).map((item) => item.label),
+      ["Personal workspace", "Personal workspace"],
+    );
   });
 });
 

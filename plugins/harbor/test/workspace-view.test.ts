@@ -5,15 +5,10 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { buildInboxView } from "../lib/domain/inbox-view.ts";
 import type { ThreadFamily } from "../lib/domain/inbox.ts";
 import { rollupThreads } from "../lib/domain/rollup.ts";
-import type { ProjectNode, WorkspaceNode } from "../lib/domain/tree.ts";
 import type { WorkspaceEnvironmentDescriptor } from "../lib/domain/workspace.ts";
-import { NO_WORKSPACE_REF } from "../lib/domain/workspace.ts";
+import { personalWorkspaceKey } from "../lib/domain/workspace-key.ts";
+import { workspaceTabs } from "../lib/domain/workspace-tabs.ts";
 import {
-  NO_WORKSPACE_KEY,
-  type Workspace,
-} from "../lib/domain/workspace-index.ts";
-import {
-  projectWorkspaceRows,
   workspaceGlyphKind,
   workspaceOpenTarget,
   workspaceTypeIcon,
@@ -65,25 +60,6 @@ function environment(id: string, path: string, projectId = "proj_a"): WorkspaceE
     workspaceDisplayKind: "unmanaged-worktree",
   };
 }
-
-const index = testWorkspaceIndex({
-  environments: {
-    env_a: environment("env_a", "/code/a"),
-    env_b: environment("env_b", "/code/a-features/b"),
-  },
-});
-const workspaceA = index.byKey.get("ws:host_a:/code/a") as Workspace;
-const workspaceB = index.byKey.get("ws:host_a:/code/a-features/b") as Workspace;
-
-const workspaceNode = (
-  workspace: Workspace,
-  families: ThreadFamily[],
-  now = 1_000,
-): WorkspaceNode => ({
-  ref: workspace,
-  families,
-  rollup: rollupThreads(families.flatMap((item) => [item.root, ...item.children]), now),
-});
 
 describe("where a click on a workspace row goes", () => {
   const families = [
@@ -174,63 +150,107 @@ describe("a workspace row's leading glyph", () => {
   });
 });
 
-function projectNode(workspaces: WorkspaceNode[]): ProjectNode {
-  return {
-    project: {
-      id: "proj_a",
-      name: "a",
-      isPersonal: false,
-      href: "/projects/proj_a",
-      settingsHref: "/projects/proj_a/settings",
-    },
-    families: workspaces.flatMap((workspace) => workspace.families),
-    workspaces,
-    inactiveWorkspaces: [],
-    showWorkspaces: true,
-    rollup: rollupThreads([], 1_000),
-    repoKey: null,
-    mergedProjectIds: ["proj_a"],
-    foreignClaimProjectIds: [],
-    inFeatures: null,
-  };
-}
+describe("personal workspaces unified with normal workspaces", () => {
+  it("groups personal-workspace conversations into one workspace node and header tab strip", () => {
+    const personalEnv = (id: string, path: string): WorkspaceEnvironmentDescriptor => ({
+      id,
+      projectId: "proj_personal",
+      hostId: "host_a",
+      path,
+      isGitRepo: false,
+      isWorktree: false,
+      branchName: null,
+      name: null,
+      providerId: "personal-workspace",
+      workspaceDisplayKind: "other",
+    });
+    const paths = {
+      environments: {
+        env_p1: personalEnv("env_p1", "/home/u/.bb/plugins/environment-personal-workspace/host-data/workspaces/thr_1"),
+        env_p2: personalEnv("env_p2", "/home/u/.bb/plugins/environment-personal-workspace/host-data/workspaces/thr_2"),
+      },
+      projects: {},
+    };
+    const workspaceIndex = testWorkspaceIndex({ environments: paths.environments });
+    const t1 = thread("thr_1", 10, {
+      projectId: "proj_personal",
+      host: { id: "host_a", name: "Local" },
+      environment: {
+        id: "env_p1",
+        name: null,
+        branchName: null,
+        providerId: "personal-workspace",
+        workspaceDisplayKind: "other",
+      } as PluginSidebarThread["environment"],
+    });
+    const t2 = thread("thr_2", 20, {
+      projectId: "proj_personal",
+      host: { id: "host_a", name: "Local" },
+      environment: {
+        id: "env_p2",
+        name: null,
+        branchName: null,
+        providerId: "personal-workspace",
+        workspaceDisplayKind: "other",
+      } as PluginSidebarThread["environment"],
+    });
 
-describe("what a project draws under its workspaces view", () => {
-  it("keeps every workspace, empty ones included, and the conversations with none", () => {
-    const rows = projectWorkspaceRows(
-      projectNode([
-        workspaceNode(workspaceA, [family(thread("a1", 10))]),
-        workspaceNode(workspaceB, []),
+    const view = buildInboxView({
+      threads: [t1, t2],
+      projects: [
         {
-          ref: NO_WORKSPACE_REF,
-          families: [family(thread("loose-old", 5)), family(thread("loose-new", 50))],
-          rollup: rollupThreads([], 1_000),
+          id: "proj_personal",
+          name: "Personal",
+          isPersonal: true,
+          href: "/projects/proj_personal",
+          settingsHref: "/projects/proj_personal/settings",
         },
-      ]),
-      1_000,
-    );
-    assert.deepEqual(rows.workspaces.map((workspace) => workspace.ref.key), [workspaceA.key, workspaceB.key]);
+      ],
+      parkedThreadIds: new Set(),
+      shelfFor: () => "active",
+      wakeAtFor: () => null,
+      now: 1_000,
+      filterPreset: "all",
+      searchQuery: "",
+      selectedRootIds: new Set(),
+      selectionMode: false,
+      sidebarMode: "workspaces",
+      groupScope: { kind: "all" },
+      organization: { assignment: {}, sections: [] },
+      organizationIds: new Set(),
+      groups: [],
+      viewPreferences: {
+        organizationMode: "project",
+        projectSort: "manual",
+        threadSort: "manual",
+        worktreeSort: "manual",
+      },
+      projectOrder: {},
+      familyOrder: {},
+      workspaceOrder: {},
+      paths,
+      workspaceIndex,
+      repoFacts: { repoKeyByProject: {} },
+      workspaceOwnership: undefined,
+      unseenWorkspaces: undefined,
+      mergeRepos: false,
+      features: [],
+      featureAdoptions: {},
+    });
+
+    const personalProject = view.treeNodes[0]?.projects[0];
+    assert.ok(personalProject);
+    assert.equal(personalProject.workspaces.length, 1);
+    const workspace = personalProject.workspaces[0];
+    assert.ok(workspace);
+    assert.equal(workspace.ref.key, personalWorkspaceKey("host_a", "proj_personal"));
+    assert.equal(workspace.families.length, 2);
+
+    const tabs = workspaceTabs([t1, t2], workspace.ref.key, "thr_1", workspaceIndex, 1_000);
     assert.deepEqual(
-      rows.loose.map((item) => item.root.id),
-      ["loose-new", "loose-old"],
-      "the personal bucket reads newest activity first",
+      tabs.map((tab) => tab.thread.id),
+      ["thr_2", "thr_1"],
     );
-  });
-
-  it("draws no conversation row for a workspace that holds one", () => {
-    const rows = projectWorkspaceRows(
-      projectNode([workspaceNode(workspaceA, [family(thread("a1", 10))])]),
-      1_000,
-    );
-    assert.equal(rows.loose.length, 0);
-    assert.equal(rows.workspaces.length, 1);
-  });
-});
-
-/** The personal bucket's key is shared with the tree; a rename there is a silent split. */
-describe("the personal bucket", () => {
-  it("is the key `projectWorkspaceRows` looks for", () => {
-    assert.equal(NO_WORKSPACE_REF.key, NO_WORKSPACE_KEY);
   });
 });
 

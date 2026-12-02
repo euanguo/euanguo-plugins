@@ -51,7 +51,11 @@ export function WorkspaceBreadcrumb({
   const environmentId = environment?.id ?? thread?.environment?.id ?? null;
   const key =
     environmentId === null ? undefined : index.byEnvironmentId.get(environmentId);
-  const workspace = key === undefined ? undefined : index.byKey?.get(key);
+  const workspace =
+    (key === undefined ? undefined : index.byKey?.get(key)) ??
+    (thread === undefined
+      ? undefined
+      : (index.workspaceOfThread(thread) ?? undefined));
   const resolvedProjectId = projectId || thread?.projectId || "";
   const project = projects.find((entry) => entry.id === resolvedProjectId);
   const startRename = () => {

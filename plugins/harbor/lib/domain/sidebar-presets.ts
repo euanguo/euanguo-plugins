@@ -65,6 +65,30 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   dedupeWorktreeRows: true,
 };
 
+const WORKSPACE_BOARD_ROW_LAYOUT: SidebarPresetAppearance["sidebarRowLayout"] = {
+  top: [
+    "status:dot",
+    "pin",
+    "title:truncate",
+    "spacer",
+    "host:remote",
+    "diff",
+    "pullRequest",
+    "children:tree",
+    "time:smart",
+  ],
+  middle: [],
+  bottom: [],
+  hidden: [
+    "project:cross-project",
+    "branch:wide",
+    "conflict",
+    "subagents",
+    "provider",
+  ],
+  keep: [],
+};
+
 export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "work-cockpit",
@@ -93,29 +117,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
         bottom: ["modeSwitcher:full"],
         hidden: ["pinned:all-groups", "working"],
       },
-      sidebarRowLayout: {
-        top: [
-          "status:dot",
-          "pin",
-          "title:truncate",
-          "spacer",
-          "host:remote",
-          "diff",
-          "pullRequest",
-          "children:tree",
-          "time:smart",
-        ],
-        middle: [],
-        bottom: [],
-        hidden: [
-          "project:cross-project",
-          "branch:wide",
-          "conflict",
-          "subagents",
-          "provider",
-        ],
-        keep: [],
-      },
+      sidebarRowLayout: WORKSPACE_BOARD_ROW_LAYOUT,
       worktreeGrouping: "always",
       dedupeWorktreeRows: true,
     },
@@ -205,6 +207,27 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
       showQuickActions: true,
+    },
+  },
+  {
+    id: "clean-workspaces",
+    label: "Clean Workspaces",
+    tagline:
+      "Streamlined Workspaces view with Features and bottom mode bar hidden while keeping group tabs and workspace cards.",
+    summaryChips: ["Workspaces mode", "No Features", "No bottom bar", "Group tabs kept"],
+    sidebarMode: "workspaces",
+    appearance: {
+      ...FULL_BLOCKS_BASE,
+      sidebarSectionLayout: {
+        top: ["groupTabs:always"],
+        before: [],
+        after: ["snoozed", "settled"],
+        bottom: [],
+        hidden: ["pinned:all-groups", "working", "featuresSwitch:auto", "modeSwitcher:full"],
+      },
+      sidebarRowLayout: WORKSPACE_BOARD_ROW_LAYOUT,
+      worktreeGrouping: "always",
+      dedupeWorktreeRows: true,
     },
   },
 ] as const;

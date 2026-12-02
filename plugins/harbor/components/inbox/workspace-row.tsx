@@ -316,7 +316,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                   ) : (
                     <>
                       <Icon
-                        name={row.ref.kind === "git-worktree" ? "GitBranch" : "Folder"}
+                        name={workspaceTypeIcon(row.ref)}
                         className="size-3 shrink-0 text-muted-foreground/60"
                         aria-hidden
                       />

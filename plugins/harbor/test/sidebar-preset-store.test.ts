@@ -61,6 +61,7 @@ describe("sidebar preset store & schemas", () => {
     assert.equal(customPresetIdSchema.safeParse("clean-slate").success, false);
     assert.equal(customPresetIdSchema.safeParse("focus-stream").success, false);
     assert.equal(customPresetIdSchema.safeParse("workspace-board").success, false);
+    assert.equal(customPresetIdSchema.safeParse("clean-workspaces").success, false);
     assert.equal(customPresetIdSchema.safeParse("__proto__").success, false);
     assert.equal(customPresetIdSchema.safeParse("custom-focus").success, true);
 

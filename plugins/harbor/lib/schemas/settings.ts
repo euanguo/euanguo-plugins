@@ -70,6 +70,7 @@ export const SIDEBAR_PRESET_IDS = [
   "workspace-board",
   "focus-stream",
   "clean-slate",
+  "clean-workspaces",
 ] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];

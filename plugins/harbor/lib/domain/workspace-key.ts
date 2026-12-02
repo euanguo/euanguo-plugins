@@ -67,3 +67,17 @@ export function physicalWorkspaceKey(
 export function environmentWorkspaceKey(environmentId: string): WorkspaceKey {
   return `environment:${environmentId}` as WorkspaceKey;
 }
+
+/**
+ * The shared workspace key for a project's personal-workspace conversations
+ * on one machine (`ws:personal:<hostId>:<projectId>`). bb allocates one
+ * ephemeral sandbox directory per conversation under `environment-personal-workspace`,
+ * so folding them by `(hostId, projectId)` gives them one unified workspace card
+ * and one conversation tab strip just like any directory checkout.
+ */
+export function personalWorkspaceKey(
+  hostId: string | null,
+  projectId: string,
+): WorkspaceKey {
+  return `ws:personal:${hostId ?? "local"}:${projectId}` as WorkspaceKey;
+}

@@ -28,6 +28,12 @@ export function WorkspaceMenu({
   const archiveEnvironmentThreads = useArchiveEnvironmentThreads();
   const targetEnvironmentId =
     workspace.canonicalEnvironmentId ?? environmentId;
+  const archiveTargets =
+    workspace.environmentIds.length > 0
+      ? workspace.environmentIds
+      : targetEnvironmentId === null
+        ? []
+        : [targetEnvironmentId];
   const isWorktree = workspace.kind === "git-worktree";
 
   return (
@@ -47,10 +53,12 @@ export function WorkspaceMenu({
       <MenuItem
         icon="Archive"
         label="Archive all conversations"
-        disabled={targetEnvironmentId === null}
+        disabled={archiveTargets.length === 0}
         onSelect={() => {
-          if (targetEnvironmentId === null) return;
-          void archiveEnvironmentThreads(targetEnvironmentId).catch(() =>
+          if (archiveTargets.length === 0) return;
+          void Promise.all(
+            archiveTargets.map((id) => archiveEnvironmentThreads(id)),
+          ).catch(() =>
             toast.error("Could not archive these conversations."),
           );
         }}

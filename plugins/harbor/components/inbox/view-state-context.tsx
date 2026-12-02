@@ -34,12 +34,6 @@ export interface HarborViewStateApi {
   isArchivedShelfOn: (projectId: string) => boolean;
   setArchivedShelf: (projectId: string, on: boolean) => void;
   /**
-   * Whether the personal project is open in the workspaces view, where it
-   * starts folded. The thread view uses `isProjectCollapsed` for it instead.
-   */
-  isPersonalProjectExpanded: (projectId: string) => boolean;
-  setPersonalProjectExpanded: (projectId: string, expanded: boolean) => void;
-  /**
    * Whether a feature is expanded; folded is the default across both views so
    * multi-feature lists stay scannable.
    */

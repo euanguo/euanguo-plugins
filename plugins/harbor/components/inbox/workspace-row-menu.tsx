@@ -116,7 +116,7 @@ export function useWorkspaceRowMenuModel({
       separatorBefore: true,
       onSelect: () => treeActions.onRevealFeature?.(feature.id),
     });
-  } else {
+  } else if (node.ref.kind !== "personal") {
     if (
       node.ref.environmentId !== null &&
       treeActions.onAdoptWorkspace !== undefined &&

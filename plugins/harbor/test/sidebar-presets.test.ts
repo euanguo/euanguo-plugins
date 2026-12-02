@@ -29,10 +29,16 @@ import { appearancePatchSchema } from "../lib/schemas/settings.ts";
 import type { UserSidebarPreset } from "../lib/schemas/sidebar-preset.ts";
 
 describe("sidebar presets and element capabilities", () => {
-  it("validates all 4 redesigned presets and detects active vs custom states", () => {
+  it("validates all 5 built-in presets and detects active vs custom states", () => {
     assert.deepEqual(
       SIDEBAR_PRESETS.map((preset) => preset.id),
-      ["work-cockpit", "workspace-board", "focus-stream", "clean-slate"],
+      [
+        "work-cockpit",
+        "workspace-board",
+        "focus-stream",
+        "clean-slate",
+        "clean-workspaces",
+      ],
     );
     assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 26);
 
@@ -94,6 +100,16 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(workspaceBoard.sidebarMode, "workspaces");
     assert.equal(featuresSurfaceModeFromLayout(wsSections), "auto");
     assert.equal(workspaceBoard.appearance.dedupeWorktreeRows, true);
+
+    const cleanWorkspaces = getSidebarPreset("clean-workspaces");
+    const cleanWsSections = resolveSidebarSectionLayout(
+      cleanWorkspaces.appearance.sidebarSectionLayout,
+    );
+    assert.equal(cleanWorkspaces.sidebarMode, "workspaces");
+    assert.equal(featuresSurfaceModeFromLayout(cleanWsSections), "off");
+    assert.equal(isSidebarSectionVisible(cleanWsSections, "modeSwitcher"), false);
+    assert.equal(isSidebarSectionVisible(cleanWsSections, "groupTabs"), true);
+    assert.equal(cleanWorkspaces.appearance.dedupeWorktreeRows, true);
 
     const focusStream = getSidebarPreset("focus-stream");
     const focusSections = resolveSidebarSectionLayout(

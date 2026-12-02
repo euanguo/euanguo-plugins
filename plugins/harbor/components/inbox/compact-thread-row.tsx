@@ -32,14 +32,6 @@ import { cn } from "@/lib/ui/utils";
 
 export type CompactThreadRowProps =
   | {
-      variant: "loose";
-      thread: PluginSidebarThread;
-      active: boolean;
-      now: number;
-      sidebarRowLayout?: SidebarRowLayout;
-      onNavigate: () => void;
-    }
-  | {
       variant: "parked";
       thread: PluginSidebarThread;
       active: boolean;
@@ -60,8 +52,7 @@ export type CompactThreadRowProps =
     };
 
 /**
- * Unified single-line thread row shared by Workspaces-mode loose rows,
- * Snoozed/Settled shelf rows, and Archived shelf rows.
+ * Unified single-line thread row shared by Snoozed/Settled and Archived shelves.
  */
 export const CompactThreadRow = memo(function CompactThreadRow(
   props: CompactThreadRowProps,
@@ -84,53 +75,6 @@ export const CompactThreadRow = memo(function CompactThreadRow(
   const rowStatusLabel: RowStatusLabelMode =
     variant === "archived" ? "off" : layoutRowStatusLabel(rowLayout);
   const rowState = familyStatus([thread], now);
-
-  if (variant === "loose") {
-    return (
-      <ThreadRowMenu thread={thread}>
-        <div
-          className={cn(
-            "group/compact relative flex h-7 items-center gap-1.5 rounded-md pr-1.5 text-xs",
-            statusDisplay === "off" ? "pl-3" : "pl-2",
-            active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
-          )}
-        >
-          <ThreadRowLink
-            thread={thread}
-            active={active}
-            onNavigate={onNavigate}
-            ariaLabel={title}
-            shortcutTarget={false}
-            splitSource={false}
-            className="rounded-md"
-          />
-          <FamilyStatusIcon
-            status={rowState}
-            variant={statusDisplay}
-            className="size-4"
-          />
-          <span
-            className={cn(
-              "pointer-events-none relative min-w-0 flex-1 truncate",
-              familyTitleClass(rowState.kind),
-            )}
-          >
-            {title}
-          </span>
-          {showTime ? (
-            <span className="pointer-events-none relative shrink-0">
-              <StatusOrTime
-                thread={thread}
-                now={now}
-                statusDisplay={statusDisplay}
-                rowStatusLabel={rowStatusLabel}
-              />
-            </span>
-          ) : null}
-        </div>
-      </ThreadRowMenu>
-    );
-  }
 
   const isArchived = variant === "archived";
   const restoreLabel = isArchived

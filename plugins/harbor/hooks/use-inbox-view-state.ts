@@ -107,17 +107,6 @@ export function useInboxViewState(): InboxViewStateApi {
           ...current,
           archivedProjects: withId(current.archivedProjects, projectId, on),
         })),
-      isPersonalProjectExpanded: (projectId) =>
-        state.expandedPersonalProjects.includes(projectId),
-      setPersonalProjectExpanded: (projectId, expanded) =>
-        patchWith((current) => ({
-          ...current,
-          expandedPersonalProjects: withId(
-            current.expandedPersonalProjects,
-            projectId,
-            expanded,
-          ),
-        })),
       isFeatureExpanded: (featureId) => state.expandedFeatures.includes(featureId),
       setFeatureExpanded: (featureId, expanded) =>
         patchWith((current) => ({

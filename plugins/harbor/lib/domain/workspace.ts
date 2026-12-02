@@ -10,6 +10,7 @@ import type {
 import {
   environmentWorkspaceKey,
   normalizeWorkspacePath,
+  personalWorkspaceKey,
   physicalWorkspaceKey,
 } from "./workspace-key.ts";
 import type { WorkspaceOwnershipMap } from "./workspace-ownership.ts";
@@ -50,7 +51,7 @@ export interface WorkspaceRef extends WorkspaceActivityMeta {
 export const NO_WORKSPACE_REF: WorkspaceRef = {
   kind: "personal",
   key: "__no_workspace__",
-  label: "No workspace",
+  label: "Personal workspace",
   alias: null,
   branch: null,
   environmentId: null,
@@ -95,12 +96,13 @@ function labelFor(
   if (kind === "nested-checkout") return basename(path) ?? "Nested checkout";
   if (kind === "external-checkout") return basename(path) ?? "External checkout";
   if (kind === "external-directory") return basename(path) ?? "External directory";
+  if (kind === "personal") return "Personal workspace";
   if (kind === "unresolved") {
     return environmentId === null
       ? "Unresolved workspace"
       : `Unresolved · ${environmentId.slice(-8)}`;
   }
-  return "No workspace";
+  return "Personal workspace";
 }
 
 /**
@@ -207,12 +209,30 @@ export function workspaceRefOf(
   ownership: WorkspaceOwnershipMap | undefined = undefined,
 ): WorkspaceRef {
   const environment = thread.environment;
-  if (environment === null || environment.providerId === PERSONAL_WORKSPACE_PROVIDER) return NO_WORKSPACE_REF;
+  if (environment === null) return NO_WORKSPACE_REF;
 
   const descriptor = environment.id === null ? undefined : environments.get(environment.id);
   if (descriptor === undefined) {
     const branch = clean(environment.branchName);
     const alias = clean(environment.name);
+    if (environment.providerId === PERSONAL_WORKSPACE_PROVIDER) {
+      return {
+        kind: "personal",
+        key: personalWorkspaceKey(thread.host?.id ?? null, thread.projectId),
+        label: alias ?? "Personal workspace",
+        alias,
+        branch: null,
+        environmentId: environment.id,
+        environmentIds: environment.id === null ? [] : [environment.id],
+        path: null,
+        hostId: thread.host?.id ?? null,
+        diagnostic: null,
+        managed: true,
+        createdAt: null,
+        dangling: false,
+        lastActiveAt: null,
+      };
+    }
     return {
       kind: "unresolved",
       key: environmentWorkspaceKey(environment.id ?? "unknown"),
@@ -245,22 +265,36 @@ export function workspaceRefOf(
  * It must be the ref its own threads would have produced: `key` is the identity
  * the tree groups by, so any difference here would split one worktree into two
  * rows rather than merging them into one.
- *
- * Null when the environment is not a workspace at all — a personal one, which
- * `workspaceRefOf` reports as the no-workspace bucket instead.
  */
 export function workspaceRefOfEnvironment(
   descriptor: WorkspaceEnvironmentDescriptor,
   projects: ReadonlyMap<string, WorkspaceProjectDescriptor> = new Map(),
   ownership: WorkspaceOwnershipMap | undefined = undefined,
 ): WorkspaceRef | null {
-  if (descriptor.providerId === PERSONAL_WORKSPACE_PROVIDER) return null;
   const ownershipRow = ownership?.[descriptor.id];
   const ownerProjectId = ownershipRow?.ownerProjectId ?? descriptor.projectId;
+  const alias = clean(descriptor.name);
+  if (descriptor.providerId === PERSONAL_WORKSPACE_PROVIDER) {
+    return {
+      kind: "personal",
+      key: personalWorkspaceKey(descriptor.hostId, ownerProjectId),
+      label: alias ?? "Personal workspace",
+      alias,
+      branch: null,
+      environmentId: descriptor.id,
+      environmentIds: [descriptor.id],
+      path: null,
+      hostId: descriptor.hostId,
+      diagnostic: null,
+      managed: descriptor.managed ?? true,
+      createdAt: descriptor.createdAt ?? null,
+      dangling: descriptor.dangling ?? false,
+      lastActiveAt: descriptor.updatedAt ?? null,
+    };
+  }
   const project = projects.get(ownerProjectId);
   const kind = ownershipRow?.kind ?? classifyWorkspace(descriptor, project);
   const path = normalizeWorkspacePath(descriptor.path);
-  const alias = clean(descriptor.name);
   const branch = clean(descriptor.branchName);
   const key = path === null
     ? environmentWorkspaceKey(descriptor.id)
@@ -308,7 +342,7 @@ export function classifyWorktreeTier(input: {
   const dangling = ref.dangling ?? false;
   const lastActiveAt = input.lastActiveAt ?? ref.lastActiveAt ?? null;
 
-  if (ref.kind === "project-checkout") return "primary";
+  if (ref.kind === "project-checkout" || ref.kind === "personal") return "primary";
   if (isActiveWorkspace) return "primary";
   if (openFamilyCount > 0) return "primary";
   if (hasOpenPullRequest) return "primary";
@@ -331,9 +365,13 @@ export function classifyWorktreeTier(input: {
 /** Add enough context to labels that collide inside one project. */
 export function disambiguateWorkspaceLabels(refs: readonly WorkspaceRef[]): WorkspaceRef[] {
   const counts = new Map<string, number>();
-  for (const ref of refs) counts.set(ref.label, (counts.get(ref.label) ?? 0) + 1);
+  for (const ref of refs) {
+    if (ref.kind === "personal" && ref.path === null) continue;
+    counts.set(ref.label, (counts.get(ref.label) ?? 0) + 1);
+  }
   const seen = new Map<string, number>();
   return refs.map((ref) => {
+    if (ref.kind === "personal" && ref.path === null) return ref;
     if ((counts.get(ref.label) ?? 0) <= 1) return ref;
     const index = (seen.get(ref.label) ?? 0) + 1;
     seen.set(ref.label, index);

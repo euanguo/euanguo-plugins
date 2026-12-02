@@ -223,22 +223,30 @@ export function useNewThread(input: {
   const seedFromWorkspace = useCallback((launch: WorkspaceLaunch) => {
     const { node, projectId, projectName } = launch;
     const environment: NewThreadSeed["environment"] =
-      node.ref.environmentId === null
-        ? node.ref.path !== null && node.ref.hostId !== null
-          ? ({
+      node.ref.kind === "personal"
+        ? node.ref.hostId === null
+          ? { type: "project-default" }
+          : {
               type: "host",
               hostId: node.ref.hostId,
-              workspace: {
-                type: "unmanaged",
-                path: node.ref.path,
-                branch:
-                  node.ref.branch === null
-                    ? undefined
-                    : { kind: "existing", name: node.ref.branch },
-              },
-            } satisfies NonNullable<NewThreadSeed["environment"]>)
-          : undefined
-        : { type: "reuse", environmentId: node.ref.environmentId };
+              workspace: { type: "personal" },
+            }
+        : node.ref.environmentId === null
+          ? node.ref.path !== null && node.ref.hostId !== null
+            ? ({
+                type: "host",
+                hostId: node.ref.hostId,
+                workspace: {
+                  type: "unmanaged",
+                  path: node.ref.path,
+                  branch:
+                    node.ref.branch === null
+                      ? undefined
+                      : { kind: "existing", name: node.ref.branch },
+                },
+              } satisfies NonNullable<NewThreadSeed["environment"]>)
+            : undefined
+          : { type: "reuse", environmentId: node.ref.environmentId };
     setSeed({
       projectId,
       projectName,

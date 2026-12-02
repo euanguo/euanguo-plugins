@@ -232,6 +232,15 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       }
       return undefined;
     }
+    if (
+      workspace?.kind === "personal" ||
+      fallbackEnv?.environmentProviderId === "personal-workspace"
+    ) {
+      const hostId = workspace?.hostId ?? fallbackEnv?.hostId ?? null;
+      return hostId === null
+        ? { type: "project-default" }
+        : { type: "host", hostId, workspace: { type: "personal" } };
+    }
     if (environmentId === null) return undefined;
     return { type: "reuse", environmentId };
   }, [environmentId, feature, targetFeatureId, workspace]);

@@ -12,7 +12,6 @@ import {
 } from "@/components/inbox/drop-indicator";
 import { InFeaturesLine } from "@/components/inbox/feature-tree-panel";
 import { buildProjectHoverPreview } from "@/components/inbox/hover-preview-builders";
-import { CompactThreadRow } from "@/components/inbox/compact-thread-row";
 import { useProjectRowMenuModel } from "@/components/inbox/project-menu";
 import { PageControls } from "@/components/inbox/page-controls";
 import { visibleRows } from "@/lib/domain/paging";
@@ -42,7 +41,6 @@ import type {
   ProjectNode as ProjectNodeModel,
   WorkspaceNode,
 } from "@/lib/domain/tree";
-import { projectWorkspaceRows } from "@/lib/domain/workspace-view";
 import type { ProjectGroup } from "@/lib/domain/groups";
 import {
   automaticProjectColor,
@@ -99,19 +97,9 @@ export const ProjectNode = memo(function ProjectNode({
   const actions = useThreadActions();
   const viewState = useHarborViewState();
   const workspacesMode = treeActions.firstLevel === "workspaces";
-  /**
-   * The personal project starts folded in the workspaces view: it is a long
-   * tail of one-off conversations, and the workspaces above it are the work.
-   * The thread view keeps the ordinary project default.
-   */
-  const personal = workspacesMode && node.project.isPersonal;
-  const expanded = personal
-    ? viewState.isPersonalProjectExpanded(node.project.id)
-    : !viewState.isProjectCollapsed(node.project.id);
+  const expanded = !viewState.isProjectCollapsed(node.project.id);
   const setExpanded = (open: boolean) =>
-    personal
-      ? viewState.setPersonalProjectExpanded(node.project.id, open)
-      : viewState.setProjectCollapsed(node.project.id, !open);
+    viewState.setProjectCollapsed(node.project.id, !open);
   const listId = useId();
   const attachListAutoAnimateRef = useListAutoAnimate<HTMLDivElement>();
   const dragStarted = useRef(false);
@@ -147,27 +135,15 @@ export const ProjectNode = memo(function ProjectNode({
    * The project's own thread list, paged. A project that draws a workspace
    * level pages per worktree instead — each of those is a list of its own, and
    * a single limit spanning them would have to drop a worktree row or draw it
-   * claiming to be empty. The loose rows page with it, since they are all the
-   * workspaces view draws under the project.
+   * claiming to be empty.
    */
-  const workspaceRows = workspacesMode ? projectWorkspaceRows(node, live.now) : null;
   const paged = usePagedRows({
-    total:
-      workspaceRows === null
-        ? node.families.length
-        : workspaceRows.loose.length,
+    total: node.families.length,
     pageSize: treeActions.preferences.pageSize,
     searching: live.searching,
   });
   const visibleFamilies = visibleRows(
     node.families,
-    paged.visibleCount,
-    live.activeThreadId,
-    (family) => family.root.id,
-  );
-
-  const visibleLoose = visibleRows(
-    workspaceRows?.loose ?? [],
     paged.visibleCount,
     live.activeThreadId,
     (family) => family.root.id,
@@ -186,11 +162,10 @@ export const ProjectNode = memo(function ProjectNode({
     );
   const showRollup =
     !expanded ||
-    (workspacesMode
-      ? paged.hasMore
-      : node.showWorkspaces
+    (!workspacesMode &&
+      (node.showWorkspaces
         ? hasCollapsedAttentionWorkspace
-        : paged.hasMore);
+        : paged.hasMore));
 
   const preview = buildProjectHoverPreview({
     projectName: node.project.name,
@@ -438,7 +413,7 @@ export const ProjectNode = memo(function ProjectNode({
         rather than on its first child: a child's top margin would collapse
         through it, and a collapsed project would keep a gap it no longer earns.
       */}
-      {workspaceRows !== null ? (
+      {workspacesMode ? (
         <div
           key="by-repo"
           id={listId}
@@ -446,8 +421,8 @@ export const ProjectNode = memo(function ProjectNode({
           className={cn("flex flex-col gap-0.5", expanded && "mt-0.5")}
         >
           {expanded ? (
-            <>
-              {workspaceRows.workspaces.map((workspace) => (
+            node.workspaces.length > 0 ? (
+              node.workspaces.map((workspace) => (
                 <WorkspaceRow
                   key={workspace.ref.key}
                   node={workspace}
@@ -455,27 +430,10 @@ export const ProjectNode = memo(function ProjectNode({
                   projectName={node.project.name}
                   variant="card"
                 />
-              ))}
-              {visibleLoose.map((family) => (
-                  <CompactThreadRow
-                    key={family.root.id}
-                    variant="loose"
-                    thread={family.root}
-                    active={live.activeThreadId === family.root.id}
-                    now={live.now}
-                    sidebarRowLayout={treeActions.preferences.sidebarRowLayout}
-                    onNavigate={treeActions.onNavigate}
-                  />
-              ))}
-              {!live.searching && (paged.hasMore || paged.page > 1) ? (
-                <PageControls {...paged.controlsProps} className="ml-4" />
-              ) : null}
-              {workspaceRows.workspaces.length === 0 &&
-              workspaceRows.loose.length === 0 &&
-              node.inactiveWorkspaces.length === 0 ? (
-                <p className={EMPTY_PROJECT_CLASS}>No workspaces yet</p>
-              ) : null}
-            </>
+              ))
+            ) : node.inactiveWorkspaces.length === 0 ? (
+              <p className={EMPTY_PROJECT_CLASS}>No workspaces yet</p>
+            ) : null
           ) : null}
         </div>
       ) : node.showWorkspaces ? (

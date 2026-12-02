@@ -94,7 +94,10 @@ export function useWorkspaceRow({
 
   const canReorder =
     treeActions.workspaceReorderEnabled && ref.kind === "git-worktree" && !coarse;
-  const canRename = ref.environmentId !== null && ref.kind !== "unresolved";
+  const canRename =
+    ref.environmentId !== null &&
+    ref.kind !== "unresolved" &&
+    ref.kind !== "personal";
   const canRemove = ref.environmentId !== null && ref.kind === "git-worktree";
   const threadCount = node.families.reduce(
     (total, family) => total + 1 + family.children.length,
@@ -102,7 +105,7 @@ export function useWorkspaceRow({
   );
   const rowLabel = workspaceRowLabel(ref, treeActions.preferences.worktreeLabel);
   const path =
-    ref.environmentId === null
+    ref.kind === "personal" || ref.environmentId === null
       ? ref.path
       : (live.paths.environments[ref.environmentId]?.path ?? ref.path);
   const active =

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildTree } from "../lib/domain/tree.ts";
+import { personalWorkspaceKey } from "../lib/domain/workspace-key.ts";
 import { testWorkspaceIndex } from "./_workspace-index.ts";
 import type { ProjectThreadGroup, ThreadFamily } from "../lib/domain/inbox.ts";
 import type { WorktreeSortMode } from "../lib/domain/sort-modes.ts";
@@ -315,11 +316,16 @@ describe("a workspace outlives the conversations in it", () => {
   });
 
   /**
-   * A personal workspace is not a place on disk, so it is not a row: it is what
-   * `workspaceRefOf` reports as the no-workspace bucket.
+   * Personal-workspace sandboxes are ephemeral per conversation on disk, so
+   * they unify into one shared personal workspace row per host and project.
    */
-  it("invents no row for a personal environment", () => {
-    const personal = descriptor("env_personal", "p1", "/work/personal", {
+  it("groups personal environments into a shared workspace row per host and project", () => {
+    const personal = descriptor("env_personal", "p1", "/work/personal/thr_1", {
+      providerId: "personal-workspace",
+      isWorktree: false,
+      workspaceDisplayKind: null,
+    });
+    const personalSecond = descriptor("env_personal_2", "p1", "/work/personal/thr_2", {
       providerId: "personal-workspace",
       isWorktree: false,
       workspaceDisplayKind: null,
@@ -327,7 +333,7 @@ describe("a workspace outlives the conversations in it", () => {
 
     const nodes = tree(
       [group("p1", [])],
-      descriptorMap(personal),
+      descriptorMap(personal, personalSecond),
       projectMap({
         projectId: "p1",
         sourcePath: "/work/repo",
@@ -338,10 +344,15 @@ describe("a workspace outlives the conversations in it", () => {
     const workspaces = nodes.flatMap((node) =>
       node.projects.flatMap((project) => project.workspaces),
     );
-    assert.equal(
-      workspaces.filter((workspace) => workspace.ref.kind !== "personal").length,
-      0,
+    assert.deepEqual(
+      workspaces.map((workspace) => workspace.ref.key),
+      [personalWorkspaceKey("host_1", "p1")],
     );
+    assert.equal(workspaces[0]?.ref.kind, "personal");
+    assert.deepEqual([...(workspaces[0]?.ref.environmentIds ?? [])].sort(), [
+      "env_personal",
+      "env_personal_2",
+    ]);
   });
 });
 
@@ -428,11 +439,15 @@ describe("workspaceRefOfEnvironment", () => {
     assert.deepEqual(fromEnvironment, fromThread);
   });
 
-  it("is null for a personal environment", () => {
+  it("resolves a unified personal workspace ref for a personal environment", () => {
     const item = descriptor("env_personal", "p1", "/work/personal", {
       providerId: "personal-workspace",
     });
-    assert.equal(workspaceRefOfEnvironment(item, new Map()), null);
+    const ref = workspaceRefOfEnvironment(item, new Map());
+    assert.equal(ref?.kind, "personal");
+    assert.equal(ref?.key, personalWorkspaceKey("host_1", "p1"));
+    assert.equal(ref?.label, "Personal workspace");
+    assert.equal(ref?.path, null);
   });
 });
 
