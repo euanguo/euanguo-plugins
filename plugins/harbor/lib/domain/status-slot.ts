@@ -2,10 +2,31 @@ import type {
   PluginSidebarThread,
   PluginSidebarThreadIndicator,
 } from "@get-bb/plugin-sdk/app";
-import type { RowStatusLabelMode, StatusDisplay } from "../schemas/settings.ts";
 import { semanticStateToneClass } from "./attention-state.ts";
 import { threadIsWorking } from "./inbox.ts";
 import { relativeTimeLabel, statusWithDuration } from "./relative-time.ts";
+import {
+  findSidebarRowItemPlacement,
+  type SidebarRowLayout,
+} from "./thread-row-layout.ts";
+
+export type StatusDisplay = "dot" | "icon" | "off";
+export type RowStatusLabelMode = "smart" | "always" | "off";
+
+export function layoutStatusDisplay(layout: SidebarRowLayout): StatusDisplay {
+  const placement = findSidebarRowItemPlacement(layout, "status");
+  if (!placement.visible) return "off";
+  return placement.form === "icon" ? "icon" : "dot";
+}
+
+export function layoutRowStatusLabel(
+  layout: SidebarRowLayout,
+): RowStatusLabelMode {
+  const placement = findSidebarRowItemPlacement(layout, "time");
+  if (placement.form === "always") return "always";
+  if (placement.form === "time-only") return "off";
+  return "smart";
+}
 
 export interface ThreadStatus {
   readonly label: string;

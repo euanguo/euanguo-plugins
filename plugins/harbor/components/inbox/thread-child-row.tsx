@@ -15,7 +15,10 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
 import { useTreeActions } from "@/components/inbox/tree-row-handlers-context";
 import { Icon } from "@bb-ui/icon";
-import { shouldShowHostBadge } from "@/lib/domain/host-identity";
+import {
+  layoutHostVisibility,
+  shouldShowHostBadge,
+} from "@/lib/domain/host-identity";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import {
   branchHoldsThread,
@@ -27,7 +30,16 @@ import { familyStatusPresentation } from "@/lib/domain/family-status";
 import type { FamilyStatusPresentation } from "@/lib/domain/family-status";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import { relativeTimeLabel } from "@/lib/domain/relative-time";
+import {
+  layoutRowStatusLabel,
+  layoutStatusDisplay,
+} from "@/lib/domain/status-slot";
 import { resolveFamilyExpanded } from "@/lib/domain/thread-management";
+import {
+  findSidebarRowItemPlacement,
+  isSidebarRowCompact,
+  isSidebarRowItemVisible,
+} from "@/lib/domain/thread-row-layout";
 import { cn } from "@/lib/ui/utils";
 
 export const ChildThreadRow = memo(function ChildThreadRow({
@@ -63,14 +75,19 @@ export const ChildThreadRow = memo(function ChildThreadRow({
     thread.hasPendingInteraction || thread.indicator === "waiting-for-input";
   const isFailed = thread.indicator === "unread-error";
   const isWorking = !needsYou && !isFailed && threadIsWorking(thread);
-  const detailed = preferences.rowDensity === "detailed";
+  const rowLayout = preferences.sidebarRowLayout;
+  const detailed = !isSidebarRowCompact(rowLayout);
+  const statusDisplay = layoutStatusDisplay(rowLayout);
+  const rowStatusLabel = layoutRowStatusLabel(rowLayout);
   const showChildBranch =
-    preferences.rowShowBranch && Boolean(thread.environment?.branchName);
+    isSidebarRowItemVisible(rowLayout, "branch") &&
+    Boolean(thread.environment?.branchName);
   const childHostId = thread.host?.id ?? null;
+  const hostVis = layoutHostVisibility(rowLayout);
   const showChildHost =
     thread.host !== null &&
     shouldShowHostBadge({
-      mode: preferences.rowHostDisplay,
+      mode: hostVis.mode,
       hostId: childHostId,
       primaryHostId: primaryHostId ?? null,
       distinctHostCount: distinctHostCount ?? 0,
@@ -82,10 +99,14 @@ export const ChildThreadRow = memo(function ChildThreadRow({
   const childHostMeta =
     childHostId !== null ? (hostsById?.[childHostId] ?? null) : null;
   const showChildLocationLine = detailed && (showChildBranch || showChildHost);
-  const showChildTime = detailed && preferences.rowShowTime;
-  const showChildProvider = detailed && preferences.rowShowProvider;
+  const showChildTime = detailed && isSidebarRowItemVisible(rowLayout, "time");
+  const showChildProvider =
+    detailed && isSidebarRowItemVisible(rowLayout, "provider");
+  const childrenPlacement = findSidebarRowItemPlacement(rowLayout, "children");
+  const showChildTree =
+    childrenPlacement.visible && (childrenPlacement.form ?? "tree") === "tree";
   const nestedExpanded =
-    preferences.rowShowChildThreads === "tree" &&
+    showChildTree &&
     (branches.some((branch) => branchHoldsThread(branch, activeThreadId)) ||
       resolveFamilyExpanded({
         childCount: branches.length,
@@ -93,12 +114,10 @@ export const ChildThreadRow = memo(function ChildThreadRow({
         override: viewState.familyOverride(thread.id) ?? expandedOverride,
         defaultExpanded: preferences.defaultChildrenExpanded,
       }));
-  const showChildTree = preferences.rowShowChildThreads === "tree";
   const showChildStatusFlag =
     (needsYou || isFailed || isWorking) &&
-    (preferences.rowStatusLabel === "always" ||
-      (preferences.rowStatusLabel === "smart" &&
-        preferences.statusDisplay === "off"));
+    (rowStatusLabel === "always" ||
+      (rowStatusLabel === "smart" && statusDisplay === "off"));
   const showChildRail =
     showChildStatusFlag || showChildTime || showChildProvider;
   const needsYouRowTint = needsYou && !isActive && layout === null;
@@ -139,7 +158,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             ariaLabel={title}
             className="rounded-md"
           />
-          {preferences.statusDisplay === "off" ? null : (
+          {statusDisplay === "off" ? null : (
             <ThreadStateGlyph thread={thread} />
           )}
           <div className="pointer-events-none relative min-w-0 flex-1">

@@ -50,8 +50,7 @@ export function createAppearanceStore(bb: BbPluginApi): AppearanceStore {
           if (!(key in patch)) continue;
           const normalized = normalizeAppearanceValue(key, patch[key]);
           if (normalized === undefined) continue;
-          (next as Record<AppearanceKey, string | number | boolean>)[key] =
-            normalized;
+          (next as Record<AppearanceKey, unknown>)[key] = normalized;
         }
         await bb.storage.kv.set(APPEARANCE_KV_KEY, next);
         return next;

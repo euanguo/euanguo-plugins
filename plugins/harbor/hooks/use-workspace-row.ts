@@ -15,7 +15,12 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useWorkspaceRowMenuModel } from "@/components/inbox/workspace-row-menu";
 import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import { shouldShowHostBadge } from "@/lib/domain/host-identity";
+import {
+  layoutHostVisibility,
+  shouldShowHostBadge,
+} from "@/lib/domain/host-identity";
+import { layoutStatusDisplay } from "@/lib/domain/status-slot";
+import { isSidebarRowItemVisible } from "@/lib/domain/thread-row-layout";
 import { lastActiveFor } from "@/lib/ui/last-active";
 import { workspaceExpansionKeys } from "@/lib/ui/view-state";
 import { changeCountFor } from "@/lib/ui/workspace-change-counts";
@@ -108,14 +113,15 @@ export function useWorkspaceRow({
     ref.environmentIds
       .map((id) => live.pullRequests.get(id))
       .find((entry) => entry !== undefined) ?? null;
+  const rowLayout = treeActions.preferences.sidebarRowLayout;
   const changes = changeCountFor(live.workspaceChanges, ref.environmentIds);
-  const showDiffCounts = treeActions.preferences.rowShowDiffCounts;
+  const showDiffCounts = isSidebarRowItemVisible(rowLayout, "diff");
   const showPullRequest =
-    treeActions.preferences.rowShowPullRequest && pullRequest !== null;
+    isSidebarRowItemVisible(rowLayout, "pullRequest") && pullRequest !== null;
   const showThreadCount = treeActions.preferences.workspaceShowThreadCount;
   const showQuickActions = treeActions.preferences.workspaceShowQuickActions;
   const enableHoverPreview = treeActions.preferences.enableHoverPreview;
-  const statusDisplay = treeActions.preferences.statusDisplay;
+  const statusDisplay = layoutStatusDisplay(rowLayout);
   const glyphKind = workspaceGlyphKind({
     rollupKind: node.rollup.kind,
     hasPullRequest: showPullRequest,
@@ -142,10 +148,11 @@ export function useWorkspaceRow({
     ref.hostId === null
       ? null
       : (treeActions.hostNameById?.get(ref.hostId) ?? hostMeta?.name ?? null);
+  const hostVisibility = layoutHostVisibility(rowLayout);
   const showHostBadge =
     hostName !== null &&
     shouldShowHostBadge({
-      mode: treeActions.preferences.rowHostDisplay,
+      mode: hostVisibility.mode,
       hostId: ref.hostId,
       primaryHostId: treeActions.primaryHostId ?? null,
       distinctHostCount: treeActions.distinctHostCount ?? 0,
@@ -155,7 +162,7 @@ export function useWorkspaceRow({
     (treeActions.primaryHostId ?? null) !== null &&
     ref.hostId !== treeActions.primaryHostId;
   const showConflictBadge =
-    treeActions.preferences.rowShowConflictBadge &&
+    isSidebarRowItemVisible(rowLayout, "conflict") &&
     ref.environmentIds.some((id) => live.activeConflictEnvIds.has(id));
   const preview = buildWorkspaceHoverPreview({
     title: rowLabel.label,

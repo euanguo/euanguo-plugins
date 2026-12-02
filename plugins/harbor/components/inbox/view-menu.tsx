@@ -158,12 +158,8 @@ export function ViewMenu({
   });
   const capabilities = resolveSidebarCapabilities({
     sidebarMode,
-    rowHostDisplay: preferences.rowHostDisplay,
+    preferences,
     hostCount,
-    showGroupTabs: preferences.showGroupTabs,
-    showGroupHeaders: preferences.showGroupHeaders,
-    worktreeGrouping: preferences.worktreeGrouping,
-    rowShowChildThreads: preferences.rowShowChildThreads,
   });
 
   const active =

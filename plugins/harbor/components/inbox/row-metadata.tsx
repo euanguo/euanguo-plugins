@@ -214,7 +214,7 @@ export function HostDeviceBadge({
       data-harbor-host-badge={remote ? "remote" : "local"}
       title={title}
       className={cn(
-        "pointer-events-none inline-flex shrink-0 items-center gap-1 rounded px-1 text-2xs leading-none",
+        "pointer-events-none inline-flex min-w-0 max-w-full shrink items-center gap-1 overflow-hidden rounded px-1 text-2xs leading-none",
         compact ? "h-4" : "h-4 max-w-[7.5rem]",
         disconnected
           ? "bg-destructive/10 text-destructive"

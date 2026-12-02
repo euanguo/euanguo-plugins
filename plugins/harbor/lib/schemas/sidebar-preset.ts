@@ -8,15 +8,10 @@
 import { z } from "zod";
 import {
   CHILD_EXPANSION_OPTIONS,
-  CHILD_THREAD_DISPLAY_OPTIONS,
   HEADER_WORKSPACE_TABS_OPTIONS,
-  HOST_BADGE_MODES,
   PROJECT_BADGE_DISPLAY_OPTIONS,
-  ROW_DENSITY_OPTIONS,
-  ROW_STATUS_LABEL_MODES,
   SIDEBAR_PRESET_IDS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
-  STATUS_DISPLAY_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   featuresSurfaceModeSchema,
@@ -27,6 +22,7 @@ import {
   threadSortSchema,
   worktreeSortSchema,
 } from "./settings.ts";
+import { storedSidebarRowLayoutSchema } from "./thread-row-layout.ts";
 
 export const MAX_SIDEBAR_PRESETS = 24;
 export const MAX_SIDEBAR_PRESET_ID_LENGTH = 64;
@@ -51,9 +47,8 @@ export function validCustomPresetId(value: string): boolean {
 }
 
 export const sidebarPresetAppearanceSchema = z.object({
-  rowDensity: z.enum(ROW_DENSITY_OPTIONS),
   sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
-  statusDisplay: z.enum(STATUS_DISPLAY_OPTIONS),
+  sidebarRowLayout: storedSidebarRowLayoutSchema.default({}),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS),
   showQuickActions: z.boolean(),
@@ -67,14 +62,6 @@ export const sidebarPresetAppearanceSchema = z.object({
   showPinnedSection: z.boolean(),
   showWorkingSection: z.boolean(),
   showParkedShelves: z.boolean(),
-  rowHostDisplay: z.enum(HOST_BADGE_MODES),
-  rowShowBranch: z.boolean(),
-  rowShowDiffCounts: z.boolean(),
-  rowShowPullRequest: z.boolean(),
-  rowShowProvider: z.boolean(),
-  rowShowTime: z.boolean(),
-  rowStatusLabel: z.enum(ROW_STATUS_LABEL_MODES).default("smart"),
-  rowShowProjectBadge: z.boolean(),
   showModeSwitcher: z.boolean(),
   showBulkSelectButton: z.boolean(),
   showGroupManageButton: z.boolean(),
@@ -90,10 +77,6 @@ export const sidebarPresetAppearanceSchema = z.object({
   showFeatureLinkRow: z.boolean(),
   workspaceShowThreadCount: z.boolean(),
   workspaceShowQuickActions: z.boolean(),
-  rowShowSubagents: z.boolean(),
-  rowShowChildThreads: z.enum(CHILD_THREAD_DISPLAY_OPTIONS),
-  rowShowPinBadge: z.boolean(),
-  rowShowConflictBadge: z.boolean(),
   dedupeWorktreeRows: z.boolean().default(true),
 });
 

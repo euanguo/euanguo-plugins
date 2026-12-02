@@ -9,23 +9,29 @@ import {
   type SidebarElementCapabilities,
 } from "@/lib/domain/sidebar-presets";
 import {
-  CHILD_THREAD_DISPLAY_OPTIONS,
+  DEFAULT_STORED_ROW_LAYOUT,
+  findSidebarRowItemPlacement,
+  isSidebarRowCompact,
+  isSidebarRowItemVisible,
+  moveSidebarRowToken,
+  resolveSidebarRowLayout,
+  setSidebarRowLineKept,
+  setSidebarRowTokenForm,
+  storedSidebarRowLayout,
+  toggleSidebarRowItemVisibility,
+  type SidebarRowItemForm,
+  type SidebarRowItemId,
+  type SidebarRowLayout,
+} from "@/lib/domain/thread-row-layout";
+import {
   FEATURES_SURFACE_MODES,
-  HOST_BADGE_MODES,
-  ROW_STATUS_LABEL_MODES,
   SIDEBAR_MODES,
   SIDEBAR_TEXT_SIZE_OPTIONS,
-  STATUS_DISPLAY_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   type AppearanceKey,
-  type ChildThreadDisplayMode,
   type FeaturesSurfaceMode,
-  type HostBadgeMode,
-  type RowDensity,
-  type RowStatusLabelMode,
   type SidebarMode,
   type SidebarTextSize,
-  type StatusDisplay,
   type WorktreeGroupingMode,
 } from "@/lib/schemas/settings";
 import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
@@ -37,37 +43,12 @@ const TEXT_SIZE_SHORT_LABELS: Readonly<Record<SidebarTextSize, string>> = {
   large: "Large",
 };
 
-const ROW_DENSITY_SHORT_LABELS: Readonly<Record<RowDensity, string>> = {
-  compact: "Compact",
-  detailed: "Detailed",
-};
-
-const STATUS_DISPLAY_SHORT_LABELS: Readonly<Record<StatusDisplay, string>> = {
-  dot: "Dot",
-  icon: "Icon",
-  off: "Hidden",
-};
-
-const ROW_STATUS_SHORT_LABELS: Readonly<Record<RowStatusLabelMode, string>> = {
-  smart: "Smart",
-  always: "Always",
-  off: "Time only",
-};
-
 const WORKTREE_GROUPING_SHORT_LABELS: Readonly<
   Record<WorktreeGroupingMode, string>
 > = {
   "multi-only": "Multi",
   always: "Always",
   flat: "Flat",
-};
-
-const CHILD_THREAD_SHORT_LABELS: Readonly<
-  Record<ChildThreadDisplayMode, string>
-> = {
-  tree: "Tree",
-  "chip-only": "Count",
-  off: "Hidden",
 };
 
 const FEATURES_SURFACE_SHORT_LABELS: Readonly<
@@ -78,11 +59,29 @@ const FEATURES_SURFACE_SHORT_LABELS: Readonly<
   off: "Off",
 };
 
-const HOST_BADGE_SHORT_LABELS: Readonly<Record<HostBadgeMode, string>> = {
-  off: "Off",
-  "remote-only": "Remote",
-  always: "All",
-};
+const QUICK_ONE_LINE_LAYOUT = resolveSidebarRowLayout({
+  top: [
+    "status:dot",
+    "pin",
+    "title:truncate",
+    "spacer",
+    "host:remote",
+    "diff",
+    "pullRequest",
+    "children:tree",
+    "time:smart",
+  ],
+  middle: [],
+  bottom: [],
+  hidden: [
+    "project:cross-project",
+    "branch:wide",
+    "conflict",
+    "subagents",
+    "provider",
+  ],
+  keep: [],
+});
 
 function QuickSegmentedRow<T extends string>({
   label,
@@ -408,7 +407,8 @@ export function ViewMenuPresetsTab({
 }
 
 /**
- * High-frequency building-block controls surfaced cleanly in one flat tab.
+ * High-frequency sidebar and row-token controls mapped cleanly onto
+ * `sidebarRowLayout` without legacy shims, linking to Full Studio for drag-and-drop.
  */
 export function ViewMenuBlocksTab({
   preferences,
@@ -425,9 +425,82 @@ export function ViewMenuBlocksTab({
   readonly onChangeSidebarMode: (mode: SidebarMode) => void;
   readonly onOpenFullStudio: () => void;
 }) {
-  const toggle = (key: AppearanceKey, current: boolean) => {
+  const rowLayout = preferences.sidebarRowLayout;
+  const saveRowLayout = (next: SidebarRowLayout) => {
+    onPatchAppearance({ sidebarRowLayout: storedSidebarRowLayout(next) });
+  };
+
+  const toggleContainer = (key: AppearanceKey, current: boolean) => {
     onPatchAppearance({ [key]: !current });
   };
+
+  const compactRow = isSidebarRowCompact(rowLayout);
+  const statusPlacement = findSidebarRowItemPlacement(rowLayout, "status");
+  const statusChoice: "dot" | "icon" | "off" = !statusPlacement.visible
+    ? "off"
+    : statusPlacement.form === "icon"
+      ? "icon"
+      : "dot";
+
+  const timePlacement = findSidebarRowItemPlacement(rowLayout, "time");
+  const timeChoice: "smart" | "always" | "time-only" =
+    timePlacement.form === "always"
+      ? "always"
+      : timePlacement.form === "time-only"
+        ? "time-only"
+        : "smart";
+
+  const childrenPlacement = findSidebarRowItemPlacement(rowLayout, "children");
+  const childrenChoice: "tree" | "chip" | "off" = !childrenPlacement.visible
+    ? "off"
+    : childrenPlacement.form === "chip"
+      ? "chip"
+      : "tree";
+
+  const hostPlacement = findSidebarRowItemPlacement(rowLayout, "host");
+  const hostChoice: "remote" | "always" | "icon" | "off" = !hostPlacement.visible
+    ? "off"
+    : hostPlacement.form === "icon"
+      ? "icon"
+      : hostPlacement.form === "always"
+        ? "always"
+        : "remote";
+
+  const toggleRowToken = (
+    id: Exclude<SidebarRowItemId, "spacer" | "title">,
+    preferredLine: "top" | "bottom" = "bottom",
+  ) => {
+    saveRowLayout(
+      toggleSidebarRowItemVisibility(
+        rowLayout,
+        id,
+        !isSidebarRowItemVisible(rowLayout, id),
+        preferredLine,
+      ),
+    );
+  };
+
+  const setTokenFormOrLine = (
+    id: Exclude<SidebarRowItemId, "spacer" | "title">,
+    next: string,
+    defaultLine: "top" | "bottom",
+  ) => {
+    if (next === "off") {
+      saveRowLayout(
+        moveSidebarRowToken(rowLayout, id, "hidden", Number.POSITIVE_INFINITY),
+      );
+      return;
+    }
+    const placement = findSidebarRowItemPlacement(rowLayout, id);
+    const ensured = placement.visible
+      ? rowLayout
+      : toggleSidebarRowItemVisibility(rowLayout, id, true, defaultLine);
+    saveRowLayout(
+      setSidebarRowTokenForm(ensured, id, next as SidebarRowItemForm),
+    );
+  };
+
+  const sameHeight = rowLayout.keepLines.length > 0;
 
   return (
     <div className="space-y-3">
@@ -441,27 +514,110 @@ export function ViewMenuBlocksTab({
 
       <QuickSegmentedRow
         label="Row density"
-        value={preferences.rowDensity}
+        value={compactRow ? "compact" : "detailed"}
         options={["compact", "detailed"] as const}
-        labels={ROW_DENSITY_SHORT_LABELS}
-        onChange={(rowDensity) => onPatchAppearance({ rowDensity })}
+        labels={{ compact: "1-line", detailed: "Multi-line" }}
+        onChange={(next) =>
+          saveRowLayout(
+            next === "compact"
+              ? QUICK_ONE_LINE_LAYOUT
+              : resolveSidebarRowLayout(DEFAULT_STORED_ROW_LAYOUT),
+          )
+        }
+      />
+
+      <QuickSegmentedRow
+        label="Row height"
+        value={sameHeight ? "same" : "fit"}
+        options={["fit", "same"] as const}
+        labels={{ fit: "Fit each", same: "Same height" }}
+        onChange={(next) =>
+          saveRowLayout(
+            setSidebarRowLineKept(
+              setSidebarRowLineKept(rowLayout, "middle", next === "same"),
+              "bottom",
+              next === "same",
+            ),
+          )
+        }
       />
 
       <QuickSegmentedRow
         label="Status indicator"
-        value={preferences.statusDisplay}
-        options={STATUS_DISPLAY_OPTIONS}
-        labels={STATUS_DISPLAY_SHORT_LABELS}
-        onChange={(statusDisplay) => onPatchAppearance({ statusDisplay })}
+        value={statusChoice}
+        options={["dot", "icon", "off"] as const}
+        labels={{ dot: "Dot", icon: "Icon", off: "Hidden" }}
+        onChange={(next) =>
+          setTokenFormOrLine(
+            "status",
+            next,
+            "top",
+          )
+        }
       />
 
       <QuickSegmentedRow
         label="Trailing status text"
-        value={preferences.rowStatusLabel}
-        options={ROW_STATUS_LABEL_MODES}
-        labels={ROW_STATUS_SHORT_LABELS}
-        onChange={(rowStatusLabel) => onPatchAppearance({ rowStatusLabel })}
+        value={timeChoice}
+        options={["smart", "always", "time-only"] as const}
+        labels={{ smart: "Smart", always: "Always", "time-only": "Time only" }}
+        onChange={(next) => setTokenFormOrLine("time", next, "top")}
       />
+
+      <QuickSegmentedRow
+        label="Child threads"
+        value={childrenChoice}
+        options={["tree", "chip", "off"] as const}
+        labels={{ tree: "Tree", chip: "Count", off: "Hidden" }}
+        onChange={(next) => setTokenFormOrLine("children", next, "bottom")}
+      />
+
+      <QuickSegmentedRow
+        label="Machine badge"
+        value={hostChoice}
+        options={["remote", "always", "icon", "off"] as const}
+        labels={{ remote: "Remote", always: "All", icon: "Icon", off: "Off" }}
+        note={capabilities.remoteHostNote}
+        onChange={(next) => setTokenFormOrLine("host", next, "bottom")}
+      />
+
+      <div className="space-y-1.5">
+        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Row tokens
+        </span>
+        <div className="grid grid-cols-2 gap-1.5">
+          <QuickToggleChip
+            label="Branch pill"
+            checked={isSidebarRowItemVisible(rowLayout, "branch")}
+            onToggle={() => toggleRowToken("branch")}
+          />
+          <QuickToggleChip
+            label="Diff counts"
+            checked={isSidebarRowItemVisible(rowLayout, "diff")}
+            onToggle={() => toggleRowToken("diff")}
+          />
+          <QuickToggleChip
+            label="PR badge"
+            checked={isSidebarRowItemVisible(rowLayout, "pullRequest")}
+            onToggle={() => toggleRowToken("pullRequest")}
+          />
+          <QuickToggleChip
+            label="AI provider"
+            checked={isSidebarRowItemVisible(rowLayout, "provider")}
+            onToggle={() => toggleRowToken("provider")}
+          />
+          <QuickToggleChip
+            label="Subagents"
+            checked={isSidebarRowItemVisible(rowLayout, "subagents")}
+            onToggle={() => toggleRowToken("subagents")}
+          />
+          <QuickToggleChip
+            label="Pin badge"
+            checked={isSidebarRowItemVisible(rowLayout, "pin")}
+            onToggle={() => toggleRowToken("pin", "top")}
+          />
+        </div>
+      </div>
 
       <div className="space-y-1.5">
         <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -471,13 +627,13 @@ export function ViewMenuBlocksTab({
           <QuickToggleChip
             label="Group tabs"
             checked={preferences.showGroupTabs}
-            onToggle={() => toggle("showGroupTabs", preferences.showGroupTabs)}
+            onToggle={() => toggleContainer("showGroupTabs", preferences.showGroupTabs)}
           />
           <QuickToggleChip
             label="Group headers"
             checked={preferences.showGroupHeaders}
             onToggle={() =>
-              toggle("showGroupHeaders", preferences.showGroupHeaders)
+              toggleContainer("showGroupHeaders", preferences.showGroupHeaders)
             }
           />
           <QuickToggleChip
@@ -485,7 +641,7 @@ export function ViewMenuBlocksTab({
             checked={preferences.showPinnedSection}
             disabled={!capabilities.showPinnedSectionApplicable}
             onToggle={() =>
-              toggle("showPinnedSection", preferences.showPinnedSection)
+              toggleContainer("showPinnedSection", preferences.showPinnedSection)
             }
           />
           <QuickToggleChip
@@ -493,21 +649,21 @@ export function ViewMenuBlocksTab({
             checked={preferences.showWorkingSection}
             disabled={!capabilities.showWorkingSectionApplicable}
             onToggle={() =>
-              toggle("showWorkingSection", preferences.showWorkingSection)
+              toggleContainer("showWorkingSection", preferences.showWorkingSection)
             }
           />
           <QuickToggleChip
             label="Parked shelves"
             checked={preferences.showParkedShelves}
             onToggle={() =>
-              toggle("showParkedShelves", preferences.showParkedShelves)
+              toggleContainer("showParkedShelves", preferences.showParkedShelves)
             }
           />
           <QuickToggleChip
             label="Bottom mode bar"
             checked={preferences.showModeSwitcher}
             onToggle={() =>
-              toggle("showModeSwitcher", preferences.showModeSwitcher)
+              toggleContainer("showModeSwitcher", preferences.showModeSwitcher)
             }
           />
         </div>
@@ -535,79 +691,12 @@ export function ViewMenuBlocksTab({
         }
       />
 
-      <QuickSegmentedRow
-        label="Child threads"
-        value={preferences.rowShowChildThreads}
-        options={CHILD_THREAD_DISPLAY_OPTIONS}
-        labels={CHILD_THREAD_SHORT_LABELS}
-        onChange={(rowShowChildThreads) =>
-          onPatchAppearance({ rowShowChildThreads })
-        }
-      />
-
-      <QuickSegmentedRow
-        label="Machine badge"
-        value={preferences.rowHostDisplay}
-        options={HOST_BADGE_MODES}
-        labels={HOST_BADGE_SHORT_LABELS}
-        note={capabilities.remoteHostNote}
-        onChange={(rowHostDisplay) => onPatchAppearance({ rowHostDisplay })}
-      />
-
-      <div className="space-y-1.5">
-        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Row details
-        </span>
-        <div className="grid grid-cols-2 gap-1.5">
-          <QuickToggleChip
-            label="Branch pill"
-            checked={preferences.rowShowBranch}
-            onToggle={() => toggle("rowShowBranch", preferences.rowShowBranch)}
-          />
-          <QuickToggleChip
-            label="Diff counts"
-            checked={preferences.rowShowDiffCounts}
-            onToggle={() =>
-              toggle("rowShowDiffCounts", preferences.rowShowDiffCounts)
-            }
-          />
-          <QuickToggleChip
-            label="PR badge"
-            checked={preferences.rowShowPullRequest}
-            onToggle={() =>
-              toggle("rowShowPullRequest", preferences.rowShowPullRequest)
-            }
-          />
-          <QuickToggleChip
-            label="Agent provider"
-            checked={preferences.rowShowProvider}
-            onToggle={() =>
-              toggle("rowShowProvider", preferences.rowShowProvider)
-            }
-          />
-          <QuickToggleChip
-            label="Subagent count"
-            checked={preferences.rowShowSubagents}
-            onToggle={() =>
-              toggle("rowShowSubagents", preferences.rowShowSubagents)
-            }
-          />
-          <QuickToggleChip
-            label="Hover preview"
-            checked={preferences.enableHoverPreview}
-            onToggle={() =>
-              toggle("enableHoverPreview", preferences.enableHoverPreview)
-            }
-          />
-        </div>
-      </div>
-
       <button
         type="button"
         onClick={onOpenFullStudio}
         className="flex h-8 w-full items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-2.5 text-xs font-medium text-foreground hover:bg-muted/60"
       >
-        <span>Edit all 44 blocks with live preview</span>
+        <span>Drag & arrange row blocks in Full Studio</span>
         <Icon name="ArrowRight" className="size-3.5 text-muted-foreground" aria-hidden />
       </button>
     </div>

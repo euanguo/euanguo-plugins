@@ -462,9 +462,7 @@ export const ProjectNode = memo(function ProjectNode({
                     thread={family.root}
                     active={live.activeThreadId === family.root.id}
                     now={live.now}
-                    showTime={treeActions.preferences.rowShowTime}
-                    statusDisplay={treeActions.preferences.statusDisplay}
-                    rowStatusLabel={treeActions.preferences.rowStatusLabel}
+                    sidebarRowLayout={treeActions.preferences.sidebarRowLayout}
                     onNavigate={treeActions.onNavigate}
                   />
               ))}

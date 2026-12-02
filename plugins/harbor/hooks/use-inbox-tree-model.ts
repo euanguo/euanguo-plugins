@@ -27,6 +27,7 @@ import {
 } from "@/lib/ui/workspace-index-store";
 import { pendingSettledCount } from "@/lib/domain/settled-threads";
 import { selectableRootIds } from "@/lib/domain/thread-management";
+import { isSidebarRowItemVisible } from "@/lib/domain/thread-row-layout";
 import { groupScopeKey } from "@/lib/domain/groups";
 import {
   machineSectionCollapseKey,
@@ -158,13 +159,17 @@ export function useInboxTreeModel(input: {
     ],
     [workspaceIndex],
   );
-  // Ask for diff counts when row diffs are enabled, in Workspaces mode, or on the Features surface.
+  // Ask for diff counts when row diffs are visible, in Workspaces mode, or on the Features surface.
+  const showRowDiffCounts = isSidebarRowItemVisible(
+    preferences.sidebarRowLayout,
+    "diff",
+  );
   const workspaceChanges = useWorkspaceChangeCounts(
     effectiveSurface === "features"
-      ? preferences.rowShowDiffCounts
+      ? showRowDiffCounts
         ? environmentIds
         : featureEnvironmentIds
-      : viewPreferences.sidebarMode === "workspaces" || preferences.rowShowDiffCounts
+      : viewPreferences.sidebarMode === "workspaces" || showRowDiffCounts
         ? environmentIds
         : [],
   );

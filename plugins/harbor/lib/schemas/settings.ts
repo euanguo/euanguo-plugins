@@ -4,6 +4,12 @@
 import { z } from "zod";
 import { featureStateSchema } from "./feature.ts";
 import { groupIconSchema } from "./sidebar.ts";
+import {
+  storedSidebarRowLayoutSchema,
+  type StoredSidebarRowLayout,
+} from "./thread-row-layout.ts";
+
+export type { StoredSidebarRowLayout };
 
 export const AGENT_ACCESS_TIERS = ["off", "read-only", "full"] as const;
 export const agentAccessTierSchema = z.enum(AGENT_ACCESS_TIERS);
@@ -14,10 +20,7 @@ export const PALETTE_PRESET_OPTIONS = [
   "High contrast",
   "Colorblind-friendly",
 ] as const;
-export const ROW_DENSITY_OPTIONS = ["compact", "detailed"] as const;
 export const SIDEBAR_TEXT_SIZE_OPTIONS = ["compact", "default", "large"] as const;
-export const STATUS_DISPLAY_OPTIONS = ["dot", "icon", "off"] as const;
-export const ROW_STATUS_LABEL_MODES = ["smart", "always", "off"] as const;
 export const FEATURES_SURFACE_MODES = ["auto", "always", "off"] as const;
 export const WORKTREE_LABEL_OPTIONS = [
   "alias-over-branch",
@@ -25,7 +28,6 @@ export const WORKTREE_LABEL_OPTIONS = [
   "branch-only",
 ] as const;
 export const CHILD_EXPANSION_OPTIONS = ["expanded", "collapsed"] as const;
-export const CHILD_THREAD_DISPLAY_OPTIONS = ["tree", "chip-only", "off"] as const;
 export const PROJECT_BADGE_DISPLAY_OPTIONS = ["icon", "swatch", "dot", "off"] as const;
 export const HEADER_WORKSPACE_TABS_OPTIONS = ["auto", "always", "off"] as const;
 export const WORKSPACE_OWNERSHIP_OPTIONS = ["filesystem", "claimed"] as const;
@@ -59,7 +61,6 @@ export const ORGANIZATION_MODES = ["project", "machine"] as const;
 export const SIDEBAR_MODES = ["threads", "workspaces", "focus"] as const;
 export const SCOPE_STRIP_MODES = ["auto", "labels"] as const;
 export const WORKTREE_GROUPING_OPTIONS = ["multi-only", "always", "flat"] as const;
-export const HOST_BADGE_MODES = ["off", "remote-only", "always"] as const;
 export const SIDEBAR_PRESET_IDS = [
   "work-cockpit",
   "dual-host-focus",
@@ -68,20 +69,15 @@ export const SIDEBAR_PRESET_IDS = [
 ] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
-export type RowDensity = (typeof ROW_DENSITY_OPTIONS)[number];
 export type SidebarTextSize = (typeof SIDEBAR_TEXT_SIZE_OPTIONS)[number];
-export type StatusDisplay = (typeof STATUS_DISPLAY_OPTIONS)[number];
-export type RowStatusLabelMode = (typeof ROW_STATUS_LABEL_MODES)[number];
 export type FeaturesSurfaceMode = (typeof FEATURES_SURFACE_MODES)[number];
 export type WorktreeLabelOption = (typeof WORKTREE_LABEL_OPTIONS)[number];
 export type ChildExpansionOption = (typeof CHILD_EXPANSION_OPTIONS)[number];
-export type ChildThreadDisplayMode = (typeof CHILD_THREAD_DISPLAY_OPTIONS)[number];
 export type ProjectBadgeDisplayMode = (typeof PROJECT_BADGE_DISPLAY_OPTIONS)[number];
 export type HeaderWorkspaceTabsMode = (typeof HEADER_WORKSPACE_TABS_OPTIONS)[number];
 export type WorkspaceOwnershipMode =
   (typeof WORKSPACE_OWNERSHIP_OPTIONS)[number];
 export type WorktreeGroupingMode = (typeof WORKTREE_GROUPING_OPTIONS)[number];
-export type HostBadgeMode = (typeof HOST_BADGE_MODES)[number];
 export type SidebarPresetId = (typeof SIDEBAR_PRESET_IDS)[number];
 
 export type ProjectSortMode = (typeof PROJECT_SORT_MODES)[number];
@@ -116,9 +112,8 @@ export const featuresSurfaceModeSchema = z.preprocess(
 
 export const appearanceSchema = z.object({
   palettePreset: z.enum(PALETTE_PRESET_OPTIONS).default("Default"),
-  rowDensity: z.enum(ROW_DENSITY_OPTIONS).default("detailed"),
   sidebarTextSize: z.enum(SIDEBAR_TEXT_SIZE_OPTIONS).default("default"),
-  statusDisplay: z.enum(STATUS_DISPLAY_OPTIONS).default("dot"),
+  sidebarRowLayout: storedSidebarRowLayoutSchema.default({}),
   worktreeLabel: z.enum(WORKTREE_LABEL_OPTIONS).default("alias-over-branch"),
   defaultChildExpansion: z.enum(CHILD_EXPANSION_OPTIONS).default("expanded"),
   showQuickActions: z.boolean().default(true),
@@ -162,14 +157,6 @@ export const appearanceSchema = z.object({
   showPinnedSection: z.boolean().default(true),
   showWorkingSection: z.boolean().default(false),
   showParkedShelves: z.boolean().default(true),
-  rowHostDisplay: z.enum(HOST_BADGE_MODES).default("remote-only"),
-  rowShowBranch: z.boolean().default(true),
-  rowShowDiffCounts: z.boolean().default(true),
-  rowShowPullRequest: z.boolean().default(true),
-  rowShowProvider: z.boolean().default(true),
-  rowShowTime: z.boolean().default(true),
-  rowStatusLabel: z.enum(ROW_STATUS_LABEL_MODES).default("smart"),
-  rowShowProjectBadge: z.boolean().default(true),
   showModeSwitcher: z.boolean().default(true),
   showBulkSelectButton: z.boolean().default(true),
   showGroupManageButton: z.boolean().default(true),
@@ -185,10 +172,6 @@ export const appearanceSchema = z.object({
   showFeatureLinkRow: z.boolean().default(true),
   workspaceShowThreadCount: z.boolean().default(true),
   workspaceShowQuickActions: z.boolean().default(true),
-  rowShowSubagents: z.boolean().default(true),
-  rowShowChildThreads: z.enum(CHILD_THREAD_DISPLAY_OPTIONS).default("tree"),
-  rowShowPinBadge: z.boolean().default(true),
-  rowShowConflictBadge: z.boolean().default(true),
   dedupeWorktreeRows: z.boolean().default(true),
 });
 

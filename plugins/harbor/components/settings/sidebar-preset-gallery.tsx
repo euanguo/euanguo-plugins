@@ -20,6 +20,11 @@ import {
   matchSidebarPreset,
   type SidebarPresetDefinition,
 } from "@/lib/domain/sidebar-presets";
+import {
+  isSidebarRowCompact,
+  isSidebarRowItemVisible,
+  resolveSidebarRowLayout,
+} from "@/lib/domain/thread-row-layout";
 import type {
   RenameSidebarPresetInput,
   SaveSidebarPresetInput,
@@ -67,8 +72,11 @@ function PresetWireframe({
   readonly sidebarMode: SidebarMode;
   readonly blocks: SidebarPresetAppearance;
 }) {
-  const showDot = blocks.statusDisplay !== "off";
-  const detailed = blocks.rowDensity === "detailed";
+  const rowLayout = resolveSidebarRowLayout(blocks.sidebarRowLayout);
+  const showDot = isSidebarRowItemVisible(rowLayout, "status");
+  const detailed = !isSidebarRowCompact(rowLayout);
+  const branchShown = isSidebarRowItemVisible(rowLayout, "branch");
+  const diffShown = isSidebarRowItemVisible(rowLayout, "diff");
   const isFocus = sidebarMode === "focus";
   const isWorkspaces = sidebarMode === "workspaces";
   const hasTreeWorktrees =
@@ -105,7 +113,7 @@ function PresetWireframe({
               showDot={showDot}
               dotClass="bg-amber-500"
               detailed={detailed}
-              chips={blocks.rowShowBranch ? 2 : 1}
+              chips={branchShown ? 2 : 1}
             />
             <div className="flex items-center gap-1 pt-0.5">
               <span className="h-1 w-6 rounded bg-emerald-500/60" />
@@ -123,7 +131,7 @@ function PresetWireframe({
             <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
               {showDot ? <span className="size-1.5 rounded-full bg-emerald-500" /> : null}
               <span className="h-1.5 flex-1 rounded bg-foreground/30" />
-              {blocks.rowShowDiffCounts ? (
+              {diffShown ? (
                 <span className="h-1 w-3 rounded bg-emerald-500/50" />
               ) : null}
             </div>
@@ -150,7 +158,7 @@ function PresetWireframe({
                 showDot={showDot}
                 dotClass="bg-emerald-500"
                 detailed={detailed}
-                chips={blocks.rowShowDiffCounts ? 2 : 1}
+                chips={diffShown ? 2 : 1}
               />
             </div>
           </div>
@@ -598,7 +606,13 @@ export function SidebarPresetGallery({
                           {SIDEBAR_MODE_SHORT_LABELS[preset.snapshot.sidebarMode]}
                         </span>
                         <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                          {preset.snapshot.blocks.rowDensity}
+                          {isSidebarRowCompact(
+                            resolveSidebarRowLayout(
+                              preset.snapshot.blocks.sidebarRowLayout,
+                            ),
+                          )
+                            ? "1-line rows"
+                            : "Multi-line rows"}
                         </span>
                         {preset.snapshot.blocks.sidebarTextSize !== "default" ? (
                           <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">

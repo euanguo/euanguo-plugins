@@ -56,10 +56,17 @@ describe("createAppearanceStore", () => {
     const { bb, storage } = createFakeBb({ delayMs: 8 });
     const store = createAppearanceStore(bb);
 
+    const compactLayout = {
+      top: ["status:icon", "title:wrap", "spacer", "time:time-only"],
+      middle: [],
+      bottom: [],
+      hidden: ["pin", "project:cross-project", "branch:wide"],
+      keep: [],
+    };
     await Promise.all([
       store.set({ palettePreset: "High contrast" }),
-      store.set({ rowDensity: "compact" }),
-      store.set({ statusDisplay: "icon" }),
+      store.set({ sidebarTextSize: "compact" }),
+      store.set({ sidebarRowLayout: compactLayout }),
       store.set({ pageSize: 24 }),
       store.set({ showTitleAttention: true }),
       store.set({ featureBranchTemplate: "bugfix/{slug}" }),
@@ -69,8 +76,8 @@ describe("createAppearanceStore", () => {
 
     const finalValues = await store.get();
     assert.equal(finalValues.palettePreset, "High contrast");
-    assert.equal(finalValues.rowDensity, "compact");
-    assert.equal(finalValues.statusDisplay, "icon");
+    assert.equal(finalValues.sidebarTextSize, "compact");
+    assert.deepEqual(finalValues.sidebarRowLayout.top, compactLayout.top);
     assert.equal(finalValues.pageSize, 24);
     assert.equal(finalValues.showTitleAttention, true);
     assert.equal(finalValues.featureBranchTemplate, "bugfix/{slug}");
@@ -86,13 +93,13 @@ describe("createAppearanceStore", () => {
     const store = createAppearanceStore(bb);
 
     await assert.rejects(
-      store.set({ rowDensity: "compact" }),
+      store.set({ sidebarRowLayout: { top: ["title"] } }),
       /Simulated KV write failure/,
     );
 
     const updated = await store.set({ pageSize: 15 });
     assert.equal(updated.pageSize, 15);
-    assert.equal(updated.rowDensity, APPEARANCE_DEFAULTS.rowDensity);
+    assert.deepEqual(updated.sidebarRowLayout, APPEARANCE_DEFAULTS.sidebarRowLayout);
   });
 
   it("clamps pageSize bounds and ignores invalid or unknown fields", async () => {
@@ -105,11 +112,12 @@ describe("createAppearanceStore", () => {
     const clampedHigh = await store.set({ pageSize: 500 });
     assert.equal(clampedHigh.pageSize, 100);
 
+    const customLayout = { top: ["status:icon", "title:wrap"], middle: [], bottom: [], keep: [] };
     const afterInvalid = await store.set({
       pageSize: Number.NaN,
       palettePreset: "Custom",
       featureBranchTemplate: "",
-      rowDensity: "compact",
+      sidebarRowLayout: customLayout,
     });
     assert.equal(afterInvalid.pageSize, 100);
     assert.equal(afterInvalid.palettePreset, "Default");
@@ -117,6 +125,11 @@ describe("createAppearanceStore", () => {
       afterInvalid.featureBranchTemplate,
       APPEARANCE_DEFAULTS.featureBranchTemplate,
     );
-    assert.equal(afterInvalid.rowDensity, "compact");
+    assert.deepEqual(afterInvalid.sidebarRowLayout.top, [
+      "status:icon",
+      "title:wrap",
+      "pin",
+      "time:smart",
+    ]);
   });
 });

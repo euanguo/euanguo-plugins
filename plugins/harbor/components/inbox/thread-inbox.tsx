@@ -39,6 +39,7 @@ import {
   type SidebarMode,
 } from "@/lib/domain/organization";
 import { harborPreferenceStyle } from "@/lib/domain/preferences";
+import { isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
 
 export function ThreadInbox({
   activeThreadId,
@@ -171,7 +172,11 @@ export function ThreadInbox({
             <div
               ref={inboxRef}
               data-harbor-palette={preferences.palettePreset}
-              data-harbor-density={preferences.rowDensity}
+              data-harbor-density={
+                isSidebarRowCompact(preferences.sidebarRowLayout)
+                  ? "compact"
+                  : "comfortable"
+              }
               data-harbor-text-size={preferences.sidebarTextSize}
               style={harborPreferenceStyle(preferences) as CSSProperties}
               className="flex min-h-0 flex-1 flex-col"
@@ -290,9 +295,7 @@ export function ThreadInbox({
                 shelves={{
                   shown: showParkedShelves, snoozed, settled, pendingSettled,
                   showSnoozed, showSettled, activeThreadId, lifecycle, navigate: onNavigate,
-                  now, showTime: preferences.rowShowTime,
-                  statusDisplay: preferences.statusDisplay,
-                  rowStatusLabel: preferences.rowStatusLabel,
+                  now, sidebarRowLayout: preferences.sidebarRowLayout,
                   settledLimit: settledPaged.visibleCount, settledPageSize: preferences.pageSize,
                   searching, settledPages: settledPaged.page,
                   toggleSnoozed: () => patchViewState({ snoozedOpen: !showSnoozed }),

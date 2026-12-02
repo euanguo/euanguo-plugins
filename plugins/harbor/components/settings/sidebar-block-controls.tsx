@@ -4,7 +4,13 @@ import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Switch } from "@bb-ui/switch";
-import type { PreviewBlockCategory } from "@/components/settings/sidebar-preview-elements";
+
+export type StudioBlockCategory =
+  | "essentials"
+  | "shell"
+  | "headers"
+  | "defaults"
+  | "all";
 import {
   type SettingsSetter,
   SettingsRowLabel,
@@ -174,16 +180,15 @@ export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockI
   );
 }
 
-export type GroupId = Exclude<PreviewBlockCategory, "all">;
+export type GroupId = Exclude<StudioBlockCategory, "all">;
 
 export const CATEGORY_TABS: readonly {
-  readonly id: PreviewBlockCategory;
+  readonly id: StudioBlockCategory;
   readonly label: string;
 }[] = [
   { id: "essentials", label: "Essentials" },
   { id: "shell", label: "Shell & Nav" },
   { id: "headers", label: "Groups & Worktrees" },
-  { id: "rows", label: "Rows & Badges" },
   { id: "defaults", label: "Defaults" },
   { id: "all", label: "All blocks" },
 ];

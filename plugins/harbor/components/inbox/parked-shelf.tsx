@@ -8,10 +8,10 @@ import type { useLifecycle } from "@/hooks/use-lifecycle";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import { usePagedRows } from "@/hooks/use-paged-rows";
 import { visibleRows } from "@/lib/domain/paging";
-import type {
-  RowStatusLabelMode,
-  StatusDisplay,
-} from "@/lib/schemas/settings";
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  type SidebarRowLayout,
+} from "@/lib/domain/thread-row-layout";
 import { cn } from "@/lib/ui/utils";
 
 export function ParkedShelf({
@@ -25,9 +25,7 @@ export function ParkedShelf({
   lifecycle,
   onNavigate,
   now,
-  showTime = true,
-  statusDisplay = "dot",
-  rowStatusLabel = "smart",
+  sidebarRowLayout = DEFAULT_SIDEBAR_ROW_LAYOUT,
   settledLimit,
   settledPageSize,
   searching,
@@ -45,9 +43,7 @@ export function ParkedShelf({
   lifecycle: ReturnType<typeof useLifecycle>;
   onNavigate: () => void;
   now: number;
-  showTime?: boolean;
-  statusDisplay?: StatusDisplay;
-  rowStatusLabel?: RowStatusLabelMode;
+  sidebarRowLayout?: SidebarRowLayout;
   settledLimit?: number;
   settledPageSize?: number;
   searching?: boolean;
@@ -95,9 +91,7 @@ export function ParkedShelf({
                 shelf={shelf}
                 wakeAt={lifecycle.wakeAtFor(thread)}
                 now={now}
-                showTime={showTime}
-                statusDisplay={statusDisplay}
-                rowStatusLabel={rowStatusLabel}
+                sidebarRowLayout={sidebarRowLayout}
                 onNavigate={onNavigate}
                 onRestore={() =>
                   shelf === "snoozed"

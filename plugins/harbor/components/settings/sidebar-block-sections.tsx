@@ -9,8 +9,8 @@ import {
   type GroupId,
   SegmentedChoice,
   SidebarDefaultsGroup,
+  type StudioBlockCategory,
 } from "@/components/settings/sidebar-block-controls";
-import type { PreviewBlockCategory } from "@/components/settings/sidebar-preview-elements";
 import type { SettingsSetter } from "@/components/ui/settings-row";
 import type { AppearanceValues } from "@/lib/domain/appearance";
 import type { SidebarMode } from "@/lib/domain/organization";
@@ -21,14 +21,17 @@ import {
   extractPresetBlocksFromPreferences,
   resolveSidebarCapabilities,
 } from "@/lib/domain/sidebar-presets";
+import {
+  moveSidebarRowToken,
+  setSidebarRowTokenForm,
+  storedSidebarRowLayout,
+} from "@/lib/domain/thread-row-layout";
 import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
 import { cn } from "@/lib/ui/utils";
 
 /**
- * 3-layer Studio building-block composer:
- * 1. Search & Changed-only filter + zone category pills
- * 2. Prominent 7-card `Essentials` layer
- * 3. Compact 2-column chip matrices with explicit dependency quick-fixes
+ * Container, navigation shell, and tree/workspace defaults editor.
+ * Individual per-row elements live in `<SidebarRowLayoutEditor>`.
  */
 export function SidebarBlockSections({
   values,
@@ -46,10 +49,10 @@ export function SidebarBlockSections({
   readonly preferences: HarborPreferences;
   readonly sidebarMode: SidebarMode;
   readonly hostCount: number;
-  readonly activeCategory: PreviewBlockCategory;
+  readonly activeCategory: StudioBlockCategory;
   readonly lastAppliedPresetId?: string | null;
   readonly userPresets?: readonly UserSidebarPreset[];
-  readonly onCategoryChange: (category: PreviewBlockCategory) => void;
+  readonly onCategoryChange: (category: StudioBlockCategory) => void;
   readonly setSidebarMode: (mode: SidebarMode) => void;
   readonly setAppearance: SettingsSetter;
 }) {
@@ -61,18 +64,13 @@ export function SidebarBlockSections({
     essentials: true,
     shell: false,
     headers: false,
-    rows: false,
     defaults: false,
   });
 
   const capabilities = resolveSidebarCapabilities({
     sidebarMode,
-    rowHostDisplay: preferences.rowHostDisplay,
+    preferences,
     hostCount,
-    showGroupTabs: preferences.showGroupTabs,
-    showGroupHeaders: preferences.showGroupHeaders,
-    worktreeGrouping: preferences.worktreeGrouping,
-    rowShowChildThreads: preferences.rowShowChildThreads,
   });
 
   const baselineBlocks = useMemo(() => {
@@ -121,25 +119,33 @@ export function SidebarBlockSections({
   const shellChipItems: ChipBlockItem[] = (
     [
       {
-        id: "showModeSwitcher",
-        label: "Bottom mode bar",
-        hint: "Show Tree | Workspaces | Focus bar at bottom",
-        checked: preferences.showModeSwitcher,
+        id: "showQuickActions",
+        label: "Hover quick actions",
+        hint: "Pin, Snooze & Settle overlay",
+        checked: preferences.showQuickActions,
         onToggle: () =>
-          setAppearance({ showModeSwitcher: !preferences.showModeSwitcher }),
+          setAppearance({ showQuickActions: !preferences.showQuickActions }),
       },
       {
         id: "showGroupTabs",
         label: "Group tabs strip",
-        hint: "Horizontal All / Core / Personal tabs",
+        hint: "Horizontal filter bar",
         checked: preferences.showGroupTabs,
         onToggle: () =>
           setAppearance({ showGroupTabs: !preferences.showGroupTabs }),
       },
       {
+        id: "showModeSwitcher",
+        label: "Bottom mode bar",
+        hint: "Tree | Workspaces | Focus",
+        checked: preferences.showModeSwitcher,
+        onToggle: () =>
+          setAppearance({ showModeSwitcher: !preferences.showModeSwitcher }),
+      },
+      {
         id: "showGroupManageButton",
         label: "Group manager button",
-        hint: capabilities.groupManageButtonNote ?? "Gear button next to Group tabs",
+        hint: capabilities.groupManageButtonNote ?? "Gear button next to tabs",
         checked: preferences.showGroupManageButton,
         disabled: !capabilities.groupManageButtonApplicable,
         quickFixLabel: "Enable Group tabs",
@@ -152,7 +158,7 @@ export function SidebarBlockSections({
       {
         id: "showBulkSelectButton",
         label: "Bulk select button",
-        hint: "Multi-select thread toggle beside View options",
+        hint: "Multi-thread selection mode",
         checked: preferences.showBulkSelectButton,
         onToggle: () =>
           setAppearance({
@@ -161,10 +167,8 @@ export function SidebarBlockSections({
       },
       {
         id: "showPinnedSection",
-        label: "Pinned section at top",
-        hint:
-          capabilities.showPinnedSectionNote ??
-          "Lift pinned chats into top cross-project strip",
+        label: "Pinned top section",
+        hint: capabilities.showPinnedSectionNote ?? "Keep starred threads on top",
         checked: preferences.showPinnedSection,
         disabled: !capabilities.showPinnedSectionApplicable,
         quickFixLabel: "Switch to Tree",
@@ -177,7 +181,7 @@ export function SidebarBlockSections({
         label: "Isolate Active section",
         hint:
           capabilities.showWorkingSectionNote ??
-          "Pin working & blocked chats into top Active strip",
+          "Pin working/needs-you threads to top",
         checked: preferences.showWorkingSection,
         disabled: !capabilities.showWorkingSectionApplicable,
         quickFixLabel: "Switch to Tree",
@@ -188,7 +192,7 @@ export function SidebarBlockSections({
       {
         id: "showParkedShelves",
         label: "Snoozed & Settled shelves",
-        hint: "Collapsible drawers at the bottom of sidebar",
+        hint: "Collapsible parked queues",
         checked: preferences.showParkedShelves,
         onToggle: () =>
           setAppearance({ showParkedShelves: !preferences.showParkedShelves }),
@@ -196,7 +200,7 @@ export function SidebarBlockSections({
       {
         id: "enableHoverPreview",
         label: "Hover card previews",
-        hint: "Rich details popover on projects & threads",
+        hint: "Rich details on pointer hover",
         checked: preferences.enableHoverPreview,
         onToggle: () =>
           setAppearance({ enableHoverPreview: !preferences.enableHoverPreview }),
@@ -204,39 +208,41 @@ export function SidebarBlockSections({
       {
         id: "featureRowShowRepoCount",
         label: "Feature repo count",
-        hint: "Repo count pill on Feature rows",
-        checked: values.featureRowShowRepoCount,
+        hint: "Repo tally badge on Feature rows",
+        checked: preferences.featureRowIcons.repoCount,
         onToggle: () =>
           setAppearance({
-            featureRowShowRepoCount: !values.featureRowShowRepoCount,
+            featureRowShowRepoCount: !preferences.featureRowIcons.repoCount,
           }),
       },
       {
         id: "featureRowShowNewThread",
-        label: "Feature + button",
-        hint: "Inline new-conversation button on Feature rows",
-        checked: values.featureRowShowNewThread,
+        label: "Feature new chat",
+        hint: "Quick + button on Feature rows",
+        checked: preferences.featureRowIcons.newThread,
         onToggle: () =>
           setAppearance({
-            featureRowShowNewThread: !values.featureRowShowNewThread,
+            featureRowShowNewThread: !preferences.featureRowIcons.newThread,
           }),
       },
       {
         id: "featureRowShowHub",
         label: "Feature Hub button",
-        hint: "Inline link to Feature Hub modal",
-        checked: values.featureRowShowHub,
+        hint: "Open Feature cockpit inline",
+        checked: preferences.featureRowIcons.hub,
         onToggle: () =>
-          setAppearance({ featureRowShowHub: !values.featureRowShowHub }),
+          setAppearance({
+            featureRowShowHub: !preferences.featureRowIcons.hub,
+          }),
       },
       {
         id: "featureRowShowDisclosure",
-        label: "Feature expand chevron",
-        hint: "Collapse/expand arrow on Feature rows",
-        checked: values.featureRowShowDisclosure,
+        label: "Feature chevron",
+        hint: "Inline expand/collapse arrow",
+        checked: preferences.featureRowIcons.disclosure,
         onToggle: () =>
           setAppearance({
-            featureRowShowDisclosure: !values.featureRowShowDisclosure,
+            featureRowShowDisclosure: !preferences.featureRowIcons.disclosure,
           }),
       },
     ] satisfies ChipBlockItem[]
@@ -248,39 +254,47 @@ export function SidebarBlockSections({
     [
       {
         id: "showGroupHeaders",
-        label: "Group section headers",
-        hint: "Horizontal headings for groups and machines",
+        label: "Group headers",
+        hint: "Collapsible group/machine dividers",
         checked: preferences.showGroupHeaders,
         onToggle: () =>
           setAppearance({ showGroupHeaders: !preferences.showGroupHeaders }),
       },
       {
         id: "groupShowIcon",
-        label: "Group header icon",
-        hint: capabilities.groupHeaderElementsNote ?? "Group/machine icon",
+        label: "Group icons",
+        hint:
+          capabilities.groupHeaderElementsNote ?? "Custom icon before group title",
         checked: preferences.groupShowIcon,
         disabled: !capabilities.groupHeaderElementsApplicable,
-        quickFixLabel: capabilities.groupHeaderElementsApplicable ? undefined : "Enable headers",
-        onQuickFix: () =>
-          sidebarMode === "focus"
-            ? setSidebarMode("threads")
-            : setAppearance({ showGroupHeaders: true }),
+        quickFixLabel: !preferences.showGroupHeaders
+          ? "Show group headers"
+          : undefined,
+        onQuickFix: !preferences.showGroupHeaders
+          ? () => setAppearance({ showGroupHeaders: true })
+          : undefined,
         onToggle: () =>
           setAppearance({ groupShowIcon: !preferences.groupShowIcon }),
       },
       {
         id: "groupShowRollup",
-        label: "Group header counts",
-        hint: capabilities.groupHeaderElementsNote ?? "Active & repo counts",
+        label: "Group counts",
+        hint: capabilities.groupHeaderElementsNote ?? "Folded status tallies",
         checked: preferences.groupShowRollup,
         disabled: !capabilities.groupHeaderElementsApplicable,
+        quickFixLabel: !preferences.showGroupHeaders
+          ? "Show group headers"
+          : undefined,
+        onQuickFix: !preferences.showGroupHeaders
+          ? () => setAppearance({ showGroupHeaders: true })
+          : undefined,
         onToggle: () =>
           setAppearance({ groupShowRollup: !preferences.groupShowRollup }),
       },
       {
         id: "projectShowRollup",
-        label: "Project summary rollup",
-        hint: "Live status badges on project headers",
+        label: "Project rollup",
+        hint: "Counts when project is folded",
         checked: preferences.projectShowRollup,
         onToggle: () =>
           setAppearance({ projectShowRollup: !preferences.projectShowRollup }),
@@ -288,7 +302,7 @@ export function SidebarBlockSections({
       {
         id: "projectShowQuickActions",
         label: "Project hover actions",
-        hint: "Inline +, menu & collapse buttons",
+        hint: "Add chat, menu & chevron buttons",
         checked: preferences.projectShowQuickActions,
         onToggle: () =>
           setAppearance({
@@ -296,9 +310,27 @@ export function SidebarBlockSections({
           }),
       },
       {
+        id: "dedupeWorktreeRows",
+        label: "Dedupe worktree rows",
+        hint:
+          capabilities.dedupeWorktreeRowsNote ??
+          "Omit repeated branch/diff under worktrees",
+        checked: preferences.dedupeWorktreeRows,
+        disabled: !capabilities.dedupeWorktreeRowsApplicable,
+        quickFixLabel: "Switch to Tree",
+        onQuickFix: () => {
+          setSidebarMode("threads");
+          if (preferences.worktreeGrouping === "flat") {
+            setAppearance({ worktreeGrouping: "multi-only" });
+          }
+        },
+        onToggle: () =>
+          setAppearance({ dedupeWorktreeRows: !preferences.dedupeWorktreeRows }),
+      },
+      {
         id: "showInactiveWorktrees",
-        label: "Idle worktrees drawer",
-        hint: "Folded inactive worktrees under projects",
+        label: "Inactive worktrees",
+        hint: "Folded drawer for quiet worktrees",
         checked: preferences.showInactiveWorktrees,
         onToggle: () =>
           setAppearance({
@@ -308,17 +340,15 @@ export function SidebarBlockSections({
       {
         id: "showFeatureLinkRow",
         label: "In-Feature cross-links",
-        hint: "Show which Feature owns a worktree",
+        hint: "Links from project trees to Features",
         checked: preferences.showFeatureLinkRow,
         onToggle: () =>
-          setAppearance({
-            showFeatureLinkRow: !preferences.showFeatureLinkRow,
-          }),
+          setAppearance({ showFeatureLinkRow: !preferences.showFeatureLinkRow }),
       },
       {
         id: "workspaceShowThreadCount",
         label: "Workspace thread count",
-        hint: "Conversation count pill on workspaces",
+        hint: "Conversation badge on Workspaces",
         checked: preferences.workspaceShowThreadCount,
         onToggle: () =>
           setAppearance({
@@ -327,8 +357,8 @@ export function SidebarBlockSections({
       },
       {
         id: "workspaceShowQuickActions",
-        label: "Workspace hover actions",
-        hint: "Inline + / archive / delete buttons",
+        label: "Workspace actions",
+        hint: "New chat & context menu buttons",
         checked: preferences.workspaceShowQuickActions,
         onToggle: () =>
           setAppearance({
@@ -340,125 +370,12 @@ export function SidebarBlockSections({
     .map((item) => ({ ...item, changed: changedKeys.has(item.id) }))
     .filter((item) => matchesFilter(item.id, item.label, item.hint));
 
-  const rowChipItems: ChipBlockItem[] = (
-    [
-      {
-        id: "rowShowBranch",
-        label: "Branch / worktree pill",
-        hint: "Git branch or worktree alias chip",
-        checked: preferences.rowShowBranch,
-        onToggle: () =>
-          setAppearance({ rowShowBranch: !preferences.rowShowBranch }),
-      },
-      {
-        id: "rowShowDiffCounts",
-        label: "Diff counts (+A -D)",
-        hint: "Uncommitted added & deleted line counters",
-        checked: preferences.rowShowDiffCounts,
-        onToggle: () =>
-          setAppearance({ rowShowDiffCounts: !preferences.rowShowDiffCounts }),
-      },
-      {
-        id: "dedupeWorktreeRows",
-        label: "Dedupe inside worktrees",
-        hint:
-          capabilities.dedupeWorktreeRowsNote ??
-          "Hide repeated branch & diff inside worktree sections",
-        checked: preferences.dedupeWorktreeRows,
-        disabled: !capabilities.dedupeWorktreeRowsApplicable,
-        quickFixLabel: "Group worktrees",
-        onQuickFix: () => {
-          if (sidebarMode !== "threads") setSidebarMode("threads");
-          setAppearance({ worktreeGrouping: "always" });
-        },
-        onToggle: () =>
-          setAppearance({
-            dedupeWorktreeRows: !preferences.dedupeWorktreeRows,
-          }),
-      },
-      {
-        id: "rowShowPullRequest",
-        label: "Pull request badge",
-        hint: "PR number & CI merge readiness chip",
-        checked: preferences.rowShowPullRequest,
-        onToggle: () =>
-          setAppearance({ rowShowPullRequest: !preferences.rowShowPullRequest }),
-      },
-      {
-        id: "rowShowProvider",
-        label: "Agent provider tag",
-        hint: "Claude / Codex / Gemini icon",
-        checked: preferences.rowShowProvider,
-        onToggle: () =>
-          setAppearance({ rowShowProvider: !preferences.rowShowProvider }),
-      },
-      {
-        id: "rowShowSubagents",
-        label: "Subagent counter (+N)",
-        hint: "Background subagent activity counter",
-        checked: preferences.rowShowSubagents,
-        onToggle: () =>
-          setAppearance({ rowShowSubagents: !preferences.rowShowSubagents }),
-      },
-      {
-        id: "rowShowPinBadge",
-        label: "Pin badge",
-        hint: "Pin icon marker on pinned rows",
-        checked: preferences.rowShowPinBadge,
-        onToggle: () =>
-          setAppearance({ rowShowPinBadge: !preferences.rowShowPinBadge }),
-      },
-      {
-        id: "rowShowConflictBadge",
-        label: "Conflict / stuck marker",
-        hint: "Warning badge on shared checkout conflict",
-        checked: preferences.rowShowConflictBadge,
-        onToggle: () =>
-          setAppearance({
-            rowShowConflictBadge: !preferences.rowShowConflictBadge,
-          }),
-      },
-      {
-        id: "rowShowTime",
-        label: "Timestamp / duration",
-        hint: "Relative update time and active timers",
-        checked: preferences.rowShowTime,
-        onToggle: () => setAppearance({ rowShowTime: !preferences.rowShowTime }),
-      },
-      {
-        id: "rowShowProjectBadge",
-        label: "Cross-project pill",
-        hint:
-          capabilities.projectBadgeNote ??
-          "Project badge inside Focus, Pinned & Active",
-        checked: preferences.rowShowProjectBadge,
-        disabled: !capabilities.projectBadgeApplicable,
-        quickFixLabel: "Switch to Focus",
-        onQuickFix: () => setSidebarMode("focus"),
-        onToggle: () =>
-          setAppearance({
-            rowShowProjectBadge: !preferences.rowShowProjectBadge,
-          }),
-      },
-      {
-        id: "showQuickActions",
-        label: "Row hover actions",
-        hint: "Pin, snooze & settle hover icons",
-        checked: preferences.showQuickActions,
-        onToggle: () =>
-          setAppearance({ showQuickActions: !preferences.showQuickActions }),
-      },
-    ] satisfies ChipBlockItem[]
-  )
-    .map((item) => ({ ...item, changed: changedKeys.has(item.id) }))
-    .filter((item) => matchesFilter(item.id, item.label, item.hint));
-
   return (
     <div className="space-y-4">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Building Blocks
+            Shell, Groups & Containers
           </span>
           <div className="flex flex-wrap items-center gap-2">
             {changedKeys.size > 0 ? (
@@ -481,8 +398,8 @@ export function SidebarBlockSections({
               <Input
                 type="search"
                 value={searchQuery}
-                placeholder="Search blocks…"
-                aria-label="Search building blocks"
+                placeholder="Search settings…"
+                aria-label="Search sidebar settings"
                 onChange={(event) => setSearchQuery(event.target.value)}
                 className="h-8 pr-7 text-xs"
               />
@@ -502,7 +419,7 @@ export function SidebarBlockSections({
 
         <div
           role="tablist"
-          aria-label="Filter building blocks by zone"
+          aria-label="Filter container blocks by zone"
           className="flex flex-wrap gap-1.5"
         >
           {CATEGORY_TABS.map((tab) => {
@@ -533,15 +450,15 @@ export function SidebarBlockSections({
 
       {showGroup("essentials") ? (
         <CollapsibleBlockGroup
-          title="Essentials — Core Shape & Readability"
-          countLabel="7 core blocks"
+          title="Essentials — Text Scale, Mode & Cockpit"
+          countLabel="4 controls"
           expanded={expandedGroups.essentials}
           forcedOpen={activeCategory === "essentials" || filteringAll}
           onToggle={() => toggleGroup("essentials")}
         >
           <SegmentedChoice
             label="Layout mode"
-            hint="Tree organizes by project & worktree; Workspaces lifts folder cards; Focus triages across projects."
+            hint="Tree groups by project & worktree; Workspaces lifts folder cards; Focus triages across projects."
             value={sidebarMode}
             options={[
               { value: "threads", label: "Tree" },
@@ -550,26 +467,13 @@ export function SidebarBlockSections({
             ]}
             onChange={setSidebarMode}
           />
-          {matchesFilter("rowDensity", "Row layout Compact Detailed") ? (
-            <SegmentedChoice
-              label="Row layout"
-              hint="Compact keeps chats on 1 line; Detailed adds line 2 for branch, host, diffs & PR."
-              value={preferences.rowDensity}
-              changed={changedKeys.has("rowDensity")}
-              options={[
-                { value: "compact", label: "Compact" },
-                { value: "detailed", label: "Detailed" },
-              ]}
-              onChange={(rowDensity) => setAppearance({ rowDensity })}
-            />
-          ) : null}
           {matchesFilter(
             "sidebarTextSize",
-            "Sidebar text size Compact Default Large reading scale",
+            "Sidebar text size reading scale large compact",
           ) ? (
             <SegmentedChoice
               label="Sidebar text size"
-              hint="Adjust reading scale across rows, headers, timestamps, and branch pills without changing app zoom."
+              hint="Adjust reading size inside the sidebar and live preview without affecting browser zoom."
               value={preferences.sidebarTextSize}
               changed={changedKeys.has("sidebarTextSize")}
               options={[
@@ -581,73 +485,37 @@ export function SidebarBlockSections({
             />
           ) : null}
           {matchesFilter(
-            "statusDisplay",
-            "Status indicator color dot icon hidden",
-          ) ? (
-            <SegmentedChoice
-              label="Status indicator"
-              hint="Show running or waiting state on the left edge as a colored dot, semantic icon, or hide completely."
-              value={preferences.statusDisplay}
-              changed={changedKeys.has("statusDisplay")}
-              options={[
-                { value: "dot", label: "Color dot" },
-                { value: "icon", label: "Icon" },
-                { value: "off", label: "Off" },
-              ]}
-              onChange={(statusDisplay) => setAppearance({ statusDisplay })}
-            />
-          ) : null}
-          {matchesFilter(
-            "rowStatusLabel",
-            "Trailing status text smart always time only unread",
-          ) ? (
-            <SegmentedChoice
-              label="Trailing status text"
-              hint="Smart avoids repeating left dots: Unread shows relative time and live runs show compact timers."
-              value={preferences.rowStatusLabel}
-              changed={changedKeys.has("rowStatusLabel")}
-              options={[
-                { value: "smart", label: "Smart" },
-                { value: "always", label: "Always" },
-                { value: "off", label: "Time only" },
-              ]}
-              onChange={(rowStatusLabel) => setAppearance({ rowStatusLabel })}
-            />
-          ) : null}
-          {matchesFilter(
             "worktreeGrouping",
-            "Worktree hierarchy multi only always flatten",
+            "Worktree hierarchy multi always flat",
           ) ? (
             <SegmentedChoice
               label="Worktree hierarchy"
               hint={
                 capabilities.worktreeGroupingNote ??
-                "Group worktrees under collapsible subheaders or flatten directly into thread rows."
+                "Group threads under worktrees when multi-worktree, always, or keep flat."
               }
               value={preferences.worktreeGrouping}
               disabled={!capabilities.worktreeGroupingApplicable}
               changed={changedKeys.has("worktreeGrouping")}
-              quickFixLabel={
-                capabilities.worktreeGroupingApplicable
-                  ? undefined
-                  : "Switch to Tree"
-              }
+              quickFixLabel="Switch to Tree mode"
               onQuickFix={() => setSidebarMode("threads")}
               options={[
                 { value: "multi-only", label: "Multi-only" },
                 { value: "always", label: "Always" },
-                { value: "flat", label: "Flatten" },
+                { value: "flat", label: "Flat" },
               ]}
-              onChange={(worktreeGrouping) => setAppearance({ worktreeGrouping })}
+              onChange={(worktreeGrouping) =>
+                setAppearance({ worktreeGrouping })
+              }
             />
           ) : null}
           {matchesFilter(
             "showFeaturesSurface",
-            "Features cockpit auto always off switch",
+            "Features cockpit switcher auto always off",
           ) ? (
             <SegmentedChoice
               label="Features cockpit"
-              hint="Auto shows Features | Projects when ongoing Features exist; Always keeps empty-state creation accessible; Off folds into Projects."
+              hint="Show the Features | Projects top switch automatically, always, or hide completely."
               value={preferences.showFeaturesSurface}
               changed={changedKeys.has("showFeaturesSurface")}
               options={[
@@ -666,7 +534,7 @@ export function SidebarBlockSections({
       {showGroup("shell") ? (
         <CollapsibleBlockGroup
           title="Shell, Navigation & Feature Row"
-          countLabel="13 blocks"
+          countLabel="14 blocks"
           expanded={expandedGroups.shell}
           forcedOpen={activeCategory === "shell" || filteringAll}
           onToggle={() => toggleGroup("shell")}
@@ -696,8 +564,8 @@ export function SidebarBlockSections({
 
       {showGroup("headers") ? (
         <CollapsibleBlockGroup
-          title="Groups, Projects & Workspaces"
-          countLabel="10 blocks"
+          title="Groups, Projects & Worktrees"
+          countLabel="12 blocks"
           expanded={expandedGroups.headers}
           forcedOpen={activeCategory === "headers" || filteringAll}
           onToggle={() => toggleGroup("headers")}
@@ -722,50 +590,15 @@ export function SidebarBlockSections({
               }
             />
           ) : null}
-          <BlockToggleGrid items={headerChipItems} />
-        </CollapsibleBlockGroup>
-      ) : null}
-
-      {showGroup("rows") ? (
-        <CollapsibleBlockGroup
-          title="Row Elements & Subthreads"
-          countLabel="15 blocks"
-          expanded={expandedGroups.rows}
-          forcedOpen={activeCategory === "rows" || filteringAll}
-          onToggle={() => toggleGroup("rows")}
-        >
-          {matchesFilter(
-            "rowHostDisplay",
-            "Machine badge device host remote always off",
-          ) ? (
-            <SegmentedChoice
-              label="Machine badge"
-              hint={
-                capabilities.remoteHostNote ??
-                "Show a laptop, desktop, or cloud indicator when work lives on another machine or always."
-              }
-              value={preferences.rowHostDisplay}
-              changed={changedKeys.has("rowHostDisplay")}
-              options={[
-                { value: "off", label: "Off" },
-                { value: "remote-only", label: "Remote" },
-                { value: "always", label: "Always" },
-              ]}
-              onChange={(rowHostDisplay) => setAppearance({ rowHostDisplay })}
-            />
-          ) : null}
           {matchesFilter(
             "worktreeLabel",
             "Worktree label format alias branch",
           ) ? (
             <SegmentedChoice
               label="Worktree label format"
-              hint="How worktree aliases and branch names appear across workspace and detail rows."
+              hint="How worktree aliases and branches appear in worktree headers and Workspace cards."
               value={preferences.worktreeLabel}
-              disabled={!preferences.rowShowBranch && sidebarMode === "focus"}
               changed={changedKeys.has("worktreeLabel")}
-              quickFixLabel="Show branches"
-              onQuickFix={() => setAppearance({ rowShowBranch: true })}
               options={[
                 { value: "alias-over-branch", label: "Alias first" },
                 { value: "alias-and-branch", label: "Both" },
@@ -774,25 +607,12 @@ export function SidebarBlockSections({
               onChange={(worktreeLabel) => setAppearance({ worktreeLabel })}
             />
           ) : null}
-          {matchesFilter(
-            "rowShowChildThreads",
-            "Child threads display subthreads tree chip off",
-          ) ? (
-            <SegmentedChoice
-              label="Child threads display"
-              hint="Render spawned child threads as an indented tree, a compact count chip, or hide completely."
-              value={preferences.rowShowChildThreads}
-              changed={changedKeys.has("rowShowChildThreads")}
-              options={[
-                { value: "tree", label: "Tree" },
-                { value: "chip-only", label: "Chip only" },
-                { value: "off", label: "Off" },
-              ]}
-              onChange={(rowShowChildThreads) =>
-                setAppearance({ rowShowChildThreads })
-              }
-            />
-          ) : null}
+          <BlockToggleGrid items={headerChipItems} />
+        </CollapsibleBlockGroup>
+      ) : null}
+
+      {showGroup("defaults") ? (
+        <>
           {matchesFilter(
             "defaultChildExpansion",
             "Default subthread expansion expanded collapsed",
@@ -801,13 +621,24 @@ export function SidebarBlockSections({
               label="Default subthread expansion"
               hint={
                 capabilities.defaultChildExpansionNote ??
-                "Initial expansion state when child threads are shown as a tree."
+                "Initial expansion state when the Children block is set to Expandable tree."
               }
               value={values.defaultChildExpansion}
               disabled={!capabilities.defaultChildExpansionApplicable}
               changed={changedKeys.has("defaultChildExpansion")}
-              quickFixLabel="Enable tree children"
-              onQuickFix={() => setAppearance({ rowShowChildThreads: "tree" })}
+              quickFixLabel="Enable Children tree block"
+              onQuickFix={() => {
+                const moved = moveSidebarRowToken(
+                  preferences.sidebarRowLayout,
+                  "children",
+                  "bottom",
+                  Number.POSITIVE_INFINITY,
+                );
+                const enabled = setSidebarRowTokenForm(moved, "children", "tree");
+                setAppearance({
+                  sidebarRowLayout: storedSidebarRowLayout(enabled),
+                });
+              }}
               options={[
                 { value: "expanded", label: "Expanded" },
                 { value: "collapsed", label: "Collapsed" },
@@ -817,19 +648,15 @@ export function SidebarBlockSections({
               }
             />
           ) : null}
-          <BlockToggleGrid items={rowChipItems} />
-        </CollapsibleBlockGroup>
-      ) : null}
-
-      {showGroup("defaults") ? (
-        <SidebarDefaultsGroup
-          preferences={preferences}
-          expanded={expandedGroups.defaults}
-          forcedOpen={activeCategory === "defaults" || filteringAll}
-          matchesFilter={matchesFilter}
-          onToggle={() => toggleGroup("defaults")}
-          setAppearance={setAppearance}
-        />
+          <SidebarDefaultsGroup
+            preferences={preferences}
+            expanded={expandedGroups.defaults}
+            forcedOpen={activeCategory === "defaults" || filteringAll}
+            matchesFilter={matchesFilter}
+            onToggle={() => toggleGroup("defaults")}
+            setAppearance={setAppearance}
+          />
+        </>
       ) : null}
     </div>
   );

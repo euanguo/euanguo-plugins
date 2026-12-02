@@ -1,11 +1,12 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/ui/utils";
 import { semanticStateToneClass } from "@/lib/domain/attention-state";
-import { resolveStatusSlot, threadStatus } from "@/lib/domain/status-slot";
-import type {
-  RowStatusLabelMode,
-  StatusDisplay,
-} from "@/lib/schemas/settings";
+import {
+  type RowStatusLabelMode,
+  resolveStatusSlot,
+  type StatusDisplay,
+  threadStatus,
+} from "@/lib/domain/status-slot";
 import { useWorkingSinceContext } from "@/hooks/use-working-since";
 
 export { threadStatus, type ThreadStatus } from "@/lib/domain/status-slot";

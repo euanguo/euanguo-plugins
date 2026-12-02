@@ -2,7 +2,7 @@
  * The appearance settings (`appearance:v2`): curated sidebar, color preset, and
  * workspace defaults stored in a single plugin KV row.
  *
- * Upgraded directly to `appearance:v2` with no v1 migration decoder: unknown
+ * Upgraded directly without migration decoders or legacy key shims: unknown
  * keys or malformed values fall back cleanly to `APPEARANCE_DEFAULTS`.
  */
 
@@ -18,15 +18,10 @@ import {
 import { resolvePageSize } from "./paging.ts";
 import {
   CHILD_EXPANSION_OPTIONS,
-  CHILD_THREAD_DISPLAY_OPTIONS,
   HEADER_WORKSPACE_TABS_OPTIONS,
-  HOST_BADGE_MODES,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
-  ROW_DENSITY_OPTIONS,
-  ROW_STATUS_LABEL_MODES,
   SIDEBAR_TEXT_SIZE_OPTIONS,
-  STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
@@ -34,6 +29,7 @@ import {
   normalizeFeatureDefaultBase,
   normalizeFeaturesSurfaceMode,
 } from "./preferences.ts";
+import { normalizeStoredSidebarRowLayout } from "./thread-row-layout.ts";
 
 /** The key the whole record lives under. One kv row, read and written whole. */
 export const APPEARANCE_KV_KEY = "appearance:v2";
@@ -42,9 +38,8 @@ export type { AppearanceKey, AppearanceValues };
 
 export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   palettePreset: "Default",
-  rowDensity: "detailed",
   sidebarTextSize: "default",
-  statusDisplay: "dot",
+  sidebarRowLayout: {},
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
   showQuickActions: true,
@@ -66,14 +61,6 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   showPinnedSection: true,
   showWorkingSection: false,
   showParkedShelves: true,
-  rowHostDisplay: "remote-only",
-  rowShowBranch: true,
-  rowShowDiffCounts: true,
-  rowShowPullRequest: true,
-  rowShowProvider: true,
-  rowShowTime: true,
-  rowStatusLabel: "smart",
-  rowShowProjectBadge: true,
   showModeSwitcher: true,
   showBulkSelectButton: true,
   showGroupManageButton: true,
@@ -89,10 +76,6 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   showFeatureLinkRow: true,
   workspaceShowThreadCount: true,
   workspaceShowQuickActions: true,
-  rowShowSubagents: true,
-  rowShowChildThreads: "tree",
-  rowShowPinBadge: true,
-  rowShowConflictBadge: true,
   dedupeWorktreeRows: true,
 };
 
@@ -109,7 +92,6 @@ function isOption<const Options extends readonly string[]>(
 
 /**
  * Strict validation for one appearance value against its schema rules.
- * For `pageSize`, requires an integer within `MIN_PAGE_SIZE..MAX_PAGE_SIZE`.
  */
 export function validAppearanceValue(
   key: AppearanceKey,
@@ -118,12 +100,10 @@ export function validAppearanceValue(
   switch (key) {
     case "palettePreset":
       return isOption(value, PALETTE_PRESET_OPTIONS);
-    case "rowDensity":
-      return isOption(value, ROW_DENSITY_OPTIONS);
     case "sidebarTextSize":
       return isOption(value, SIDEBAR_TEXT_SIZE_OPTIONS);
-    case "statusDisplay":
-      return isOption(value, STATUS_DISPLAY_OPTIONS);
+    case "sidebarRowLayout":
+      return normalizeStoredSidebarRowLayout(value) !== null;
     case "worktreeLabel":
       return isOption(value, WORKTREE_LABEL_OPTIONS);
     case "defaultChildExpansion":
@@ -132,16 +112,10 @@ export function validAppearanceValue(
       return isOption(value, WORKSPACE_OWNERSHIP_OPTIONS);
     case "worktreeGrouping":
       return isOption(value, WORKTREE_GROUPING_OPTIONS);
-    case "rowHostDisplay":
-      return isOption(value, HOST_BADGE_MODES);
     case "headerWorkspaceTabs":
       return isOption(value, HEADER_WORKSPACE_TABS_OPTIONS);
     case "projectBadgeDisplay":
       return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
-    case "rowShowChildThreads":
-      return isOption(value, CHILD_THREAD_DISPLAY_OPTIONS);
-    case "rowStatusLabel":
-      return isOption(value, ROW_STATUS_LABEL_MODES);
     case "showFeaturesSurface":
       return normalizeFeaturesSurfaceMode(value) !== null;
     case "pageSize":
@@ -168,12 +142,6 @@ export function validAppearanceValue(
     case "showPinnedSection":
     case "showWorkingSection":
     case "showParkedShelves":
-    case "rowShowBranch":
-    case "rowShowDiffCounts":
-    case "rowShowPullRequest":
-    case "rowShowProvider":
-    case "rowShowTime":
-    case "rowShowProjectBadge":
     case "showModeSwitcher":
     case "showBulkSelectButton":
     case "showGroupManageButton":
@@ -187,9 +155,6 @@ export function validAppearanceValue(
     case "showFeatureLinkRow":
     case "workspaceShowThreadCount":
     case "workspaceShowQuickActions":
-    case "rowShowSubagents":
-    case "rowShowPinBadge":
-    case "rowShowConflictBadge":
     case "dedupeWorktreeRows":
       return typeof value === "boolean";
   }
@@ -197,8 +162,7 @@ export function validAppearanceValue(
 
 /**
  * Normalizes a candidate value into a valid stored entry, or `undefined` when
- * the value cannot be coerced (e.g. wrong type, `NaN`, or unknown option).
- * Finite `pageSize` numbers are clamped to integers in `1..100`.
+ * the value cannot be coerced.
  */
 export function normalizeAppearanceValue<K extends AppearanceKey>(
   key: K,
@@ -207,6 +171,11 @@ export function normalizeAppearanceValue<K extends AppearanceKey>(
   if (key === "pageSize") {
     if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
     return resolvePageSize(value) as AppearanceValues[K];
+  }
+  if (key === "sidebarRowLayout") {
+    return (normalizeStoredSidebarRowLayout(value) ?? undefined) as
+      | AppearanceValues[K]
+      | undefined;
   }
   if (key === "featureBranchTemplate") {
     return (normalizeFeatureBranchTemplate(value) ?? undefined) as
@@ -239,8 +208,7 @@ export function resolveAppearance(raw: unknown): AppearanceValues {
   for (const key of APPEARANCE_KEYS) {
     const normalized = normalizeAppearanceValue(key, record[key]);
     if (normalized !== undefined) {
-      (values as Record<AppearanceKey, string | number | boolean>)[key] =
-        normalized;
+      (values as Record<AppearanceKey, unknown>)[key] = normalized;
     }
   }
   return values;

@@ -14,6 +14,12 @@ import {
   matchSidebarPreset,
   resolveSidebarCapabilities,
 } from "../lib/domain/sidebar-presets.ts";
+import { layoutRowStatusLabel, layoutStatusDisplay } from "../lib/domain/status-slot.ts";
+import {
+  findSidebarRowItemPlacement,
+  isSidebarRowCompact,
+  resolveSidebarRowLayout,
+} from "../lib/domain/thread-row-layout.ts";
 import { appearancePatchSchema } from "../lib/schemas/settings.ts";
 import type { UserSidebarPreset } from "../lib/schemas/sidebar-preset.ts";
 
@@ -23,7 +29,7 @@ describe("sidebar presets and element capabilities", () => {
       SIDEBAR_PRESETS.map((preset) => preset.id),
       ["work-cockpit", "dual-host-focus", "minimal-inbox", "ultra-zen"],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 44);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 31);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -51,10 +57,15 @@ describe("sidebar presets and element capabilities", () => {
 
     const workCockpit = getSidebarPreset("work-cockpit");
     assert.equal(workCockpit.appearance.showFeaturesSurface, "always");
-    assert.equal(workCockpit.appearance.rowStatusLabel, "smart");
+    const workLayout = resolveSidebarRowLayout(workCockpit.appearance.sidebarRowLayout);
+    assert.equal(isSidebarRowCompact(workLayout), false);
+    assert.equal(layoutStatusDisplay(workLayout), "dot");
+    assert.equal(layoutRowStatusLabel(workLayout), "smart");
 
     const ultraZen = getSidebarPreset("ultra-zen");
-    assert.equal(ultraZen.appearance.statusDisplay, "off");
+    const zenLayout = resolveSidebarRowLayout(ultraZen.appearance.sidebarRowLayout);
+    assert.equal(layoutStatusDisplay(zenLayout), "off");
+    assert.equal(findSidebarRowItemPlacement(zenLayout, "children").form, "chip");
     assert.equal(ultraZen.appearance.showFeaturesSurface, "off");
     assert.equal(ultraZen.appearance.showModeSwitcher, false);
     assert.equal(ultraZen.appearance.showPinnedSection, false);
@@ -62,18 +73,22 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(ultraZen.appearance.headerWorkspaceTabs, "off");
 
     const dualHost = getSidebarPreset("dual-host-focus");
-    assert.equal(dualHost.appearance.rowDensity, "compact");
+    const dualLayout = resolveSidebarRowLayout(dualHost.appearance.sidebarRowLayout);
+    assert.equal(isSidebarRowCompact(dualLayout), true);
     assert.equal(dualHost.appearance.showFeaturesSurface, "auto");
     assert.equal(dualHost.appearance.dedupeWorktreeRows, true);
 
     const minimalInbox = getSidebarPreset("minimal-inbox");
+    const minimalLayout = resolveSidebarRowLayout(minimalInbox.appearance.sidebarRowLayout);
+    assert.equal(isSidebarRowCompact(minimalLayout), true);
     assert.equal(minimalInbox.appearance.showFeaturesSurface, "auto");
-    assert.equal(minimalInbox.appearance.rowStatusLabel, "smart");
+    assert.equal(layoutRowStatusLabel(minimalLayout), "smart");
+
     const tweaked = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
         ...dualHost.appearance,
-        rowShowSubagents: false,
+        projectShowRollup: false,
       }),
     );
     assert.equal(detectActiveSidebarPreset(tweaked, dualHost.sidebarMode), "custom");
@@ -85,8 +100,13 @@ describe("sidebar presets and element capabilities", () => {
         ...APPEARANCE_DEFAULTS,
         palettePreset: "High contrast",
         pageSize: 12,
-        rowDensity: "compact",
-        statusDisplay: "off",
+        sidebarRowLayout: {
+          top: ["pin", "title:wrap", "spacer", "time:time-only"],
+          middle: [],
+          bottom: [],
+          hidden: ["status:dot"],
+          keep: [],
+        },
         showGroupHeaders: false,
       }),
     );
@@ -104,7 +124,14 @@ describe("sidebar presets and element capabilities", () => {
     const patch = blocksToAppearancePatch(snapshot.blocks);
     assert.equal("palettePreset" in patch, false);
     assert.equal("pageSize" in patch, false);
-    assert.equal(patch.statusDisplay, "off");
+    assert.equal(
+      layoutStatusDisplay(
+        resolveSidebarRowLayout(
+          patch.sidebarRowLayout as Record<string, unknown>,
+        ),
+      ),
+      "off",
+    );
     assert.equal(patch.showGroupHeaders, false);
 
     const blocksOnly = extractPresetBlocksFromPreferences(personalPrefs);
@@ -146,14 +173,25 @@ describe("sidebar presets and element capabilities", () => {
   });
 
   it("reports explicit compatibility constraints across sidebar modes and dependent blocks", () => {
+    const treePrefs = resolveHarborPreferences(
+      resolveAppearance({
+        ...APPEARANCE_DEFAULTS,
+        showGroupTabs: false,
+        showGroupHeaders: false,
+        worktreeGrouping: "flat",
+        sidebarRowLayout: {
+          top: ["status:dot", "pin", "title:truncate", "spacer", "time:smart"],
+          middle: [],
+          bottom: ["host:remote", "children:chip"],
+          hidden: [],
+          keep: [],
+        },
+      }),
+    );
     const treeCaps = resolveSidebarCapabilities({
       sidebarMode: "threads",
-      rowHostDisplay: "remote-only",
+      preferences: treePrefs,
       hostCount: 1,
-      showGroupTabs: false,
-      showGroupHeaders: false,
-      worktreeGrouping: "flat",
-      rowShowChildThreads: "chip-only",
     });
     assert.equal(treeCaps.worktreeGroupingApplicable, true);
     assert.equal(treeCaps.showWorkingSectionApplicable, true);
@@ -168,14 +206,18 @@ describe("sidebar presets and element capabilities", () => {
     assert.ok(treeCaps.defaultChildExpansionNote !== null);
     assert.ok(treeCaps.remoteHostNote !== null);
 
+    const focusPrefs = resolveHarborPreferences(
+      resolveAppearance({
+        ...APPEARANCE_DEFAULTS,
+        showGroupTabs: true,
+        showGroupHeaders: true,
+        worktreeGrouping: "always",
+      }),
+    );
     const focusCaps = resolveSidebarCapabilities({
       sidebarMode: "focus",
-      rowHostDisplay: "remote-only",
+      preferences: focusPrefs,
       hostCount: 2,
-      showGroupTabs: true,
-      showGroupHeaders: true,
-      worktreeGrouping: "always",
-      rowShowChildThreads: "tree",
     });
     assert.equal(focusCaps.worktreeGroupingApplicable, false);
     assert.equal(focusCaps.showWorkingSectionApplicable, false);
@@ -187,9 +229,21 @@ describe("sidebar presets and element capabilities", () => {
     assert.ok(focusCaps.showWorkingSectionNote !== null);
     assert.equal(focusCaps.remoteHostNote, null);
 
+    const workspacePrefs = resolveHarborPreferences(
+      resolveAppearance({
+        ...APPEARANCE_DEFAULTS,
+        sidebarRowLayout: {
+          top: ["status:dot", "title:truncate", "spacer", "time:smart"],
+          middle: [],
+          bottom: ["host:always"],
+          hidden: [],
+          keep: [],
+        },
+      }),
+    );
     const workspaceCaps = resolveSidebarCapabilities({
       sidebarMode: "workspaces",
-      rowHostDisplay: "always",
+      preferences: workspacePrefs,
       hostCount: 2,
     });
     assert.equal(workspaceCaps.showPinnedSectionApplicable, false);
@@ -203,7 +257,12 @@ describe("sidebar presets and element capabilities", () => {
         ...APPEARANCE_DEFAULTS,
         ...baseline,
         sidebarTextSize: "large",
-        rowDensity: "compact",
+        sidebarRowLayout: {
+          top: ["status:dot", "title:truncate", "spacer", "time:smart"],
+          middle: [],
+          bottom: [],
+          keep: [],
+        },
       }),
     );
     const current = extractPresetBlocksFromPreferences(modifiedPrefs);
@@ -211,11 +270,9 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(diffs.length, 2);
     assert.deepEqual(
       diffs.map((item) => item.key),
-      ["rowDensity", "sidebarTextSize"],
+      ["sidebarTextSize", "sidebarRowLayout"],
     );
-    assert.equal(diffs[0]?.value, "compact");
-    assert.equal(diffs[0]?.baselineValue, "detailed");
-    assert.equal(diffs[1]?.value, "large");
-    assert.equal(diffs[1]?.baselineValue, "default");
+    assert.equal(diffs[0]?.value, "large");
+    assert.equal(diffs[0]?.baselineValue, "default");
   });
 });

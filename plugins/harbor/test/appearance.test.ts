@@ -12,15 +12,18 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 53);
+    assert.equal(APPEARANCE_KEYS.length, 40);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
     assert.equal("rowLayout" in APPEARANCE_DEFAULTS, false);
     assert.equal("rowDetails" in APPEARANCE_DEFAULTS, false);
+    assert.equal("rowDensity" in APPEARANCE_DEFAULTS, false);
+    assert.equal("statusDisplay" in APPEARANCE_DEFAULTS, false);
+    assert.deepEqual(APPEARANCE_DEFAULTS.sidebarRowLayout, {});
   });
 
-  it("ignores removed v1 keys without migration shims", () => {
+  it("ignores removed legacy keys without migration shims", () => {
     const resolved = resolveAppearance({
       palettePreset: "Custom",
       rowLayout: "one-line",
@@ -28,18 +31,35 @@ describe("appearance:v2 domain model", () => {
       workingColor: "#123456",
       showPinAction: false,
       rowDensity: "compact",
+      statusDisplay: "icon",
+      rowShowBranch: false,
+      sidebarRowLayout: {
+        top: ["status:icon", "title:wrap"],
+        middle: [],
+        bottom: [],
+        hidden: ["time"],
+        keep: [],
+      },
       featureRowShowRepoCount: false,
       featureRowShowHub: "no",
       pageSize: 12,
     });
 
     assert.equal(resolved.palettePreset, "Default");
-    assert.equal(resolved.rowDensity, "compact");
     assert.equal(resolved.featureRowShowRepoCount, false);
     assert.equal(resolved.featureRowShowHub, true);
     assert.equal(resolved.pageSize, 12);
     assert.equal("workingColor" in resolved, false);
     assert.equal("rowLayout" in resolved, false);
+    assert.equal("rowDensity" in resolved, false);
+    assert.equal("statusDisplay" in resolved, false);
+    assert.equal("rowShowBranch" in resolved, false);
+    assert.deepEqual(resolved.sidebarRowLayout.top, [
+      "status:icon",
+      "title:wrap",
+      "pin",
+    ]);
+    assert.deepEqual(resolved.sidebarRowLayout.hidden?.includes("time:smart"), true);
   });
 
   it("validates strict domain bounds and normalizes finite numbers & templates", () => {
@@ -64,18 +84,23 @@ describe("appearance:v2 domain model", () => {
       validAppearanceValue("featureBranchTemplate", "bad\u0000name"),
       false,
     );
-    assert.equal(validAppearanceValue("statusDisplay", "off"), true);
-    assert.equal(validAppearanceValue("statusDisplay", "spinner"), false);
+    assert.equal(validAppearanceValue("sidebarRowLayout", {}), true);
+    assert.equal(
+      validAppearanceValue("sidebarRowLayout", {
+        top: ["status:icon", "title:wrap"],
+        hidden: ["branch:compact"],
+      }),
+      true,
+    );
+    assert.equal(validAppearanceValue("sidebarRowLayout", { top: "bad" }), false);
+    assert.equal(
+      normalizeAppearanceValue("sidebarRowLayout", "invalid"),
+      undefined,
+    );
     assert.equal(validAppearanceValue("projectBadgeDisplay", "swatch"), true);
     assert.equal(validAppearanceValue("projectBadgeDisplay", "emoji"), false);
     assert.equal(validAppearanceValue("headerWorkspaceTabs", "always"), true);
     assert.equal(validAppearanceValue("headerWorkspaceTabs", "never"), false);
-    assert.equal(validAppearanceValue("rowShowChildThreads", "chip-only"), true);
-    assert.equal(validAppearanceValue("rowShowChildThreads", "flat"), false);
-    assert.equal(validAppearanceValue("rowStatusLabel", "smart"), true);
-    assert.equal(validAppearanceValue("rowStatusLabel", "always"), true);
-    assert.equal(validAppearanceValue("rowStatusLabel", "off"), true);
-    assert.equal(validAppearanceValue("rowStatusLabel", "verbose"), false);
     assert.equal(validAppearanceValue("showFeaturesSurface", "auto"), true);
     assert.equal(normalizeAppearanceValue("showFeaturesSurface", true), "always");
     assert.equal(normalizeAppearanceValue("showFeaturesSurface", false), "off");

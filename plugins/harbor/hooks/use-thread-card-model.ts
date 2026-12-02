@@ -6,10 +6,21 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import { familyWaitingForAgents } from "@/lib/domain/attention-state";
 import { familyStatus } from "@/lib/domain/family-status";
-import { shouldShowHostBadge } from "@/lib/domain/host-identity";
+import {
+  layoutHostVisibility,
+  shouldShowHostBadge,
+} from "@/lib/domain/host-identity";
 import { familyBranches } from "@/lib/domain/inbox";
 import type { HarborPreferences } from "@/lib/domain/preferences";
+import {
+  layoutRowStatusLabel,
+  layoutStatusDisplay,
+} from "@/lib/domain/status-slot";
 import { resolveFamilyExpanded } from "@/lib/domain/thread-management";
+import {
+  findSidebarRowItemPlacement,
+  isSidebarRowCompact,
+} from "@/lib/domain/thread-row-layout";
 import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 export function useThreadCardModel(input: {
@@ -32,10 +43,10 @@ export function useThreadCardModel(input: {
   readonly distinctHostCount?: number;
 }) {
   const { thread, childThreads, preferences } = input;
+  const rowLayout = preferences.sidebarRowLayout;
   const childListId = useId();
   const attachChildListAutoAnimateRef =
     useListAutoAnimate<HTMLUListElement>();
-  const detailed = preferences.rowDensity === "detailed";
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(
     null,
   );
@@ -45,8 +56,16 @@ export function useThreadCardModel(input: {
     () => familyBranches({ root: thread, children: [...childThreads] }),
     [childThreads, thread],
   );
+
+  const childrenPlacement = findSidebarRowItemPlacement(rowLayout, "children");
+  const childrenMode: "tree" | "chip-only" | "off" = !childrenPlacement.visible
+    ? "off"
+    : childrenPlacement.form === "chip"
+      ? "chip-only"
+      : "tree";
+
   const expanded =
-    preferences.rowShowChildThreads === "tree" &&
+    childrenMode === "tree" &&
     resolveFamilyExpanded({
       childCount: childThreads.length,
       forceExpanded: input.forceExpanded,
@@ -54,10 +73,11 @@ export function useThreadCardModel(input: {
       defaultExpanded: preferences.defaultChildrenExpanded,
     });
   const toggleChildren = useCallback(() => {
-    if (preferences.rowShowChildThreads !== "tree") return;
+    if (childrenMode !== "tree") return;
     setExpandedOverride(!expanded);
     viewState.setFamilyOverride(thread.id, !expanded);
-  }, [expanded, preferences.rowShowChildThreads, thread, viewState]);
+  }, [childrenMode, expanded, thread, viewState]);
+
   const childProviderIds = useMemo(
     () => [...new Set(childThreads.map((child) => child.providerId))].slice(0, 2),
     [childThreads],
@@ -81,10 +101,11 @@ export function useThreadCardModel(input: {
   const primaryHostId = input.primaryHostId ?? null;
   const distinctHostCount = input.distinctHostCount ?? 0;
   const hostId = thread.host?.id ?? null;
+  const hostVisibility = layoutHostVisibility(rowLayout);
   const showHostBadge =
     thread.host !== null &&
     shouldShowHostBadge({
-      mode: preferences.rowHostDisplay,
+      mode: hostVisibility.mode,
       hostId,
       primaryHostId,
       distinctHostCount,
@@ -95,65 +116,56 @@ export function useThreadCardModel(input: {
   const suppressRedundantWorktreeMeta =
     Boolean(input.inWorktreeGroup) && preferences.dedupeWorktreeRows;
 
+  const branchPlacement = findSidebarRowItemPlacement(rowLayout, "branch");
   const showBranchElement =
     !suppressRedundantWorktreeMeta &&
-    preferences.rowShowBranch &&
+    branchPlacement.visible &&
     Boolean(thread.environment?.branchName);
+  const branchCompact = branchPlacement.form === "compact";
+
   const showDiffElement =
     !suppressRedundantWorktreeMeta &&
-    preferences.rowShowDiffCounts &&
+    findSidebarRowItemPlacement(rowLayout, "diff").visible &&
     input.changes !== null &&
     (input.changes.insertions > 0 || input.changes.deletions > 0);
-  const showPrElement = preferences.rowShowPullRequest && input.hasPullRequest;
-  const showProviderElement = preferences.rowShowProvider;
+  const showPrElement =
+    findSidebarRowItemPlacement(rowLayout, "pullRequest").visible &&
+    input.hasPullRequest;
+  const showProviderElement = findSidebarRowItemPlacement(
+    rowLayout,
+    "provider",
+  ).visible;
   const showSubagentElement =
-    preferences.rowShowSubagents && thread.activity.backgroundAgents > 0;
-  const showChildrenChip =
-    preferences.rowShowChildThreads !== "off" && childThreads.length > 0;
+    findSidebarRowItemPlacement(rowLayout, "subagents").visible &&
+    thread.activity.backgroundAgents > 0;
+  const showChildrenChip = childrenMode !== "off" && childThreads.length > 0;
   const showConflictBadge =
-    preferences.rowShowConflictBadge && input.hasConflict;
+    findSidebarRowItemPlacement(rowLayout, "conflict").visible &&
+    input.hasConflict;
+
+  const projectPlacement = findSidebarRowItemPlacement(rowLayout, "project");
   const showProjectChip =
-    Boolean(input.showProjectBadge) && preferences.rowShowProjectBadge;
+    projectPlacement.visible &&
+    (projectPlacement.form === "always" || Boolean(input.showProjectBadge));
 
-  const hasDetailElements =
-    showBranchElement ||
-    showHostBadge ||
-    showConflictBadge ||
-    showDiffElement ||
-    showPrElement ||
-    showSubagentElement ||
-    showChildrenChip ||
-    showProviderElement ||
-    showProjectChip;
+  const titleWrap =
+    findSidebarRowItemPlacement(rowLayout, "title").form === "wrap";
+  const statusDisplay = layoutStatusDisplay(rowLayout);
+  const rowStatusLabel = layoutRowStatusLabel(rowLayout);
 
-  const branchLineRenders = detailed && hasDetailElements;
-  const hasRootMetadata =
-    showDiffElement ||
-    showPrElement ||
-    showSubagentElement ||
-    showChildrenChip ||
-    showProviderElement;
   const rootQuickActionsAvailable =
     input.canPark && !input.selectionMode && preferences.showQuickActions;
   const rowActionsRevealed =
     rootQuickActionsAvailable && input.revealRevealed;
+  const pinPlacement = findSidebarRowItemPlacement(rowLayout, "pin");
   const showRootPin =
     !input.selectionMode &&
-    preferences.rowShowPinBadge &&
+    pinPlacement.visible &&
     (thread.isPinned || rowActionsRevealed);
   const showRootSnoozeAction = rowActionsRevealed;
   const showRootSettleAction = rowActionsRevealed;
-  const showRootTime = preferences.rowShowTime;
-  const showCompactInlineLocation =
-    !branchLineRenders &&
-    (showProjectChip || showBranchElement || showHostBadge || showConflictBadge);
-  const showRootRail =
-    showRootPin ||
-    rootQuickActionsAvailable ||
-    showRootTime ||
-    hasRootMetadata ||
-    showCompactInlineLocation;
-  const showsLocation = showBranchElement || showHostBadge || showConflictBadge;
+  const showRootTime = findSidebarRowItemPlacement(rowLayout, "time").visible;
+  const compactRow = isSidebarRowCompact(rowLayout);
 
   const waitingForAgents = useMemo(
     () => familyWaitingForAgents(childThreads),
@@ -163,70 +175,71 @@ export function useThreadCardModel(input: {
   return useMemo(
     () => ({
       attachChildListAutoAnimateRef,
-      branchLineRenders,
+      branchCompact,
       branches,
       childDisclosureLabel,
       childListId,
       childProviderIds,
       childProviderNames,
-      clusterRidesTheTitle: !branchLineRenders,
+      childrenMode,
+      compactHostBadge: hostVisibility.compact,
+      compactRow,
       expanded,
       familyState,
-      hasRootMetadata,
       isRemoteHost,
       rootIsActive: thread.id === input.activeThreadId,
       rowActionsRevealed,
+      rowStatusLabel,
       showBranchElement,
       showChildrenChip,
       showConflictBadge,
-      showCompactInlineLocation,
       showDiffElement,
       showHostBadge,
       showPrElement,
       showProjectChip,
       showProviderElement,
       showRootPin,
-      showRootRail,
       showRootSettleAction,
       showRootSnoozeAction,
       showRootTime,
-      showRowDetails: detailed,
       showSubagentElement,
-      showsLocation,
+      statusDisplay,
+      titleWrap,
       toggleChildren,
       waitingForAgents,
     }),
     [
       attachChildListAutoAnimateRef,
-      branchLineRenders,
+      branchCompact,
       branches,
       childDisclosureLabel,
       childListId,
       childProviderIds,
       childProviderNames,
+      childrenMode,
+      hostVisibility.compact,
+      compactRow,
       expanded,
       familyState,
-      hasRootMetadata,
       isRemoteHost,
       input.activeThreadId,
       rowActionsRevealed,
+      rowStatusLabel,
       showBranchElement,
       showChildrenChip,
       showConflictBadge,
-      showCompactInlineLocation,
       showDiffElement,
       showHostBadge,
       showPrElement,
       showProjectChip,
       showProviderElement,
       showRootPin,
-      showRootRail,
       showRootSettleAction,
       showRootSnoozeAction,
       showRootTime,
-      detailed,
       showSubagentElement,
-      showsLocation,
+      statusDisplay,
+      titleWrap,
       toggleChildren,
       waitingForAgents,
     ],

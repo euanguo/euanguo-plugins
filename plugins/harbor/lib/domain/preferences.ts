@@ -1,71 +1,59 @@
 import {
   CHILD_EXPANSION_OPTIONS,
-  CHILD_THREAD_DISPLAY_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
   FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
-  HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
-  ROW_DENSITY_OPTIONS,
-  ROW_STATUS_LABEL_MODES,
   SIDEBAR_TEXT_SIZE_OPTIONS,
-  STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
-  type ChildThreadDisplayMode,
   type FeatureRowIcon,
   type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
-  type HostBadgeMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
-  type RowDensity,
-  type RowStatusLabelMode,
   type SidebarTextSize,
-  type StatusDisplay,
+  type StoredSidebarRowLayout,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
   type WorktreeLabelOption,
 } from "../schemas/settings.ts";
 import { resolvePageSize } from "./paging.ts";
+import {
+  type SidebarRowLayout,
+  normalizeStoredSidebarRowLayout,
+  resolveSidebarRowLayout,
+} from "./thread-row-layout.ts";
 
 export {
   CHILD_EXPANSION_OPTIONS,
-  CHILD_THREAD_DISPLAY_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   FEATURE_ROW_ICON_OPTIONS,
   FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
-  HOST_BADGE_MODES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
-  ROW_DENSITY_OPTIONS,
-  ROW_STATUS_LABEL_MODES,
   SIDEBAR_TEXT_SIZE_OPTIONS,
-  STATUS_DISPLAY_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
-  type ChildThreadDisplayMode,
   type FeatureRowIcon,
   type FeaturesSurfaceMode,
   type HeaderWorkspaceTabsMode,
-  type HostBadgeMode,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
-  type RowDensity,
-  type RowStatusLabelMode,
+  type SidebarRowLayout,
   type SidebarTextSize,
-  type StatusDisplay,
+  type StoredSidebarRowLayout,
   type WorkspaceOwnershipMode,
   type WorktreeGroupingMode,
   type WorktreeLabelOption,
@@ -197,14 +185,12 @@ export function visibleFeatureRowIconCount(
 export interface HarborPreferences {
   palettePreset: PalettePreset;
   colors: SemanticPalette;
-  /** `compact` keeps a single line with hover details; `detailed` shows branch and row metadata. */
-  rowDensity: RowDensity;
   /** Reading size scale for the Harbor sidebar (`compact` | `default` | `large`). */
   sidebarTextSize: SidebarTextSize;
+  /** Lane-based sidebar row layout composition (`top` | `middle` | `bottom` | `hidden`). */
+  sidebarRowLayout: SidebarRowLayout;
   /** How a worktree row divides the alias and the branch. */
   worktreeLabel: WorktreeLabelOption;
-  /** A dot is quieter and narrower than the state's own icon. */
-  statusDisplay: StatusDisplay;
   defaultChildrenExpanded: boolean;
   /** Unified switch for hover Pin, Snooze, and Settle actions. */
   showQuickActions: boolean;
@@ -238,22 +224,6 @@ export interface HarborPreferences {
   showWorkingSection: boolean;
   /** Whether Snoozed and Settled shelves render at the bottom of the sidebar. */
   showParkedShelves: boolean;
-  /** When host/device badges appear on rows and workspace headers. */
-  rowHostDisplay: HostBadgeMode;
-  /** Whether worktree/branch info appears on thread rows. */
-  rowShowBranch: boolean;
-  /** Whether uncommitted `+A -D` counts appear on workspaces and thread rows. */
-  rowShowDiffCounts: boolean;
-  /** Whether linked PR state chips appear on rows. */
-  rowShowPullRequest: boolean;
-  /** Whether agent provider icons and subagent counters appear on rows. */
-  rowShowProvider: boolean;
-  /** Whether relative time / running duration appears on rows. */
-  rowShowTime: boolean;
-  /** Whether text status pills appear in the trailing time slot (`smart` avoids duplicating dots). */
-  rowStatusLabel: RowStatusLabelMode;
-  /** Whether cross-project lists (`Focus`, `Pinned`, `Active`) show a compact project pill. */
-  rowShowProjectBadge: boolean;
   /** Whether the bottom mode switcher strip (`Tree | Workspaces | Focus`) is rendered. */
   showModeSwitcher: boolean;
   /** Whether the toolbar bulk thread-selection toggle button is rendered. */
@@ -284,14 +254,6 @@ export interface HarborPreferences {
   workspaceShowThreadCount: boolean;
   /** Whether Workspaces & worktree group rows render inline action buttons. */
   workspaceShowQuickActions: boolean;
-  /** Whether active background subagent count badges appear on thread rows. */
-  rowShowSubagents: boolean;
-  /** How spawned child threads render (`tree | chip-only | off`). */
-  rowShowChildThreads: ChildThreadDisplayMode;
-  /** Whether pinned threads render inline pin icons. */
-  rowShowPinBadge: boolean;
-  /** Whether shared-workspace multi-thread conflict markers (`⚠`) render. */
-  rowShowConflictBadge: boolean;
   /** Suppress repeated branch and diff badges when nested inside a worktree header. */
   dedupeWorktreeRows: boolean;
 }
@@ -408,29 +370,31 @@ export function resolvePalette(preset: PalettePreset): SemanticPalette {
 }
 
 export function resolveHarborPreferences(
-  values: Readonly<Record<string, string | number | boolean>> | undefined,
+  values: Readonly<Record<string, unknown>> | undefined,
 ): HarborPreferences {
   const palettePreset = readOption(
     values?.palettePreset,
     PALETTE_PRESET_OPTIONS,
     "Default",
   );
+  const normalizedRowLayout = normalizeStoredSidebarRowLayout(
+    values?.sidebarRowLayout,
+  );
 
   return {
     palettePreset,
     colors: resolvePalette(palettePreset),
-    rowDensity: readOption(values?.rowDensity, ROW_DENSITY_OPTIONS, "detailed"),
     sidebarTextSize: readOption(
       values?.sidebarTextSize,
       SIDEBAR_TEXT_SIZE_OPTIONS,
       "default",
     ),
+    sidebarRowLayout: resolveSidebarRowLayout(normalizedRowLayout ?? {}),
     worktreeLabel: readOption(
       values?.worktreeLabel,
       WORKTREE_LABEL_OPTIONS,
       "alias-over-branch",
     ),
-    statusDisplay: readOption(values?.statusDisplay, STATUS_DISPLAY_OPTIONS, "dot"),
     defaultChildrenExpanded:
       readOption(
         values?.defaultChildExpansion,
@@ -474,22 +438,6 @@ export function resolveHarborPreferences(
     showPinnedSection: readBoolean(values?.showPinnedSection, true),
     showWorkingSection: readBoolean(values?.showWorkingSection, false),
     showParkedShelves: readBoolean(values?.showParkedShelves, true),
-    rowHostDisplay: readOption(
-      values?.rowHostDisplay,
-      HOST_BADGE_MODES,
-      "remote-only",
-    ),
-    rowShowBranch: readBoolean(values?.rowShowBranch, true),
-    rowShowDiffCounts: readBoolean(values?.rowShowDiffCounts, true),
-    rowShowPullRequest: readBoolean(values?.rowShowPullRequest, true),
-    rowShowProvider: readBoolean(values?.rowShowProvider, true),
-    rowShowTime: readBoolean(values?.rowShowTime, true),
-    rowStatusLabel: readOption(
-      values?.rowStatusLabel,
-      ROW_STATUS_LABEL_MODES,
-      "smart",
-    ),
-    rowShowProjectBadge: readBoolean(values?.rowShowProjectBadge, true),
     showModeSwitcher: readBoolean(values?.showModeSwitcher, true),
     showBulkSelectButton: readBoolean(values?.showBulkSelectButton, true),
     showGroupManageButton: readBoolean(values?.showGroupManageButton, true),
@@ -513,27 +461,16 @@ export function resolveHarborPreferences(
     showFeatureLinkRow: readBoolean(values?.showFeatureLinkRow, true),
     workspaceShowThreadCount: readBoolean(values?.workspaceShowThreadCount, true),
     workspaceShowQuickActions: readBoolean(values?.workspaceShowQuickActions, true),
-    rowShowSubagents: readBoolean(values?.rowShowSubagents, true),
-    rowShowChildThreads: readOption(
-      values?.rowShowChildThreads,
-      CHILD_THREAD_DISPLAY_OPTIONS,
-      "tree",
-    ),
-    rowShowPinBadge: readBoolean(values?.rowShowPinBadge, true),
-    rowShowConflictBadge: readBoolean(values?.rowShowConflictBadge, true),
     dedupeWorktreeRows: readBoolean(values?.dedupeWorktreeRows, true),
   };
 }
 
-function readBoolean(
-  value: string | number | boolean | undefined,
-  fallback: boolean,
-) {
+function readBoolean(value: unknown, fallback: boolean) {
   return typeof value === "boolean" ? value : fallback;
 }
 
 function readOption<const Options extends readonly string[]>(
-  value: string | number | boolean | undefined,
+  value: unknown,
   options: Options,
   fallback: Options[number],
 ): Options[number] {

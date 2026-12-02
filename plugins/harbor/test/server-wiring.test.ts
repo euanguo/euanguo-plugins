@@ -215,10 +215,12 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
 
       const appearance = (await rpc.getAppearance?.({})) as {
         palettePreset: string;
-        rowDensity: string;
+        sidebarTextSize: string;
+        sidebarRowLayout: Record<string, unknown>;
       };
       assert.equal(appearance.palettePreset, "Default");
-      assert.equal(appearance.rowDensity, "detailed");
+      assert.equal(appearance.sidebarTextSize, "default");
+      assert.deepEqual(appearance.sidebarRowLayout, {});
 
       const migPreview = (await rpc.previewNestMigration?.({})) as {
         sourceFound: boolean;
@@ -230,10 +232,14 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
 
       const updatedAppearance = (await rpc.setAppearance?.({
         palettePreset: "High contrast",
-        rowDensity: "compact",
-      })) as { palettePreset: string; rowDensity: string };
+        sidebarTextSize: "compact",
+      })) as {
+        palettePreset: string;
+        sidebarTextSize: string;
+        sidebarRowLayout: Record<string, unknown>;
+      };
       assert.equal(updatedAppearance.palettePreset, "High contrast");
-      assert.equal(updatedAppearance.rowDensity, "compact");
+      assert.equal(updatedAppearance.sidebarTextSize, "compact");
 
       assert.deepEqual(await rpc.getAgentAccess?.({}), { tier: "read-only" });
       assert.deepEqual(await rpc.setAgentAccess?.({ tier: "full" }), { tier: "full" });
@@ -313,8 +319,14 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
         snapshot: {
           sidebarMode: "focus",
           blocks: {
-            ...updatedAppearance,
-            statusDisplay: "off",
+            sidebarTextSize: updatedAppearance.sidebarTextSize,
+            sidebarRowLayout: {
+              top: ["pin", "title:truncate", "spacer", "time:smart"],
+              middle: [],
+              bottom: [],
+              hidden: ["status:dot"],
+              keep: [],
+            },
             worktreeLabel: "alias-over-branch",
             defaultChildExpansion: "collapsed",
             showQuickActions: false,
@@ -328,13 +340,6 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
             showPinnedSection: false,
             showWorkingSection: false,
             showParkedShelves: false,
-            rowHostDisplay: "off",
-            rowShowBranch: false,
-            rowShowDiffCounts: false,
-            rowShowPullRequest: false,
-            rowShowProvider: false,
-            rowShowTime: false,
-            rowShowProjectBadge: false,
             showModeSwitcher: false,
             showBulkSelectButton: false,
             showGroupManageButton: false,
@@ -350,10 +355,6 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
             showFeatureLinkRow: false,
             workspaceShowThreadCount: false,
             workspaceShowQuickActions: false,
-            rowShowSubagents: false,
-            rowShowChildThreads: "off",
-            rowShowPinBadge: false,
-            rowShowConflictBadge: false,
             dedupeWorktreeRows: false,
           },
           viewOrder: null,

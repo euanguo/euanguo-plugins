@@ -1,15 +1,10 @@
 /**
  * Curated built-in presets, custom user preset helpers, and cross-block
- * compatibility rules.
- *
- * Presets apply directly onto `appearance:v2` and `viewPreferences` instead of
- * hiding behind an override layer: any individual block toggle remains truthful
- * and flipping a block transitions the active preset status cleanly to `"custom"`.
+ * compatibility rules using the lane-based `sidebarRowLayout` composition.
  */
 
 import type {
   AppearanceKey,
-  HostBadgeMode,
   SidebarMode,
   SidebarPresetId,
 } from "../schemas/settings.ts";
@@ -20,6 +15,12 @@ import type {
   UserSidebarPreset,
 } from "../schemas/sidebar-preset.ts";
 import type { HarborPreferences } from "./preferences.ts";
+import {
+  findSidebarRowItemPlacement,
+  isSidebarRowItemVisible,
+  sameStoredSidebarRowLayout,
+  storedSidebarRowLayout,
+} from "./thread-row-layout.ts";
 
 export interface SidebarPresetDefinition {
   readonly id: SidebarPresetId;
@@ -31,9 +32,8 @@ export interface SidebarPresetDefinition {
 }
 
 const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
-  rowDensity: "detailed",
   sidebarTextSize: "default",
-  statusDisplay: "dot",
+  sidebarRowLayout: {},
   worktreeLabel: "alias-over-branch",
   defaultChildExpansion: "expanded",
   showQuickActions: true,
@@ -47,14 +47,6 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   showPinnedSection: true,
   showWorkingSection: false,
   showParkedShelves: true,
-  rowHostDisplay: "remote-only",
-  rowShowBranch: true,
-  rowShowDiffCounts: true,
-  rowShowPullRequest: true,
-  rowShowProvider: true,
-  rowShowTime: true,
-  rowStatusLabel: "smart",
-  rowShowProjectBadge: true,
   showModeSwitcher: true,
   showBulkSelectButton: true,
   showGroupManageButton: true,
@@ -70,10 +62,6 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   showFeatureLinkRow: true,
   workspaceShowThreadCount: true,
   workspaceShowQuickActions: true,
-  rowShowSubagents: true,
-  rowShowChildThreads: "tree",
-  rowShowPinBadge: true,
-  rowShowConflictBadge: true,
   dedupeWorktreeRows: true,
 };
 
@@ -81,8 +69,9 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "work-cockpit",
     label: "Work Cockpit",
-    tagline: "Multi-repo Features, grouped projects, adaptive worktrees, and rich detail.",
-    summaryChips: ["Features", "Project Tree", "Detailed rows", "Remote host"],
+    tagline:
+      "Multi-repo Features, grouped projects, adaptive worktrees, and 2-line detailed thread rows.",
+    summaryChips: ["Features", "Project Tree", "2-line rows", "Remote host"],
     sidebarMode: "threads",
     appearance: {
       ...FULL_BLOCKS_BASE,
@@ -91,12 +80,35 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "dual-host-focus",
     label: "Dual-Host Focus",
-    tagline: "Clean worktree hierarchy across devices with 1-line threads and zero redundant chrome.",
-    summaryChips: ["Always worktrees", "Compact rows", "Worktree diff", "Remote host"],
+    tagline:
+      "Clean worktree hierarchy across devices with crisp 1-line threads and zero redundant chrome.",
+    summaryChips: ["Always worktrees", "1-line compact", "Diff + PR", "Remote host"],
     sidebarMode: "threads",
     appearance: {
       ...FULL_BLOCKS_BASE,
-      rowDensity: "compact",
+      sidebarRowLayout: {
+        top: [
+          "status:dot",
+          "pin",
+          "title:truncate",
+          "spacer",
+          "host:remote",
+          "diff",
+          "pullRequest",
+          "children:tree",
+          "time:smart",
+        ],
+        middle: [],
+        bottom: [],
+        hidden: [
+          "project:cross-project",
+          "branch:wide",
+          "conflict",
+          "subagents",
+          "provider",
+        ],
+        keep: [],
+      },
       showFeaturesSurface: "auto",
       worktreeGrouping: "always",
       showInactiveWorktrees: false,
@@ -107,19 +119,34 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "minimal-inbox",
     label: "Minimal Inbox",
-    tagline: "Cross-project Needs-you / Working / Unread / Recent triage in 1-line rows.",
-    summaryChips: ["Focus lanes", "1-line compact", "Branch + Host", "Quiet chrome"],
+    tagline:
+      "Cross-project Needs-you / Working / Unread / Recent triage in scannable 1-line rows.",
+    summaryChips: ["Focus lanes", "1-line compact", "Project + Branch", "Quiet chrome"],
     sidebarMode: "focus",
     appearance: {
       ...FULL_BLOCKS_BASE,
-      rowDensity: "compact",
+      sidebarRowLayout: {
+        top: [
+          "status:dot",
+          "pin",
+          "title:truncate",
+          "spacer",
+          "project:cross-project",
+          "branch:compact",
+          "host:remote",
+          "pullRequest",
+          "children:tree",
+          "time:smart",
+        ],
+        middle: [],
+        bottom: [],
+        hidden: ["conflict", "diff", "subagents", "provider"],
+        keep: [],
+      },
       showFeaturesSurface: "auto",
       showGroupTabs: false,
       worktreeGrouping: "flat",
       showWorkingSection: true,
-      rowShowDiffCounts: false,
-      rowShowProvider: false,
-      rowShowSubagents: false,
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
     },
@@ -127,13 +154,29 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
   {
     id: "ultra-zen",
     label: "Ultra Zen",
-    tagline: "Distraction-free conversation stream with hidden status marks and minimal chrome.",
+    tagline:
+      "Distraction-free conversation stream with minimal row chrome and bottom switcher hidden.",
     summaryChips: ["Focus stream", "Text-first", "No bottom bar", "Chip children"],
     sidebarMode: "focus",
     appearance: {
       ...FULL_BLOCKS_BASE,
-      rowDensity: "compact",
-      statusDisplay: "off",
+      sidebarRowLayout: {
+        top: ["pin", "title:truncate", "spacer", "children:chip", "time:smart"],
+        middle: [],
+        bottom: [],
+        hidden: [
+          "status:dot",
+          "project:cross-project",
+          "branch:wide",
+          "conflict",
+          "host:remote",
+          "diff",
+          "pullRequest",
+          "subagents",
+          "provider",
+        ],
+        keep: [],
+      },
       showFeaturesSurface: "off",
       showGroupTabs: false,
       worktreeGrouping: "flat",
@@ -149,11 +192,6 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       projectBadgeDisplay: "dot",
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
-      rowShowDiffCounts: false,
-      rowShowPullRequest: false,
-      rowShowProvider: false,
-      rowShowSubagents: false,
-      rowShowChildThreads: "chip-only",
       showQuickActions: false,
     },
   },
@@ -177,9 +215,8 @@ export function extractPresetBlocksFromPreferences(
   preferences: HarborPreferences,
 ): SidebarPresetAppearance {
   return {
-    rowDensity: preferences.rowDensity,
     sidebarTextSize: preferences.sidebarTextSize,
-    statusDisplay: preferences.statusDisplay,
+    sidebarRowLayout: storedSidebarRowLayout(preferences.sidebarRowLayout),
     worktreeLabel: preferences.worktreeLabel,
     defaultChildExpansion: preferences.defaultChildrenExpanded
       ? "expanded"
@@ -195,14 +232,6 @@ export function extractPresetBlocksFromPreferences(
     showPinnedSection: preferences.showPinnedSection,
     showWorkingSection: preferences.showWorkingSection,
     showParkedShelves: preferences.showParkedShelves,
-    rowHostDisplay: preferences.rowHostDisplay,
-    rowShowBranch: preferences.rowShowBranch,
-    rowShowDiffCounts: preferences.rowShowDiffCounts,
-    rowShowPullRequest: preferences.rowShowPullRequest,
-    rowShowProvider: preferences.rowShowProvider,
-    rowShowTime: preferences.rowShowTime,
-    rowStatusLabel: preferences.rowStatusLabel,
-    rowShowProjectBadge: preferences.rowShowProjectBadge,
     showModeSwitcher: preferences.showModeSwitcher,
     showBulkSelectButton: preferences.showBulkSelectButton,
     showGroupManageButton: preferences.showGroupManageButton,
@@ -218,10 +247,6 @@ export function extractPresetBlocksFromPreferences(
     showFeatureLinkRow: preferences.showFeatureLinkRow,
     workspaceShowThreadCount: preferences.workspaceShowThreadCount,
     workspaceShowQuickActions: preferences.workspaceShowQuickActions,
-    rowShowSubagents: preferences.rowShowSubagents,
-    rowShowChildThreads: preferences.rowShowChildThreads,
-    rowShowPinBadge: preferences.rowShowPinBadge,
-    rowShowConflictBadge: preferences.rowShowConflictBadge,
     dedupeWorktreeRows: preferences.dedupeWorktreeRows,
   };
 }
@@ -248,12 +273,26 @@ export function blocksToAppearancePatch(
   };
 }
 
+function sameBlockValue<K extends keyof SidebarPresetAppearance>(
+  key: K,
+  left: SidebarPresetAppearance[K],
+  right: SidebarPresetAppearance[K],
+): boolean {
+  if (key === "sidebarRowLayout") {
+    return sameStoredSidebarRowLayout(
+      left as SidebarPresetAppearance["sidebarRowLayout"],
+      right as SidebarPresetAppearance["sidebarRowLayout"],
+    );
+  }
+  return left === right;
+}
+
 function samePresetBlocks(
   current: SidebarPresetAppearance,
   target: SidebarPresetAppearance,
 ): boolean {
   for (const key of SIDEBAR_PRESET_BLOCK_KEYS) {
-    if (current[key] !== target[key]) return false;
+    if (!sameBlockValue(key, current[key], target[key])) return false;
   }
   return true;
 }
@@ -261,9 +300,8 @@ function samePresetBlocks(
 export const SIDEBAR_BLOCK_LABELS: Readonly<
   Record<keyof SidebarPresetAppearance, string>
 > = {
-  rowDensity: "Row density",
   sidebarTextSize: "Text size",
-  statusDisplay: "Status indicator",
+  sidebarRowLayout: "Row layout & blocks",
   worktreeLabel: "Worktree label",
   defaultChildExpansion: "Child default state",
   showQuickActions: "Hover quick actions",
@@ -277,14 +315,6 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   showPinnedSection: "Pinned top section",
   showWorkingSection: "Active top strip",
   showParkedShelves: "Snoozed & Settled shelves",
-  rowHostDisplay: "Machine badge",
-  rowShowBranch: "Branch pill",
-  rowShowDiffCounts: "Diff counts",
-  rowShowPullRequest: "Pull request badge",
-  rowShowProvider: "Agent provider",
-  rowShowTime: "Timestamp / duration",
-  rowStatusLabel: "Trailing status text",
-  rowShowProjectBadge: "Project pill",
   showModeSwitcher: "Bottom mode bar",
   showBulkSelectButton: "Bulk select button",
   showGroupManageButton: "Group manager button",
@@ -300,10 +330,6 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   showFeatureLinkRow: "In-Feature cross-links",
   workspaceShowThreadCount: "Workspace thread count",
   workspaceShowQuickActions: "Workspace quick actions",
-  rowShowSubagents: "Subagent counter",
-  rowShowChildThreads: "Child threads",
-  rowShowPinBadge: "Pin badge",
-  rowShowConflictBadge: "Conflict marker",
   dedupeWorktreeRows: "Dedupe worktree rows",
 };
 
@@ -324,7 +350,7 @@ export function diffPresetBlocks(
 ): PresetBlockDiff[] {
   const diffs: PresetBlockDiff[] = [];
   for (const key of SIDEBAR_PRESET_BLOCK_KEYS) {
-    if (current[key] !== baseline[key]) {
+    if (!sameBlockValue(key, current[key], baseline[key])) {
       diffs.push({
         key,
         label: SIDEBAR_BLOCK_LABELS[key],
@@ -430,22 +456,23 @@ export interface SidebarElementCapabilities {
  */
 export function resolveSidebarCapabilities(input: {
   readonly sidebarMode: SidebarMode;
-  readonly rowHostDisplay: HostBadgeMode;
+  readonly preferences: HarborPreferences;
   readonly hostCount?: number;
-  readonly showGroupTabs?: boolean;
-  readonly showGroupHeaders?: boolean;
-  readonly worktreeGrouping?: HarborPreferences["worktreeGrouping"];
-  readonly rowShowChildThreads?: HarborPreferences["rowShowChildThreads"];
 }): SidebarElementCapabilities {
-  const { sidebarMode, rowHostDisplay, hostCount } = input;
+  const { sidebarMode, preferences, hostCount } = input;
   const isTree = sidebarMode === "threads";
   const isWorkspaces = sidebarMode === "workspaces";
   const isFocus = sidebarMode === "focus";
-  const showGroupTabs = input.showGroupTabs ?? true;
-  const showGroupHeaders = input.showGroupHeaders ?? true;
-  const worktreeGrouping = input.worktreeGrouping ?? "multi-only";
-  const rowShowChildThreads = input.rowShowChildThreads ?? "tree";
+  const { showGroupTabs, showGroupHeaders, worktreeGrouping, sidebarRowLayout } =
+    preferences;
   const dedupeApplicable = isTree && worktreeGrouping !== "flat";
+  const childPlacement = findSidebarRowItemPlacement(sidebarRowLayout, "children");
+  const childTreeActive =
+    childPlacement.visible && (childPlacement.form ?? "tree") === "tree";
+  const hostPlacement = findSidebarRowItemPlacement(sidebarRowLayout, "host");
+  const hostRemoteMode =
+    hostPlacement.visible && (hostPlacement.form ?? "remote") === "remote";
+  const branchVisible = isSidebarRowItemVisible(sidebarRowLayout, "branch");
 
   return {
     worktreeGroupingApplicable: isTree,
@@ -478,20 +505,21 @@ export function resolveSidebarCapabilities(input: {
     groupManageButtonNote: showGroupTabs
       ? null
       : "Turn on Group tabs strip above to display the Group Manager button.",
-    defaultChildExpansionApplicable: rowShowChildThreads === "tree",
-    defaultChildExpansionNote:
-      rowShowChildThreads === "tree"
-        ? null
-        : rowShowChildThreads === "chip-only"
-          ? "Child threads are compact count chips right now; switch Child threads to Tree to expand subthreads."
-          : "Child threads are hidden; switch Child threads to Tree to configure initial expansion.",
+    defaultChildExpansionApplicable: childTreeActive,
+    defaultChildExpansionNote: childTreeActive
+      ? null
+      : !childPlacement.visible
+        ? "Child threads block is currently in Hidden; drag Children onto a visible row lane to configure expansion."
+        : "Child threads block is set to Count pill only; switch its form menu to Expandable tree.",
     dedupeWorktreeRowsApplicable: dedupeApplicable,
     dedupeWorktreeRowsNote: dedupeApplicable
-      ? null
+      ? !branchVisible
+        ? "Note: Branch block is currently Hidden."
+        : null
       : "Applies inside Tree mode when threads are grouped under expandable worktree headers.",
     remoteHostNote:
-      rowHostDisplay === "remote-only" && hostCount !== undefined && hostCount <= 1
-        ? "Only one machine is currently detected, so remote badges stay quiet until another host appears."
+      hostRemoteMode && hostCount !== undefined && hostCount <= 1
+        ? "Only one machine is currently detected, so Remote-only stays quiet until another host appears."
         : null,
   };
 }

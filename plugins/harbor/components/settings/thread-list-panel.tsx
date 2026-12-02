@@ -1,15 +1,15 @@
 import { useState } from "react";
-import { SidebarBlockSections } from "@/components/settings/sidebar-block-sections";
-import {
-  type PreviewBlockCategory,
-  SidebarRowPreview,
-} from "@/components/settings/sidebar-composer-preview";
-import { SidebarPresetGallery } from "@/components/settings/sidebar-preset-gallery";
-import type { SettingsSetter } from "@/components/ui/settings-row";
 import { Icon } from "@bb-ui/icon";
+import { RowLayoutPreview } from "@/components/settings/row-layout-preview";
+import type { StudioBlockCategory } from "@/components/settings/sidebar-block-controls";
+import { SidebarBlockSections } from "@/components/settings/sidebar-block-sections";
+import { SidebarPresetGallery } from "@/components/settings/sidebar-preset-gallery";
+import { SidebarRowLayoutEditor } from "@/components/settings/sidebar-row-layout-editor";
+import type { SettingsSetter } from "@/components/ui/settings-row";
 import type { AppearanceValues } from "@/lib/domain/appearance";
 import { SIDEBAR_MODE_LABELS, type SidebarMode } from "@/lib/domain/organization";
 import type { HarborPreferences } from "@/lib/domain/preferences";
+import { isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
 import type {
   RenameSidebarPresetInput,
   SaveSidebarPresetInput,
@@ -28,23 +28,23 @@ export interface ThreadListPanelProps {
   presetBusy: boolean;
   presetError: string | null;
   lastAppliedPresetId: string | null;
-  setSidebarMode: (mode: SidebarMode) => void;
   onApplyPreset: (presetId: string) => void;
-  onSavePreset: (
-    input: SaveSidebarPresetInput,
-  ) => Promise<UserSidebarPreset | null>;
+  onSavePreset: (input: SaveSidebarPresetInput) => Promise<UserSidebarPreset | null>;
   onRenamePreset: (
     input: RenameSidebarPresetInput,
   ) => Promise<UserSidebarPreset | null>;
   onDeletePreset: (id: string) => Promise<boolean>;
   onClearPresetError: () => void;
+  setSidebarMode: (mode: SidebarMode) => void;
   setAppearance: SettingsSetter;
 }
 
 /**
- * Spacious Studio sidebar composer: sticky side-by-side interactive preview on
- * wide viewports, sticky collapsible drawer on narrower viewports, wireframe
- * preset gallery, and layered Essentials + Fine-tuning block builder.
+ * Harbor Studio `Sidebar & Layout` workbench:
+ * 1. Sticky real-renderer `<RowLayoutPreview>` (resizable right border + Shuffle)
+ * 2. Preset gallery with wireframe cards + diff revert
+ * 3. T3-style 4-lane drag-and-drop `<SidebarRowLayoutEditor>`
+ * 4. Shell, Group, and Tree container settings `<SidebarBlockSections>`
  */
 export function ThreadListPanel({
   values,
@@ -56,32 +56,23 @@ export function ThreadListPanel({
   presetBusy,
   presetError,
   lastAppliedPresetId,
-  setSidebarMode,
   onApplyPreset,
   onSavePreset,
   onRenamePreset,
   onDeletePreset,
   onClearPresetError,
+  setSidebarMode,
   setAppearance,
 }: ThreadListPanelProps) {
   const [activeCategory, setActiveCategory] =
-    useState<PreviewBlockCategory>("essentials");
+    useState<StudioBlockCategory>("essentials");
   const [mobilePreviewExpanded, setMobilePreviewExpanded] = useState(true);
-
-  const previewCanvas = (
-    <SidebarRowPreview
-      preferences={preferences}
-      sidebarMode={sidebarMode}
-      activeCategory={activeCategory}
-      onSelectCategory={setActiveCategory}
-      onChangeSidebarMode={setSidebarMode}
-      setAppearance={setAppearance}
-    />
-  );
+  const compactRows = isSidebarRowCompact(preferences.sidebarRowLayout);
 
   return (
-    <div className="flex flex-col gap-6 min-[920px]:grid min-[920px]:grid-cols-[minmax(0,1fr)_330px] min-[1140px]:grid-cols-[minmax(0,1fr)_370px] min-[920px]:items-start min-[920px]:gap-7">
-      <div className="order-2 min-w-0 space-y-7 min-[920px]:order-1">
+    <div className="@container/studio">
+      <div className="flex flex-col gap-6 @[920px]/studio:grid @[920px]/studio:grid-cols-[minmax(0,1fr)_360px] @[1120px]/studio:grid-cols-[minmax(0,1fr)_390px] @[920px]/studio:items-start @[920px]/studio:gap-7">
+        <div className="order-2 min-w-0 space-y-7 @[920px]/studio:order-1">
         <SidebarPresetGallery
           preferences={preferences}
           sidebarMode={sidebarMode}
@@ -98,6 +89,13 @@ export function ThreadListPanel({
           setAppearance={setAppearance}
         />
 
+        <div className="rounded-xl border border-border/70 bg-muted/10 p-4">
+          <SidebarRowLayoutEditor
+            layout={preferences.sidebarRowLayout}
+            setAppearance={setAppearance}
+          />
+        </div>
+
         <SidebarBlockSections
           values={values}
           preferences={preferences}
@@ -112,12 +110,12 @@ export function ThreadListPanel({
         />
       </div>
 
-      {/* Compact/medium viewports: sticky collapsible bar above blocks; wide viewports: sticky right column */}
-      <div className="order-1 sticky top-2 z-20 min-[920px]:order-2 min-[920px]:top-4 min-[920px]:z-auto">
-        <div className="mb-2 flex items-center justify-between rounded-xl border border-border/80 bg-background/95 px-3.5 py-2 shadow-sm backdrop-blur-xs min-[920px]:hidden">
+      {/* Single DOM preview: inline collapsible header below 920px container width, sticky right column above */}
+      <div className="order-1 @[920px]/studio:order-2 @[920px]/studio:sticky @[920px]/studio:top-4">
+        <div className="mb-2 flex items-center justify-between rounded-xl border border-border/80 bg-background/95 px-3.5 py-2 shadow-xs @[920px]/studio:hidden">
           <span className="text-xs font-medium text-foreground">
             Live canvas · {SIDEBAR_MODE_LABELS[sidebarMode]} ·{" "}
-            {preferences.rowDensity} · {preferences.sidebarTextSize}
+            {compactRows ? "1-line" : "multi-line"} · {preferences.sidebarTextSize}
           </span>
           <button
             type="button"
@@ -134,11 +132,12 @@ export function ThreadListPanel({
         </div>
         <div
           className={cn(
-            mobilePreviewExpanded ? "block" : "hidden min-[920px]:block",
+            mobilePreviewExpanded ? "block" : "hidden @[920px]/studio:block",
           )}
         >
-          {previewCanvas}
+          <RowLayoutPreview preferences={preferences} />
         </div>
+      </div>
       </div>
     </div>
   );

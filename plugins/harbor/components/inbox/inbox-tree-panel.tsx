@@ -28,11 +28,8 @@ import type { ProjectGroup } from "@/lib/domain/groups";
 import type { FocusLane, WorkingEntry } from "@/lib/domain/focus-view";
 import type { OrganizationMode, SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
-import type {
-  RowStatusLabelMode,
-  StatusDisplay,
-} from "@/lib/schemas/settings";
 import type { ThreadFilterPreset } from "@/lib/domain/thread-management";
+import type { SidebarRowLayout } from "@/lib/domain/thread-row-layout";
 import type { GroupNode } from "@/lib/domain/tree";
 import type { ThreadViewSource } from "@/lib/domain/thread-snapshot";
 import type { SidebarSurface } from "@/lib/ui/view-state";
@@ -112,9 +109,7 @@ export interface InboxTreePanelProps {
     readonly lifecycle: ReturnType<typeof useLifecycle>;
     readonly navigate: () => void;
     readonly now: number;
-    readonly showTime: boolean;
-    readonly statusDisplay: StatusDisplay;
-    readonly rowStatusLabel: RowStatusLabelMode;
+    readonly sidebarRowLayout: SidebarRowLayout;
     readonly settledLimit: number;
     readonly settledPageSize: number;
     readonly searching: boolean;
@@ -247,9 +242,7 @@ export function InboxTreePanel({
                 lifecycle={shelves.lifecycle}
                 onNavigate={shelves.navigate}
                 now={shelves.now}
-                showTime={shelves.showTime}
-                statusDisplay={shelves.statusDisplay}
-                rowStatusLabel={shelves.rowStatusLabel}
+                sidebarRowLayout={shelves.sidebarRowLayout}
               />
               <ParkedShelf
                 label="Settled"
@@ -262,9 +255,7 @@ export function InboxTreePanel({
                 lifecycle={shelves.lifecycle}
                 onNavigate={shelves.navigate}
                 now={shelves.now}
-                showTime={shelves.showTime}
-                statusDisplay={shelves.statusDisplay}
-                rowStatusLabel={shelves.rowStatusLabel}
+                sidebarRowLayout={shelves.sidebarRowLayout}
                 settledLimit={shelves.settledLimit}
                 settledPageSize={shelves.settledPageSize}
                 searching={shelves.searching}

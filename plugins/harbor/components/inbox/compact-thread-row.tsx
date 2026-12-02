@@ -17,10 +17,17 @@ import {
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { snoozeWakeLabel } from "@/lib/domain/lifecycle";
 import { relativeTimeLabel } from "@/lib/domain/relative-time";
-import type {
-  RowStatusLabelMode,
-  StatusDisplay,
-} from "@/lib/schemas/settings";
+import {
+  type RowStatusLabelMode,
+  type StatusDisplay,
+  layoutRowStatusLabel,
+  layoutStatusDisplay,
+} from "@/lib/domain/status-slot";
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  type SidebarRowLayout,
+  isSidebarRowItemVisible,
+} from "@/lib/domain/thread-row-layout";
 import { cn } from "@/lib/ui/utils";
 
 export type CompactThreadRowProps =
@@ -29,9 +36,7 @@ export type CompactThreadRowProps =
       thread: PluginSidebarThread;
       active: boolean;
       now: number;
-      showTime?: boolean;
-      statusDisplay?: StatusDisplay;
-      rowStatusLabel?: RowStatusLabelMode;
+      sidebarRowLayout?: SidebarRowLayout;
       onNavigate: () => void;
     }
   | {
@@ -41,9 +46,7 @@ export type CompactThreadRowProps =
       shelf: "snoozed" | "settled";
       wakeAt: number | null;
       now: number;
-      showTime?: boolean;
-      statusDisplay?: StatusDisplay;
-      rowStatusLabel?: RowStatusLabelMode;
+      sidebarRowLayout?: SidebarRowLayout;
       onNavigate: () => void;
       onRestore: () => void;
     }
@@ -63,15 +66,23 @@ export type CompactThreadRowProps =
 export const CompactThreadRow = memo(function CompactThreadRow(
   props: CompactThreadRowProps,
 ) {
-  const { variant, thread, now, showTime = true, onNavigate } = props;
+  const { variant, thread, now, onNavigate } = props;
   const { layout } = useSidebarThreadSplit(thread.id);
   const coarse = usePointerCoarse();
   const title = threadDisplayTitle(thread);
   const active = variant === "archived" ? false : props.active;
+  const rowLayout =
+    variant === "archived"
+      ? DEFAULT_SIDEBAR_ROW_LAYOUT
+      : (props.sidebarRowLayout ?? DEFAULT_SIDEBAR_ROW_LAYOUT);
+  const showTime =
+    variant === "archived"
+      ? (props.showTime ?? true)
+      : isSidebarRowItemVisible(rowLayout, "time");
   const statusDisplay: StatusDisplay =
-    variant === "archived" ? "off" : (props.statusDisplay ?? "dot");
+    variant === "archived" ? "off" : layoutStatusDisplay(rowLayout);
   const rowStatusLabel: RowStatusLabelMode =
-    variant === "archived" ? "off" : (props.rowStatusLabel ?? "smart");
+    variant === "archived" ? "off" : layoutRowStatusLabel(rowLayout);
   const rowState = familyStatus([thread], now);
 
   if (variant === "loose") {

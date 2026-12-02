@@ -4,9 +4,14 @@
  */
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import type { HostBadgeMode } from "../schemas/settings.ts";
 import { threadIsWorking } from "./inbox.ts";
+import {
+  findSidebarRowItemPlacement,
+  type SidebarRowLayout,
+} from "./thread-row-layout.ts";
 import type { WorkspacePaths } from "./workspace.ts";
+
+export type HostBadgeMode = "off" | "remote-only" | "always";
 
 export type HostDeviceKind = "laptop" | "desktop" | "cloud" | "server";
 
@@ -149,6 +154,24 @@ export function shouldShowHostBadge(input: {
   if (input.mode === "always") return true;
   if (input.distinctHostCount <= 1 || input.primaryHostId === null) return false;
   return input.hostId !== input.primaryHostId;
+}
+
+/** Resolve host visibility & compact (icon-only) form from `sidebarRowLayout`. */
+export function layoutHostVisibility(layout: SidebarRowLayout): {
+  readonly mode: HostBadgeMode;
+  readonly compact: boolean;
+} {
+  const placement = findSidebarRowItemPlacement(layout, "host");
+  if (!placement.visible) {
+    return { mode: "off", compact: false };
+  }
+  if (placement.form === "icon") {
+    return { mode: "always", compact: true };
+  }
+  if (placement.form === "always") {
+    return { mode: "always", compact: false };
+  }
+  return { mode: "remote-only", compact: false };
 }
 
 /**

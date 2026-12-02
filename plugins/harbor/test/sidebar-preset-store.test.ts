@@ -20,7 +20,16 @@ function makeSnapshot(mode: "threads" | "workspaces" | "focus" = "focus"): Sideb
     sidebarMode: mode,
     blocks: {
       ...base.appearance,
-      statusDisplay: mode === "focus" ? "off" : "dot",
+      sidebarRowLayout:
+        mode === "focus"
+          ? {
+              top: ["pin", "title:truncate", "spacer", "time:smart"],
+              middle: [],
+              bottom: [],
+              hidden: ["status:dot"],
+              keep: [],
+            }
+          : {},
     },
     viewOrder: null,
   };
@@ -83,23 +92,25 @@ describe("sidebar preset store & schemas", () => {
     assert.equal(resolved.length, 1);
     assert.equal(resolved[0]?.id, "custom-one");
 
-    const { rowStatusLabel: _omitted, ...legacyBlocks } = validSnapshot.blocks;
-    const legacyResolved = resolveStoredSidebarPresets([
+    const { sidebarRowLayout: _omitted, dedupeWorktreeRows: _dedupeOmitted, ...minimalBlocks } =
+      validSnapshot.blocks;
+    const normalizedResolved = resolveStoredSidebarPresets([
       {
         ...validItem,
-        id: "custom-legacy",
+        id: "custom-minimal",
         snapshot: {
           ...validSnapshot,
           blocks: {
-            ...legacyBlocks,
+            ...minimalBlocks,
             showFeaturesSurface: false,
           },
         },
       },
     ]);
-    assert.equal(legacyResolved.length, 1);
-    assert.equal(legacyResolved[0]?.snapshot.blocks.showFeaturesSurface, "off");
-    assert.equal(legacyResolved[0]?.snapshot.blocks.rowStatusLabel, "smart");
+    assert.equal(normalizedResolved.length, 1);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.showFeaturesSurface, "off");
+    assert.deepEqual(normalizedResolved[0]?.snapshot.blocks.sidebarRowLayout, {});
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.dedupeWorktreeRows, true);
   });
 
   it("supports serialized create, unique slugging, update, rename, delete, and max cap", async () => {
