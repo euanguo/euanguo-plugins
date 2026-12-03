@@ -57,6 +57,7 @@ function thread(
     updatedAt: createdAt,
     lastReadAt: null,
     latestAttentionAt: createdAt,
+    experimental_statusChangedAt: createdAt,
     ...extra,
   };
 }

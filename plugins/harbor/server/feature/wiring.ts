@@ -23,6 +23,7 @@ import { featureHandlers } from "../rpc/features.ts";
 import { registerHarborEnvironmentProvider } from "./environment-provider.ts";
 import { createFeatureService } from "./service.ts";
 import type { FeatureHost } from "./types.ts";
+import { registerStartupPrimeService } from "../startup-prime.ts";
 
 export function wireFeatures(input: {
   readonly db: Database.Database;
@@ -54,8 +55,10 @@ export function wireFeatures(input: {
     addRepositories: service.addRepositories,
   });
 
-  void service.prime(5);
-  service.scheduleNextWake();
+  registerStartupPrimeService(bb, "prime-features", async (signal) => {
+    service.scheduleNextWake();
+    await service.prime(5, signal);
+  });
 
   const agentPort: FeatureAgentPort = {
     locate: service.locate,

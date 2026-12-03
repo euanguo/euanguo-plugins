@@ -18,8 +18,8 @@
   "type": "module",
   "engines": {
     "node": ">=22.16",
-    "bb": ">=0.48",
-    "bbPluginSdk": ">=0.6.157"
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "Evolve",
@@ -62,7 +62,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.7",
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@radix-ui/react-alert-dialog": "^1.2.1",
     "@radix-ui/react-context-menu": "^2.4.1",
     "@radix-ui/react-dialog": "^1.3.1",

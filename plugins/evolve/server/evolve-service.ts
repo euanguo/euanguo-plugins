@@ -910,7 +910,9 @@ export function createEvolveService(args: {
     const upstream = await getUpstream();
     const [bbProjects, bbEnvironments] = await Promise.all([
       bb.sdk.projects.list().catch(() => []),
-      bb.sdk.environments.list().catch(() => [] as BbEnvironmentItem[]),
+      bb.sdk.environments
+        .list({ limit: 1_000 })
+        .catch(() => [] as BbEnvironmentItem[]),
     ]);
 
     const projectById = new Map(bbProjects.map((p) => [p.id, p]));

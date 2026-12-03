@@ -344,7 +344,7 @@ export function createFeatureGitOps(input: {
     const threadLists = await Promise.all(
       matchedEnvs.map((environment) =>
         bb.sdk.threads
-          .list({ environmentId: environment.id, archived: false })
+          .list({ environmentId: environment.id, archived: false, limit: 200 })
           .catch(() => []),
       ),
     );

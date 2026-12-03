@@ -53,6 +53,7 @@ function thread(
     updatedAt: 100,
     lastReadAt: null,
     latestAttentionAt: 100,
+    experimental_statusChangedAt: 100,
     ...overrides,
   };
 }

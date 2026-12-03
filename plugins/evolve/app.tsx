@@ -82,8 +82,8 @@ export default definePluginApp((app) => {
     id: "open-evolve-thread-tab",
     title: "Evolve: 打开当前线程上下文面板",
     isAvailable: ({ threadId }) => threadId !== null,
-    run: ({ experimental_panel }) => {
-      experimental_panel.openTab({ tab: EVOLVE_THREAD_TAB_REF });
+    run: ({ panel }) => {
+      panel.openTab({ tab: EVOLVE_THREAD_TAB_REF });
     },
   });
 });

@@ -181,23 +181,42 @@ export function createBbHiddenThreadLlmClient(args: {
         params.prompt,
       ].join("\n");
 
-      const spawned = await args.bb.sdk.threads.spawn({
-        projectId: args.projectId,
-        environment: args.environmentId
-          ? { type: "reuse", environmentId: args.environmentId }
-          : { type: "project-default" },
-        ...(args.providerId ? { providerId: args.providerId } : {}),
-        ...(args.model ? { model: args.model } : {}),
-        ...(args.reasoningLevel ? { reasoningLevel: args.reasoningLevel } : {}),
-        title: `Evolve Closeout (${params.label ?? "harvest"})`,
-        visibility: "hidden",
-        parentNotifications: "off",
-        permissionMode: "accept-edits",
-        pluginMetadata: {
-          evolveInternalRole: "closeout-extractor",
-        },
-        prompt,
-      });
+      const spawnWithMode = (permissionMode: "full" | "accept-edits") =>
+        args.bb.sdk.threads.spawn({
+          projectId: args.projectId,
+          environment: args.environmentId
+            ? { type: "reuse", environmentId: args.environmentId }
+            : { type: "project-default" },
+          ...(args.providerId ? { providerId: args.providerId } : {}),
+          ...(args.model ? { model: args.model } : {}),
+          ...(args.reasoningLevel ? { reasoningLevel: args.reasoningLevel } : {}),
+          title: `Evolve Closeout (${params.label ?? "harvest"})`,
+          visibility: "hidden",
+          parentNotifications: "off",
+          permissionMode,
+          pluginMetadata: {
+            evolveInternalRole: "closeout-extractor",
+          },
+          prompt,
+        });
+
+      const preferredMode =
+        args.providerId === "pi" ? "full" : "accept-edits";
+      const spawnCloseoutThread = async () => {
+        try {
+          return await spawnWithMode(preferredMode);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (
+            preferredMode !== "full" &&
+            /only supports full permission mode/i.test(message)
+          ) {
+            return await spawnWithMode("full");
+          }
+          throw err;
+        }
+      };
+      const spawned = await spawnCloseoutThread();
 
       try {
         await args.bb.sdk.threads.wait({

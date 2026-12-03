@@ -40,6 +40,7 @@ type HarborProviderDecl = PluginEnvironmentProviderDeclaration<
 >;
 type AvailabilityContext = Parameters<NonNullable<HarborProviderDecl["availability"]>>[0];
 type ValidateContext = Parameters<NonNullable<HarborProviderDecl["validate"]>>[0];
+type LocateContext = Parameters<NonNullable<HarborProviderDecl["locate"]>>[0];
 type CreateContext = Parameters<HarborProviderDecl["create"]>[0];
 type CreateResult = Awaited<ReturnType<HarborProviderDecl["create"]>>;
 type RemoveContext = Parameters<HarborProviderDecl["remove"]>[0];
@@ -70,6 +71,7 @@ export function createHarborEnvironmentProvider(input: {
   const { store, createFeature, addRepositories } = input;
 
   return {
+    apiVersion: 2 as const,
     id: HARBOR_ENVIRONMENT_PROVIDER_ID,
     displayName: "Multi-repo workspace",
     description:
@@ -78,7 +80,7 @@ export function createHarborEnvironmentProvider(input: {
     inputs: harborEnvironmentInputsSchema,
     policy: {
       retireGraceMs: null,
-      pathKeys: "per-thread" as const,
+      pathKeys: "per-environment" as const,
     },
     availability(context: AvailabilityContext) {
       if (context.host.status !== "connected") {
@@ -115,14 +117,14 @@ export function createHarborEnvironmentProvider(input: {
       }
       return { action: "accept" as const };
     },
-    experimental_existingPath(
-      inputs: z.infer<typeof harborEnvironmentInputsSchema>,
-    ): string | null {
-      const featureId = inputs?.featureId;
+    locate(context: LocateContext) {
+      const featureId = context.inputs?.featureId;
       if (featureId === undefined) return null;
       const existing = store.find(featureId);
-      if (existing === undefined || existing.state === "archived") return null;
-      return existing.rootPath;
+      if (existing === undefined || existing.state === "archived" || existing.rootPath === null) {
+        return null;
+      }
+      return { path: existing.rootPath, reuse: true };
     },
     async create(context: CreateContext): Promise<CreateResult> {
       try {
@@ -156,8 +158,8 @@ export function createHarborEnvironmentProvider(input: {
         } else {
           const fallbackName =
             inputs.featureName ??
-            (context.thread.title?.trim() || `${context.project.name} workspace`);
-          const name = featureNameIntent(fallbackName) ?? context.suggestedBranchName;
+            (context.environment.name?.trim() || `${context.project.name} workspace`);
+          const name = featureNameIntent(fallbackName) ?? (await context.branchName());
           const repos =
             inputs.repositories && inputs.repositories.length > 0
               ? inputs.repositories.map((repo) => ({
@@ -198,7 +200,6 @@ export function createHarborEnvironmentProvider(input: {
           );
         }
 
-        await context.experimental_claimPath(feature.rootPath);
         return {
           status: "created",
           path: feature.rootPath,

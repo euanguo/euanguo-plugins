@@ -108,6 +108,7 @@ export function createWorkspaceService(input: {
         environmentId,
         archived: false,
         includeHidden: true,
+        limit: 200,
       }),
       bb.sdk.terminals.list({
         scope: { kind: "environment", environmentId },

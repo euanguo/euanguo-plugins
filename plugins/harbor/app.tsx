@@ -236,8 +236,8 @@ export default definePluginApp((app) => {
     id: "open-feature-hub",
     title: "Harbor: open Feature Hub",
     isAvailable: ({ threadId }) => threadId !== null,
-    run: ({ experimental_panel }) => {
-      experimental_panel.openTab({
+    run: ({ panel }) => {
+      panel.openTab({
         tab: FEATURE_HUB_TAB_REF,
         target: { section: "overview", directory: null },
       });

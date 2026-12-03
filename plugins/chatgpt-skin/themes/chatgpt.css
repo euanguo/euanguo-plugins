@@ -976,18 +976,21 @@
 
 /* BB's shared switch is the same 32×20 track / 16px thumb measured in
  * ChatGPT settings. Keep the host's state machine and only tune the paint. */
-.bb-app-shell [role=switch] {
+.bb-app-shell [role=switch],
+[data-bb-portaled-overlay] [role=switch] {
   width: 2rem !important;
   height: 1.25rem !important;
   border-radius: 9999px !important;
   background-color: var(--muted) !important;
 }
 
-.bb-app-shell [role=switch][data-state=checked] {
+.bb-app-shell [role=switch][data-state=checked],
+[data-bb-portaled-overlay] [role=switch][data-state=checked] {
   background-color: var(--primary) !important;
 }
 
-.bb-app-shell [role=switch] > span {
+.bb-app-shell [role=switch] > span,
+[data-bb-portaled-overlay] [role=switch] > span {
   width: 1rem !important;
   height: 1rem !important;
   border-radius: 9999px !important;
@@ -1007,20 +1010,24 @@
  * 26px across a 32px track and hung off the end. The offset is therefore
  * expressed on the same property BB animates, and `transform` is cleared so an
  * inherited transform can never stack on top of it. */
-.bb-app-shell [role=switch] > span {
+.bb-app-shell [role=switch] > span,
+[data-bb-portaled-overlay] [role=switch] > span {
   transform: none !important;
 }
 
-.bb-app-shell [role=switch][data-state=unchecked] > span {
+.bb-app-shell [role=switch][data-state=unchecked] > span,
+[data-bb-portaled-overlay] [role=switch][data-state=unchecked] > span {
   translate: 0.125rem 0 !important;
 }
 
-.bb-app-shell [role=switch][data-state=checked] > span {
+.bb-app-shell [role=switch][data-state=checked] > span,
+[data-bb-portaled-overlay] [role=switch][data-state=checked] > span {
   translate: 0.875rem 0 !important;
 }
 
 /* ChatGPT's off-track is white at 10%, not BB's 16% muted step. */
-.bb-app-shell [role=switch][data-state=unchecked] {
+.bb-app-shell [role=switch][data-state=unchecked],
+[data-bb-portaled-overlay] [role=switch][data-state=unchecked] {
   background-color: var(--chatgpt-track-off) !important;
 }
 
@@ -1678,9 +1685,10 @@
  * controls-settings.json captured ChatGPT's 13 switches. BB's live app has no
  * switch mounted on the default route, but its shipped CSS exposes a real
  * Radix checkbox hook (role=checkbox + data-state=checked). This selector is
- * intentionally scoped to BB's shell and only changes the checked state;
- * plugin-owned native switches are not touched. */
-.bb-app-shell [role="checkbox"][data-state="checked"] {
+ * intentionally scoped to BB's shell and portaled overlays and only changes
+ * the checked state; plugin-owned native switches are not touched. */
+.bb-app-shell [role="checkbox"][data-state="checked"],
+[data-bb-portaled-overlay] [role="checkbox"][data-state="checked"] {
   background-color: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);

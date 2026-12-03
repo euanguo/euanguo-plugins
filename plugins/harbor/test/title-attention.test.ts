@@ -58,6 +58,7 @@ function thread(
     updatedAt: NOW - 60_000,
     lastReadAt: null,
     latestAttentionAt: NOW - 60_000,
+    experimental_statusChangedAt: NOW - 60_000,
     ...overrides,
   };
 }

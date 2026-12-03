@@ -91,6 +91,7 @@ import {
 } from "./server/workspace-service.ts";
 import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
+import { registerStartupPrimeService } from "./server/startup-prime.ts";
 import { wireFeatures } from "./server/feature/wiring.ts";
 import { createAppearanceStore } from "./lib/stores/appearance-store.ts";
 import { createSidebarPresetStore } from "./lib/stores/sidebar-preset-store.ts";
@@ -373,7 +374,9 @@ export default function plugin(bb: BbPluginApi) {
    * Bounded and self-cancelling: it stops on the first answer, and a machine that
    * is truly gone leaves the index unread rather than wrong.
    */
-  void sidebarIndexService.prime(5);
+  registerStartupPrimeService(bb, "prime-sidebar-index", (signal) =>
+    sidebarIndexService.prime(5, signal),
+  );
 
   /**
    * `bb harbor status` — what an agent can reach right now, and why.

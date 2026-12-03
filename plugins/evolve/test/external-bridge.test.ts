@@ -308,6 +308,46 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     assert.equal(spawnCalls[0]?.providerId, "pi");
     assert.equal(spawnCalls[0]?.model, "magpie/auto/deepseek-v4.1-flash");
     assert.equal(spawnCalls[0]?.reasoningLevel, "high");
+    assert.equal(spawnCalls[0]?.permissionMode, "full");
+
+    // Verify default/unspecified provider falls back to full when host rejects accept-edits
+    const fallbackCalls: Array<Record<string, unknown>> = [];
+    const fallbackBb = {
+      sdk: {
+        threads: {
+          async spawn(arg: Record<string, unknown>) {
+            fallbackCalls.push(arg);
+            if (arg.permissionMode === "accept-edits") {
+              throw new Error(
+                "HTTP 400: Provider pi only supports full permission mode.",
+              );
+            }
+            return { id: "thr_hidden_2" };
+          },
+          async wait() {
+            return {};
+          },
+          async output() {
+            return { output: "[]" };
+          },
+          async archive() {
+            return { ok: true };
+          },
+        },
+      },
+    } as unknown as Parameters<typeof createBbHiddenThreadLlmClient>[0]["bb"];
+    const fallbackLlm = createBbHiddenThreadLlmClient({
+      bb: fallbackBb,
+      projectId: "proj_demo",
+      environmentId: null,
+    });
+    assert.equal(
+      await fallbackLlm.chat({ system: "sys", prompt: "user", label: "retry" }),
+      "[]",
+    );
+    assert.equal(fallbackCalls.length, 2);
+    assert.equal(fallbackCalls[0]?.permissionMode, "accept-edits");
+    assert.equal(fallbackCalls[1]?.permissionMode, "full");
   });
 
   it("degrades gracefully when optional upstream internal dist submodules are absent (upgrade compatibility)", async () => {

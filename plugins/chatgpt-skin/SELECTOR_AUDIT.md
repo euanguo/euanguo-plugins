@@ -163,6 +163,10 @@ variant such as `text-destructive`.
   item is left structural; its `AppToastContent` child now gets the same 20px,
   hairline, soft-shadow, and blur treatment as other floating surfaces, with a
   matching clip radius for collapsed background toasts.
+- Extended `[role=switch]` and `[role="checkbox"][data-state="checked"]` rules
+  beyond `.bb-app-shell` to `[data-bb-portaled-overlay]` so switches and
+  checkboxes inside portaled popovers and dialogs (such as navigation/footer
+  customization popovers) receive consistent theme styling.
 
 ## Intentional Limits
 

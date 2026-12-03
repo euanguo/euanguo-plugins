@@ -290,6 +290,18 @@ test("tooltip styling is scoped to host or source portal hooks", () => {
   assert.match(css, /\[data-radix-tooltip-content\]/);
 });
 
+test("switch and checked checkbox styling covers both app shell and portaled overlays", () => {
+  assert.match(css, /\.bb-app-shell \[role=switch\],\s*\[data-bb-portaled-overlay\] \[role=switch\]/);
+  assert.match(
+    css,
+    /\.bb-app-shell \[role=switch\]\[data-state=checked\] > span,\s*\[data-bb-portaled-overlay\] \[role=switch\]\[data-state=checked\] > span/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell \[role="checkbox"\]\[data-state="checked"\],\s*\[data-bb-portaled-overlay\] \[role="checkbox"\]\[data-state="checked"\]/,
+  );
+});
+
 test("CSS braces are balanced", () => {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   let depth = 0;

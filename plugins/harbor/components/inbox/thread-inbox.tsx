@@ -49,8 +49,8 @@ import { isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
 export function ThreadInbox({
   activeThreadId,
   onNavigate,
-  searchQuery,
 }: PluginThreadListProps) {
+  const searchQuery = "";
   const now = useMinuteClock();
   const sources = useInboxSources({ now, onNavigate });
   const {

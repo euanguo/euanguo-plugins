@@ -52,6 +52,7 @@ function thread(id: string): PluginSidebarThread {
     updatedAt: 1,
     lastReadAt: null,
     latestAttentionAt: 1,
+    experimental_statusChangedAt: 1,
   };
 }
 

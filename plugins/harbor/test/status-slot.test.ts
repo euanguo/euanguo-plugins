@@ -54,6 +54,7 @@ function makeThread(
     updatedAt: NOW - 12 * MINUTE,
     lastReadAt: null,
     latestAttentionAt: NOW - 12 * MINUTE,
+    experimental_statusChangedAt: NOW - 12 * MINUTE,
     ...overrides,
   };
 }

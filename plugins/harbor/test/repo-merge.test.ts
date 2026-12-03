@@ -68,6 +68,7 @@ function thread(
     updatedAt: NOW - 1_000,
     lastReadAt: null,
     latestAttentionAt: NOW - 1_000,
+    experimental_statusChangedAt: NOW - 1_000,
   };
 }
 

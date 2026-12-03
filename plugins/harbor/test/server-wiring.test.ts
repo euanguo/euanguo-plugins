@@ -17,6 +17,10 @@ function createFakeServerHarness() {
   const registeredRpc: Record<string, (input: unknown) => Promise<unknown>> = {};
   const eventHandlers = new Map<string, ((payload: unknown) => void)[]>();
   const registeredProviders: { id?: string; name?: string }[] = [];
+  const registeredServices: Array<{
+    name: string;
+    service: { start(signal: AbortSignal): void | Promise<void> };
+  }> = [];
   const archivedCalls: string[] = [];
   let settingsDefined = false;
   let cliSpec: {
@@ -87,6 +91,15 @@ function createFakeServerHarness() {
       },
     },
     schedules: { register() {} },
+    background: {
+      service(
+        name: string,
+        service: { start(signal: AbortSignal): void | Promise<void> },
+      ) {
+        registeredServices.push({ name, service });
+      },
+      schedule() {},
+    },
     onDispose(cb: () => void) {
       disposeCallbacks.push(cb);
     },
@@ -118,6 +131,7 @@ function createFakeServerHarness() {
     registeredRpc,
     eventHandlers,
     registeredProviders,
+    registeredServices,
     archivedCalls,
     getSettingsDefined: () => settingsDefined,
     getCliSpec: () => cliSpec,
@@ -389,6 +403,10 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       const parsedCli = JSON.parse(status.stdout) as { tier: string; tools: string[] };
       assert.equal(parsedCli.tier, "full");
       assert.equal(parsedCli.tools.length, 10);
+      assert.deepEqual(
+        harness.registeredServices.map((entry) => entry.name),
+        ["prime-features", "prime-sidebar-index"],
+      );
     } finally {
       for (const dispose of harness.disposeCallbacks) dispose();
       await new Promise((resolve) => setTimeout(resolve, 15));

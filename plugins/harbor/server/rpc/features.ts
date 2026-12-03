@@ -342,7 +342,7 @@ export function featureHandlers(deps: {
 
       if (existingEnv !== undefined && (!prompt || prompt.trim().length === 0)) {
         const threads = await bb.sdk.threads
-          .list({ environmentId: existingEnv.id, archived: false })
+          .list({ environmentId: existingEnv.id, archived: false, limit: 200 })
           .catch(() => []);
         if (threads[0] !== undefined) {
           return { environmentId: existingEnv.id, threadId: threads[0].id };

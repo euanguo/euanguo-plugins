@@ -163,20 +163,26 @@ export function createFeatureService(input: {
   let primeTimer: ReturnType<typeof setTimeout> | undefined;
   let resolvePrimeWait: (() => void) | undefined;
 
-  const prime = async (attempts: number): Promise<void> => {
+  const prime = async (attempts: number, signal?: AbortSignal): Promise<void> => {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      if (disposed) return;
+      if (disposed || signal?.aborted) return;
       await new Promise<void>((resolve) => {
-        resolvePrimeWait = resolve;
-        primeTimer = setTimeout(() => {
-          primeTimer = undefined;
+        const finishWait = () => {
+          signal?.removeEventListener("abort", finishWait);
+          if (primeTimer !== undefined) {
+            clearTimeout(primeTimer);
+            primeTimer = undefined;
+          }
           resolvePrimeWait = undefined;
           resolve();
-        }, 1000 * (attempt + 1));
+        };
+        resolvePrimeWait = finishWait;
+        primeTimer = setTimeout(finishWait, 1000 * (attempt + 1));
+        signal?.addEventListener("abort", finishWait, { once: true });
       });
-      if (disposed) return;
+      if (disposed || signal?.aborted) return;
       const snapshot = await refresh().catch(() => null);
-      if (snapshot === null || disposed) continue;
+      if (snapshot === null || disposed || signal?.aborted) continue;
       await syncContextFiles();
       if (snapshot.features.every((f) => f.state === "archived" || contextWritten.has(f.id))) {
         return;

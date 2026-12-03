@@ -353,10 +353,20 @@ function detectLocalHostId(
     }
   };
 
-  const prime = async (attempts: number): Promise<void> => {
+  const prime = async (attempts: number, signal?: AbortSignal): Promise<void> => {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      if (signal?.aborted) return;
       if ((await refresh()) !== null) return;
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      if (signal?.aborted) return;
+      await new Promise<void>((resolve) => {
+        const finishWait = () => {
+          signal?.removeEventListener("abort", finishWait);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finishWait, 1000 * (attempt + 1));
+        signal?.addEventListener("abort", finishWait, { once: true });
+      });
     }
   };
 

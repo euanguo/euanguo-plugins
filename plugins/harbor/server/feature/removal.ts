@@ -99,7 +99,7 @@ export function createFeatureRemoval(input: {
           ).then((answer) => answer.worktrees);
     const threadLists = await Promise.all(
       environments.map((environment) =>
-        bb.sdk.threads.list({ environmentId: environment.id, archived: false }),
+        bb.sdk.threads.list({ environmentId: environment.id, archived: false, limit: 200 }),
       ),
     );
     const threadCount = threadLists.reduce((total, list) => total + list.length, 0);

@@ -158,9 +158,10 @@ describe("feature promotion and native harbor-multi-repo environment provider", 
       addRepositories: async () => [],
     });
 
+    assert.equal(provider.apiVersion, 2);
     assert.equal(provider.id, "harbor-multi-repo");
     assert.equal(provider.policy.retireGraceMs, null);
-    assert.equal(provider.policy.pathKeys, "per-thread");
+    assert.equal(provider.policy.pathKeys, "per-environment");
 
     assert.equal(
       provider.availability({ host: { status: "disconnected", name: "mac-mini" } } as never).status,
@@ -170,9 +171,9 @@ describe("feature promotion and native harbor-multi-repo environment provider", 
       provider.availability({ host: { status: "connected", name: "mac-mini" } } as never).status,
       "available",
     );
-    assert.equal(
-      provider.experimental_existingPath({ featureId: "f_existing" }),
-      "/repos/harbor-features/existing-feature",
+    assert.deepEqual(
+      provider.locate({ inputs: { featureId: "f_existing" } } as never),
+      { path: "/repos/harbor-features/existing-feature", reuse: true },
     );
     assert.equal(
       provider.validate({ inputs: { featureId: "f_missing" } } as never).action,
@@ -181,18 +182,14 @@ describe("feature promotion and native harbor-multi-repo environment provider", 
 
     const steps: string[] = [];
     const logs: string[] = [];
-    const claimed: string[] = [];
     const created = await provider.create({
       inputs: { featureName: "Multi Checkout" },
       project: { id: "prj_web", name: "acme-web", kind: "standard" },
-      thread: { title: "Implement sync" },
-      suggestedBranchName: "feat/sync",
+      environment: { id: "env_1", name: "Implement sync", projectId: "prj_web" },
+      branchName: async () => "feat/sync",
       report: {
         step: (msg: string) => steps.push(msg),
         log: (msg: string) => logs.push(msg),
-      },
-      experimental_claimPath: async (dir: string) => {
-        claimed.push(dir);
       },
     } as never);
 
@@ -201,7 +198,6 @@ describe("feature promotion and native harbor-multi-repo environment provider", 
       assert.equal(created.path, "/repos/harbor-features/new-feature");
       assert.equal(created.ownsPath, false);
     }
-    assert.deepEqual(claimed, ["/repos/harbor-features/new-feature"]);
     assert.ok(steps.some((step) => step.includes("Creating multi-repo feature")));
     assert.ok(logs.some((line) => line.includes("acme-web: created")));
 
