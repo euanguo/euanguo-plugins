@@ -256,6 +256,124 @@ function PanelRightGlyph({ className }: { className?: string }) {
   );
 }
 
+function ServerGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+      <line x1="6" x2="6.01" y1="6" y2="6" />
+      <line x1="6" x2="6.01" y1="18" y2="18" />
+    </LucideFrame>
+  );
+}
+
+function CpuGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <rect width="16" height="16" x="4" y="4" rx="2" />
+      <rect width="6" height="6" x="9" y="9" rx="1" />
+      <path d="M15 2v2" />
+      <path d="M15 20v2" />
+      <path d="M2 15h2" />
+      <path d="M2 9h2" />
+      <path d="M20 15h2" />
+      <path d="M20 9h2" />
+      <path d="M9 2v2" />
+      <path d="M9 20v2" />
+    </LucideFrame>
+  );
+}
+
+function FileTextGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M10 9H8" />
+      <path d="M16 13H8" />
+      <path d="M16 17H8" />
+    </LucideFrame>
+  );
+}
+
+function LayersGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+      <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+      <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+    </LucideFrame>
+  );
+}
+
+function ScaleGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+      <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+      <path d="M7 21h10" />
+      <path d="M12 3v18" />
+      <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
+    </LucideFrame>
+  );
+}
+
+function WifiGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="M12 20h.01" />
+      <path d="M2 8.82a15 15 0 0 1 20 0" />
+      <path d="M5 12.859a10 10 0 0 1 14 0" />
+      <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+    </LucideFrame>
+  );
+}
+
+function WifiOffGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="M12 20h.01" />
+      <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+      <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+      <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+      <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+      <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+      <path d="m2 2 20 20" />
+    </LucideFrame>
+  );
+}
+
+function Share2Glyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+      <line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+    </LucideFrame>
+  );
+}
+
+function BellOffGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5" />
+      <path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+      <path d="m2 2 20 20" />
+    </LucideFrame>
+  );
+}
+
+function CheckGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <path d="M20 6 9 17l-5-5" />
+    </LucideFrame>
+  );
+}
+
 const CONCIERGE_SUPPLEMENTAL_ICONS = [
   { name: "Sun", component: SunGlyph },
   { name: "Newspaper", component: NewspaperGlyph },
@@ -279,6 +397,16 @@ const CONCIERGE_SUPPLEMENTAL_ICONS = [
   { name: "Users", component: UsersGlyph },
   { name: "Activity", component: ActivityGlyph },
   { name: "PanelRight", component: PanelRightGlyph },
+  { name: "Server", component: ServerGlyph },
+  { name: "Cpu", component: CpuGlyph },
+  { name: "FileText", component: FileTextGlyph },
+  { name: "Layers", component: LayersGlyph },
+  { name: "Scale", component: ScaleGlyph },
+  { name: "Wifi", component: WifiGlyph },
+  { name: "WifiOff", component: WifiOffGlyph },
+  { name: "Share2", component: Share2Glyph },
+  { name: "BellOff", component: BellOffGlyph },
+  { name: "Check", component: CheckGlyph },
 ] as const;
 
 /**

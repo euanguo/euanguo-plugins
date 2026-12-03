@@ -43,7 +43,10 @@ import { RenameDialog } from "@bb-ui/rename-dialog";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
-import { useConciergeWorkspace } from "../../hooks/use-concierge-data.ts";
+import {
+  useConciergePrefetch,
+  useConciergeWorkspace,
+} from "../../hooks/use-concierge-data.ts";
 import { stripMarkdownForPreview } from "../../lib/domain/markdown-inline.ts";
 import type { AgentSummaryDto } from "../../lib/schemas/concierge.ts";
 import {
@@ -64,6 +67,7 @@ import { NewAgentDialog } from "./new-agent-dialog.tsx";
 
 function SidebarContent({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useConciergeWorkspace();
+  const prefetch = useConciergePrefetch();
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
   const isCompact = useIsCompactViewport();
@@ -272,6 +276,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
               type="button"
               variant="ghost"
               className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden px-2.5 py-1.5 text-left font-normal hover:bg-transparent"
+              onMouseEnter={() => prefetch.agentDetail(agent.id)}
+              onFocus={() => prefetch.agentDetail(agent.id)}
               onClick={() => navTo({ view: "agent", agentId: agent.id })}
             >
               <AgentLiveAvatar agent={agent} size="sm" live />
@@ -280,6 +286,16 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                   <span className="truncate text-[13px] font-medium leading-tight">
                     {agent.name}
                   </span>
+                  {agent.hostId ? (
+                    <span
+                      title={agent.hostName ?? agent.hostId}
+                      className={`size-1.5 shrink-0 rounded-full ${
+                        agent.hostOnline === false
+                          ? "bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
+                    />
+                  ) : null}
                   {agent.pinned ? (
                     <Icon
                       name="Pin"
@@ -370,6 +386,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant={route.view === "today" ? "secondary" : "ghost"}
           className="w-full justify-between px-2.5 font-normal"
+          onMouseEnter={() => prefetch.today()}
+          onFocus={() => prefetch.today()}
           onClick={() => navTo({ view: "today" })}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
@@ -387,6 +405,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant={route.view === "tasks" ? "secondary" : "ghost"}
           className="w-full justify-between px-2.5 font-normal"
+          onMouseEnter={() => prefetch.tasksInbox()}
+          onFocus={() => prefetch.tasksInbox()}
           onClick={() => navTo({ view: "tasks" })}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
@@ -404,6 +424,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant={route.view === "briefings" ? "secondary" : "ghost"}
           className="w-full justify-between px-2.5 font-normal"
+          onMouseEnter={() => prefetch.briefings()}
+          onFocus={() => prefetch.briefings()}
           onClick={() => navTo({ view: "briefings" })}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
@@ -421,6 +443,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant={route.view === "routines" ? "secondary" : "ghost"}
           className="w-full justify-start gap-2 px-2.5 text-[13px] font-medium"
+          onMouseEnter={() => prefetch.routines()}
+          onFocus={() => prefetch.routines()}
           onClick={() => navTo({ view: "routines" })}
         >
           <Icon name="Clock" className="size-4 text-muted-foreground" />
@@ -431,6 +455,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant={route.view === "usage" ? "secondary" : "ghost"}
           className="w-full justify-start gap-2 px-2.5 text-[13px] font-medium"
+          onMouseEnter={() => prefetch.usage(7)}
+          onFocus={() => prefetch.usage(7)}
           onClick={() => navTo({ view: "usage" })}
         >
           <Icon name="BarChart3" className="size-4 text-muted-foreground" />
@@ -510,6 +536,8 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                       type="button"
                       variant={selected ? "secondary" : "ghost"}
                       className="h-auto min-h-9 w-full justify-start gap-2 px-2 py-1.5 text-left font-normal"
+                      onMouseEnter={() => prefetch.channelDetail(ch.id)}
+                      onFocus={() => prefetch.channelDetail(ch.id)}
                       onClick={() => navTo({ view: "channel", channelId: ch.id })}
                     >
                       <ChannelCover seed={ch.coverSeed} size={22} />

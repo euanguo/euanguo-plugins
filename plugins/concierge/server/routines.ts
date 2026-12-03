@@ -55,6 +55,7 @@ export function createRoutineService(args: {
     timezone?: string;
     scheduleKind?: RoutineScheduleKind;
     runOnceAt?: number | null;
+    quietWhenOk?: boolean;
     prompt: string;
     enabled?: boolean;
   }): RoutineDto {
@@ -185,13 +186,13 @@ export function createRoutineService(args: {
             : `Cron due (${routine.cron})`,
       });
       const okRoutine = store.updateRoutineRunState(routine.id, {
-        lastStatus: "ok",
+        lastStatus: routine.quietWhenOk ? "quiet" : "ok",
         lastRunAt: nowMs,
         nextRunAt: routine.scheduleKind === "once" ? null : nextRunAt,
         consecutiveFailures: 0,
         ...(routine.scheduleKind === "once" ? { enabled: false } : {}),
       });
-      service.publishAll();
+      service.publishWorkspace();
       return { executed: true, reason: null, routine: okRoutine };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

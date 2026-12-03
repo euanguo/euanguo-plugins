@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -31,22 +31,38 @@ export function CreateLessonDialog({
   agentId,
   agentName,
   onCreated,
+  initialTargetKind = "soul_append",
+  initialTitle = "",
+  initialRationale = "",
+  initialContent = "",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   agentId: string;
   agentName: string;
   onCreated: () => void;
+  initialTargetKind?: "soul_append" | "memory_block";
+  initialTitle?: string;
+  initialRationale?: string;
+  initialContent?: string;
 }) {
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const [targetKind, setTargetKind] = useState<"soul_append" | "memory_block">(
-    "soul_append",
+    initialTargetKind,
   );
-  const [title, setTitle] = useState("");
-  const [rationale, setRationale] = useState("");
-  const [content, setContent] = useState("");
+  const [title, setTitle] = useState(initialTitle);
+  const [rationale, setRationale] = useState(initialRationale);
+  const [content, setContent] = useState(initialContent);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setTargetKind(initialTargetKind);
+    setTitle(initialTitle);
+    setRationale(initialRationale);
+    setContent(initialContent);
+  }, [open, initialTargetKind, initialTitle, initialRationale, initialContent]);
 
   const hasSensitive =
     detectSensitiveContent(`${title}\n${rationale}\n${content}`).length > 0;

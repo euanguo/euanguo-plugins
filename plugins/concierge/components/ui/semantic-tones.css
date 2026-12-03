@@ -59,3 +59,31 @@
 .concierge-pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
+
+@keyframes concierge-top-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.concierge-top-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.concierge-top-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--primary) 72%, transparent),
+    transparent
+  );
+  animation: concierge-top-shimmer 1.1s ease-in-out infinite;
+}

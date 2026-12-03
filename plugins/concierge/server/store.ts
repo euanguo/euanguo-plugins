@@ -30,6 +30,9 @@ import type {
   ChannelSummaryDto,
   ChannelTaskDto,
   ChannelTaskStatus,
+  ChannelTopology,
+  ChannelTopologyRunDto,
+  ChannelTopologyStepDto,
   ChatEntryDto,
   ChatEntryKind,
   ChatViewMode,
@@ -117,6 +120,7 @@ export function createConciergeStore(db: SqlDatabase) {
 
     return {
       locale: (row.locale as ConciergeSettingsDto["locale"]) ?? "auto",
+      defaultHostId: (row.default_host_id as string | null) ?? null,
       defaultFrontDeskProvider: (row.default_front_desk_provider as string | null) ?? null,
       defaultFrontDeskModel: (row.default_front_desk_model as string | null) ?? null,
       defaultFrontDeskReasoning: (row.default_front_desk_reasoning as string | null) ?? null,
@@ -150,6 +154,7 @@ export function createConciergeStore(db: SqlDatabase) {
     db.prepare(
       `UPDATE concierge_settings SET
         locale = ?,
+        default_host_id = ?,
         default_front_desk_provider = ?,
         default_front_desk_model = ?,
         default_front_desk_reasoning = ?,
@@ -170,6 +175,7 @@ export function createConciergeStore(db: SqlDatabase) {
       WHERE id = 1`,
     ).run(
       next.locale,
+      next.defaultHostId,
       next.defaultFrontDeskProvider,
       next.defaultFrontDeskModel,
       next.defaultFrontDeskReasoning,
@@ -295,6 +301,9 @@ export function createConciergeStore(db: SqlDatabase) {
         row.avatar_config_json as string | null | undefined,
       ),
       sectionId: (row.section_id as string | null) ?? null,
+      hostId: (row.host_id as string | null) ?? null,
+      hostName: null,
+      hostOnline: null,
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
       paused: Boolean(row.paused),
@@ -789,6 +798,7 @@ export function createConciergeStore(db: SqlDatabase) {
           ? "once"
           : "cron",
       runOnceAt: (r.run_once_at as number | null) ?? null,
+      quietWhenOk: Boolean(r.quiet_when_ok),
       prompt: String(r.prompt),
       enabled: Boolean(r.enabled),
       lastStatus: r.last_status as RoutineDto["lastStatus"],
@@ -1024,6 +1034,7 @@ export function createConciergeStore(db: SqlDatabase) {
     avatarColor?: string;
     avatarConfig?: AvatarConfigDto | null;
     sectionId?: string | null;
+    hostId?: string | null;
     autonomyLevel?: AutonomyLevel;
     frontDeskProvider?: string | null;
     frontDeskModel?: string | null;
@@ -1054,11 +1065,11 @@ export function createConciergeStore(db: SqlDatabase) {
 
       db.prepare(
         `INSERT INTO agents (
-          id, slug, name, role_title, avatar_color, avatar_emoji, avatar_config_json, section_id,
+          id, slug, name, role_title, avatar_color, avatar_emoji, avatar_config_json, section_id, host_id,
           autonomy_level, front_desk_provider, front_desk_model, front_desk_reasoning,
           worker_provider, worker_model, worker_reasoning, preferred_chat_mode,
           last_activity_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         slug,
@@ -1068,6 +1079,7 @@ export function createConciergeStore(db: SqlDatabase) {
         input.avatarEmoji ?? "🧭",
         resolvedAvatarConfig ? JSON.stringify(resolvedAvatarConfig) : null,
         input.sectionId ?? null,
+        input.hostId ?? null,
         input.autonomyLevel ?? "L1",
         input.frontDeskProvider ?? null,
         input.frontDeskModel ?? null,
@@ -1104,6 +1116,7 @@ export function createConciergeStore(db: SqlDatabase) {
       avatarColor: string;
       avatarConfig: AvatarConfigDto | null;
       sectionId: string | null;
+      hostId: string | null;
       pinned: boolean;
       archived: boolean;
       paused: boolean;
@@ -1143,7 +1156,7 @@ export function createConciergeStore(db: SqlDatabase) {
     db.prepare(
       `UPDATE agents SET
         name = ?, role_title = ?, avatar_emoji = ?, avatar_color = ?, avatar_config_json = ?,
-        section_id = ?, pinned = ?, archived = ?, paused = ?,
+        section_id = ?, host_id = ?, pinned = ?, archived = ?, paused = ?,
         autonomy_level = ?, front_desk_provider = ?, front_desk_model = ?,
         front_desk_reasoning = ?, worker_provider = ?, worker_model = ?,
         worker_reasoning = ?, root_thread_id = ?, preferred_chat_mode = ?,
@@ -1156,6 +1169,7 @@ export function createConciergeStore(db: SqlDatabase) {
       next.avatarColor,
       next.avatarConfig ? JSON.stringify(next.avatarConfig) : null,
       next.sectionId,
+      next.hostId,
       next.pinned ? 1 : 0,
       next.archived ? 1 : 0,
       next.paused ? 1 : 0,
@@ -2024,6 +2038,7 @@ export function createConciergeStore(db: SqlDatabase) {
     timezone?: string;
     scheduleKind?: RoutineScheduleKind;
     runOnceAt?: number | null;
+    quietWhenOk?: boolean;
     prompt: string;
     enabled?: boolean;
     nextRunAt?: number | null;
@@ -2035,18 +2050,21 @@ export function createConciergeStore(db: SqlDatabase) {
       input.scheduleKind === "once" ? "once" : "cron";
     const runOnceAt = input.runOnceAt ?? null;
     const existing = db
-      .prepare("SELECT id, next_run_at, schedule_kind, run_once_at FROM routines WHERE id = ?")
+      .prepare(
+        "SELECT id, next_run_at, schedule_kind, run_once_at, quiet_when_ok FROM routines WHERE id = ?",
+      )
       .get(id) as
       | {
           id: string;
           next_run_at: number | null;
           schedule_kind?: string;
           run_once_at?: number | null;
+          quiet_when_ok?: number;
         }
       | undefined;
     if (existing) {
       db.prepare(
-        `UPDATE routines SET title = ?, cron = ?, timezone = ?, schedule_kind = ?, run_once_at = ?, prompt = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE routines SET title = ?, cron = ?, timezone = ?, schedule_kind = ?, run_once_at = ?, quiet_when_ok = ?, prompt = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
       ).run(
         input.title.trim(),
         input.cron.trim(),
@@ -2055,6 +2073,9 @@ export function createConciergeStore(db: SqlDatabase) {
         input.runOnceAt !== undefined
           ? input.runOnceAt
           : (existing.run_once_at ?? null),
+        input.quietWhenOk !== undefined
+          ? Number(input.quietWhenOk)
+          : Number(existing.quiet_when_ok ?? 0),
         input.prompt.trim(),
         input.enabled !== undefined ? Number(input.enabled) : 1,
         input.nextRunAt !== undefined ? input.nextRunAt : existing.next_run_at,
@@ -2063,8 +2084,8 @@ export function createConciergeStore(db: SqlDatabase) {
       );
     } else {
       db.prepare(
-        `INSERT INTO routines (id, agent_id, title, cron, timezone, schedule_kind, run_once_at, prompt, enabled, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO routines (id, agent_id, title, cron, timezone, schedule_kind, run_once_at, quiet_when_ok, prompt, enabled, next_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         input.agentId,
@@ -2073,6 +2094,7 @@ export function createConciergeStore(db: SqlDatabase) {
         tz,
         scheduleKind,
         runOnceAt,
+        input.quietWhenOk ? 1 : 0,
         input.prompt.trim(),
         input.enabled === false ? 0 : 1,
         input.nextRunAt ?? null,
@@ -2200,6 +2222,8 @@ export function createConciergeStore(db: SqlDatabase) {
       leadAgentId: leadId,
       leadAgentName: leadMember?.name ?? null,
       coverSeed: String(r.cover_seed),
+      defaultTopology:
+        ((r.default_topology as ChannelTopology | null) ?? "free"),
       archived: Boolean(r.archived),
       memberCount: members.length,
       openTasksCount: Number(openTaskRow.cnt ?? 0),
@@ -2562,6 +2586,108 @@ export function createConciergeStore(db: SqlDatabase) {
     return updated;
   }
 
+  function mapTopologyRunRow(r: Record<string, unknown>): ChannelTopologyRunDto {
+    const rawTopology = String(r.topology);
+    const topology: ChannelTopologyRunDto["topology"] =
+      rawTopology === "review"
+        ? "review"
+        : rawTopology === "debate"
+          ? "debate"
+          : "sequential";
+    const rawStatus = String(r.status);
+    const status: ChannelTopologyRunDto["status"] =
+      rawStatus === "done"
+        ? "done"
+        : rawStatus === "failed"
+          ? "failed"
+          : rawStatus === "cancelled"
+            ? "cancelled"
+            : "running";
+    return {
+      id: String(r.id),
+      channelId: String(r.channel_id),
+      topology,
+      topic: String(r.topic),
+      steps: parseJsonArray<ChannelTopologyStepDto>(r.steps_json as string | null),
+      currentStepIndex: Number(r.current_step_index ?? 0),
+      status,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  function getActiveChannelTopologyRun(
+    channelId: string,
+  ): ChannelTopologyRunDto | null {
+    const row = db
+      .prepare(
+        `SELECT * FROM channel_topology_runs
+         WHERE channel_id = ? AND status = 'running'
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(channelId) as Record<string, unknown> | undefined;
+    return row ? mapTopologyRunRow(row) : null;
+  }
+
+  function getChannelTopologyRun(runId: string): ChannelTopologyRunDto | null {
+    const row = db
+      .prepare("SELECT * FROM channel_topology_runs WHERE id = ?")
+      .get(runId) as Record<string, unknown> | undefined;
+    return row ? mapTopologyRunRow(row) : null;
+  }
+
+  function createChannelTopologyRun(input: {
+    channelId: string;
+    topology: ChannelTopologyRunDto["topology"];
+    topic: string;
+    steps: readonly ChannelTopologyStepDto[];
+  }): ChannelTopologyRunDto {
+    const now = Date.now();
+    const id = `top_${randomUUID().slice(0, 8)}`;
+    db.prepare(
+      `INSERT INTO channel_topology_runs
+       (id, channel_id, topology, topic, steps_json, current_step_index, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, 'running', ?, ?)`,
+    ).run(
+      id,
+      input.channelId,
+      input.topology,
+      input.topic.trim(),
+      JSON.stringify(input.steps),
+      now,
+      now,
+    );
+    const created = getChannelTopologyRun(id);
+    if (!created) throw new ConciergeStoreError("NOT_FOUND", "Topology run missing");
+    return created;
+  }
+
+  function updateChannelTopologyRun(
+    runId: string,
+    patch: Partial<{
+      steps: readonly ChannelTopologyStepDto[];
+      currentStepIndex: number;
+      status: ChannelTopologyRunDto["status"];
+    }>,
+  ): ChannelTopologyRunDto {
+    const existing = getChannelTopologyRun(runId);
+    if (!existing) throw new ConciergeStoreError("NOT_FOUND", "Topology run not found");
+    const nextSteps = patch.steps ?? existing.steps;
+    const nextIdx =
+      patch.currentStepIndex !== undefined
+        ? patch.currentStepIndex
+        : existing.currentStepIndex;
+    const nextStatus = patch.status ?? existing.status;
+    db.prepare(
+      `UPDATE channel_topology_runs
+       SET steps_json = ?, current_step_index = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(JSON.stringify(nextSteps), nextIdx, nextStatus, Date.now(), runId);
+    const updated = getChannelTopologyRun(runId);
+    if (!updated) throw new ConciergeStoreError("NOT_FOUND", "Updated topology run missing");
+    return updated;
+  }
+
   function getChannelDetail(channelId: string): ChannelDetailDto {
     const channel = getChannelSummary(channelId);
     if (!channel) throw new ConciergeStoreError("NOT_FOUND", "Channel not found");
@@ -2569,7 +2695,95 @@ export function createConciergeStore(db: SqlDatabase) {
       channel,
       messages: listChannelMessages(channelId, 120),
       tasks: listChannelTasks(channelId, 60),
+      activeTopologyRun: getActiveChannelTopologyRun(channelId),
     };
+  }
+
+  function getMemoryReviewCursor(agentId: string): {
+    lastReviewedSeq: number;
+    lastReviewedAt: number | null;
+    lastActivityAt: number;
+    latestSeq: number;
+  } {
+    const agentRow = db
+      .prepare(
+        "SELECT last_memory_review_seq, last_memory_review_at, last_activity_at FROM agents WHERE id = ?",
+      )
+      .get(agentId) as
+      | {
+          last_memory_review_seq?: number;
+          last_memory_review_at?: number | null;
+          last_activity_at?: number;
+        }
+      | undefined;
+    const maxRow = db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM chat_entries WHERE agent_id = ?")
+      .get(agentId) as { max_seq: number };
+    return {
+      lastReviewedSeq: Number(agentRow?.last_memory_review_seq ?? 0),
+      lastReviewedAt: (agentRow?.last_memory_review_at as number | null) ?? null,
+      lastActivityAt: Number(agentRow?.last_activity_at ?? 0),
+      latestSeq: Number(maxRow?.max_seq ?? 0),
+    };
+  }
+
+  function updateMemoryReviewCursor(agentId: string, reviewedSeq: number): void {
+    db.prepare(
+      "UPDATE agents SET last_memory_review_seq = ?, last_memory_review_at = ? WHERE id = ?",
+    ).run(reviewedSeq, Date.now(), agentId);
+  }
+
+  function listUnreviewedChatEntries(
+    agentId: string,
+    afterSeq: number,
+    limit = 40,
+  ): ChatEntryDto[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM chat_entries
+         WHERE agent_id = ? AND seq > ?
+         ORDER BY seq ASC LIMIT ?`,
+      )
+      .all(agentId, afterSeq, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      seq: Number(r.seq),
+      kind: r.kind as ChatEntryKind,
+      senderLabel: String(r.sender_label),
+      body: String(r.body),
+      payloadJson: (r.payload_json as string | null) ?? null,
+      linkedThreadId: (r.linked_thread_id as string | null) ?? null,
+      starred: Boolean(r.starred),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  function getRecentChatEntriesForCarryOver(
+    agentId: string,
+    limit = 8,
+  ): ChatEntryDto[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM chat_entries
+         WHERE agent_id = ? AND kind IN ('user','assistant')
+         ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(agentId, limit) as Array<Record<string, unknown>>;
+    return rows
+      .map((r) => ({
+        id: String(r.id),
+        agentId: String(r.agent_id),
+        seq: Number(r.seq),
+        kind: r.kind as ChatEntryKind,
+        senderLabel: String(r.sender_label),
+        body: String(r.body),
+        payloadJson: (r.payload_json as string | null) ?? null,
+        linkedThreadId: (r.linked_thread_id as string | null) ?? null,
+        starred: Boolean(r.starred),
+        createdAt: Number(r.created_at),
+      }))
+      .reverse();
   }
 
   function mapLessonProposalRow(r: Record<string, unknown>): LessonProposalDto {
@@ -2967,6 +3181,7 @@ export function createConciergeStore(db: SqlDatabase) {
       sections: listSections(),
       agents: listAgents(true),
       channels: listChannels(false),
+      hosts: [],
       settings: getGlobalSettings(),
       todayCounts: getTodaySnapshot().counts,
     };
@@ -3107,8 +3322,16 @@ export function createConciergeStore(db: SqlDatabase) {
     listChannels,
     getChannelSummary,
     getChannelDetail,
+    getActiveChannelTopologyRun,
+    getChannelTopologyRun,
+    createChannelTopologyRun,
+    updateChannelTopologyRun,
     createChannel,
     archiveChannel,
+    getMemoryReviewCursor,
+    updateMemoryReviewCursor,
+    listUnreviewedChatEntries,
+    getRecentChatEntriesForCarryOver,
     getChannelProjection,
     saveChannelProjection,
     findChannelProjectionByThreadId,

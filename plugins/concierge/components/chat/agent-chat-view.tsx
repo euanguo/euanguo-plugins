@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import {
+  type ExperimentalThreadChatMessageAction,
   Markdown,
   ThreadChat,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
@@ -17,6 +18,7 @@ import {
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
@@ -63,6 +65,7 @@ import { Textarea } from "@bb-ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import {
   useConciergeAgentDetail,
+  useConciergeHosts,
   useConciergeWorkspace,
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
@@ -73,12 +76,14 @@ import type {
   ChatEntryDto,
   ChatViewMode,
 } from "../../lib/schemas/concierge.ts";
+import { usePersistedDraft } from "../../lib/ui/concierge-cache.ts";
 import {
   CONCIERGE_PANEL_PATH,
   formatConciergeSubPath,
 } from "../../lib/ui/subpath.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { AgentDrawer } from "../drawer/agent-drawer.tsx";
+import { AgentRuntimeCapsule } from "../ui/agent-runtime-capsule.tsx";
 import {
   approvalStatusMeta,
   exchangeStatusBadgeClass,
@@ -197,12 +202,21 @@ export function AgentChatView({
 }) {
   const { data, loading, refresh } = useConciergeAgentDetail(agentId);
   const { data: workspace } = useConciergeWorkspace();
-  const { providers } = useProvidersCatalog();
+  const { hosts: fetchedHosts } = useConciergeHosts();
+  const { providers } = useProvidersCatalog(data?.agent.hostId ?? null);
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
   const isCompact = useIsCompactViewport();
   const isWideDesktop = useMediaQuery("(min-width: 1180px)");
   const { locale, t } = useConciergeLocale();
+
+  const hosts = useMemo(
+    () =>
+      workspace?.hosts && workspace.hosts.length > 0
+        ? workspace.hosts
+        : fetchedHosts,
+    [fetchedHosts, workspace?.hosts],
+  );
 
   const [liveDeskOpen, setLiveDeskOpen] = useState<boolean>(() => {
     try {
@@ -213,8 +227,19 @@ export function AgentChatView({
     }
   });
   const [lessonOpen, setLessonOpen] = useState(false);
+  const [lessonDraft, setLessonDraft] = useState<{
+    targetKind: "soul_append" | "memory_block";
+    title: string;
+    rationale: string;
+    content: string;
+  } | null>(null);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardChannelId, setForwardChannelId] = useState("");
+  const [forwardBody, setForwardBody] = useState("");
+  const [forwardBusy, setForwardBusy] = useState(false);
+  const [fallbackHostBusy, setFallbackHostBusy] = useState(false);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft, clearDraft] = usePersistedDraft(`agent:${agentId}`);
   const [sending, setSending] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -287,6 +312,90 @@ export function AgentChatView({
   const attentionCount =
     pendingApprovals.length + openHumanTasks.length + activeWorkers.length;
 
+  const agentRecord = data?.agent ?? null;
+  const threadMessageActions = useMemo<
+    readonly ExperimentalThreadChatMessageAction[]
+  >(() => {
+    const openLessonFromSnippet = (snippet: string) => {
+      const clean = snippet.replace(/\s+/g, " ").trim();
+      const shortTitle =
+        clean.length > 24 ? `${clean.slice(0, 24)}…` : clean;
+      setLessonDraft({
+        targetKind: "soul_append",
+        title:
+          locale === "zh" ? `消息沉淀：${shortTitle}` : `Rule: ${shortTitle}`,
+        rationale:
+          locale === "zh"
+            ? `从「${agentRecord?.name ?? ""}」会话消息中一键提炼`
+            : `Captured from ${agentRecord?.name ?? "assistant"} conversation`,
+        content: snippet.trim().slice(0, 600),
+      });
+      setLessonOpen(true);
+    };
+
+    const actions: ExperimentalThreadChatMessageAction[] = [
+      {
+        id: "concierge-lesson-capture",
+        title: t("messageActionLesson"),
+        icon: "Sparkles",
+        experimental_placement: "inline",
+        experimental_group: "concierge",
+        experimental_order: 10,
+        experimental_item: ({ message }) => {
+          const text = message.text.trim();
+          if (!text) return null;
+          return {
+            label: t("messageActionLesson"),
+            icon: "Sparkles",
+            run: ({ confirm }) => {
+              openLessonFromSnippet(text);
+              confirm();
+            },
+          };
+        },
+        experimental_selectionItem: ({ selection }) => {
+          const picked = (selection.markdown || selection.text).trim();
+          if (!picked) return null;
+          return {
+            label: t("messageActionLesson"),
+            icon: "Sparkles",
+            run: ({ confirm }) => {
+              openLessonFromSnippet(picked);
+              confirm();
+            },
+          };
+        },
+      },
+    ];
+
+    if (channels.length > 0) {
+      actions.push({
+        id: "concierge-forward-channel",
+        title: t("messageActionForward"),
+        icon: "Share2",
+        experimental_placement: "menu",
+        experimental_group: "concierge",
+        experimental_order: 20,
+        experimental_item: ({ message }) => {
+          const text = message.text.trim();
+          if (!text) return null;
+          return {
+            label: t("messageActionForward"),
+            icon: "Share2",
+            run: ({ confirm }) => {
+              setForwardChannelId(channels[0]?.id ?? "");
+              setForwardBody(text.slice(0, 1200));
+              setForwardOpen(true);
+              confirm();
+            },
+          };
+        },
+      });
+    }
+
+    return actions;
+  }, [agentRecord?.name, channels, locale, t]);
+
   async function handleCopyText(id: string, value: string) {
     const ok = await experimental_copyToClipboard({ text: value });
     if (ok) {
@@ -304,7 +413,7 @@ export function AgentChatView({
     setSending(true);
     setSendError(null);
     if (overrideText === undefined) {
-      setDraft("");
+      clearDraft();
     }
     try {
       const res = await rpc.call("sendChatMessage", {
@@ -893,13 +1002,13 @@ export function AgentChatView({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {isCompact ? (
-        <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <header className="flex h-13 shrink-0 items-center justify-between gap-1 border-b border-border px-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="size-9 shrink-0"
+              className="size-8 shrink-0"
               aria-label={t("backToToday")}
               onClick={() =>
                 navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
@@ -912,30 +1021,38 @@ export function AgentChatView({
             <Button
               type="button"
               variant="ghost"
-              className="h-10 min-w-0 flex-1 justify-start gap-2 px-1.5 text-left font-normal"
+              className="h-10 min-w-0 flex-1 justify-start gap-1.5 overflow-hidden px-1 text-left font-normal"
               onClick={() => setDrawerOpen(true)}
             >
               <AgentLiveAvatar agent={agent} size="sm" live showStatusBadge={false} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
+              <div className="min-w-0 flex-1 overflow-hidden">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-sm font-semibold">
                     {agent.name}
                   </span>
-                  <Pill variant="outline" size="sm">
+                  <Pill variant="outline" size="sm" className="hidden shrink-0 sm:inline-flex">
                     {agent.autonomyLevel}
                   </Pill>
                 </div>
               </div>
-              <AgentHeaderStatus agent={agent} compact />
             </Button>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            <AgentRuntimeCapsule
+              agent={agent}
+              hosts={hosts}
+              providers={providers}
+              settings={workspace?.settings}
+              onUpdated={refresh}
+              compact
+            />
             <Button
               type="button"
               variant="outline"
-              size="sm"
-              className="h-9 gap-1 px-2.5 text-xs"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={mode === "native" ? t("modeIm") : t("modeNative")}
               onClick={() =>
                 void switchMode(mode === "native" ? "im" : "native")
               }
@@ -944,7 +1061,6 @@ export function AgentChatView({
                 name={mode === "native" ? "MessagesSquare" : "Terminal"}
                 className="size-3.5"
               />
-              <span>{mode === "native" ? t("modeIm") : t("modeNative")}</span>
             </Button>
 
             <DropdownMenu>
@@ -953,7 +1069,7 @@ export function AgentChatView({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="size-9"
+                  className="size-8 shrink-0"
                   aria-label={
                     locale === "zh" ? "助理更多操作" : "Assistant actions"
                   }
@@ -1020,7 +1136,14 @@ export function AgentChatView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <AgentRuntimeCapsule
+              agent={agent}
+              hosts={hosts}
+              providers={providers}
+              settings={workspace?.settings}
+              onUpdated={refresh}
+            />
             <ToggleGroup
               type="single"
               value={mode}
@@ -1121,6 +1244,50 @@ export function AgentChatView({
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {agent.hostId && agent.hostOnline === false ? (
+            <Alert className="mx-3 mt-2 shrink-0 border-amber-500/50 bg-amber-500/10 py-2 sm:mx-5">
+              <Icon
+                name="WifiOff"
+                className="size-4 text-amber-600 dark:text-amber-400"
+              />
+              <AlertTitle className="text-xs font-semibold">
+                {t("machineOfflineBanner")}
+              </AlertTitle>
+              <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  {agent.hostName ?? agent.hostId}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={fallbackHostBusy}
+                  onClick={() => {
+                    setFallbackHostBusy(true);
+                    void rpc
+                      .call("switchAgentHost", {
+                        agentId: agent.id,
+                        hostId: null,
+                        carrySummary: true,
+                      })
+                      .then(refresh)
+                      .catch((err) =>
+                        experimental_showErrorToast({
+                          error: err,
+                          fallbackMessage:
+                            "Failed to switch to online machine",
+                        }),
+                      )
+                      .finally(() => setFallbackHostBusy(false));
+                  }}
+                >
+                  {fallbackHostBusy ? t("saving") : t("machineTempFallback")}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {/* Unified Attention & Active Workers strip: keeps Native Thread mode 100% aware of approvals, tasks & workers */}
       {attentionCount > 0 ? (
         isCompact ? (
@@ -1287,6 +1454,7 @@ export function AgentChatView({
               variant="full"
               layout="contained"
               permissionPolicy="inherit"
+              experimental_messageActions={threadMessageActions}
             />
           </div>
         ) : (
@@ -1443,11 +1611,102 @@ export function AgentChatView({
 
       <CreateLessonDialog
         open={lessonOpen}
-        onOpenChange={setLessonOpen}
+        onOpenChange={(o) => {
+          setLessonOpen(o);
+          if (!o) setLessonDraft(null);
+        }}
         agentId={agent.id}
         agentName={agent.name}
         onCreated={refresh}
+        initialTargetKind={lessonDraft?.targetKind}
+        initialTitle={lessonDraft?.title}
+        initialRationale={lessonDraft?.rationale}
+        initialContent={lessonDraft?.content}
       />
+
+      <Dialog open={forwardOpen} onOpenChange={setForwardOpen}>
+        <DialogContent
+          data-bb-plugin="concierge"
+          className={`${Z_DIALOG} max-w-lg`}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("messageActionForward")}</DialogTitle>
+            <DialogDescription>
+              {locale === "zh"
+                ? "将当前消息要点转发至团队 #频道，触发群内协作。"
+                : "Forward this message to a team #channel."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label># {t("channelsHeading")}</Label>
+              <Select
+                value={forwardChannelId}
+                onValueChange={setForwardChannelId}
+              >
+                <SelectTrigger data-bb-plugin="concierge">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="concierge">
+                  {channels.map((ch) => (
+                    <SelectItem key={ch.id} value={ch.id}>
+                      #{ch.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{locale === "zh" ? "转发内容" : "Message"}</Label>
+              <Textarea
+                rows={4}
+                value={forwardBody}
+                onChange={(e) => setForwardBody(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setForwardOpen(false)}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                forwardBusy || !forwardChannelId || !forwardBody.trim()
+              }
+              onClick={() => {
+                if (!forwardChannelId || !forwardBody.trim() || forwardBusy) {
+                  return;
+                }
+                setForwardBusy(true);
+                void rpc
+                  .call("forwardMessageToChannel", {
+                    channelId: forwardChannelId,
+                    fromAgentId: agent.id,
+                    quoteText: forwardBody.trim(),
+                  })
+                  .then(() => {
+                    setForwardOpen(false);
+                    refresh();
+                  })
+                  .catch((err) =>
+                    experimental_showErrorToast({
+                      error: err,
+                      fallbackMessage: "Failed to forward message to channel",
+                    }),
+                  )
+                  .finally(() => setForwardBusy(false));
+              }}
+            >
+              {forwardBusy ? t("saving") : t("send")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AgentDrawer
         open={drawerOpen}
@@ -1748,6 +2007,7 @@ export function AgentChatView({
               <Label>{t("workerModelLabel")}</Label>
               <ConciergeModelSelector
                 value={workerSelection}
+                hostId={agent.hostId ?? null}
                 providers={providers}
                 costGuardedProviders={workspace?.settings.costGuardedProviders}
                 autoLabel={t("modelModeAuto")}

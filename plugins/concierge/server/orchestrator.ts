@@ -93,6 +93,7 @@ export function createConciergeOrchestrator(args: {
               reasoning: settings.defaultWorkerReasoning,
             }
           : null,
+        agentHostId: agent.hostId,
         wantedPermission: task.permissionMode ?? "auto",
       });
       if (!attempt.ok) {
@@ -212,6 +213,7 @@ export function createConciergeOrchestrator(args: {
             reasoning: settings.defaultWorkerReasoning,
           }
         : null,
+      agentHostId: agent.hostId,
       wantedPermission: input.permissionMode ?? "auto",
     });
 
@@ -333,13 +335,25 @@ export function createConciergeOrchestrator(args: {
       summary,
     });
 
+    const isQuietOkRoutine =
+      updated.kind === "routine" &&
+      !/\b(?:needs?\s+you|blocked|error|fail)\b|待你确认|需要你|失败/i.test(
+        summary,
+      ) &&
+      store
+        .listRoutines(task.agentId)
+        .some(
+          (r) =>
+            r.quietWhenOk && updated.title === `Routine · ${r.title}`,
+        );
+
     store.appendChatEntry({
       agentId: task.agentId,
       kind: "worker_result",
       senderLabel: task.title,
       body: summary,
       linkedThreadId: threadId,
-      incrementUnread: true,
+      incrementUnread: !isQuietOkRoutine,
       payloadJson: JSON.stringify({
         taskId: updated.id,
         title: updated.title,
@@ -348,12 +362,14 @@ export function createConciergeOrchestrator(args: {
         providerId: updated.providerId,
         model: updated.model,
         threadId,
+        quiet: isQuietOkRoutine,
       }),
     });
 
     const settings = store.getGlobalSettings();
     const agent = store.getAgentSummary(task.agentId);
     if (
+      !isQuietOkRoutine &&
       agent?.rootThreadId &&
       !agent.paused &&
       !settings.globalPaused

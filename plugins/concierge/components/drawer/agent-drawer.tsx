@@ -40,6 +40,7 @@ import {
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
 import { resolveAgentAvatarConfig } from "../../lib/domain/avatar.ts";
+import { isHostOnline } from "../../lib/domain/machines.ts";
 import { detectSensitiveContent } from "../../lib/domain/sensitive-filter.ts";
 import { formatUnifiedPatch } from "../../lib/domain/soul-interview.ts";
 import type {
@@ -83,7 +84,7 @@ export function AgentDrawer({
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const { data: workspace } = useConciergeWorkspace();
-  const { providers } = useProvidersCatalog();
+  const { providers } = useProvidersCatalog(detail?.agent.hostId ?? null);
 
   const agent = detail?.agent;
 
@@ -91,6 +92,9 @@ export function AgentDrawer({
     detail?.activeSoul?.instructions ?? "",
   );
   const [soulBusy, setSoulBusy] = useState(false);
+  const [hostBusy, setHostBusy] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [interviewOpen, setInterviewOpen] = useState(false);
   const [lessonOpen, setLessonOpen] = useState(false);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
@@ -154,6 +158,50 @@ export function AgentDrawer({
       });
     } finally {
       setSoulBusy(false);
+    }
+  }
+
+  async function handleSwitchHost(nextHostId: string | null) {
+    if (!agent || hostBusy) return;
+    setHostBusy(true);
+    try {
+      await rpc.call("switchAgentHost", {
+        agentId: agent.id,
+        hostId: nextHostId,
+        carrySummary: true,
+      });
+      onUpdated();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to switch assistant machine",
+      });
+    } finally {
+      setHostBusy(false);
+    }
+  }
+
+  async function handleTriggerMemoryReview() {
+    if (!agent || reviewBusy) return;
+    setReviewBusy(true);
+    setReviewNotice(null);
+    try {
+      const res = await rpc.call("triggerMemoryReview", {
+        agentId: agent.id,
+      });
+      setReviewNotice(
+        res.createdCount > 0
+          ? `${t("memoryReviewDone")} (+${res.createdCount})`
+          : t("memoryReviewDone"),
+      );
+      onUpdated();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to run memory review",
+      });
+    } finally {
+      setReviewBusy(false);
     }
   }
 
@@ -296,7 +344,17 @@ export function AgentDrawer({
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label>{t("soulTitle")}</Label>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        disabled={reviewBusy}
+                        onClick={() => void handleTriggerMemoryReview()}
+                      >
+                        {reviewBusy ? t("saving") : t("memoryReviewBtn")}
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"
@@ -320,6 +378,9 @@ export function AgentDrawer({
                       </Pill>
                     </div>
                   </div>
+                  {reviewNotice ? (
+                    <p className="text-xs text-muted-foreground">{reviewNotice}</p>
+                  ) : null}
                   <Textarea
                     rows={4}
                     className="leading-relaxed"
@@ -809,6 +870,35 @@ export function AgentDrawer({
                   </SettingsWithControl>
 
                   <SettingsWithControl
+                    label={t("machineLabel")}
+                    controlPlacement="below"
+                  >
+                    <Select
+                      value={agent.hostId ?? "__auto__"}
+                      disabled={hostBusy}
+                      onValueChange={(v) =>
+                        void handleSwitchHost(v === "__auto__" ? null : v)
+                      }
+                    >
+                      <SelectTrigger data-bb-plugin="concierge">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent data-bb-plugin="concierge">
+                        <SelectItem value="__auto__">{t("machineAuto")}</SelectItem>
+                        {(workspace?.hosts ?? []).map((host) => {
+                          const online = isHostOnline(host);
+                          return (
+                            <SelectItem key={host.id} value={host.id}>
+                              {host.name} ·{" "}
+                              {online ? host.routeLabel : "offline"}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                  </SettingsWithControl>
+
+                  <SettingsWithControl
                     label={t("frontDeskModelLabel")}
                     controlPlacement="below"
                   >
@@ -818,6 +908,7 @@ export function AgentDrawer({
                         model: agent.frontDeskModel,
                         reasoning: agent.frontDeskReasoning,
                       }}
+                      hostId={agent.hostId ?? null}
                       providers={providers}
                       costGuardedProviders={costGuarded}
                       autoLabel={
@@ -849,6 +940,7 @@ export function AgentDrawer({
                         model: agent.workerModel,
                         reasoning: agent.workerReasoning,
                       }}
+                      hostId={agent.hostId ?? null}
                       providers={providers}
                       costGuardedProviders={costGuarded}
                       autoLabel={

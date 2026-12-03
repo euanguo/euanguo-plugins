@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_FileLink as FileLink,
+  experimental_useThreadStorageFiles as useThreadStorageFiles,
+  experimental_showErrorToast,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -44,6 +49,36 @@ export function LiveDeskPane({
   const [memBody, setMemBody] = useState("");
   const [memBusy, setMemBusy] = useState(false);
   const [lessonOpen, setLessonOpen] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const rootThreadId = detail.agent.rootThreadId;
+  const storageFiles = useThreadStorageFiles(rootThreadId ?? "", {
+    enabled: Boolean(rootThreadId),
+  });
+
+  async function handleTriggerMemoryReview() {
+    if (reviewBusy) return;
+    setReviewBusy(true);
+    setReviewNotice(null);
+    try {
+      const res = await rpc.call("triggerMemoryReview", {
+        agentId: detail.agent.id,
+      });
+      setReviewNotice(
+        res.createdCount > 0
+          ? `${t("memoryReviewDone")} (+${res.createdCount})`
+          : t("memoryReviewDone"),
+      );
+      onRefresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to run memory review",
+      });
+    } finally {
+      setReviewBusy(false);
+    }
+  }
 
   const pendingApprovals = detail.approvals.filter((a) => a.status === "pending");
   const openHumanTasks = detail.humanTasks.filter((h) => h.status !== "done");
@@ -181,7 +216,7 @@ export function LiveDeskPane({
         defaultValue={needsYouCount > 0 ? "needs" : "workers"}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <TabsList className="mx-3 mt-2 grid shrink-0 grid-cols-4">
+        <TabsList className="mx-3 mt-2 grid shrink-0 grid-cols-5">
           <TabsTrigger value="workers" className="px-1 text-[11px]">
             {t("liveDeskWorkers")}
             {activeWorkers.length > 0 ? ` (${activeWorkers.length})` : ""}
@@ -189,6 +224,12 @@ export function LiveDeskPane({
           <TabsTrigger value="needs" className="px-1 text-[11px]">
             {t("liveDeskNeedsYou")}
             {needsYouCount > 0 ? ` (${needsYouCount})` : ""}
+          </TabsTrigger>
+          <TabsTrigger value="artifacts" className="px-1 text-[11px]">
+            {t("liveDeskArtifacts")}
+            {storageFiles.status === "ready" && storageFiles.files.length > 0
+              ? ` (${storageFiles.files.length})`
+              : ""}
           </TabsTrigger>
           <TabsTrigger value="briefings" className="px-1 text-[11px]">
             {t("liveDeskBriefings")}
@@ -402,6 +443,58 @@ export function LiveDeskPane({
           </ScrollArea>
         </TabsContent>
 
+        <TabsContent value="artifacts" className="min-h-0 flex-1">
+          <ScrollArea className="h-full px-3 py-2.5">
+            <div className="space-y-2 pb-4">
+              {!rootThreadId ? (
+                <EmptyState message={t("artifactsEmpty")} />
+              ) : storageFiles.status === "loading" ? (
+                <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
+                  {locale === "zh" ? "加载中..." : "Loading..."}
+                </div>
+              ) : storageFiles.status === "error" ? (
+                <Alert variant="destructive">
+                  <AlertTitle>{locale === "zh" ? "读取产物失败" : "Artifact error"}</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {storageFiles.errorMessage}
+                  </AlertDescription>
+                </Alert>
+              ) : storageFiles.files.length === 0 ? (
+                <EmptyState message={t("artifactsEmpty")} />
+              ) : (
+                storageFiles.files.map((file) => (
+                  <Card key={file.path}>
+                    <CardContent className="flex items-start gap-2.5 p-2.5">
+                      <Icon
+                        name="FileText"
+                        className="mt-0.5 size-3.5 shrink-0 text-primary"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <FileLink
+                          target={{
+                            kind: "thread-storage",
+                            threadId: rootThreadId,
+                            path: file.path,
+                          }}
+                          title={file.path}
+                          className="block truncate text-xs font-medium text-foreground hover:underline"
+                        >
+                          {file.name}
+                        </FileLink>
+                        {file.path !== file.name ? (
+                          <p className="truncate font-mono text-[10px] text-muted-foreground">
+                            {file.path}
+                          </p>
+                        ) : null}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </div>
+          </ScrollArea>
+        </TabsContent>
+
         <TabsContent value="briefings" className="min-h-0 flex-1">
           <ScrollArea className="h-full px-3 py-2.5">
             <div className="space-y-2.5 pb-4">
@@ -457,7 +550,23 @@ export function LiveDeskPane({
                 <p className="line-clamp-5 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
                   {detail.activeSoul?.instructions ?? ""}
                 </p>
-                <div className="flex justify-end gap-1.5 pt-1">
+                {reviewNotice ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {reviewNotice}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-[11px]"
+                    disabled={reviewBusy}
+                    onClick={() => void handleTriggerMemoryReview()}
+                  >
+                    <Icon name="Sparkles" className="mr-1 size-3" />
+                    {reviewBusy ? t("saving") : t("memoryReviewBtn")}
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"

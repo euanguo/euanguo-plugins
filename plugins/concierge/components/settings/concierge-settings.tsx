@@ -20,6 +20,7 @@ import {
   useConciergeWorkspace,
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
+import { isHostOnline } from "../../lib/domain/machines.ts";
 import type { LocaleSetting } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { ConciergeModelSelector } from "../ui/concierge-model-selector.tsx";
@@ -46,11 +47,12 @@ function parseTimeToMinutes(value: string): number | null {
 
 function SettingsBody() {
   const { data, refresh } = useConciergeWorkspace();
-  const { providers } = useProvidersCatalog();
+  const { providers } = useProvidersCatalog(data?.settings.defaultHostId ?? null);
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
 
   const settings = data?.settings;
+  const hosts = data?.hosts ?? [];
   if (!settings) {
     return (
       <DelayedLoading>
@@ -88,6 +90,38 @@ function SettingsBody() {
           </Select>
         </SettingsDetailRow>
 
+        <SettingsDetailRow label={t("machineLabel")}>
+          <Select
+            value={settings.defaultHostId ?? "__auto__"}
+            onValueChange={(v) =>
+              void rpc
+                .call("updateSettings", {
+                  defaultHostId: v === "__auto__" ? null : v,
+                })
+                .then(refresh)
+            }
+          >
+            <SelectTrigger
+              data-bb-plugin="concierge"
+              className="w-full text-foreground sm:w-56"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent data-bb-plugin="concierge">
+              <SelectItem value="__auto__">{t("machineAuto")}</SelectItem>
+              {hosts.map((host) => {
+                const online = isHostOnline(host);
+                return (
+                  <SelectItem key={host.id} value={host.id}>
+                    {host.name} ·{" "}
+                    {online ? host.routeLabel : "offline"}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        </SettingsDetailRow>
+
         <SettingsDetailRow label={t("frontDeskModelLabel")}>
           <ConciergeModelSelector
             value={{
@@ -95,6 +129,7 @@ function SettingsBody() {
               model: settings.defaultFrontDeskModel,
               reasoning: settings.defaultFrontDeskReasoning,
             }}
+            hostId={settings.defaultHostId}
             providers={providers}
             costGuardedProviders={settings.costGuardedProviders}
             autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}
@@ -118,6 +153,7 @@ function SettingsBody() {
               model: settings.defaultWorkerModel,
               reasoning: settings.defaultWorkerReasoning,
             }}
+            hostId={settings.defaultHostId}
             providers={providers}
             costGuardedProviders={settings.costGuardedProviders}
             autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}

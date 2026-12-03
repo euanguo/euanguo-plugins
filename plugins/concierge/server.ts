@@ -14,6 +14,7 @@ import { createExchangeService } from "./server/exchange-service.ts";
 import { createGovernanceService } from "./server/governance.ts";
 import { createHumanTaskService } from "./server/human-tasks.ts";
 import { createLessonService } from "./server/lessons.ts";
+import { createMemoryReviewService } from "./server/memory-review.ts";
 import { createConciergeOrchestrator } from "./server/orchestrator.ts";
 import { hireTeamPackInStore } from "./server/quick-hire.ts";
 import { createRoutineService } from "./server/routines.ts";
@@ -39,9 +40,10 @@ export default function register(bb: BbPluginApi): void {
   const usageTracker = createUsageTracker({
     bb,
     store,
-    onLimitsUpdated: () => service.publishAll(),
+    onLimitsUpdated: () => service.publishWorkspace(),
   });
   const lessonService = createLessonService({ store, service });
+  const memoryReviewService = createMemoryReviewService({ store, service });
   const channelService = createChannelService({ bb, store, service, usageTracker });
   const orchestrator = createConciergeOrchestrator({ bb, store, service });
   const exchangeService = createExchangeService({ bb, store, service });
@@ -205,6 +207,7 @@ export default function register(bb: BbPluginApi): void {
             model: rootAgent.frontDeskModel,
           })
           .catch(() => {});
+        memoryReviewService.reviewAgentMemories(rootAgent.id);
       }
     })().catch((err) => {
       bb.log.error(
@@ -261,6 +264,7 @@ export default function register(bb: BbPluginApi): void {
     "*/5 * * * *",
     async () => {
       await orchestrator.sweepStaleWorkers();
+      memoryReviewService.sweepDueAgents();
     },
   );
 
@@ -280,10 +284,33 @@ export default function register(bb: BbPluginApi): void {
     },
   );
 
+  void service.listEnrolledHosts(true).catch(() => {});
+
   bb.rpc.register(conciergeRpcContract, {
-    getWorkspace: () => store.getWorkspaceOverview(),
+    getWorkspace: () => {
+      const base = store.getWorkspaceOverview();
+      const hosts = service.getCachedHosts();
+      return {
+        ...base,
+        agents: service.hydrateAgentsWithHosts(base.agents, hosts),
+        hosts,
+      };
+    },
     getToday: () => store.getTodaySnapshot(),
-    getAgentDetail: ({ agentId }) => store.getAgentDetail(agentId),
+    getAgentDetail: ({ agentId }) => {
+      const detail = store.getAgentDetail(agentId);
+      const hosts = service.getCachedHosts();
+      return {
+        ...detail,
+        agent:
+          service.hydrateAgentsWithHosts([detail.agent], hosts)[0] ??
+          detail.agent,
+      };
+    },
+    listHosts: async () => ({
+      hosts: await service.listEnrolledHosts(true),
+    }),
+    switchAgentHost: (input) => service.switchAgentHost(input),
     markAgentRead: ({ agentId }) => {
       store.markAgentRead(agentId);
       service.publishChat();
@@ -420,8 +447,8 @@ export default function register(bb: BbPluginApi): void {
       service.publishAll();
       return { ok: true as const };
     },
-    listProvidersCatalog: async () => ({
-      providers: await service.listProvidersCatalog(),
+    listProvidersCatalog: async (input) => ({
+      providers: await service.listProvidersCatalog(input?.hostId),
     }),
     updateSettings: (patch) => {
       const saved = store.updateGlobalSettings(patch);
@@ -554,6 +581,14 @@ export default function register(bb: BbPluginApi): void {
       lessonService.acceptLessonProposal(proposalId),
     dismissLessonProposal: ({ proposalId }) =>
       lessonService.dismissLessonProposal(proposalId),
+    triggerMemoryReview: ({ agentId }) =>
+      memoryReviewService.reviewAgentMemories(agentId, { force: true }),
+    startChannelTopologyRun: (input) =>
+      channelService.startChannelTopologyRun(input),
+    cancelChannelTopologyRun: ({ runId }) =>
+      channelService.cancelChannelTopologyRun(runId),
+    forwardMessageToChannel: (input) =>
+      channelService.forwardMessageToChannel(input),
   });
 
   bb.cli.register(

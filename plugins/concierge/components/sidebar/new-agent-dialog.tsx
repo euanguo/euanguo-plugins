@@ -29,6 +29,7 @@ import {
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
 import { defaultBotAvatarForTemplate } from "../../lib/domain/avatar.ts";
+import { isHostOnline } from "../../lib/domain/machines.ts";
 import { SOUL_TEMPLATES } from "../../lib/domain/soul-templates.ts";
 import type {
   AgentBlueprintDto,
@@ -78,7 +79,10 @@ export function NewAgentDialog({
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const { data: workspace } = useConciergeWorkspace();
-  const { providers } = useProvidersCatalog();
+  const [hostId, setHostId] = useState<string>(AUTO_VALUE);
+  const { providers: scopedProviders } = useProvidersCatalog(
+    hostId === AUTO_VALUE ? null : hostId,
+  );
 
   const [modeTab, setModeTab] = useState<"quick" | "team" | "custom">("quick");
 
@@ -140,6 +144,7 @@ export function NewAgentDialog({
     setQuickPrompt("");
     setQuickAvatarOpen(false);
     setCustomAvatarOpen(false);
+    setHostId(workspace?.settings.defaultHostId ?? AUTO_VALUE);
     const selected =
       SOUL_TEMPLATES.find((item) => item.id === templateId) ?? SOUL_TEMPLATES[0];
     if (selected) {
@@ -153,7 +158,7 @@ export function NewAgentDialog({
       .call("listTeamPacks", {})
       .then((res) => setTeamPacks(res.packs))
       .catch(() => {});
-  }, [templateId, locale, open, rpc]);
+  }, [templateId, locale, open, rpc, workspace?.settings.defaultHostId]);
 
   async function handleGenerateDraft(seedPrompt?: string) {
     const promptToUse = (seedPrompt ?? quickPrompt).trim();
@@ -192,6 +197,7 @@ export function NewAgentDialog({
           quickAvatar.kind === "bot" ? quickAvatar.color : "#3b82f6",
         avatarConfig: quickAvatar,
         sectionId: sectionId === AUTO_VALUE ? null : sectionId,
+        hostId: hostId === AUTO_VALUE ? null : hostId,
         autonomyLevel: quickAutonomy,
         frontDeskProvider: modelSelection.providerId,
         frontDeskModel: modelSelection.model,
@@ -261,6 +267,7 @@ export function NewAgentDialog({
               : "#3b82f6",
         avatarConfig: customAvatar,
         sectionId: sectionId === AUTO_VALUE ? null : sectionId,
+        hostId: hostId === AUTO_VALUE ? null : hostId,
         autonomyLevel: autonomy,
         frontDeskProvider: modelSelection.providerId,
         frontDeskModel: modelSelection.model,
@@ -616,10 +623,32 @@ export function NewAgentDialog({
             </div>
 
             <div className="space-y-1.5">
+              <Label>{t("machineLabel")}</Label>
+              <Select value={hostId} onValueChange={setHostId}>
+                <SelectTrigger data-bb-plugin="concierge">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="concierge">
+                  <SelectItem value={AUTO_VALUE}>{t("machineAuto")}</SelectItem>
+                  {(workspace?.hosts ?? []).map((host) => {
+                    const online = isHostOnline(host);
+                    return (
+                      <SelectItem key={host.id} value={host.id}>
+                        {host.name} ·{" "}
+                        {online ? host.routeLabel : "offline"}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
               <Label>{t("frontDeskModelLabel")}</Label>
               <ConciergeModelSelector
                 value={modelSelection}
-                providers={providers}
+                hostId={hostId === AUTO_VALUE ? null : hostId}
+                providers={scopedProviders}
                 costGuardedProviders={workspace?.settings.costGuardedProviders}
                 autoLabel={locale === "zh" ? "跟随全局默认" : "Global Default"}
                 fallbackSummary={formatModelFallbackSummary(

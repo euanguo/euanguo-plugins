@@ -15,11 +15,13 @@ import {
   channelDetailSchema,
   channelSummarySchema,
   channelTaskSchema,
+  channelTopologyRunSchema,
   chatEntrySchema,
   chatViewModeSchema,
   conciergeSettingsSchema,
   dataSourceKindSchema,
   dataSourceSchema,
+  hostSummarySchema,
   humanTaskKindSchema,
   humanTaskSchema,
   humanTaskStatusSchema,
@@ -85,6 +87,7 @@ export const conciergeRpcContract = defineRpcContract({
       avatarColor: z.string().max(32).optional(),
       avatarConfig: avatarConfigSchema.nullable().optional(),
       sectionId: z.string().nullable().optional(),
+      hostId: z.string().nullable().optional(),
       autonomyLevel: autonomyLevelSchema.optional(),
       frontDeskProvider: z.string().nullable().optional(),
       frontDeskModel: z.string().nullable().optional(),
@@ -126,6 +129,7 @@ export const conciergeRpcContract = defineRpcContract({
       avatarColor: z.string().max(32).optional(),
       avatarConfig: avatarConfigSchema.nullable().optional(),
       sectionId: z.string().nullable().optional(),
+      hostId: z.string().nullable().optional(),
       pinned: z.boolean().optional(),
       archived: z.boolean().optional(),
       paused: z.boolean().optional(),
@@ -305,6 +309,7 @@ export const conciergeRpcContract = defineRpcContract({
       cron: z.string().min(1).max(80),
       scheduleKind: routineScheduleKindSchema.optional(),
       runOnceAt: z.number().int().nullable().optional(),
+      quietWhenOk: z.boolean().optional(),
       prompt: z.string().min(1).max(4000),
       enabled: z.boolean().optional(),
     }),
@@ -319,8 +324,31 @@ export const conciergeRpcContract = defineRpcContract({
     output: routineSchema,
   },
 
-  listProvidersCatalog: {
+  listHosts: {
     input: z.object({}),
+    output: z.object({
+      hosts: z.array(hostSummarySchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  switchAgentHost: {
+    input: z.object({
+      agentId: z.string().min(1),
+      hostId: z.string().nullable(),
+      carrySummary: z.boolean().optional(),
+    }),
+    output: z.object({
+      agent: agentSummarySchema,
+      rolledThreadId: z.string().nullable(),
+      carrySummarySaved: z.boolean(),
+    }),
+  },
+
+  listProvidersCatalog: {
+    input: z.object({
+      hostId: z.string().nullable().optional(),
+    }),
     output: z.object({
       providers: z.array(providerCatalogItemSchema),
     }),
@@ -330,6 +358,7 @@ export const conciergeRpcContract = defineRpcContract({
   updateSettings: {
     input: z.object({
       locale: localeSettingSchema.optional(),
+      defaultHostId: z.string().nullable().optional(),
       defaultFrontDeskProvider: z.string().nullable().optional(),
       defaultFrontDeskModel: z.string().nullable().optional(),
       defaultFrontDeskReasoning: z.string().nullable().optional(),
@@ -643,6 +672,42 @@ export const conciergeRpcContract = defineRpcContract({
       proposalId: z.string().min(1),
     }),
     output: lessonProposalSchema,
+  },
+
+  triggerMemoryReview: {
+    input: z.object({
+      agentId: z.string().min(1),
+    }),
+    output: z.object({
+      createdCount: z.number().int().nonnegative(),
+      proposals: z.array(lessonProposalSchema),
+    }),
+  },
+
+  startChannelTopologyRun: {
+    input: z.object({
+      channelId: z.string().min(1),
+      topology: z.enum(["sequential", "review", "debate"]),
+      prompt: z.string().min(1).max(4000),
+    }),
+    output: channelTopologyRunSchema,
+  },
+
+  cancelChannelTopologyRun: {
+    input: z.object({
+      runId: z.string().min(1),
+    }),
+    output: channelTopologyRunSchema,
+  },
+
+  forwardMessageToChannel: {
+    input: z.object({
+      channelId: z.string().min(1),
+      fromAgentId: z.string().nullable().optional(),
+      quoteText: z.string().min(1).max(16000),
+      note: z.string().max(1000).nullable().optional(),
+    }),
+    output: channelDetailSchema,
   },
 });
 

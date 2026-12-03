@@ -63,6 +63,7 @@ export function RoutinesView({
   const [onceDate, setOnceDate] = useState(() => formatLocalDayKey(Date.now()));
   const [onceTime, setOnceTime] = useState("09:00");
   const [prompt, setPrompt] = useState("");
+  const [quietWhenOk, setQuietWhenOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -103,10 +104,12 @@ export function RoutinesView({
             : cron.trim(),
         runOnceAt: onceMs,
         prompt: prompt.trim(),
+        quietWhenOk,
         enabled: true,
       });
       setTitle("");
       setPrompt("");
+      setQuietWhenOk(false);
       setOpen(false);
       refresh();
     } catch (error) {
@@ -240,6 +243,12 @@ export function RoutinesView({
                       <Pill variant="outline" size="sm">
                         {rtn.scheduleKind === "once" ? `📅 ${rtn.cron}` : rtn.cron}
                       </Pill>
+                      {rtn.quietWhenOk ? (
+                        <Pill variant="outline" size="sm" className="gap-1">
+                          <Icon name="BellOff" className="size-3" />
+                          {t("routineQuietBadge")}
+                        </Pill>
+                      ) : null}
                       <Badge
                         className={
                           rtn.lastStatus === "ok"
@@ -429,6 +438,20 @@ export function RoutinesView({
                   rows={3}
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
+                <div className="min-w-0 space-y-0.5">
+                  <Label className="text-xs font-medium">
+                    {t("routineQuietBadge")}
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("routineQuietWhenOk")}
+                  </p>
+                </div>
+                <Switch
+                  checked={quietWhenOk}
+                  onCheckedChange={setQuietWhenOk}
                 />
               </div>
             </div>

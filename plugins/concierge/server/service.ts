@@ -2,6 +2,11 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { shouldRollContext } from "../lib/domain/context-seed.ts";
 import { resolveLocale } from "../lib/domain/i18n.ts";
 import {
+  formatHostRouteLabel,
+  isHostOnline,
+  resolveTargetHost,
+} from "../lib/domain/machines.ts";
+import {
   type ModelRef,
   type ResolvedModelSelection,
   type SessionOptionLike,
@@ -9,6 +14,7 @@ import {
   resolvePermissionMode,
   resolveWorkerModel,
 } from "../lib/domain/permission-routing.ts";
+import { detectSensitiveContent } from "../lib/domain/sensitive-filter.ts";
 import {
   CONCIERGE_BRIEFING_CHANNEL,
   CONCIERGE_CHANNEL_CHANNEL,
@@ -17,6 +23,8 @@ import {
   CONCIERGE_TODAY_CHANNEL,
 } from "../lib/realtime-channels.ts";
 import type {
+  AgentSummaryDto,
+  HostSummaryDto,
   PermissionMode,
   ProviderCatalogItemDto,
 } from "../lib/schemas/concierge.ts";
@@ -45,12 +53,30 @@ export function createConciergeService(args: {
 }) {
   const { bb, store } = args;
 
+  const HOSTS_CACHE_TTL_MS = 4_000;
+  let cachedHosts: HostSummaryDto[] = [];
+  let cachedHostsAt = 0;
+
   function publishAll(): void {
     bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_TODAY_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_CHAT_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_BRIEFING_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_CHANNEL_CHANNEL, { at: Date.now() });
+  }
+
+  function publishWorkspace(): void {
+    bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
+  }
+
+  function publishToday(): void {
+    bb.realtime.publish(CONCIERGE_TODAY_CHANNEL, { at: Date.now() });
+    bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
+  }
+
+  function publishBriefings(): void {
+    bb.realtime.publish(CONCIERGE_BRIEFING_CHANNEL, { at: Date.now() });
+    bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
   }
 
   function publishChat(): void {
@@ -63,21 +89,99 @@ export function createConciergeService(args: {
     bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
   }
 
-  async function resolveHostAndPersonalProject(): Promise<{
+  async function listEnrolledHosts(forceRefresh = false): Promise<HostSummaryDto[]> {
+    if (
+      !forceRefresh &&
+      cachedHosts.length > 0 &&
+      Date.now() - cachedHostsAt < HOSTS_CACHE_TTL_MS
+    ) {
+      return cachedHosts;
+    }
+    try {
+      const raw = await bb.sdk.hosts.list();
+      const mapped = (raw ?? []).map((h) => {
+        const record = h as unknown as Record<string, unknown>;
+        const lifecycle = (record.lifecycle as { phase?: string } | undefined) ?? {};
+        const phase = String(lifecycle.phase ?? "active");
+        const status =
+          typeof record.status === "string"
+            ? record.status
+            : phase === "active"
+              ? "connected"
+              : "disconnected";
+        const route = record.route as
+          | { kind?: string | null; displayName?: string | null }
+          | null
+          | undefined;
+        return {
+          id: String(record.id ?? h.id),
+          name: String(record.name ?? record.id ?? h.id),
+          status,
+          phase,
+          routeLabel: formatHostRouteLabel(route),
+          isLocal: !route,
+        } satisfies HostSummaryDto;
+      });
+      cachedHosts = mapped;
+      cachedHostsAt = Date.now();
+      return mapped;
+    } catch {
+      return cachedHosts;
+    }
+  }
+
+  function getCachedHosts(): HostSummaryDto[] {
+    if (
+      cachedHosts.length === 0 ||
+      Date.now() - cachedHostsAt >= HOSTS_CACHE_TTL_MS
+    ) {
+      void listEnrolledHosts(false).catch(() => {});
+    }
+    return cachedHosts;
+  }
+
+  function hydrateAgentsWithHosts(
+    agents: readonly AgentSummaryDto[],
+    hosts: readonly HostSummaryDto[],
+  ): AgentSummaryDto[] {
+    const map = new Map(hosts.map((h) => [h.id, h]));
+    return agents.map((agent) => {
+      if (!agent.hostId) {
+        return { ...agent, hostName: null, hostOnline: null };
+      }
+      const host = map.get(agent.hostId);
+      return {
+        ...agent,
+        hostName: host?.name ?? agent.hostId,
+        hostOnline: host ? isHostOnline(host) : false,
+      };
+    });
+  }
+
+  async function resolveHostAndPersonalProject(options?: {
+    readonly explicitHostId?: string | null;
+    readonly agentHostId?: string | null;
+    readonly allowOfflineFallback?: boolean;
+  }): Promise<{
+    ok: boolean;
     hostId: string | null;
+    hostName: string | null;
     projectId: string | null;
     projectKind: "personal" | "standard";
+    reason?: string;
   }> {
-    let hostId: string | null = null;
+    const hosts = await listEnrolledHosts();
+    const settings = store.getGlobalSettings();
+    const hostResult = resolveTargetHost({
+      explicitHostId: options?.explicitHostId,
+      agentHostId: options?.agentHostId,
+      defaultHostId: settings.defaultHostId,
+      hosts,
+      allowOfflineFallback: options?.allowOfflineFallback,
+    });
+
     let projectId: string | null = null;
     let projectKind: "personal" | "standard" = "standard";
-    try {
-      const hosts = await bb.sdk.hosts.list();
-      const active = hosts.find((h) => h.lifecycle.phase === "active") ?? hosts[0];
-      hostId = active?.id ?? null;
-    } catch {
-      hostId = null;
-    }
     try {
       const projects = await bb.sdk.projects.list({ includePersonal: true });
       const personal =
@@ -87,12 +191,36 @@ export function createConciergeService(args: {
     } catch {
       projectId = null;
     }
-    return { hostId, projectId, projectKind };
+
+    if (!hostResult.ok) {
+      return {
+        ok: false,
+        hostId: null,
+        hostName: hostResult.pinnedHostName,
+        projectId,
+        projectKind,
+        reason: hostResult.reason,
+      };
+    }
+
+    return {
+      ok: true,
+      hostId: hostResult.hostId,
+      hostName: hostResult.hostName,
+      projectId,
+      projectKind,
+    };
   }
 
-  async function listProvidersCatalog(): Promise<ProviderCatalogItemDto[]> {
+  async function listProvidersCatalog(
+    preferredHostId?: string | null,
+  ): Promise<ProviderCatalogItemDto[]> {
     const rawProviders = await bb.sdk.providers.list();
-    const { hostId } = await resolveHostAndPersonalProject();
+    const hostInfo = await resolveHostAndPersonalProject({
+      explicitHostId: preferredHostId ?? null,
+      allowOfflineFallback: true,
+    });
+    const hostId = hostInfo.hostId;
 
     const items = await Promise.all(
       rawProviders.map(async (p): Promise<ProviderCatalogItemDto> => {
@@ -175,10 +303,29 @@ export function createConciergeService(args: {
     explicit?: ModelRef | null;
     agentDefault?: ModelRef | null;
     globalDefault?: ModelRef | null;
+    explicitHostId?: string | null;
+    agentHostId?: string | null;
+    allowOfflineFallback?: boolean;
     wantedPermission?: PermissionMode;
     catalogOverride?: ProviderCatalogItemDto[];
   }): Promise<DispatchTargetResult> {
-    const catalog = options.catalogOverride ?? (await listProvidersCatalog());
+    const hostResolution = await resolveHostAndPersonalProject({
+      explicitHostId: options.explicitHostId,
+      agentHostId: options.agentHostId,
+      allowOfflineFallback: options.allowOfflineFallback,
+    });
+    if (!hostResolution.ok) {
+      return {
+        ok: false,
+        reason:
+          hostResolution.reason ??
+          "Pinned machine is currently offline and cannot accept new turns.",
+        catalog: options.catalogOverride ?? [],
+      };
+    }
+
+    const catalog =
+      options.catalogOverride ?? (await listProvidersCatalog(hostResolution.hostId));
     const selection = resolveWorkerModel({
       taskKind: options.taskKind,
       explicit: options.explicit ?? null,
@@ -187,8 +334,7 @@ export function createConciergeService(args: {
       catalog,
       costGuardedProviders: store.getGlobalSettings().costGuardedProviders,
     });
-    const { hostId, projectId, projectKind } =
-      await resolveHostAndPersonalProject();
+    const { hostId, projectId, projectKind } = hostResolution;
 
     if (!projectId) {
       return {
@@ -285,7 +431,8 @@ export function createConciergeService(args: {
 
   async function rollAgentRootContext(
     agentId: string,
-    reason?: "manual" | "auto_context_limit",
+    reason?: "manual" | "auto_context_limit" | "machine_switch",
+    machineLabel?: string | null,
   ): Promise<{ ok: true; previousThreadId: string | null }> {
     const agent = store.getAgentSummary(agentId);
     if (!agent) {
@@ -304,12 +451,16 @@ export function createConciergeService(args: {
     const locale = resolveLocale(store.getGlobalSettings().locale);
     const noticeBody =
       locale === "zh"
-        ? reason === "auto_context_limit"
-          ? "前台上下文达到阈值，已自动滚动至全新轻量根线程。"
-          : "前台上下文已滚动切换至全新轻量根线程。"
-        : reason === "auto_context_limit"
-          ? "Front-desk context reached reset threshold; rolled cleanly to a fresh lightweight thread seed."
-          : "Front-desk context rolled cleanly to a fresh lightweight thread seed.";
+        ? reason === "machine_switch"
+          ? `已切换运行机器至「${machineLabel ?? "自动在线机器"}」：已保留人设与近期摘要，下条消息将在新机器开启全新隐藏线程。`
+          : reason === "auto_context_limit"
+            ? "前台上下文达到阈值，已自动滚动至全新轻量根线程。"
+            : "前台上下文已滚动切换至全新轻量根线程。"
+        : reason === "machine_switch"
+          ? `Switched execution machine to "${machineLabel ?? "Auto online machine"}": Soul, memories & recent summary preserved; next message starts a fresh hidden thread there.`
+          : reason === "auto_context_limit"
+            ? "Front-desk context reached reset threshold; rolled cleanly to a fresh lightweight thread seed."
+            : "Front-desk context rolled cleanly to a fresh lightweight thread seed.";
 
     store.appendChatEntry({
       agentId: agent.id,
@@ -397,6 +548,7 @@ export function createConciergeService(args: {
               reasoning: settings.defaultFrontDeskReasoning,
             }
           : null,
+        agentHostId: agent.hostId,
         wantedPermission: "auto",
       });
 
@@ -517,10 +669,149 @@ export function createConciergeService(args: {
     publishChat();
   }
 
+  async function switchAgentHost(input: {
+    agentId: string;
+    hostId: string | null;
+    carrySummary?: boolean;
+  }): Promise<{
+    agent: AgentSummaryDto;
+    rolledThreadId: string | null;
+    carrySummarySaved: boolean;
+  }> {
+    const existing = store.getAgentSummary(input.agentId);
+    if (!existing) {
+      throw new Error(`Agent not found: ${input.agentId}`);
+    }
+    const hosts = await listEnrolledHosts(true);
+    const chosenHost = input.hostId
+      ? hosts.find((h) => h.id === input.hostId) ?? null
+      : null;
+    if (input.hostId && !chosenHost) {
+      throw new Error(`Machine not found: ${input.hostId}`);
+    }
+
+    let carrySummarySaved = false;
+    const hostChanged = (existing.hostId ?? null) !== (input.hostId ?? null);
+    let updated = store.updateAgent(existing.id, { hostId: input.hostId });
+
+    let rolledThreadId: string | null = null;
+    if (hostChanged && existing.rootThreadId) {
+      if (input.carrySummary !== false) {
+        const recent = store
+          .getRecentChatEntriesForCarryOver(existing.id, 6)
+          .filter((entry) => detectSensitiveContent(entry.body).length === 0)
+          .map(
+            (entry) =>
+              `[${entry.kind === "user" ? "User" : existing.name}]: ${entry.body.replace(/\s+/g, " ").trim().slice(0, 120)}`,
+          )
+          .join(" | ")
+          .slice(0, 420);
+        if (recent) {
+          try {
+            const locale = resolveLocale(store.getGlobalSettings().locale);
+            store.upsertMemoryBlock({
+              agentId: existing.id,
+              key: "machine_handoff_context",
+              title:
+                locale === "zh"
+                  ? "跨机器会话衔接摘要"
+                  : "Cross-Machine Continuity Summary",
+              body: recent,
+              pinned: true,
+              active: true,
+              source: "assistant",
+            });
+            carrySummarySaved = true;
+          } catch {
+            // Skip if memory block cap reached
+          }
+        }
+      }
+      await rollAgentRootContext(
+        existing.id,
+        "machine_switch",
+        chosenHost?.name ?? null,
+      );
+      store.refreshContextCacheForAgent(existing.id);
+
+      const locale = resolveLocale(store.getGlobalSettings().locale);
+      const settings = store.getGlobalSettings();
+      const target = await resolveDispatchTarget({
+        taskKind: "general",
+        agentDefault: updated.frontDeskProvider
+          ? {
+              providerId: updated.frontDeskProvider,
+              model: updated.frontDeskModel,
+              reasoning: updated.frontDeskReasoning,
+            }
+          : null,
+        globalDefault: settings.defaultFrontDeskProvider
+          ? {
+              providerId: settings.defaultFrontDeskProvider,
+              model: settings.defaultFrontDeskModel,
+              reasoning: settings.defaultFrontDeskReasoning,
+            }
+          : null,
+        explicitHostId: input.hostId,
+        agentHostId: updated.hostId,
+        wantedPermission: "auto",
+      });
+      if (target.ok) {
+        try {
+          const spawned = await spawnHiddenThread({
+            projectId: target.projectId,
+            projectKind: target.projectKind,
+            hostId: target.hostId,
+            providerId: target.selection.providerId,
+            model: target.selection.model,
+            reasoning: target.selection.reasoning ?? null,
+            permissionMode: target.permissionMode,
+            sessionOptions: target.sessionOptions,
+            title: `Concierge · ${updated.name}`,
+            prompt:
+              locale === "zh"
+                ? `已迁移至运行机器「${chosenHost?.name ?? "自动在线机器"}」。请用一两句话简短确认已接续人设与近期工作摘要，准备就绪。`
+                : `Migrated to machine "${chosenHost?.name ?? "Auto online machine"}". Briefly confirm Soul, memory, and context continuity.`,
+            pluginMetadata: {
+              conciergeAgentId: updated.id,
+              conciergeRole: "front_desk",
+            },
+          });
+          rolledThreadId = spawned.id;
+          updated = store.updateAgent(updated.id, {
+            rootThreadId: spawned.id,
+            activity: updated.paused ? "paused" : "working",
+          });
+        } catch {
+          // Leave rootThreadId null so next user message retries cleanly
+        }
+      }
+      updated = store.getAgentSummary(existing.id) ?? updated;
+      publishWorkspace();
+      publishChat();
+    } else {
+      publishWorkspace();
+      publishChat();
+    }
+
+    const hydrated = hydrateAgentsWithHosts([updated], hosts)[0] ?? updated;
+    return {
+      agent: hydrated,
+      rolledThreadId,
+      carrySummarySaved,
+    };
+  }
+
   return {
     publishAll,
+    publishWorkspace,
+    publishToday,
+    publishBriefings,
     publishChat,
     publishChannel,
+    listEnrolledHosts,
+    getCachedHosts,
+    hydrateAgentsWithHosts,
     resolveHostAndPersonalProject,
     findRawSessionOptions,
     listProvidersCatalog,
@@ -528,6 +819,7 @@ export function createConciergeService(args: {
     spawnHiddenThread,
     rollAgentRootContext,
     maybeAutoRollRootContext,
+    switchAgentHost,
     sendChatMessage,
     handleThreadIdle,
     handleThreadFailed,

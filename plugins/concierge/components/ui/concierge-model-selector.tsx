@@ -4,11 +4,20 @@ import {
   type ExperimentalProviderModelPickerValue,
   experimental_useProviders,
 } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import { cn } from "../../bb-ui/lib/utils.ts";
-import type { ProviderCatalogItemDto } from "../../lib/schemas/concierge.ts";
+import {
+  MODEL_PRESET_SPECS,
+  resolveModelPresetSelection,
+} from "../../lib/domain/machines.ts";
+import type {
+  ConciergeSettingsDto,
+  ProviderCatalogItemDto,
+} from "../../lib/schemas/concierge.ts";
 import { useConciergeLocale } from "./locale-context.tsx";
 
 export interface ConciergeModelSelection {
@@ -73,6 +82,27 @@ function pickInitialCustomSelection(
   };
 }
 
+function formatPresetModelDisplay(
+  providers: readonly ProviderCatalogItemDto[],
+  target: ConciergeModelSelection | null,
+): string {
+  if (!target?.model) return "—";
+  const matchedProvider = providers.find((p) => p.id === target.providerId);
+  const matchedModel = matchedProvider?.models.find(
+    (m) => m.model === target.model,
+  );
+  const friendly = matchedModel?.displayName?.split("·")[0]?.trim();
+  if (friendly) {
+    return friendly;
+  }
+  return (
+    target.model
+      .replace(/^(?:[^/]+\/)*(?:group|tokenshop|auto)\//iu, "")
+      .replace(/\[1m\]/giu, "")
+      .trim() || target.model
+  );
+}
+
 /**
  * Hybrid model selector: preserves Concierge's "Auto / Inherit Default" toggle
  * while delegating concrete provider/model/reasoning selection to BB's native
@@ -88,6 +118,9 @@ export function ConciergeModelSelector({
   disabled = false,
   align = "end",
   fullWidth = false,
+  hostId = null,
+  showPresets = false,
+  settings,
 }: {
   value: ConciergeModelSelection;
   providers: readonly ProviderCatalogItemDto[];
@@ -98,8 +131,17 @@ export function ConciergeModelSelector({
   disabled?: boolean;
   align?: "start" | "center" | "end";
   fullWidth?: boolean;
+  hostId?: string | null;
+  showPresets?: boolean;
+  settings?: Pick<
+    ConciergeSettingsDto,
+    | "costGuardedProviders"
+    | "defaultFrontDeskProvider"
+    | "defaultFrontDeskModel"
+    | "defaultFrontDeskReasoning"
+  >;
 }) {
-  const { t } = useConciergeLocale();
+  const { locale, t } = useConciergeLocale();
   const isCustom = Boolean(value.providerId);
   const matchedProvider = value.providerId
     ? providers.find((p) => p.id === value.providerId)
@@ -132,18 +174,67 @@ export function ConciergeModelSelector({
         fullWidth ? "" : "sm:w-auto sm:flex-row sm:flex-wrap sm:items-center",
       )}
     >
+      {showPresets && providers.length > 0 ? (
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Icon name="Sparkles" className="size-3 text-primary" />
+            <span>{t("modelPresetsLabel")}</span>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+            {MODEL_PRESET_SPECS.map((preset) => {
+              const target = resolveModelPresetSelection({
+                preset: preset.id,
+                providers,
+                settings: settings ?? {
+                  costGuardedProviders: [...costGuardedProviders],
+                  defaultFrontDeskProvider: null,
+                  defaultFrontDeskModel: null,
+                  defaultFrontDeskReasoning: null,
+                },
+              });
+              const isSelected = Boolean(
+                target &&
+                  value.providerId === target.providerId &&
+                  value.model === target.model &&
+                  (value.reasoning ?? null) === (target.reasoning ?? null),
+              );
+              return (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  size="sm"
+                  variant={isSelected ? "secondary" : "outline"}
+                  disabled={disabled || !target}
+                  className="h-auto w-full flex-row items-center justify-between gap-2 px-2.5 py-2 text-left sm:flex-col sm:items-start sm:justify-start sm:gap-0.5 sm:px-2 sm:py-1.5"
+                  onClick={() => {
+                    if (target) onChange(target);
+                  }}
+                >
+                  <span className="shrink-0 text-[11px] font-medium leading-tight">
+                    {locale === "zh" ? preset.labelZh : preset.labelEn}
+                  </span>
+                  <span className="min-w-0 truncate text-[10px] font-normal text-muted-foreground sm:w-full">
+                    {formatPresetModelDisplay(providers, target)}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       <div
         className={cn(
-          "flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5",
+          "flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5",
           fullWidth ? "w-full" : "sm:justify-start",
         )}
       >
-        <div className="flex min-w-0 items-center gap-1.5 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
           <span className="shrink-0 text-muted-foreground">
             {isCustom ? t("modelModeCustom") : autoLabel ?? t("modelModeAuto")}
           </span>
           {!isCustom && fallbackSummary ? (
-            <Pill variant="secondary" size="sm" className="max-w-full truncate">
+            <Pill variant="secondary" size="sm" className="max-w-full break-all">
               {fallbackSummary}
             </Pill>
           ) : null}
@@ -171,6 +262,7 @@ export function ConciergeModelSelector({
           <div className={cn("w-full min-w-0", fullWidth ? "" : "sm:w-auto")}>
             <ProviderModelPicker
               value={pickerValue}
+              routing={hostId ? { kind: "host", hostId } : undefined}
               align={align}
               disabled={disabled}
               className={cn(

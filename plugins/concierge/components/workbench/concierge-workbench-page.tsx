@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type PluginNavPanelProps, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Skeleton } from "@bb-ui/skeleton";
-import { useConciergeWorkspace } from "../../hooks/use-concierge-data.ts";
+import {
+  useConciergePrefetch,
+  useConciergeWorkspace,
+} from "../../hooks/use-concierge-data.ts";
 import {
   CONCIERGE_PANEL_PATH,
   formatConciergeSubPath,
@@ -22,17 +25,30 @@ import { MobileAgentsDrawer, MobileNavBar } from "../ui/mobile-nav-bar.tsx";
 import { UsageView } from "../usage/usage-view.tsx";
 
 export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
-  const { data, loading, refresh } = useConciergeWorkspace();
+  const { data, loading, isRefreshing, refresh } = useConciergeWorkspace();
+  const prefetch = useConciergePrefetch();
   const navigate = useBbNavigate();
   const isCompact = useIsCompactViewport();
   const route = parseConciergeSubPath(subPath);
   const agents = data?.agents ?? [];
   const channels = data?.channels ?? [];
   const sections = data?.sections ?? [];
+  const prefetchedRef = useRef(false);
 
   const [mobileAgentsOpen, setMobileAgentsOpen] = useState(false);
   const [mobileNewAgentOpen, setMobileNewAgentOpen] = useState(false);
   const [mobileNewChannelOpen, setMobileNewChannelOpen] = useState(false);
+
+  useEffect(() => {
+    if (!data || prefetchedRef.current) return;
+    prefetchedRef.current = true;
+    prefetch.today();
+    prefetch.tasksInbox();
+    prefetch.hosts();
+    prefetch.briefings();
+    prefetch.routines();
+    prefetch.usage(7);
+  }, [data, prefetch]);
 
   const navTo = (target: Parameters<typeof formatConciergeSubPath>[0]) => {
     navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
@@ -43,9 +59,15 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
   return (
     <ConciergeLocaleProvider setting={data?.settings.locale ?? "auto"}>
       <div
-        className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+        className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
         data-bb-plugin="concierge"
       >
+        {isRefreshing && data ? (
+          <div
+            aria-hidden="true"
+            className="concierge-top-shimmer pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 bg-primary/15"
+          />
+        ) : null}
         <div className="min-h-0 flex-1 overflow-hidden">
           {loading && !data ? (
             <DelayedLoading>
@@ -108,7 +130,19 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
             />
             <MobileAgentsDrawer
               open={mobileAgentsOpen}
-              onOpenChange={setMobileAgentsOpen}
+              onOpenChange={(nextOpen) => {
+                setMobileAgentsOpen(nextOpen);
+                if (nextOpen) {
+                  prefetch.routines();
+                  prefetch.usage(7);
+                  for (const a of agents.filter((x) => !x.archived).slice(0, 2)) {
+                    prefetch.agentDetail(a.id);
+                  }
+                  for (const ch of channels.slice(0, 2)) {
+                    prefetch.channelDetail(ch.id);
+                  }
+                }
+              }}
               agents={agents}
               channels={channels}
               activeAgentId={null}

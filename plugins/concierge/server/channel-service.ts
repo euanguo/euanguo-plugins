@@ -1,4 +1,8 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  buildTopologyStepPrompt,
+  buildTopologySteps,
+} from "../lib/domain/channel-topology.ts";
 import { resolveLocale } from "../lib/domain/i18n.ts";
 import type {
   AgentSummaryDto,
@@ -6,6 +10,7 @@ import type {
   ChannelMessageDto,
   ChannelSummaryDto,
   ChannelTaskDto,
+  ChannelTopologyRunDto,
 } from "../lib/schemas/concierge.ts";
 import type { ConciergeService } from "./service.ts";
 import type { ConciergeStore } from "./store.ts";
@@ -131,6 +136,7 @@ export function createChannelService(args: {
             reasoning: settings.defaultFrontDeskReasoning,
           }
         : null,
+      agentHostId: input.agent.hostId,
       wantedPermission: "auto",
     });
 
@@ -218,10 +224,10 @@ export function createChannelService(args: {
       senderLabel: "Concierge",
       body:
         locale === "zh"
-          ? `已创建协同频道 #${channel.name}（${channel.members.map((m) => `@${m.name}`).join("、")}）。可用 @助理名 指派对话或右侧派发结构化协作任务。`
+          ? `已创建协同频道 #${channel.name}（${channel.members.map((m) => `@${m.name}`).join("、")}）。可用 @助理名 指派对话，或在协同任务面板派发结构化协作任务。`
           : `Created collaborative channel #${channel.name} with ${channel.members.map((m) => `@${m.name}`).join(", ")}. Mention @agent or assign a structured task.`,
     });
-    service.publishAll();
+    service.publishChannel();
     return store.getChannelSummary(channel.id) ?? channel;
   }
 
@@ -469,6 +475,59 @@ export function createChannelService(args: {
       });
     }
 
+    const activeRun = store.getActiveChannelTopologyRun(channel.id);
+    const activeStep = activeRun?.steps[activeRun.currentStepIndex];
+    if (activeRun && activeStep && activeStep.agentId === agent.id) {
+      const updatedSteps = activeRun.steps.map((s, idx) =>
+        idx === activeRun.currentStepIndex
+          ? { ...s, status: "done" as const, summary: summarizeReply(body, 500) }
+          : s,
+      );
+      const nextIndex = activeRun.currentStepIndex + 1;
+      if (nextIndex < updatedSteps.length) {
+        const stepped = updatedSteps.map((s, idx) =>
+          idx === nextIndex ? { ...s, status: "running" as const } : s,
+        );
+        store.updateChannelTopologyRun(activeRun.id, {
+          steps: stepped,
+          currentStepIndex: nextIndex,
+        });
+        const nextStep = stepped[nextIndex];
+        const nextAgent = nextStep ? store.getAgentSummary(nextStep.agentId) : null;
+        if (nextAgent) {
+          const nextPrompt = buildTopologyStepPrompt({
+            topology: activeRun.topology,
+            topic: activeRun.topic,
+            stepIndex: nextIndex,
+            steps: stepped,
+            channelName: channel.name,
+          });
+          await dispatchToMember({
+            channel,
+            agent: nextAgent,
+            packet: nextPrompt,
+          }).catch(() => {
+            store.updateChannelTopologyRun(activeRun.id, { status: "failed" });
+          });
+        }
+      } else {
+        store.updateChannelTopologyRun(activeRun.id, {
+          steps: updatedSteps,
+          status: "done",
+        });
+        const locale = resolveLocale(store.getGlobalSettings().locale);
+        store.appendChannelMessage({
+          channelId: channel.id,
+          senderKind: "system",
+          senderLabel: "Concierge",
+          body:
+            locale === "zh"
+              ? `协作流程「${activeRun.topic}」已完成（共 ${updatedSteps.length} 步）。`
+              : `Workflow "${activeRun.topic}" completed (${updatedSteps.length} steps).`,
+        });
+      }
+    }
+
     await usageTracker
       .recordThreadUsage({
         threadId,
@@ -479,7 +538,7 @@ export function createChannelService(args: {
       })
       .catch(() => {});
 
-    service.publishAll();
+    service.publishChannel();
     return true;
   }
 
@@ -524,11 +583,118 @@ export function createChannelService(args: {
     return true;
   }
 
+  async function startChannelTopologyRun(input: {
+    channelId: string;
+    topology: ChannelTopologyRunDto["topology"];
+    prompt: string;
+  }): Promise<ChannelTopologyRunDto> {
+    const channel = store.getChannelSummary(input.channelId);
+    if (!channel) throw new Error(`Channel not found: ${input.channelId}`);
+    const existing = store.getActiveChannelTopologyRun(channel.id);
+    if (existing) {
+      store.updateChannelTopologyRun(existing.id, { status: "cancelled" });
+    }
+    const locale = resolveLocale(store.getGlobalSettings().locale);
+    const steps = buildTopologySteps({
+      topology: input.topology,
+      members: channel.members,
+      leadAgentId: channel.leadAgentId,
+      locale,
+    });
+    if (steps.length === 0) {
+      throw new Error("Channel has no assistant members to run workflow.");
+    }
+    const run = store.createChannelTopologyRun({
+      channelId: channel.id,
+      topology: input.topology,
+      topic: input.prompt,
+      steps,
+    });
+
+    store.appendChannelMessage({
+      channelId: channel.id,
+      senderKind: "system",
+      senderLabel: "Concierge",
+      body:
+        locale === "zh"
+          ? `已启动多助理协作流程（${input.topology} · ${steps.length} 步）：${input.prompt.trim()}`
+          : `Started channel workflow (${input.topology} · ${steps.length} steps): ${input.prompt.trim()}`,
+    });
+
+    const firstStep = steps[0];
+    const firstAgent = firstStep ? store.getAgentSummary(firstStep.agentId) : null;
+    if (firstAgent) {
+      const promptText = buildTopologyStepPrompt({
+        topology: run.topology,
+        topic: run.topic,
+        stepIndex: 0,
+        steps: run.steps,
+        channelName: channel.name,
+      });
+      await dispatchToMember({
+        channel,
+        agent: firstAgent,
+        packet: promptText,
+      });
+    }
+    service.publishChannel();
+    return store.getChannelTopologyRun(run.id) ?? run;
+  }
+
+  function cancelChannelTopologyRun(runId: string): ChannelTopologyRunDto {
+    const existing = store.getChannelTopologyRun(runId);
+    if (!existing) throw new Error(`Topology run not found: ${runId}`);
+    const cancelled = store.updateChannelTopologyRun(runId, {
+      status: "cancelled",
+      steps: existing.steps.map((s) =>
+        s.status === "running" || s.status === "pending"
+          ? { ...s, status: "cancelled" }
+          : s,
+      ),
+    });
+    service.publishChannel();
+    return cancelled;
+  }
+
+  async function forwardMessageToChannel(input: {
+    channelId: string;
+    fromAgentId?: string | null;
+    quoteText: string;
+    note?: string | null;
+  }): Promise<ChannelDetailDto> {
+    const sourceAgent = input.fromAgentId
+      ? store.getAgentSummary(input.fromAgentId)
+      : null;
+    const quoted = input.quoteText
+      .trim()
+      .split(/\r?\n/)
+      .slice(0, 12)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const header = sourceAgent
+      ? `[${sourceAgent.name}]`
+      : "[Forwarded Message]";
+    const composed = [
+      input.note?.trim() || null,
+      header,
+      quoted,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return sendChannelMessage({
+      channelId: input.channelId,
+      text: composed,
+    });
+  }
+
   return {
     createChannel,
     sendChannelMessage,
     assignChannelTask,
     updateChannelTaskStatus,
+    startChannelTopologyRun,
+    cancelChannelTopologyRun,
+    forwardMessageToChannel,
     handleChannelProjectionIdle,
     handleChannelProjectionFailed,
   };

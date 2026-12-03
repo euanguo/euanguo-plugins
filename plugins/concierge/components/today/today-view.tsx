@@ -574,21 +574,21 @@ export function TodayView({
                 {data?.recentDecisions.slice(0, 8).map((dec) => (
                   <div
                     key={dec.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:px-4"
+                    className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:px-4"
                   >
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
                       <Badge
                         className={`${decisionOutcomeBadgeClass(dec.outcome)} shrink-0 whitespace-nowrap`}
                       >
                         {formatDecisionOutcomeLabel(dec.outcome, locale)}
                       </Badge>
-                      <span className="truncate font-medium">
+                      <span className="min-w-0 flex-1 break-words font-medium sm:truncate">
                         {locale === "zh" && dec.title.startsWith("Routine run: ")
                           ? `定时巡检：${dec.title.slice("Routine run: ".length)}`
                           : dec.title}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground sm:shrink-0 sm:justify-end">
                       <Pill variant="outline" size="sm">
                         {dec.autonomyLevel}
                       </Pill>

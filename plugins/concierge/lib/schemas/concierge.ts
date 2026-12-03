@@ -127,6 +127,16 @@ export const avatarConfigSchema = z.discriminatedUnion("kind", [
 ]);
 export type AvatarConfigDto = z.infer<typeof avatarConfigSchema>;
 
+export const hostSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+  phase: z.string(),
+  routeLabel: z.string(),
+  isLocal: z.boolean(),
+});
+export type HostSummaryDto = z.infer<typeof hostSummarySchema>;
+
 export const agentSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -136,6 +146,9 @@ export const agentSummarySchema = z.object({
   avatarEmoji: z.string(),
   avatarConfig: avatarConfigSchema.nullable(),
   sectionId: z.string().nullable(),
+  hostId: z.string().nullable(),
+  hostName: z.string().nullable(),
+  hostOnline: z.boolean().nullable(),
   pinned: z.boolean(),
   archived: z.boolean(),
   paused: z.boolean(),
@@ -327,6 +340,7 @@ export const routineSchema = z.object({
   timezone: z.string(),
   scheduleKind: routineScheduleKindSchema,
   runOnceAt: z.number().int().nullable(),
+  quietWhenOk: z.boolean(),
   prompt: z.string(),
   enabled: z.boolean(),
   lastStatus: z.enum(["idle", "running", "ok", "quiet", "failed"]),
@@ -384,6 +398,7 @@ export type BriefingItemDto = z.infer<typeof briefingItemSchema>;
 
 export const conciergeSettingsSchema = z.object({
   locale: localeSettingSchema,
+  defaultHostId: z.string().nullable(),
   defaultFrontDeskProvider: z.string().nullable(),
   defaultFrontDeskModel: z.string().nullable(),
   defaultFrontDeskReasoning: z.string().nullable(),
@@ -529,6 +544,36 @@ export const channelMessageSchema = z.object({
 });
 export type ChannelMessageDto = z.infer<typeof channelMessageSchema>;
 
+export const channelTopologySchema = z.enum([
+  "free",
+  "sequential",
+  "review",
+  "debate",
+]);
+export type ChannelTopology = z.infer<typeof channelTopologySchema>;
+
+export const channelTopologyStepSchema = z.object({
+  agentId: z.string(),
+  agentName: z.string(),
+  roleLabel: z.string(),
+  status: z.enum(["pending", "running", "done", "failed", "cancelled"]),
+  summary: z.string().nullable(),
+});
+export type ChannelTopologyStepDto = z.infer<typeof channelTopologyStepSchema>;
+
+export const channelTopologyRunSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  topology: z.enum(["sequential", "review", "debate"]),
+  topic: z.string(),
+  steps: z.array(channelTopologyStepSchema),
+  currentStepIndex: z.number().int().nonnegative(),
+  status: z.enum(["running", "done", "failed", "cancelled"]),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ChannelTopologyRunDto = z.infer<typeof channelTopologyRunSchema>;
+
 export const channelSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -537,6 +582,7 @@ export const channelSummarySchema = z.object({
   leadAgentId: z.string().nullable(),
   leadAgentName: z.string().nullable(),
   coverSeed: z.string(),
+  defaultTopology: channelTopologySchema,
   archived: z.boolean(),
   memberCount: z.number().int().nonnegative(),
   openTasksCount: z.number().int().nonnegative(),
@@ -551,6 +597,7 @@ export const channelDetailSchema = z.object({
   channel: channelSummarySchema,
   messages: z.array(channelMessageSchema),
   tasks: z.array(channelTaskSchema),
+  activeTopologyRun: channelTopologyRunSchema.nullable(),
 });
 export type ChannelDetailDto = z.infer<typeof channelDetailSchema>;
 
@@ -563,6 +610,7 @@ export const lessonProposalSchema = z.object({
     "approval_note",
     "manual_feedback",
     "worker_review",
+    "memory_review",
   ]),
   sourceRefId: z.string().nullable(),
   targetKind: z.enum(["soul_append", "memory_block"]),
@@ -695,6 +743,7 @@ export const workspaceOverviewSchema = z.object({
   sections: z.array(agentSectionSchema),
   agents: z.array(agentSummarySchema),
   channels: z.array(channelSummarySchema),
+  hosts: z.array(hostSummarySchema),
   settings: conciergeSettingsSchema,
   todayCounts: todaySnapshotSchema.shape.counts,
 });

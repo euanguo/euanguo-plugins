@@ -12,6 +12,7 @@ import { Card, CardContent } from "@bb-ui/card";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -46,11 +47,14 @@ import {
   AVATAR_PALETTE,
   resolveAgentAvatarConfig,
 } from "../../lib/domain/avatar.ts";
+import { CHANNEL_TOPOLOGY_SPECS } from "../../lib/domain/channel-topology.ts";
 import type {
   AgentSummaryDto,
   ChannelDetailDto,
   ChannelTaskDto,
+  ChannelTopology,
 } from "../../lib/schemas/concierge.ts";
+import { usePersistedDraft } from "../../lib/ui/concierge-cache.ts";
 import {
   CONCIERGE_PANEL_PATH,
   formatConciergeSubPath,
@@ -133,13 +137,21 @@ export function ChannelView({
   const isWideDesktop = useMediaQuery("(min-width: 1180px)");
   const { locale, t } = useConciergeLocale();
 
-  const [composerText, setComposerText] = useState("");
+  const [composerText, setComposerText, clearComposerDraft] = usePersistedDraft(
+    `channel:${channelId}`,
+  );
   const [sending, setSending] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskPrompt, setTaskPrompt] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
+  const [topologyOpen, setTopologyOpen] = useState(false);
+  const [topologyKind, setTopologyKind] =
+    useState<Exclude<ChannelTopology, "free">>("sequential");
+  const [topologyPrompt, setTopologyPrompt] = useState("");
+  const [topologyBusy, setTopologyBusy] = useState(false);
+  const [cancelingRunId, setCancelingRunId] = useState<string | null>(null);
   const [tasksSheetOpen, setTasksSheetOpen] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [inspectThread, setInspectThread] = useState<{
@@ -180,7 +192,7 @@ export function ChannelView({
     setSending(true);
     try {
       await rpc.call("sendChannelMessage", { channelId: channel.id, text });
-      setComposerText("");
+      clearComposerDraft();
       refresh();
     } catch (error) {
       experimental_showErrorToast({
@@ -189,6 +201,47 @@ export function ChannelView({
       });
     } finally {
       setSending(false);
+    }
+  }
+
+  async function handleStartTopology() {
+    const text = topologyPrompt.trim();
+    if (!text || topologyBusy) return;
+    setTopologyBusy(true);
+    try {
+      await rpc.call("startChannelTopologyRun", {
+        channelId: channel.id,
+        topology: topologyKind,
+        prompt: text,
+      });
+      setTopologyPrompt("");
+      setTopologyOpen(false);
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to start channel workflow",
+      });
+    } finally {
+      setTopologyBusy(false);
+    }
+  }
+
+  async function handleCancelTopology(runId: string) {
+    if (cancelingRunId) return;
+    setCancelingRunId(runId);
+    try {
+      await rpc.call("cancelChannelTopologyRun", {
+        runId,
+      });
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to cancel channel workflow",
+      });
+    } finally {
+      setCancelingRunId(null);
     }
   }
 
@@ -505,6 +558,27 @@ export function ChannelView({
             size="sm"
             className="h-8 gap-1 text-xs"
             onClick={() => {
+              const fallbackKind =
+                channel.defaultTopology && channel.defaultTopology !== "free"
+                  ? channel.defaultTopology
+                  : "sequential";
+              setTopologyKind(fallbackKind);
+              setTopologyOpen(true);
+            }}
+          >
+            <Icon name="Layers" className="size-3.5" />
+            {!isCompact
+              ? t("channelTopologyBtn")
+              : locale === "zh"
+                ? "协作"
+                : "Flow"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1 text-xs"
+            onClick={() => {
               setTaskAssigneeId(
                 channel.leadAgentId ?? channel.members[0]?.id ?? "",
               );
@@ -539,6 +613,92 @@ export function ChannelView({
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {data.activeTopologyRun
+            ? (() => {
+                const activeRun = data.activeTopologyRun;
+                const spec = CHANNEL_TOPOLOGY_SPECS.find(
+                  (s) => s.id === activeRun.topology,
+                );
+                return (
+                  <div className="shrink-0 border-b border-border bg-muted/25 px-3.5 py-2.5 sm:px-5">
+                    <div className="mx-auto max-w-3xl space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Icon
+                            name="Layers"
+                            className="size-3.5 shrink-0 text-primary"
+                          />
+                          <Badge variant="secondary" className="text-[11px]">
+                            {spec
+                              ? locale === "zh"
+                                ? spec.labelZh
+                                : spec.labelEn
+                              : activeRun.topology}
+                          </Badge>
+                          <span className="truncate text-xs font-medium">
+                            {activeRun.topic}
+                          </span>
+                        </div>
+                        {activeRun.status === "running" ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 shrink-0 px-2 text-[11px]"
+                            disabled={cancelingRunId === activeRun.id}
+                            onClick={() =>
+                              void handleCancelTopology(activeRun.id)
+                            }
+                          >
+                            {t("channelTopologyCancel")}
+                          </Button>
+                        ) : (
+                          <Pill variant="outline" size="sm">
+                            {activeRun.status}
+                          </Pill>
+                        )}
+                      </div>
+                      <div className="concierge-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        {activeRun.steps.map((step) => (
+                          <div
+                            key={`${activeRun.id}-${step.agentId}-${step.roleLabel}`}
+                            className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                              step.status === "running"
+                                ? "border-primary/60 bg-primary/10 font-medium text-foreground"
+                                : step.status === "done"
+                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  : step.status === "failed" ||
+                                      step.status === "cancelled"
+                                    ? "border-destructive/40 bg-destructive/10 text-destructive"
+                                    : "border-border bg-background/70 text-muted-foreground"
+                            }`}
+                          >
+                            <Icon
+                              name={
+                                step.status === "done"
+                                  ? "Check"
+                                  : step.status === "running"
+                                    ? "Activity"
+                                    : step.status === "failed" ||
+                                        step.status === "cancelled"
+                                      ? "X"
+                                      : "Clock"
+                              }
+                              className="size-3 shrink-0"
+                            />
+                            <span>{step.roleLabel}</span>
+                            <span className="opacity-70">
+                              @{step.agentName}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            : null}
+
           <ScrollArea className="min-h-0 flex-1">
             <div className="mx-auto max-w-3xl space-y-3 px-3.5 py-4 sm:px-5 sm:py-5">
               {messages.map((msg) => {
@@ -758,6 +918,76 @@ export function ChannelView({
               onClick={() => void handleAssignTask()}
             >
               {assignBusy ? t("saving") : t("create")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={topologyOpen} onOpenChange={setTopologyOpen}>
+        <DialogContent
+          data-bb-plugin="concierge"
+          className={`${Z_DIALOG} max-w-lg`}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("channelTopologyBtn")}</DialogTitle>
+            <DialogDescription>
+              {locale === "zh"
+                ? "在隔离的频道投影线程内多轮协作，绝不污染助理一对一私聊上下文。"
+                : "Orchestrate multi-step teamwork across isolated projection threads without polluting 1v1 chats."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {CHANNEL_TOPOLOGY_SPECS.map((spec) => {
+                const selected = topologyKind === spec.id;
+                return (
+                  <Button
+                    key={spec.id}
+                    type="button"
+                    variant={selected ? "secondary" : "outline"}
+                    className={`h-auto flex-col items-start gap-1 whitespace-normal p-2.5 text-left ${
+                      selected ? "border-primary/60" : ""
+                    }`}
+                    onClick={() => setTopologyKind(spec.id)}
+                  >
+                    <span className="text-xs font-semibold">
+                      {locale === "zh" ? spec.labelZh : spec.labelEn}
+                    </span>
+                    <span className="text-[11px] font-normal leading-snug text-muted-foreground">
+                      {locale === "zh" ? spec.descZh : spec.descEn}
+                    </span>
+                  </Button>
+                );
+              })}
+            </div>
+            <div className="space-y-1.5">
+              <Label>{locale === "zh" ? "协同议题 / 目标" : "Topic / Goal"}</Label>
+              <Textarea
+                rows={3}
+                value={topologyPrompt}
+                placeholder={
+                  locale === "zh"
+                    ? "例如：对比两种落地策略的可行性并给出执行方案"
+                    : "e.g. Evaluate options and propose a unified execution plan"
+                }
+                onChange={(e) => setTopologyPrompt(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setTopologyOpen(false)}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              type="button"
+              disabled={topologyBusy || !topologyPrompt.trim()}
+              onClick={() => void handleStartTopology()}
+            >
+              {topologyBusy ? t("saving") : t("channelTopologyBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>

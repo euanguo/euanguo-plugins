@@ -231,6 +231,26 @@ export function MobileAgentsDrawer({
                       <Pill variant="outline" size="sm">
                         {agent.autonomyLevel}
                       </Pill>
+                      {agent.hostId ? (
+                        <Pill
+                          variant="outline"
+                          size="sm"
+                          className={
+                            agent.hostOnline === false
+                              ? "border-amber-500/50 text-amber-600 dark:text-amber-300"
+                              : "text-muted-foreground"
+                          }
+                        >
+                          <span
+                            className={`mr-1 inline-block size-1.5 rounded-full ${
+                              agent.hostOnline === false
+                                ? "bg-amber-500"
+                                : "bg-emerald-500"
+                            }`}
+                          />
+                          {agent.hostName ?? t("machinePinned")}
+                        </Pill>
+                      ) : null}
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
                       {stripMarkdownForPreview(

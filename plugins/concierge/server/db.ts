@@ -410,6 +410,25 @@ export const CONCIERGE_MIGRATIONS: string[] = [
     decided_at       INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_lesson_proposals_agent ON lesson_proposals(agent_id, status, created_at DESC);`,
+  `ALTER TABLE concierge_settings ADD COLUMN default_host_id TEXT;
+  ALTER TABLE agents ADD COLUMN host_id TEXT;
+  ALTER TABLE agents ADD COLUMN last_memory_review_seq INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE agents ADD COLUMN last_memory_review_at INTEGER;
+  ALTER TABLE routines ADD COLUMN quiet_when_ok INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE channels ADD COLUMN default_topology TEXT NOT NULL DEFAULT 'free';
+
+  CREATE TABLE IF NOT EXISTS channel_topology_runs (
+    id                 TEXT PRIMARY KEY,
+    channel_id         TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    topology           TEXT NOT NULL,
+    topic              TEXT NOT NULL,
+    steps_json         TEXT NOT NULL,
+    current_step_index INTEGER NOT NULL DEFAULT 0,
+    status             TEXT NOT NULL DEFAULT 'running',
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_channel_topology_runs_channel ON channel_topology_runs(channel_id, updated_at DESC);`,
 ];
 
 const txDepth = new WeakMap<object, number>();
