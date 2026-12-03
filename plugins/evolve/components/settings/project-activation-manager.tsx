@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
@@ -42,6 +43,7 @@ export function ProjectActivationManager({
   const rpc = useRpc<EvolveRpcContract>();
   const [filter, setFilter] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const enabledCount = projects.filter((p) => p.enabled).length;
 
@@ -58,9 +60,12 @@ export function ProjectActivationManager({
 
   const handleToggleProject = async (projectKey: string, enabled: boolean) => {
     setBusyKey(projectKey);
+    setActionError(null);
     try {
       await rpc.call("setProjectActivation", { projectKey, enabled });
       onUpdated();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyKey(null);
     }
@@ -71,9 +76,15 @@ export function ProjectActivationManager({
     mode?: ProjectActivationMode,
   ) => {
     setBusyKey(action);
+    setActionError(null);
     try {
-      await rpc.call("batchSetProjectActivation", { action, mode });
+      await rpc.call("batchSetProjectActivation", {
+        action,
+        ...(mode !== undefined ? { mode } : {}),
+      });
       onUpdated();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyKey(null);
     }
@@ -127,21 +138,32 @@ export function ProjectActivationManager({
           <Button
             size="sm"
             variant="outline"
-            disabled={busyKey !== null || projects.length === 0}
+            disabled={
+              busyKey !== null ||
+              projects.length === 0 ||
+              enabledCount === projects.length
+            }
             onClick={() => void handleBatch("enable_all")}
           >
             全部开启
           </Button>
           <Button
             size="sm"
-            variant="ghost"
-            disabled={busyKey !== null || projects.length === 0}
+            variant="outline"
+            disabled={busyKey !== null || projects.length === 0 || enabledCount === 0}
             onClick={() => void handleBatch("disable_all")}
           >
             全部关闭
           </Button>
         </div>
       </div>
+
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {filteredProjects.length === 0 ? (
         <EmptyState
