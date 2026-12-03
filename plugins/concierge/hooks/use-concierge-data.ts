@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import {
   CONCIERGE_BRIEFING_CHANNEL,
+  CONCIERGE_CHANNEL_CHANNEL,
   CONCIERGE_CHAT_CHANNEL,
   CONCIERGE_STATE_CHANNEL,
   CONCIERGE_TODAY_CHANNEL,
@@ -10,10 +11,13 @@ import type {
   AgentDetailDto,
   BriefingHorizon,
   BriefingItemDto,
+  ChannelDetailDto,
   DataSourceDto,
   ProviderCatalogItemDto,
   RoutineDto,
+  TasksInboxDto,
   TodaySnapshotDto,
+  UsageOverviewDto,
   WorkspaceOverviewDto,
 } from "../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../server/contract.ts";
@@ -213,4 +217,109 @@ export function useProvidersCatalog() {
   }, [load]);
 
   return { providers, loading, refresh: load };
+}
+
+export function useConciergeTasksInbox() {
+  const rpc = useRpc<ConciergeRpcContract>();
+  const [data, setData] = useState<TasksInboxDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await rpc.call("getTasksInbox", {});
+      setData(res);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [rpc]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const refresh = useCallback(() => {
+    void load();
+  }, [load]);
+
+  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, refresh);
+  useCoalescedRealtime(CONCIERGE_TODAY_CHANNEL, refresh);
+  useCoalescedRealtime(CONCIERGE_CHANNEL_CHANNEL, refresh);
+  useRetryingRead(error, refresh, loading);
+
+  return { data, loading, error, refresh };
+}
+
+export function useConciergeUsage(days: 7 | 30 = 7) {
+  const rpc = useRpc<ConciergeRpcContract>();
+  const [data, setData] = useState<UsageOverviewDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await rpc.call("getUsageOverview", { days });
+      setData(res);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [days, rpc]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const refresh = useCallback(() => {
+    void load();
+  }, [load]);
+
+  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, refresh);
+  useRetryingRead(error, refresh, loading);
+
+  return { data, loading, error, refresh };
+}
+
+export function useConciergeChannelDetail(channelId: string | null) {
+  const rpc = useRpc<ConciergeRpcContract>();
+  const [data, setData] = useState<ChannelDetailDto | null>(null);
+  const [loading, setLoading] = useState(Boolean(channelId));
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!channelId) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const res = await rpc.call("getChannelDetail", { channelId });
+      setData(res);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [channelId, rpc]);
+
+  useEffect(() => {
+    setLoading(Boolean(channelId));
+    void load();
+  }, [channelId, load]);
+
+  const refresh = useCallback(() => {
+    void load();
+  }, [load]);
+
+  useCoalescedRealtime(CONCIERGE_CHANNEL_CHANNEL, refresh);
+  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, refresh);
+  useRetryingRead(error, refresh, loading);
+
+  return { data, loading, error, refresh };
 }

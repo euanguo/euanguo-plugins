@@ -275,6 +275,141 @@ export const CONCIERGE_MIGRATIONS: string[] = [
   ALTER TABLE human_tasks ADD COLUMN worker_task_id TEXT;
   ALTER TABLE source_cursors ADD COLUMN last_modified TEXT;`,
   `UPDATE agents SET preferred_chat_mode = 'native' WHERE preferred_chat_mode = 'im';`,
+  `ALTER TABLE agents ADD COLUMN avatar_config_json TEXT;
+  ALTER TABLE routines ADD COLUMN schedule_kind TEXT NOT NULL DEFAULT 'cron';
+  ALTER TABLE routines ADD COLUMN run_once_at INTEGER;
+
+  CREATE TABLE agent_soul_revisions_v4 (
+    id           TEXT PRIMARY KEY,
+    agent_id     TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    version      INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    source_kind  TEXT NOT NULL CHECK (source_kind IN ('template','interview','manual','rollback','lesson')),
+    diff_note    TEXT,
+    is_active    INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    UNIQUE(agent_id, version)
+  );
+  INSERT INTO agent_soul_revisions_v4 SELECT id, agent_id, version, title, instructions, source_kind, diff_note, is_active, created_at FROM agent_soul_revisions;
+  DROP TABLE agent_soul_revisions;
+  ALTER TABLE agent_soul_revisions_v4 RENAME TO agent_soul_revisions;
+  CREATE INDEX IF NOT EXISTS idx_soul_agent_active ON agent_soul_revisions(agent_id, is_active DESC, version DESC);
+
+  CREATE TABLE agent_memory_blocks_v4 (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    active     INTEGER NOT NULL DEFAULT 1,
+    local_only INTEGER NOT NULL DEFAULT 0,
+    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','assistant','interview','lesson')),
+    revision   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(agent_id, key)
+  );
+  INSERT INTO agent_memory_blocks_v4 SELECT id, agent_id, key, title, body, pinned, active, local_only, source, revision, created_at, updated_at FROM agent_memory_blocks;
+  DROP TABLE agent_memory_blocks;
+  ALTER TABLE agent_memory_blocks_v4 RENAME TO agent_memory_blocks;
+  CREATE INDEX IF NOT EXISTS idx_memory_agent ON agent_memory_blocks(agent_id, active DESC, pinned DESC, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS usage_events (
+    id            TEXT PRIMARY KEY,
+    agent_id      TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    thread_id     TEXT NOT NULL,
+    provider_id   TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    source_kind   TEXT NOT NULL DEFAULT 'chat',
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_usd_cents REAL NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_usage_events_created ON usage_events(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_usage_events_agent ON usage_events(agent_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS thread_usage_watermarks (
+    thread_id           TEXT PRIMARY KEY,
+    last_total_tokens   INTEGER NOT NULL DEFAULT 0,
+    last_cost_usd_cents REAL NOT NULL DEFAULT 0,
+    updated_at          INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS channels (
+    id            TEXT PRIMARY KEY,
+    slug          TEXT NOT NULL UNIQUE,
+    name          TEXT NOT NULL,
+    topic         TEXT NOT NULL DEFAULT '',
+    lead_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    cover_seed    TEXT NOT NULL,
+    archived      INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS channel_members (
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL DEFAULT 'member',
+    joined_at  INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, agent_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS channel_projections (
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    thread_id  TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, agent_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_channel_projections_thread ON channel_projections(thread_id);
+
+  CREATE TABLE IF NOT EXISTS channel_messages (
+    id              TEXT PRIMARY KEY,
+    channel_id      TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    sender_kind     TEXT NOT NULL,
+    sender_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    sender_label    TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    task_id         TEXT,
+    created_at      INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_channel_messages_channel_seq ON channel_messages(channel_id, seq);
+
+  CREATE TABLE IF NOT EXISTS channel_tasks (
+    id                   TEXT PRIMARY KEY,
+    channel_id           TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    assignee_agent_id    TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    created_by_agent_id  TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    title                TEXT NOT NULL,
+    prompt               TEXT NOT NULL,
+    status               TEXT NOT NULL DEFAULT 'todo',
+    summary              TEXT,
+    projection_thread_id TEXT,
+    created_at           INTEGER NOT NULL,
+    updated_at           INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_channel_tasks_channel ON channel_tasks(channel_id, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS lesson_proposals (
+    id               TEXT PRIMARY KEY,
+    agent_id         TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    source_kind      TEXT NOT NULL,
+    source_ref_id    TEXT,
+    target_kind      TEXT NOT NULL,
+    title            TEXT NOT NULL,
+    rationale        TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    created_at       INTEGER NOT NULL,
+    decided_at       INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_lesson_proposals_agent ON lesson_proposals(agent_id, status, created_at DESC);`,
 ];
 
 const txDepth = new WeakMap<object, number>();

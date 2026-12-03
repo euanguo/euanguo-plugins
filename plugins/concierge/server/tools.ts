@@ -23,6 +23,7 @@ export const FRONT_DESK_TOOL_NAMES = [
   "concierge_remember",
   "concierge_human_task_create",
   "concierge_approval_request",
+  "concierge_lesson_propose",
 ] as const;
 
 function okResult(payload: unknown) {
@@ -52,6 +53,12 @@ function resolveCallingAgent(store: ConciergeStore, threadId: string) {
   const exchange = store.findAgentExchangeByThreadId(threadId);
   if (exchange) {
     const agent = store.getAgentSummary(exchange.toAgentId);
+    if (agent) return { agent, taskId: null as string | null };
+  }
+
+  const channelProj = store.findChannelProjectionByThreadId(threadId);
+  if (channelProj) {
+    const agent = store.getAgentSummary(channelProj.agentId);
     if (agent) return { agent, taskId: null as string | null };
   }
 
@@ -371,6 +378,42 @@ export function registerConciergeTools(args: {
           approvalId: approval.id,
           status: approval.status,
           expiresAt: approval.expiresAt,
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "concierge_lesson_propose",
+    description:
+      "Draft a pending self-improvement lesson (Soul rule or Memory block) for human review with Diff preview. Never auto-applies.",
+    parameters: z.object({
+      targetKind: z.enum(["soul_append", "memory_block"]).default("soul_append"),
+      title: z.string().min(1).max(120),
+      rationale: z.string().min(1).max(600),
+      proposedContent: z.string().min(1).max(2000),
+    }),
+    execute: (params, ctx) => {
+      const caller = resolveCallingAgent(store, ctx.threadId);
+      if (!caller) {
+        return errResult("concierge_lesson_propose is only available inside Concierge threads.");
+      }
+      try {
+        const proposal = store.createLessonProposal({
+          agentId: caller.agent.id,
+          sourceKind: "worker_review",
+          targetKind: params.targetKind,
+          title: params.title,
+          rationale: params.rationale,
+          proposedContent: params.proposedContent,
+        });
+        service.publishAll();
+        return okResult({
+          proposalId: proposal.id,
+          status: proposal.status,
+          targetKind: proposal.targetKind,
         });
       } catch (err) {
         return errResult(err);

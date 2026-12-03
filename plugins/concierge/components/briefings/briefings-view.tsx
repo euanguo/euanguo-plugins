@@ -601,7 +601,7 @@ export function BriefingsView({
                       </SelectItem>
                       {agents.map((a) => (
                         <SelectItem key={a.id} value={a.id}>
-                          {a.avatarEmoji} {a.name}
+                          {a.name}
                         </SelectItem>
                       ))}
                     </SelectContent>

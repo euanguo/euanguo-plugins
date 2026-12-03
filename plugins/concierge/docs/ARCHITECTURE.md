@@ -13,8 +13,8 @@
 2. **Strict Standalone & Developer-Thread Isolation**:
    - Zero awareness or probing of any other BB plugin (relies exclusively on `@get-bb/plugin-sdk`, local SQLite storage, local OS/filesystem/env vars, and explicit external feeds/APIs).
    - Only registers `app.slots.navPanel` (plus `settingsSection` and `commandPaletteAction`).
-   - All agent front-desk, worker, and peer-exchange threads spawn with `visibility: "hidden"`.
-   - `bb.agents.configure` injects front-desk tools strictly on Concierge threads (`pluginMetadata.conciergeAgentId` / persisted IDs) and returns `{ tools: [], skills: [] }` on ordinary developer threads.
+   - All agent front-desk, worker, peer-exchange, and `#Channel` projection threads spawn with `visibility: "hidden"`.
+   - `bb.agents.configure` injects front-desk tools strictly on Concierge front-desk threads, worker tools on worker/channel projection threads, empty tools on peer-exchange threads, and returns `{ tools: [], skills: [] }` on ordinary developer threads.
    - `bb.experimental_hooks.on("message.dispatch")` immediately returns `{ action: "proceed" }` on all non-Concierge threads; `bb.events.on("interaction.pending")` ignores all non-Concierge threads.
 3. **Unrestricted Provider & Permission Resolution (`lib/domain/permission-routing.ts`)**:
    - Removes hardcoded `CODE_PROVIDERS` allowlists and `full` mode bans.
@@ -28,69 +28,85 @@
 ```text
 plugins/concierge/
 ├── app.tsx                        # Plugin UI registration (navPanel, settings, command palette)
-├── server.ts                      # Thin server entry (DB migrate, seed, tools, configure, hooks, events, schedules, RPC, CLI)
+├── server.ts                      # Thin server entry (DB migrate, seed, tools, configure, hooks, events, schedules, usage, RPC, CLI)
+├── THIRD_PARTY_NOTICES.md         # MIT & CC0 notices (open-bot-avatar, DiceBear 11.x, boring-avatars)
 ├── bb-ui.json & bb-ui/            # Synced mirror of root packages/bb-ui (never hand-edit)
 ├── components/
-│   ├── ui/                        # overlay-layers, semantic-tones.css, concierge-badges, concierge-icons, locale-context, concierge-icon, concierge-model-selector, responsive-inspector, mobile-nav-bar
-│   ├── sidebar/                   # ConciergeSidebar (Today/Briefings/Routines + grouped agents + ContextMenu/DropdownMenu + coarse-pointer/no-hover row actions)
-│   ├── today/                     # TodayView (Approvals + reviewer notes, Human Tasks + env badges, Now/Next Briefings, localized decisions)
-│   ├── chat/                      # AgentChatView (Default Native <ThreadChat /> <-> IM card stream, cold-start VoiceInputTextarea + starter chips, unified Attention strip, Worker Sheet/Drawer inspector)
-│   ├── drawer/                    # AgentDrawer + SoulInterviewDialog (ResponsiveInspector Sheet/Vaul Drawer, Guided Interview, Soul LCS <experimental_Diff> vX->vY/rollback, 32 Memory blocks, Workers/Exchanges, 3-tier Policy Rules, ConciergeModelSelector)
+│   ├── ui/                        # overlay-layers, semantic-tones.css, concierge-badges, concierge-icons (22 Lucide glyphs), concierge-avatar (WebGL2/SVG + states), avatar-picker, lesson-proposal-card (<experimental_Diff>), create-lesson-dialog, locale-context, concierge-model-selector, responsive-inspector, mobile-nav-bar
+│   ├── sidebar/                   # ConciergeSidebar (Today/Tasks/Briefings/Routines/Usage + grouped assistants + #Channels + Quick Hire / Ready-Made Teams / Avatar Studio NewAgentDialog)
+│   ├── today/                     # TodayView (Approvals + reviewer notes, Human Tasks, Lesson Proposals preview, Now/Next Briefings, localized decisions)
+│   ├── tasks/                     # TasksView (Global Needs You / Running / Queued / Done inbox across Approvals, Human Tasks, Lessons, Workers & #Channel Tasks + <ThreadChat /> inspector)
+│   ├── chat/                      # AgentChatView & LiveDeskPane (Default Native <ThreadChat /> <-> IM card stream, wide desktop >=1180px toggleable right Live Desk rail, cold-start VoiceInputTextarea + starter chips, Attention strip, routine badge)
+│   ├── drawer/                    # AgentDrawer + SoulInterviewDialog (ResponsiveInspector Sheet/Drawer, Guided Interview, Soul <experimental_Diff> vX->vY/rollback, 32 Memory blocks, Workers/Exchanges, Lesson Proposals, 3-tier Policy Rules, ConciergeModelSelector)
 │   ├── briefings/                 # BriefingsView (Now/Next/Later/Nice to Know + horizontal OverflowFade tabs + live 4+1 Sources preflight/sync/delegation)
-│   ├── routines/                  # RoutinesView (Cron schedules, nextRunAt, Run Now, failure counter)
-│   ├── settings/                  # ConciergeSettings (Global locale, ConciergeModelSelector routing, quiet hours, emergency pause)
-│   └── workbench/                 # ConciergeWorkbenchPage (Desktop & Mobile responsive layout + MobileNavBar/MobileAgentsDrawer)
-├── hooks/                         # useCoalescedRealtime, useRetryingRead, useConciergeData
+│   ├── routines/                  # RoutinesView & ScheduleCalendar (List <-> Calendar toggle, Cron + one-time `once` date scheduling, mobile dot-grid + agenda)
+│   ├── usage/                     # UsageView (SVG RingGauge daily autonomy budget, 7d/30d token & turn bars, per-agent & per-provider/model tables, live sanitized BB usageLimits quota rings)
+│   ├── channels/                  # ChannelView & NewChannelDialog (Multi-agent #Channel rooms, boring-avatars marble covers, @mention/Lead routing, structured Task Handoff cards with Continue/Reassign/Inspect/Cancel, mobile responsive sub-header)
+│   ├── settings/                  # ConciergeSettings (Global locale, ConciergeModelSelector routing, quiet hours, daily budget, emergency pause)
+│   └── workbench/                 # ConciergeWorkbenchPage (Desktop & Mobile responsive shell + MobileNavBar/MobileAgentsDrawer with Routines & Usage quick navigation)
+├── hooks/                         # useCoalescedRealtime, useRetryingRead, useConciergeData (incl. tasksInbox, usage, channelDetail)
 ├── lib/
-│   ├── domain/                    # Pure domain logic (i18n, permission-routing, autonomy-policy, sensitive-filter, context-seed, exchange-guard, rate-limit, soul-interview, channel-port)
+│   ├── domain/                    # Pure domain logic (i18n, avatar, quick-hire, schedule-calendar, permission-routing, autonomy-policy, sensitive-filter, context-seed, exchange-guard, rate-limit, soul-interview, markdown-inline, channel-port)
 │   ├── schemas/                   # Zod DTOs & RPC contract helper
-│   ├── ui/                        # overlay-coordinator, realtime-coalesce
-│   └── realtime-channels.ts
+│   ├── ui/                        # subpath (today|tasks|briefings|routines|usage|agent|channel), overlay-coordinator, realtime-coalesce
+│   └── realtime-channels.ts       # Chat, Briefing, Today, State, Channel pub/sub topics
 ├── server/
-│   ├── db.ts                      # 16 SQLite tables + Migration 2 & Migration 3 columns + SAVEPOINT transaction wrapper
-│   ├── store.ts                   # Repository methods with optimistic revision, sync caches & cursor persistence
-│   ├── contract.ts                # Zod-typed RPC contract (workspace, chat, workers, exchanges, interview, policy, routines, sources, briefings)
+│   ├── db.ts                      # 25 SQLite tables across 5 CONCIERGE_MIGRATIONS + SAVEPOINT transaction wrapper
+│   ├── store.ts                   # Repository methods with optimistic revision, sync caches, watermark usage deltas, channels & lesson proposals
+│   ├── contract.ts                # Zod-typed RPC contract (workspace, chat, workers, exchanges, interview, policy, routines, sources, briefings, quick-hire/team-packs, tasks inbox, usage, channels, lessons)
 │   ├── service.ts                 # Shared dispatch target resolver, hidden thread spawn, 128K rollover & root chat handler
 │   ├── orchestrator.ts            # Concurrent worker pool, FIFO queue drain, rate-limit failover, settlement hooks & stale watchdog
 │   ├── exchange-service.ts        # Bounded inter-agent ask/reply lifecycle & human escalation
-│   ├── governance.ts              # message.dispatch quiet/pause/budget gate, interaction.pending 3-tier evaluator & resolve bridge
-│   ├── human-tasks.ts             # Completion auto-wake (env readiness check) + "Let Agent Try" worker delegation & failure return
-│   ├── routines.ts                # cron-parser v5 nextRunAt calculator, minute ticker & failure auto-pause
-│   ├── tools.ts                   # 8 native agent tools (concierge_task_*, ask_agent, remember, human_task_create, approval_request)
-│   └── sources/                   # 4+1 read-only personal adapters (rss, calendar, email [Keep-unread], knowledge, mcp-cli) + manager
-└── test/                          # bb-ui parity, permission-routing, autonomy-policy, db-store, orchestrator-exchange, governance-routines, sources-briefings
+│   ├── governance.ts              # message.dispatch gate, interaction.pending 3-tier evaluator & approval decision callback -> lesson drafting
+│   ├── human-tasks.ts             # Completion auto-wake & "Let Agent Try" worker delegation
+│   ├── routines.ts                # cron-parser v5 cron + one-time `once` scheduler, minute ticker & failure auto-pause
+│   ├── quick-hire.ts              # Blueprint synthesis & ready-made multi-agent team deployment (+ auto #Channel creation)
+│   ├── channel-service.ts         # Isolated channel_projections lifecycle, @mention/Lead dispatch, structured handoff tasks & zero-DM-leak isolation
+│   ├── usage.ts                   # Thread watermark token/cost collector + non-blocking 60s-cached BB usageLimits reader (strips accountEmail)
+│   ├── lessons.ts                 # Approval-denial auto-draft + manual lesson proposal lifecycle -> transactional Soul append / Memory block upsert
+│   ├── tools.ts                   # 9 native agent tools (concierge_task_*, ask_agent, remember, human_task_create, approval_request, lesson_propose)
+│   └── sources/                   # 4+1 read-only personal adapters (rss, calendar, email [Keep unread], knowledge, mcp-cli) + manager
+└── test/                          # 10 unit test suites (bb-ui-sync, avatar, v3-features, permission-routing, autonomy-policy, db-store, orchestrator-exchange, governance-routines, sources-briefings, markdown-inline)
 ```
 
 ---
 
 ## 3. SQLite Schema (`server/db.ts`)
 
-16 tables managed across 4 `CONCIERGE_MIGRATIONS` (index `3` migrates legacy `preferred_chat_mode = 'im'` rows to `'native'`):
-- **Agents & Personas**: `agent_sections`, `agents` (default `preferredChatMode: "native"`), `agent_soul_revisions`, `agent_memory_blocks`
-- **Conversations & Workers**: `chat_entries`, `worker_tasks` (`prompt`, `reasoning`, `cwd`), `agent_exchanges` (`thread_id`), `matters`, `routines`
-- **Governance & Human-in-the-Loop**: `autonomy_policies`, `approval_requests` (`interaction_id`), `decision_log`, `human_tasks` (`worker_task_id`)
+25 tables managed across 5 `CONCIERGE_MIGRATIONS` (`0..4`):
+- **Agents & Personas**: `concierge_settings`, `agent_sections`, `agents` (default `preferred_chat_mode = 'native'`, `avatar_config_json` in migration 4), `agent_soul_revisions` (migration 4 adds `'lesson'` source kind), `agent_memory_blocks` (migration 4 adds `'lesson'` source kind)
+- **Conversations & Workers**: `chat_entries`, `worker_tasks` (`prompt`, `reasoning`, `cwd`), `agent_exchanges` (`thread_id`), `matters`, `routines` (migration 4 adds `schedule_kind` `cron|once` and `run_once_at`)
+- **Governance, Human-in-the-Loop & Evolution**: `autonomy_policies`, `approval_requests` (`interaction_id`), `decision_log`, `human_tasks` (`worker_task_id`), `lesson_proposals`
+- **Multi-Agent `#Channels` (Isolation by Projection)**: `channels`, `channel_members`, `channel_projections` (one hidden BB thread per `(channel_id, agent_id)`, strictly separated from `agents.root_thread_id`), `channel_messages`, `channel_tasks`
+- **Usage & Autonomy Budgeting**: `usage_events`, `thread_usage_watermarks` (monotonic per-thread delta tracking immune to compaction drops)
 - **Personal Data Sources & Briefings**: `data_sources`, `briefing_items`, `source_cursors` (`last_modified`)
 
 ---
 
-## 4. Native Thread Default, Desktop/Mobile UX & `@bb-ui` Parity (v2)
+## 4. Concierge v3 Capabilities & Contracts
 
-1. **Default Native Thread View & Sync (`server/store.ts`, `server/governance.ts`)**:
-   - New assistants start with `preferredChatMode: "native"`.
-   - When `rootThreadId === null`, `AgentChatView` presents a zero-clutter cold-start desk (avatar, `ProviderIcon`, subtitle, 3 starter prompt chips, and `experimental_VoiceInputTextarea` composer); the first sent prompt provisions the hidden root thread and transitions seamlessly into BB `<ThreadChat variant="full" layout="contained" permissionPolicy="inherit" />`.
-   - Direct user messages typed inside `<ThreadChat />` trigger `message.dispatch` (`initiator === "user"`), which mirrors non-internal messages to `chat_entries` (deduped via `hasRecentUserEntry(agentId, rawText, 5_000)` against `sendChatMessage`, while skipping `[Concierge ...]` and `[Delegated Briefing:` internal dispatches) and updates `activity = "working"` so sidebar previews, IM history, and unread state remain synchronized.
-2. **Desktop (`>=768px`) & Mobile (`<=767px`, coarse-pointer touch) Responsive Architecture**:
-   - **Navigation**: Desktop uses the left `ConciergeSidebar`; mobile replaces rail switching on overview pages (`today`, `briefings`, `routines`) with a fixed 4-slot bottom `MobileNavBar` (`今日 / 助理 / 简报 / 巡检`, plus `MobileAgentsDrawer`), while hiding `MobileNavBar` inside `agent` view so `<ThreadChat />` owns the full thumb zone cleanly.
-   - **Compact Chat Header & Attention Strip**: On `<=767px`, `AgentChatView` collapses into a `h-13` single-row bar (back chevron, clickable avatar/title pill opening `AgentDrawer`, compact mode toggle, and action menu) paired with an amber Attention strip that opens an adaptive `height="auto"` Vaul bottom drawer.
-   - **Adaptive Overlays (`ResponsiveInspector`)**: Renders `@bb-ui/sheet` (`side="right"`) on desktop and Vaul `@bb-ui/drawer` (`h-[86dvh]` for inspectors/drawers or `h-auto max-h-[82dvh]` for attention drawers) on compact viewports, eliminating iOS/Android right-edge swipe conflicts while adding mobile `pb-10` scroll safety.
-   - **Touch Ergonomics**: Sidebar and list actions subscribe to `coarse-pointer-sizing` (`size-9` tap targets) and `hover-reveal` (`[@media(hover:none)]` visible without hover); Briefings horizon tabs support horizontal touch scroll with `OverflowFade`.
-3. **BB Native SDK & `@bb-ui/*` Surface Mapping**:
-   - **Adopted (`@get-bb/plugin-sdk/app` + 62 synced items in `bb-ui.json`)**: `<ThreadChat>`, `<Markdown>`, `<UrlLink>`, `<experimental_Diff>` (Unified Soul diff), `<experimental_ProviderModelPicker>`, `<experimental_ProviderIcon>` backed by `experimental_useProviders()`, `<experimental_VoiceInputTextarea>`, `<experimental_ThreadStatusGlyph>`, `experimental_useThread()`, `experimental_usePageTitle()`, `experimental_copyToClipboard()`, `experimental_showErrorToast()`, `app.experimental_icons.register()` supplemental Lucide glyphs (`Sun`, `Newspaper`, `ShieldAlert`, `CheckCircle2`, `Send`, `MessagesSquare`, `Bell`), plus `@bb-ui/*` (`responsive-overlay`, `use-compact-viewport`, `use-pointer-coarse`, `coarse-pointer-sizing`, `hover-reveal`, `overflow-fade`, `message-time`, `action-menu-items`, `confirm-delete-dialog`, `rename-dialog`, `settings-section`, `pill`, `delayed-loading`, `drawer`, `sheet`).
-   - **Intentional Architectural Omissions**: `experimental_NewThreadComposer` (tightly couples to coding workspace/branch/worktree creation rather than Concierge's lightweight personal assistant prompt desk) and `experimental_ThreadActionsMenu` (exposes host developer git/worktree thread actions rather than Concierge's assistant rename/delegate/roll-context actions).
+1. **Live Avatars & 3-Axis Avatar Studio (`lib/domain/avatar.ts`, `components/ui/avatar-picker.tsx`)**:
+   - **Offline-first rendering**: 17 vendored MIT `open-bot-avatar` silhouettes (rendered via WebGL2 `<canvas>` for `glass`/`fluffy` materials with `IntersectionObserver` pause, `REDUCED_MOTION_QUERY` support, and automatic static SVG fallback), 3 bundled CC0 `@dicebear/styles` JSON packs (`notionists`, `lorelei`, `open-peeps`) loaded via `@dicebear/core/lite`, and resized local image uploads (`<= 256 KB` WebP/PNG/JPEG) plus legacy emoji fallback.
+   - **Runtime State Binding**: Live bot eyes/body react automatically to BB thread activity (`idle`, `thinking`, `working`, `needs_you`, `failed`).
+2. **Prompt-Driven Quick Hire & Ready-Made Teams (`lib/domain/quick-hire.ts`, `server/quick-hire.ts`)**:
+   - `previewQuickHire` synthesizes name, role title, autonomy level, live bot avatar, starter memories, Soul instructions, and optional morning Cron routine from a single natural-language prompt before confirmation.
+   - Ready-Made Teams (`个人高效三人组`, `研究与写作双人组`, `工程参谋小组`) deploy multi-agent cohorts and optionally auto-provision a linked `#Channel` with Lead routing.
+3. **Wide Live Desk Pane, Global Tasks Inbox, Schedule Calendar & Usage Dashboard (Wave 3B)**:
+   - **Desktop Live Desk Pane (`>= 1180px`)**: Toggleable side rail next to `<ThreadChat />` (persisted in `localStorage` `concierge.liveDeskOpen`; hidden on mobile/narrow viewports so `<ThreadChat />` keeps full width) exposing Workers, Pending Approvals/Lessons, Related Briefings, and Curated Memory/Soul shortcuts.
+   - **Global Tasks / Needs You Inbox (`components/tasks/tasks-view.tsx`)**: Aggregates approvals, human tasks, lesson proposals, background workers, and `#Channel` handoffs under localized status filters and inline `<ThreadChat />` worker inspection.
+   - **Schedule Calendar (`components/routines/schedule-calendar.tsx`, `server/routines.ts`)**: Supports both recurring `cron` and one-time `once` (`schedule_kind`/`run_once_at`) schedules with click-to-schedule future date cells on desktop and compact dot-grid + selected-day agenda on mobile.
+   - **Usage & Autonomy Budget Dashboard (`server/usage.ts`, `components/usage/usage-view.tsx`)**: Records token/turn/cost deltas across all front-desk, worker, routine, exchange, and `#Channel` threads via `thread_usage_watermarks`; overlays live BB `bb.sdk.system.usageLimits()` quota rings using non-blocking single-flight 60s caching + realtime updates while explicitly stripping `accountEmail`.
+4. **Isolated Multi-Agent `#Channels` & Self-Improving Lesson Proposals (Wave 3C)**:
+   - **`#Channels` (`server/channel-service.ts`, `components/channels/channel-view.tsx`)**: Provisions separate hidden threads (`channel_projections` with `metaRole === "channel_member"`) per channel×member so group discussions never pollute 1-on-1 DM threads (`agents.root_thread_id`), supports `@mention` / Lead routing, `boring-avatars` `marble` covers, and structured Task Handoff cards (`Continue / Reassign / Inspect / Cancel`).
+   - **Lesson Proposals (`server/lessons.ts`, `components/ui/lesson-proposal-card.tsx`)**: Automatically drafts `lesson_proposals` when approvals are denied (especially with reviewer notes) and allows assistant-initiated (`concierge_lesson_propose`) or user-initiated proposals; renders `<experimental_Diff>` (`soul.md` / `memory.md`) and commits accepted lessons as rollbackable `'lesson'` Soul revisions or active memory blocks.
+5. **BB Native SDK & `@bb-ui/*` Surface Mapping**:
+   - **Adopted (`@get-bb/plugin-sdk/app` + 70 synced items in `bb-ui.json`)**: `<ThreadChat>`, `<Markdown>`, `<UrlLink>`, `<experimental_Diff>`, `<experimental_ProviderModelPicker>`, `<experimental_ProviderIcon>` backed by `experimental_useProviders()`, `<experimental_VoiceInputTextarea>`, `<experimental_ThreadStatusGlyph>`, `experimental_useThread()`, `experimental_usePageTitle()`, `experimental_copyToClipboard()`, `experimental_showErrorToast()`, 22 supplemental icons via `app.experimental_icons.register()`, plus `@bb-ui/*` primitives synced via `scripts/sync-bb-ui.mjs --check`.
+   - **Intentional Architectural Omissions**: `experimental_NewThreadComposer` (couples to coding workspace/branch creation) and `experimental_ThreadActionsMenu` (exposes developer git/worktree actions).
 
 ---
 
 ## 5. Delivery Status
 
-- **Wave 1A–1E (Done)**: Plugin scaffold, `@bb-ui/*` mirror, SQLite 16-table schema, multi-worker orchestrator + 8 `concierge_*` tools, governance hooks, Human Tasks, cron routines, live 4+1 read-only personal data sources, and E2E verification.
-- **Wave 2 UX & Native Thread Upgrade (Done)**: Research-backed Desktop & Mobile responsive redesign (`docs/personal-agent-research.md` Part 2), default Native `<ThreadChat />` experience with cold-start composer & dispatch sync, full `@bb-ui/*` / BB SDK primitive parity, and end-to-end Desktop (`1440×900`) & Mobile (`390×844` touch) `ego-browser` verification over non-Agy DeepSeek 4.1 models.
+- **Wave 1A–1E (Done)**: Plugin scaffold, `@bb-ui/*` mirror, SQLite core schema, multi-worker orchestrator + tools, governance hooks, Human Tasks, cron routines, live 4+1 read-only personal data sources, and E2E verification.
+- **Wave 2 UX & Native Thread Upgrade (Done)**: Desktop & Mobile responsive redesign (`docs/personal-agent-benchmark.md`), default Native `<ThreadChat />` experience, full `@bb-ui/*` / BB SDK primitive parity, and live `ego-browser` verification.
+- **Wave 3A–3C Living Personal Agent Upgrade (Done)**: Live animated `open-bot-avatar` + offline CC0 `DiceBear` + `boring-avatars` engine & 3-axis Studio, Quick Hire + Ready-Made Teams, Desktop Wide Live Desk Pane, Global Tasks / Needs You Inbox, Cron + One-Time Schedule Calendar, Watermark Token Usage + cached sanitized BB Quota Dashboard, Isolated Multi-Agent `#Channels` + Task Handoffs, Self-Improving Lesson Proposals (`<experimental_Diff>` + Soul rollback), and Desktop (`1440×900`) + Mobile (`390×844` touch) E2E QA (`0 P0 / 0 P1`).

@@ -5,13 +5,17 @@ import {
   type PluginAgentConfiguration,
 } from "@get-bb/plugin-sdk";
 import { resolveLocale } from "./lib/domain/i18n.ts";
+import { listTeamPacks, synthesizeAgentBlueprint } from "./lib/domain/quick-hire.ts";
 import { synthesizeSoulFromInterview } from "./lib/domain/soul-interview.ts";
+import { createChannelService } from "./server/channel-service.ts";
 import { conciergeRpcContract } from "./server/contract.ts";
 import { CONCIERGE_MIGRATIONS } from "./server/db.ts";
 import { createExchangeService } from "./server/exchange-service.ts";
 import { createGovernanceService } from "./server/governance.ts";
 import { createHumanTaskService } from "./server/human-tasks.ts";
+import { createLessonService } from "./server/lessons.ts";
 import { createConciergeOrchestrator } from "./server/orchestrator.ts";
+import { hireTeamPackInStore } from "./server/quick-hire.ts";
 import { createRoutineService } from "./server/routines.ts";
 import { createConciergeService } from "./server/service.ts";
 import { createSourceManager } from "./server/sources/manager.ts";
@@ -21,6 +25,7 @@ import {
   WORKER_TOOL_NAMES,
   registerConciergeTools,
 } from "./server/tools.ts";
+import { createUsageTracker } from "./server/usage.ts";
 
 export default function register(bb: BbPluginApi): void {
   const db = bb.storage.database();
@@ -31,9 +36,23 @@ export default function register(bb: BbPluginApi): void {
   store.ensureDefaultSeed();
 
   const service = createConciergeService({ bb, store });
+  const usageTracker = createUsageTracker({
+    bb,
+    store,
+    onLimitsUpdated: () => service.publishAll(),
+  });
+  const lessonService = createLessonService({ store, service });
+  const channelService = createChannelService({ bb, store, service, usageTracker });
   const orchestrator = createConciergeOrchestrator({ bb, store, service });
   const exchangeService = createExchangeService({ bb, store, service });
-  const governanceService = createGovernanceService({ bb, store, service });
+  const governanceService = createGovernanceService({
+    bb,
+    store,
+    service,
+    onApprovalDecided: (approval, choice, note) => {
+      lessonService.draftLessonFromApproval({ approval, choice, note });
+    },
+  });
   const humanTaskService = createHumanTaskService({
     bb,
     store,
@@ -83,6 +102,24 @@ export default function register(bb: BbPluginApi): void {
       };
     }
 
+    if (
+      metaRole === "channel_member" ||
+      store.findChannelProjectionByThreadId(ctx.thread.id)
+    ) {
+      const channelProj = store.findChannelProjectionByThreadId(ctx.thread.id);
+      const targetAgentId = metaAgentId ?? channelProj?.agentId ?? null;
+      const memberCtx = targetAgentId
+        ? store.getSyncContextByAgentId(targetAgentId)
+        : null;
+      return {
+        tools: [...WORKER_TOOL_NAMES],
+        skills: ["concierge"],
+        instructions: memberCtx
+          ? `${memberCtx.seed}\n\n[Channel Mode] You are collaborating inside a multi-agent Concierge #Channel. Stay crisp, constructive, and coordinate cleanly with teammates.`
+          : "You are participating in a multi-agent Concierge #Channel. Reply concisely and coordinate constructively with teammates.",
+      };
+    }
+
     const snapshot =
       (metaAgentId && (!metaRole || metaRole === "front_desk")
         ? store.getSyncContextByAgentId(metaAgentId)
@@ -120,6 +157,16 @@ export default function register(bb: BbPluginApi): void {
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
     void (async () => {
       if (await orchestrator.handleWorkerThreadIdle(thread.id, lastAssistantText)) {
+        const task = store.findWorkerTaskByThreadId(thread.id);
+        await usageTracker
+          .recordThreadUsage({
+            threadId: thread.id,
+            agentId: task?.agentId ?? null,
+            sourceKind: task?.kind === "routine" ? "routine" : "worker",
+            providerId: task?.providerId,
+            model: task?.model,
+          })
+          .catch(() => {});
         return;
       }
       if (
@@ -128,9 +175,37 @@ export default function register(bb: BbPluginApi): void {
           lastAssistantText,
         )
       ) {
+        const ex = store.findAgentExchangeByThreadId(thread.id);
+        await usageTracker
+          .recordThreadUsage({
+            threadId: thread.id,
+            agentId: ex?.toAgentId ?? null,
+            sourceKind: "exchange",
+          })
+          .catch(() => {});
         return;
       }
+      if (
+        await channelService.handleChannelProjectionIdle(
+          thread.id,
+          lastAssistantText,
+        )
+      ) {
+        return;
+      }
+      const rootAgent = store.findAgentByRootThreadId(thread.id);
       service.handleThreadIdle(thread.id, lastAssistantText);
+      if (rootAgent) {
+        await usageTracker
+          .recordThreadUsage({
+            threadId: thread.id,
+            agentId: rootAgent.id,
+            sourceKind: "chat",
+            providerId: rootAgent.frontDeskProvider,
+            model: rootAgent.frontDeskModel,
+          })
+          .catch(() => {});
+      }
     })().catch((err) => {
       bb.log.error(
         `Concierge thread.idle handler error: ${err instanceof Error ? err.message : String(err)}`,
@@ -141,12 +216,39 @@ export default function register(bb: BbPluginApi): void {
   bb.events.on("thread.failed", ({ thread, error }) => {
     void (async () => {
       if (await orchestrator.handleWorkerThreadFailed(thread.id, error)) {
+        const task = store.findWorkerTaskByThreadId(thread.id);
+        await usageTracker
+          .recordThreadUsage({
+            threadId: thread.id,
+            agentId: task?.agentId ?? null,
+            sourceKind: task?.kind === "routine" ? "routine" : "worker",
+            providerId: task?.providerId,
+            model: task?.model,
+          })
+          .catch(() => {});
         return;
       }
       if (await exchangeService.handleExchangeThreadFailed(thread.id, error)) {
         return;
       }
+      if (
+        await channelService.handleChannelProjectionFailed(thread.id, error)
+      ) {
+        return;
+      }
+      const rootAgent = store.findAgentByRootThreadId(thread.id);
       service.handleThreadFailed(thread.id, error);
+      if (rootAgent) {
+        await usageTracker
+          .recordThreadUsage({
+            threadId: thread.id,
+            agentId: rootAgent.id,
+            sourceKind: "chat",
+            providerId: rootAgent.frontDeskProvider,
+            model: rootAgent.frontDeskModel,
+          })
+          .catch(() => {});
+      }
     })().catch((err) => {
       bb.log.error(
         `Concierge thread.failed handler error: ${err instanceof Error ? err.message : String(err)}`,
@@ -194,6 +296,35 @@ export default function register(bb: BbPluginApi): void {
     },
     createAgent: (input) => {
       const created = store.createAgent(input);
+      if (input.starterMemories) {
+        for (const mem of input.starterMemories) {
+          try {
+            store.upsertMemoryBlock({
+              agentId: created.id,
+              key: mem.key,
+              title: mem.title,
+              body: mem.body,
+              pinned: mem.pinned ?? true,
+              source: "user",
+            });
+          } catch {
+            // Ignore duplicate/sensitive starter memories
+          }
+        }
+      }
+      if (input.suggestedRoutine) {
+        try {
+          routineService.saveRoutineWithSchedule({
+            agentId: created.id,
+            title: input.suggestedRoutine.title,
+            cron: input.suggestedRoutine.cron,
+            prompt: input.suggestedRoutine.prompt,
+            enabled: true,
+          });
+        } catch {
+          // Ignore invalid suggested cron if customized invalidly
+        }
+      }
       service.publishAll();
       return created;
     },
@@ -374,6 +505,55 @@ export default function register(bb: BbPluginApi): void {
       service.publishAll();
       return saved;
     },
+    previewQuickHire: ({ prompt }) => {
+      const locale = resolveLocale(store.getGlobalSettings().locale);
+      return synthesizeAgentBlueprint(prompt, locale);
+    },
+    listTeamPacks: () => {
+      const locale = resolveLocale(store.getGlobalSettings().locale);
+      return { packs: listTeamPacks(locale) };
+    },
+    hireTeamPack: ({ packId, createChannel, sectionId }) =>
+      hireTeamPackInStore({
+        store,
+        service,
+        routineService,
+        channelService,
+        packId,
+        createChannel,
+        sectionId,
+      }),
+    getTasksInbox: () => store.getTasksInbox(),
+    getUsageOverview: ({ days }) => usageTracker.getUsageOverview({ days }),
+    listChannels: ({ includeArchived }) => ({
+      channels: store.listChannels(Boolean(includeArchived)),
+    }),
+    createChannel: (input) => channelService.createChannel(input),
+    getChannelDetail: ({ channelId }) => store.getChannelDetail(channelId),
+    sendChannelMessage: (input) => channelService.sendChannelMessage(input),
+    assignChannelTask: (input) => channelService.assignChannelTask(input),
+    updateChannelTaskStatus: (input) =>
+      channelService.updateChannelTaskStatus(input),
+    archiveChannel: ({ channelId }) => {
+      store.archiveChannel(channelId, true);
+      service.publishAll();
+      return { ok: true as const };
+    },
+    listLessonProposals: ({ agentId, status }) => ({
+      proposals: store.listLessonProposals({ agentId, status }),
+    }),
+    createLessonProposal: (input) =>
+      lessonService.createLessonProposal({
+        agentId: input.agentId,
+        targetKind: input.targetKind,
+        title: input.title,
+        rationale: input.rationale,
+        proposedContent: input.proposedContent,
+      }),
+    acceptLessonProposal: ({ proposalId }) =>
+      lessonService.acceptLessonProposal(proposalId),
+    dismissLessonProposal: ({ proposalId }) =>
+      lessonService.dismissLessonProposal(proposalId),
   });
 
   bb.cli.register(

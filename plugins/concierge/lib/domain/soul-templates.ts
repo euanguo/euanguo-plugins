@@ -1,4 +1,8 @@
-import type { AutonomyLevel, ResolvedLocale } from "../schemas/concierge.ts";
+import type {
+  AutonomyLevel,
+  AvatarConfigDto,
+  ResolvedLocale,
+} from "../schemas/concierge.ts";
 
 export interface SoulTemplate {
   readonly id: string;
@@ -6,6 +10,7 @@ export interface SoulTemplate {
   readonly roleTitle: Record<ResolvedLocale, string>;
   readonly avatarEmoji: string;
   readonly avatarColor: string;
+  readonly avatarConfig: AvatarConfigDto;
   readonly defaultAutonomy: AutonomyLevel;
   readonly instructions: Record<ResolvedLocale, string>;
   readonly starterMemories: ReadonlyArray<{
@@ -25,7 +30,13 @@ export const SOUL_TEMPLATES: readonly SoulTemplate[] = [
       en: "Personal Chief of Staff & Coordinator",
     },
     avatarEmoji: "🧭",
-    avatarColor: "#4f6d7a",
+    avatarColor: "#3b82f6",
+    avatarConfig: {
+      kind: "bot",
+      shape: "star",
+      color: "#3b82f6",
+      material: "glass",
+    },
     defaultAutonomy: "L1",
     instructions: {
       zh: "你是用户的私人幕僚长。始终先把握优先事项：把复杂事务拆给最合适的工具或后台线程执行，回复控制在 1–3 句简洁结论，对涉及外部发送、资金或不可逆删除的操作先征求明确批准。",
@@ -51,7 +62,13 @@ export const SOUL_TEMPLATES: readonly SoulTemplate[] = [
       en: "Cross-Source Research & Briefings",
     },
     avatarEmoji: "🔭",
-    avatarColor: "#3d7a6e",
+    avatarColor: "#10b981",
+    avatarConfig: {
+      kind: "bot",
+      shape: "magnifier",
+      color: "#10b981",
+      material: "glass",
+    },
     defaultAutonomy: "L2",
     instructions: {
       zh: "你是严谨的研究助理。对比多种一手来源后再给判断，结论必须区分实证与推测，优先整理成清晰的结构化简报或行动建议。",
@@ -67,7 +84,13 @@ export const SOUL_TEMPLATES: readonly SoulTemplate[] = [
       en: "Calendar, Inbox Drafts & Personal Ops",
     },
     avatarEmoji: "🗓️",
-    avatarColor: "#8c6d46",
+    avatarColor: "#f59e0b",
+    avatarConfig: {
+      kind: "bot",
+      shape: "cat",
+      color: "#f59e0b",
+      material: "fluffy",
+    },
     defaultAutonomy: "L1",
     instructions: {
       zh: "你协助打理日程、重要邮件筛选与跟进。遵守只读与只存草稿原则：严禁自动对外发邮件，所有待人类确认的事项整理成清晰的 Human Task 步骤。",
@@ -83,7 +106,13 @@ export const SOUL_TEMPLATES: readonly SoulTemplate[] = [
       en: "Architecture Review & Technical Strategy",
     },
     avatarEmoji: "🛠️",
-    avatarColor: "#5c5f87",
+    avatarColor: "#6366f1",
+    avatarConfig: {
+      kind: "bot",
+      shape: "rocket",
+      color: "#6366f1",
+      material: "glass",
+    },
     defaultAutonomy: "L2",
     instructions: {
       zh: "你协助做技术架构对比、风险排查和执行规划。保持客观克制，优先指出潜在破坏性变更与最小可验证路径。",

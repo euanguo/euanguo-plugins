@@ -30,11 +30,20 @@ import {
 } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import { useConciergeRoutines } from "../../hooks/use-concierge-data.ts";
-import type { AgentSummaryDto, RoutineDto } from "../../lib/schemas/concierge.ts";
+import { resolveAgentAvatarConfig } from "../../lib/domain/avatar.ts";
+import { formatLocalDayKey } from "../../lib/domain/schedule-calendar.ts";
+import type {
+  AgentSummaryDto,
+  RoutineDto,
+  RoutineScheduleKind,
+} from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
+import { ConciergeAvatar } from "../ui/concierge-avatar.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
 import { Z_DIALOG } from "../ui/overlay-layers.ts";
+import { ScheduleCalendar } from "./schedule-calendar.tsx";
 
 export function RoutinesView({
   agents,
@@ -45,10 +54,14 @@ export function RoutinesView({
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
 
+  const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
   const [open, setOpen] = useState(false);
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
   const [title, setTitle] = useState("");
+  const [scheduleKind, setScheduleKind] = useState<RoutineScheduleKind>("cron");
   const [cron, setCron] = useState("0 9 * * 1-5");
+  const [onceDate, setOnceDate] = useState(() => formatLocalDayKey(Date.now()));
+  const [onceTime, setOnceTime] = useState("09:00");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
@@ -56,15 +69,39 @@ export function RoutinesView({
   const [deleteTarget, setDeleteTarget] = useState<RoutineDto | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  const agentMap = new Map(agents.map((a) => [a.id, a]));
+
+  function computeOnceEpochMs(): number {
+    const [y, m, d] = onceDate.split("-").map(Number);
+    const [hh, mm] = onceTime.split(":").map(Number);
+    return new Date(
+      y || 2026,
+      (m || 1) - 1,
+      d || 1,
+      hh ?? 9,
+      mm ?? 0,
+      0,
+      0,
+    ).getTime();
+  }
+
   async function handleSave() {
     const targetAgent = agentId || agents[0]?.id;
-    if (!targetAgent || !title.trim() || !cron.trim() || !prompt.trim()) return;
+    if (!targetAgent || !title.trim() || !prompt.trim()) return;
+    if (scheduleKind === "cron" && !cron.trim()) return;
+
     setBusy(true);
     try {
+      const onceMs = scheduleKind === "once" ? computeOnceEpochMs() : null;
       await rpc.call("saveRoutine", {
         agentId: targetAgent,
         title: title.trim(),
-        cron: cron.trim(),
+        scheduleKind,
+        cron:
+          scheduleKind === "once"
+            ? `${onceDate} ${onceTime}`
+            : cron.trim(),
+        runOnceAt: onceMs,
         prompt: prompt.trim(),
         enabled: true,
       });
@@ -124,19 +161,41 @@ export function RoutinesView({
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
             {t("routinesTitle")}
           </h1>
-          <Button
-            type="button"
-            size="sm"
-            className="h-9 sm:h-8"
-            disabled={agents.length === 0}
-            onClick={() => {
-              if (!agentId && agents[0]) setAgentId(agents[0].id);
-              setOpen(true);
-            }}
-          >
-            <Icon name="Plus" className="size-3.5" />
-            {t("newRoutine")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              type="single"
+              value={viewMode}
+              onValueChange={(v) => {
+                if (v === "list" || v === "calendar") setViewMode(v);
+              }}
+              className="rounded-lg border border-border bg-muted/20 p-0.5"
+            >
+              <ToggleGroupItem value="list" className="h-8 px-2.5 text-xs">
+                {t("routineViewList")}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="calendar"
+                className="h-8 gap-1 px-2.5 text-xs"
+              >
+                <Icon name="Calendar" className="size-3.5" />
+                {t("routineViewCalendar")}
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <Button
+              type="button"
+              size="sm"
+              className="h-9 sm:h-8"
+              disabled={agents.length === 0}
+              onClick={() => {
+                if (!agentId && agents[0]) setAgentId(agents[0].id);
+                setScheduleKind("cron");
+                setOpen(true);
+              }}
+            >
+              <Icon name="Plus" className="size-3.5" />
+              {t("newRoutine")}
+            </Button>
+          </div>
         </div>
 
         {notice ? (
@@ -145,21 +204,41 @@ export function RoutinesView({
           </p>
         ) : null}
 
-        {routines.length === 0 ? (
+        {viewMode === "calendar" ? (
+          <ScheduleCalendar
+            routines={routines}
+            onRunRoutineNow={(id) => void handleRunNow(id)}
+            onSelectDateForCreate={(dayKey) => {
+              if (!agentId && agents[0]) setAgentId(agents[0].id);
+              setScheduleKind("once");
+              setOnceDate(dayKey);
+              setOpen(true);
+            }}
+          />
+        ) : routines.length === 0 ? (
           <EmptyStatePanel>{t("noRoutines")}</EmptyStatePanel>
         ) : (
           <div className="space-y-3">
-            {routines.map((rtn) => (
+            {routines.map((rtn) => {
+              const owner = agentMap.get(rtn.agentId);
+              return (
               <Card key={rtn.id}>
                 <CardContent className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      {owner ? (
+                        <ConciergeAvatar
+                          config={resolveAgentAvatarConfig(owner)}
+                          size="xs"
+                          live={false}
+                        />
+                      ) : null}
                       <span className="truncate text-sm font-medium">
                         {rtn.title}
                       </span>
                       <Badge variant="secondary">{rtn.agentName}</Badge>
                       <Pill variant="outline" size="sm">
-                        {rtn.cron}
+                        {rtn.scheduleKind === "once" ? `📅 ${rtn.cron}` : rtn.cron}
                       </Pill>
                       <Badge
                         className={
@@ -172,7 +251,21 @@ export function RoutinesView({
                                 : ""
                         }
                       >
-                        {rtn.lastStatus}
+                        {rtn.lastStatus === "ok"
+                          ? locale === "zh"
+                            ? "正常"
+                            : "OK"
+                          : rtn.lastStatus === "failed"
+                            ? locale === "zh"
+                              ? "失败"
+                              : "Failed"
+                            : rtn.lastStatus === "quiet"
+                              ? locale === "zh"
+                                ? "免打扰顺延"
+                                : "Quiet"
+                              : locale === "zh"
+                                ? "空闲"
+                                : "Idle"}
                       </Badge>
                       {rtn.consecutiveFailures > 0 ? (
                         <Badge className="concierge-badge-danger">
@@ -228,7 +321,8 @@ export function RoutinesView({
                   </div>
                 </CardContent>
               </Card>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -269,7 +363,7 @@ export function RoutinesView({
                   <SelectContent data-bb-plugin="concierge">
                     {agents.map((a) => (
                       <SelectItem key={a.id} value={a.id}>
-                        {a.avatarEmoji} {a.name}
+                        {a.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -284,12 +378,51 @@ export function RoutinesView({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Cron</Label>
-                <Input
-                  value={cron}
-                  onChange={(e) => setCron(e.target.value)}
-                />
+                <Label>{locale === "zh" ? "排程方式" : "Schedule Type"}</Label>
+                <ToggleGroup
+                  type="single"
+                  value={scheduleKind}
+                  onValueChange={(v) => {
+                    if (v === "cron" || v === "once") setScheduleKind(v);
+                  }}
+                  className="grid w-full grid-cols-2 rounded-lg border border-border bg-muted/20 p-0.5"
+                >
+                  <ToggleGroupItem value="cron" className="h-8 text-xs">
+                    {t("routineModeCron")}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="once" className="h-8 text-xs">
+                    {t("routineModeOnce")}
+                  </ToggleGroupItem>
+                </ToggleGroup>
               </div>
+              {scheduleKind === "cron" ? (
+                <div className="space-y-1.5">
+                  <Label>Cron</Label>
+                  <Input
+                    value={cron}
+                    onChange={(e) => setCron(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1.5">
+                    <Label>{locale === "zh" ? "日期" : "Date"}</Label>
+                    <Input
+                      type="date"
+                      value={onceDate}
+                      onChange={(e) => setOnceDate(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>{locale === "zh" ? "时间" : "Time"}</Label>
+                    <Input
+                      type="time"
+                      value={onceTime}
+                      onChange={(e) => setOnceTime(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label>{locale === "zh" ? "巡检指令" : "Prompt"}</Label>
                 <Textarea
@@ -309,7 +442,12 @@ export function RoutinesView({
               </Button>
               <Button
                 type="button"
-                disabled={busy || !title.trim() || !cron.trim() || !prompt.trim()}
+                disabled={
+                  busy ||
+                  !title.trim() ||
+                  (scheduleKind === "cron" && !cron.trim()) ||
+                  !prompt.trim()
+                }
                 onClick={() => void handleSave()}
               >
                 {t("save")}

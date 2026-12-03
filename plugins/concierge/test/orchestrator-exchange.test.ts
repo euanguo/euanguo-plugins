@@ -316,8 +316,9 @@ test("configure isolates dev threads, equips Concierge front-desk on first turn,
     for (const k of Object.keys(firstTurnCfg)) {
       assert.ok(allowedCfgKeys.has(k), `Unexpected configure key: ${k}`);
     }
-    assert.equal(firstTurnCfg.tools.length, 8);
+    assert.equal(firstTurnCfg.tools.length, 9);
     assert.ok(firstTurnCfg.tools.includes("concierge_task_start"));
+    assert.ok(firstTurnCfg.tools.includes("concierge_lesson_propose"));
     assert.ok(firstTurnCfg.instructions?.includes("Concierge Front Desk"));
 
     const workerCfg = h.configure({

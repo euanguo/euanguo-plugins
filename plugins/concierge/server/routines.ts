@@ -1,6 +1,6 @@
 import { CronExpressionParser } from "cron-parser";
 import { checkAutonomyAdmission } from "../lib/domain/autonomy-policy.ts";
-import type { RoutineDto } from "../lib/schemas/concierge.ts";
+import type { RoutineDto, RoutineScheduleKind } from "../lib/schemas/concierge.ts";
 import type { ConciergeOrchestrator } from "./orchestrator.ts";
 import type { ConciergeService } from "./service.ts";
 import type { ConciergeStore } from "./store.ts";
@@ -27,6 +27,19 @@ export function computeNextCronRunAt(
   }
 }
 
+function computeNextRoutineRun(
+  scheduleKind: RoutineScheduleKind,
+  cron: string,
+  runOnceAt: number | null | undefined,
+  timezone: string,
+  fromMs = Date.now(),
+): number | null {
+  if (scheduleKind === "once") {
+    return runOnceAt && runOnceAt > fromMs ? runOnceAt : null;
+  }
+  return computeNextCronRunAt(cron, timezone, fromMs);
+}
+
 export function createRoutineService(args: {
   readonly store: ConciergeStore;
   readonly service: ConciergeService;
@@ -40,15 +53,23 @@ export function createRoutineService(args: {
     title: string;
     cron: string;
     timezone?: string;
+    scheduleKind?: RoutineScheduleKind;
+    runOnceAt?: number | null;
     prompt: string;
     enabled?: boolean;
   }): RoutineDto {
     const tz = input.timezone ?? store.getGlobalSettings().timezone;
     const enabled = input.enabled !== false;
-    const nextRunAt = enabled ? computeNextCronRunAt(input.cron, tz) : null;
+    const scheduleKind: RoutineScheduleKind =
+      input.scheduleKind === "once" ? "once" : "cron";
+    const nextRunAt = enabled
+      ? computeNextRoutineRun(scheduleKind, input.cron, input.runOnceAt, tz)
+      : null;
     const saved = store.saveRoutine({
       ...input,
       timezone: tz,
+      scheduleKind,
+      runOnceAt: scheduleKind === "once" ? (input.runOnceAt ?? null) : null,
       enabled,
       nextRunAt,
     });
@@ -65,7 +86,12 @@ export function createRoutineService(args: {
       throw new Error(`Routine not found: ${routineId}`);
     }
     const nextRunAt = enabled
-      ? computeNextCronRunAt(existing.cron, existing.timezone)
+      ? computeNextRoutineRun(
+          existing.scheduleKind,
+          existing.cron,
+          existing.runOnceAt,
+          existing.timezone,
+        )
       : null;
     const updated = store.toggleRoutine(routineId, enabled, nextRunAt);
     service.publishAll();
@@ -91,11 +117,14 @@ export function createRoutineService(args: {
     }
     const settings = store.getGlobalSettings();
     const policy = store.getAutonomyPolicy(agent.id);
-    const nextRunAt = computeNextCronRunAt(
-      routine.cron,
-      routine.timezone || settings.timezone,
-      nowMs,
-    );
+    const nextRunAt =
+      routine.scheduleKind === "once"
+        ? null
+        : computeNextCronRunAt(
+            routine.cron,
+            routine.timezone || settings.timezone,
+            nowMs,
+          );
 
     if (!options?.manual) {
       const admission = checkAutonomyAdmission({
@@ -113,9 +142,11 @@ export function createRoutineService(args: {
       });
 
       if (!admission.allowed) {
+        const retryAt =
+          routine.scheduleKind === "once" ? nowMs + 15 * 60_000 : nextRunAt;
         const updated = store.updateRoutineRunState(routine.id, {
           lastStatus: admission.reason === "quiet_hours" ? "quiet" : "idle",
-          nextRunAt,
+          nextRunAt: retryAt,
         });
         store.recordDecisionLog({
           agentId: agent.id,
@@ -139,7 +170,7 @@ export function createRoutineService(args: {
       await orchestrator.startWorkerTask({
         agentId: agent.id,
         title: `Routine · ${routine.title}`,
-        prompt: routine.prompt,
+        prompt: `[Concierge Routine: ${routine.title}]\n${routine.prompt}`,
         kind: "routine",
       });
       store.recordDecisionLog({
@@ -147,13 +178,18 @@ export function createRoutineService(args: {
         autonomyLevel: agent.autonomyLevel,
         outcome: "allowed",
         title: `Routine run: ${routine.title}`,
-        reason: options?.manual ? "Manual trigger" : `Cron due (${routine.cron})`,
+        reason: options?.manual
+          ? "Manual trigger"
+          : routine.scheduleKind === "once"
+            ? "Scheduled one-time run"
+            : `Cron due (${routine.cron})`,
       });
       const okRoutine = store.updateRoutineRunState(routine.id, {
         lastStatus: "ok",
         lastRunAt: nowMs,
-        nextRunAt,
+        nextRunAt: routine.scheduleKind === "once" ? null : nextRunAt,
         consecutiveFailures: 0,
+        ...(routine.scheduleKind === "once" ? { enabled: false } : {}),
       });
       service.publishAll();
       return { executed: true, reason: null, routine: okRoutine };

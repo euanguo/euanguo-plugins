@@ -17,7 +17,6 @@ import {
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { Avatar, AvatarFallback } from "@bb-ui/avatar";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
@@ -44,6 +43,7 @@ import {
 } from "@bb-ui/dropdown-menu";
 import { EmptyState } from "@bb-ui/empty-state";
 import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
+import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
@@ -69,6 +69,7 @@ import {
 import type {
   AgentDetailDto,
   AgentSummaryDto,
+  ChannelSummaryDto,
   ChatEntryDto,
   ChatViewMode,
 } from "../../lib/schemas/concierge.ts";
@@ -83,15 +84,18 @@ import {
   exchangeStatusBadgeClass,
   workerStatusMeta,
 } from "../ui/concierge-badges.ts";
+import { AgentLiveAvatar } from "../ui/concierge-avatar.tsx";
 import {
   type ConciergeModelSelection,
   ConciergeModelSelector,
   ConciergeProviderIcon,
 } from "../ui/concierge-model-selector.tsx";
+import { CreateLessonDialog } from "../ui/create-lesson-dialog.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
 import { MobileAgentsDrawer } from "../ui/mobile-nav-bar.tsx";
 import { Z_DIALOG, Z_MENU } from "../ui/overlay-layers.ts";
 import { ResponsiveInspector } from "../ui/responsive-inspector.tsx";
+import { LiveDeskPane } from "./live-desk-pane.tsx";
 
 type WorkerKindOption = "general" | "code" | "research" | "writing" | "judge";
 
@@ -175,14 +179,20 @@ function AgentHeaderStatus({
 export function AgentChatView({
   agentId,
   agents = [],
+  channels = [],
   onSelectAgent,
+  onSelectChannel,
   onOpenNewAgent,
+  onOpenNewChannel,
   onAgentDeleted,
 }: {
   agentId: string;
   agents?: readonly AgentSummaryDto[];
+  channels?: readonly ChannelSummaryDto[];
   onSelectAgent?: (agentId: string) => void;
+  onSelectChannel?: (channelId: string) => void;
   onOpenNewAgent?: () => void;
+  onOpenNewChannel?: () => void;
   onAgentDeleted: () => void;
 }) {
   const { data, loading, refresh } = useConciergeAgentDetail(agentId);
@@ -191,7 +201,18 @@ export function AgentChatView({
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
   const isCompact = useIsCompactViewport();
+  const isWideDesktop = useMediaQuery("(min-width: 1180px)");
   const { locale, t } = useConciergeLocale();
+
+  const [liveDeskOpen, setLiveDeskOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("concierge.liveDeskOpen");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [lessonOpen, setLessonOpen] = useState(false);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -501,6 +522,7 @@ export function AgentChatView({
       const payload = parseJsonPayload<{
         taskId?: string;
         title?: string;
+        kind?: string;
         status?: "queued" | "running" | "waiting" | "done" | "failed" | "stopped";
         providerId?: string | null;
         model?: string | null;
@@ -515,6 +537,11 @@ export function AgentChatView({
                   <Badge className={statusMeta.badgeClass}>
                     {t(statusMeta.labelKey)}
                   </Badge>
+                  {payload?.kind === "routine" ? (
+                    <Badge variant="outline" className="text-[10px]">
+                      ⏰ {t("routineBadgeRun")}
+                    </Badge>
+                  ) : null}
                   <span className="truncate text-xs font-semibold">
                     {payload?.title ?? entry.senderLabel}
                   </span>
@@ -888,14 +915,7 @@ export function AgentChatView({
               className="h-10 min-w-0 flex-1 justify-start gap-2 px-1.5 text-left font-normal"
               onClick={() => setDrawerOpen(true)}
             >
-              <Avatar className="size-7 shrink-0 text-xs">
-                <AvatarFallback
-                  style={{ backgroundColor: agent.avatarColor }}
-                  className="text-white"
-                >
-                  {agent.avatarEmoji}
-                </AvatarFallback>
-              </Avatar>
+              <AgentLiveAvatar agent={agent} size="sm" live showStatusBadge={false} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-sm font-semibold">
@@ -960,6 +980,10 @@ export function AgentChatView({
                   <Icon name="GitBranch" className="mr-2 size-4" />
                   {t("delegateWorker")}
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setLessonOpen(true)}>
+                  <Icon name="BookOpen" className="mr-2 size-4" />
+                  {t("lessonCreateBtn")}
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => {
                     setRenameValue(agent.name);
@@ -981,14 +1005,7 @@ export function AgentChatView({
       ) : (
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="flex min-w-0 items-center gap-3">
-            <Avatar className="size-8 shrink-0 text-sm">
-              <AvatarFallback
-                style={{ backgroundColor: agent.avatarColor }}
-                className="text-white"
-              >
-                {agent.avatarEmoji}
-              </AvatarFallback>
-            </Avatar>
+            <AgentLiveAvatar agent={agent} size="sm" live showStatusBadge={false} />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-sm font-semibold">{agent.name}</h1>
@@ -1017,6 +1034,32 @@ export function AgentChatView({
                 {t("modeIm")}
               </ToggleGroupItem>
             </ToggleGroup>
+
+            {isWideDesktop ? (
+              <Button
+                type="button"
+                variant={liveDeskOpen ? "secondary" : "outline"}
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                onClick={() => {
+                  setLiveDeskOpen((prev) => {
+                    const next = !prev;
+                    try {
+                      window.localStorage.setItem(
+                        "concierge.liveDeskOpen",
+                        String(next),
+                      );
+                    } catch {
+                      // Ignore storage failure
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <Icon name="Columns2" className="size-3.5" />
+                {t("liveDeskToggle")}
+              </Button>
+            ) : null}
 
             <Button
               type="button"
@@ -1052,6 +1095,10 @@ export function AgentChatView({
                   <Icon name="GitBranch" className="mr-2 size-3.5" />
                   {t("delegateWorker")}
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setLessonOpen(true)}>
+                  <Icon name="BookOpen" className="mr-2 size-3.5" />
+                  {t("lessonCreateBtn")}
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => {
                     setRenameValue(agent.name);
@@ -1072,7 +1119,9 @@ export function AgentChatView({
         </header>
       )}
 
-      {/* Unified Attention & Active Workers strip: keeps Native Thread mode 100% aware of approvals, tasks & workers */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Unified Attention & Active Workers strip: keeps Native Thread mode 100% aware of approvals, tasks & workers */}
       {attentionCount > 0 ? (
         isCompact ? (
           <Button
@@ -1244,14 +1293,7 @@ export function AgentChatView({
           <div className="flex min-h-0 flex-1 flex-col">
             <ScrollArea className="min-h-0 flex-1">
               <div className="mx-auto flex max-w-2xl flex-col items-center space-y-5 px-4 py-8 text-center sm:px-6 sm:py-14">
-                <Avatar className="size-14 text-2xl shadow-xs">
-                  <AvatarFallback
-                    style={{ backgroundColor: agent.avatarColor }}
-                    className="text-white"
-                  >
-                    {agent.avatarEmoji}
-                  </AvatarFallback>
-                </Avatar>
+                <AgentLiveAvatar agent={agent} size="lg" live showStatusBadge={false} />
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <h2 className="text-lg font-semibold tracking-tight sm:text-xl">
@@ -1386,6 +1428,26 @@ export function AgentChatView({
           </div>
         </>
       )}
+        </div>
+
+        {isWideDesktop && liveDeskOpen ? (
+          <LiveDeskPane
+            detail={data}
+            onRefresh={refresh}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            onInspectThread={setInspectThread}
+            onOpenDelegate={() => setDelegateOpen(true)}
+          />
+        ) : null}
+      </div>
+
+      <CreateLessonDialog
+        open={lessonOpen}
+        onOpenChange={setLessonOpen}
+        agentId={agent.id}
+        agentName={agent.name}
+        onCreated={refresh}
+      />
 
       <AgentDrawer
         open={drawerOpen}
@@ -1594,6 +1656,7 @@ export function AgentChatView({
         open={switcherOpen}
         onOpenChange={setSwitcherOpen}
         agents={agents}
+        channels={channels}
         activeAgentId={agent.id}
         onSelectAgent={(nextId) => {
           if (onSelectAgent) {
@@ -1604,6 +1667,20 @@ export function AgentChatView({
             });
           }
         }}
+        onSelectChannel={(nextCid) => {
+          if (onSelectChannel) {
+            onSelectChannel(nextCid);
+          } else {
+            navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+              subPath: formatConciergeSubPath({ view: "channel", channelId: nextCid }),
+            });
+          }
+        }}
+        onNavigate={(target) =>
+          navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+            subPath: formatConciergeSubPath(target),
+          })
+        }
         onCreateAgent={() => {
           setSwitcherOpen(false);
           if (onOpenNewAgent) {
@@ -1613,6 +1690,10 @@ export function AgentChatView({
               subPath: formatConciergeSubPath({ view: "today" }),
             });
           }
+        }}
+        onCreateChannel={() => {
+          setSwitcherOpen(false);
+          onOpenNewChannel?.();
         }}
       />
 

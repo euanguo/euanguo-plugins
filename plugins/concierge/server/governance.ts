@@ -12,7 +12,7 @@ import {
   checkAutonomyAdmission,
   evaluateCommandApproval,
 } from "../lib/domain/autonomy-policy.ts";
-import type { AgentSummaryDto } from "../lib/schemas/concierge.ts";
+import type { AgentSummaryDto, ApprovalRequestDto } from "../lib/schemas/concierge.ts";
 import type { ConciergeService } from "./service.ts";
 import type { ConciergeStore } from "./store.ts";
 
@@ -90,8 +90,13 @@ export function createGovernanceService(args: {
   readonly bb: BbPluginApi;
   readonly store: ConciergeStore;
   readonly service: ConciergeService;
+  readonly onApprovalDecided?: (
+    approval: ApprovalRequestDto,
+    choice: "approved" | "denied",
+    note?: string | null,
+  ) => void;
 }) {
-  const { bb, store, service } = args;
+  const { bb, store, service, onApprovalDecided } = args;
 
   function resolveAgentForThread(threadId: string): AgentSummaryDto | null {
     const root = store.findAgentByRootThreadId(threadId);
@@ -100,6 +105,8 @@ export function createGovernanceService(args: {
     if (worker) return store.getAgentSummary(worker.agentId);
     const exchange = store.findAgentExchangeByThreadId(threadId);
     if (exchange) return store.getAgentSummary(exchange.toAgentId);
+    const channelProj = store.findChannelProjectionByThreadId(threadId);
+    if (channelProj) return store.getAgentSummary(channelProj.agentId);
     return null;
   }
 
@@ -376,6 +383,7 @@ export function createGovernanceService(args: {
       });
     }
 
+    onApprovalDecided?.(decided, input.choice, input.note);
     service.publishAll();
     return decided;
   }

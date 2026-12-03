@@ -20,7 +20,9 @@ function useConciergeBadge() {
   const { data } = useConciergeWorkspace();
   const counts = data?.todayCounts;
   const urgent =
-    (counts?.pendingApprovals ?? 0) + (counts?.blockingHumanTasks ?? 0);
+    (counts?.tasksNeedsYouCount ?? 0) > 0
+      ? (counts?.tasksNeedsYouCount ?? 0)
+      : (counts?.pendingApprovals ?? 0) + (counts?.blockingHumanTasks ?? 0);
   if (urgent > 0) {
     return {
       count: urgent,
@@ -41,17 +43,33 @@ function useConciergeBadge() {
 function useConciergePageTitle({ subPath }: PluginNavPanelProps) {
   const { data } = useConciergeWorkspace();
   const route = parseConciergeSubPath(subPath);
+  if (route.view === "tasks") {
+    return { title: "Tasks", windowTitle: "Tasks Inbox — Concierge" };
+  }
   if (route.view === "briefings") {
     return { title: "Briefings", windowTitle: "Briefings — Concierge" };
   }
   if (route.view === "routines") {
     return { title: "Routines", windowTitle: "Routines — Concierge" };
   }
+  if (route.view === "usage") {
+    return { title: "Usage", windowTitle: "Usage & Budget — Concierge" };
+  }
+  if (route.view === "channel") {
+    const ch = (data?.channels ?? []).find((c) => c.id === route.channelId);
+    if (ch) {
+      return {
+        title: `#${ch.name}`,
+        windowTitle: `#${ch.name} — Concierge`,
+      };
+    }
+    return { title: "Channel", windowTitle: "Channel — Concierge" };
+  }
   if (route.view === "agent") {
     const agent = (data?.agents ?? []).find((a) => a.id === route.agentId);
     if (agent) {
       return {
-        title: `${agent.avatarEmoji}\u00A0\u00A0${agent.name}`,
+        title: agent.name,
         windowTitle: `${agent.name} — Concierge`,
       };
     }

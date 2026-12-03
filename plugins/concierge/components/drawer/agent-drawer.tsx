@@ -39,22 +39,28 @@ import {
   useConciergeWorkspace,
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
+import { resolveAgentAvatarConfig } from "../../lib/domain/avatar.ts";
 import { detectSensitiveContent } from "../../lib/domain/sensitive-filter.ts";
 import { formatUnifiedPatch } from "../../lib/domain/soul-interview.ts";
 import type {
   AgentDetailDto,
   AutonomyLevel,
+  AvatarConfigDto,
 } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
+import { AvatarPicker } from "../ui/avatar-picker.tsx";
 import {
   exchangeStatusBadgeClass,
   workerStatusMeta,
 } from "../ui/concierge-badges.ts";
+import { ConciergeAvatar } from "../ui/concierge-avatar.tsx";
 import {
   ConciergeModelSelector,
   ConciergeProviderIcon,
   formatModelFallbackSummary,
 } from "../ui/concierge-model-selector.tsx";
+import { CreateLessonDialog } from "../ui/create-lesson-dialog.tsx";
+import { LessonProposalCard } from "../ui/lesson-proposal-card.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
 import { ResponsiveInspector } from "../ui/responsive-inspector.tsx";
 import { SoulInterviewDialog } from "./soul-interview-dialog.tsx";
@@ -86,6 +92,8 @@ export function AgentDrawer({
   );
   const [soulBusy, setSoulBusy] = useState(false);
   const [interviewOpen, setInterviewOpen] = useState(false);
+  const [lessonOpen, setLessonOpen] = useState(false);
+  const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const [compareRevisionId, setCompareRevisionId] = useState<string | null>(null);
 
   const [memTitle, setMemTitle] = useState("");
@@ -251,7 +259,16 @@ export function AgentDrawer({
       <ResponsiveInspector
         open={open}
         onOpenChange={onOpenChange}
-        title={`${agent.avatarEmoji} ${agent.name}`}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <ConciergeAvatar
+              config={resolveAgentAvatarConfig(agent)}
+              size="sm"
+              live={false}
+            />
+            <span className="truncate">{agent.name}</span>
+          </span>
+        }
         description={agent.roleTitle}
       >
         <Tabs
@@ -285,6 +302,15 @@ export function AgentDrawer({
                         variant="outline"
                         size="sm"
                         className="h-7 px-2.5 text-xs"
+                        onClick={() => setLessonOpen(true)}
+                      >
+                        {t("lessonCreateBtn")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
                         onClick={() => setInterviewOpen(true)}
                       >
                         {t("soulInterviewBtn")}
@@ -311,6 +337,26 @@ export function AgentDrawer({
                     </Button>
                   </div>
                 </div>
+
+                {detail.lessonProposals.some((p) => p.status === "pending") ? (
+                  <div className="space-y-2">
+                    <Label>{t("lessonProposalsTitle")}</Label>
+                    <div className="space-y-2">
+                      {detail.lessonProposals
+                        .filter((p) => p.status === "pending")
+                        .map((proposal) => (
+                          <LessonProposalCard
+                            key={proposal.id}
+                            proposal={proposal}
+                            currentSoulInstructions={
+                              detail.activeSoul?.instructions ?? ""
+                            }
+                            onUpdated={onUpdated}
+                          />
+                        ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {detail.soulRevisions.length > 1 ? (
                   <div className="space-y-2">
@@ -677,6 +723,63 @@ export function AgentDrawer({
           <TabsContent value="config" className="min-h-0 flex-1">
             <ScrollArea className="h-full pr-2">
               <div className="space-y-4 py-3 pb-10 sm:pb-6">
+                <div className="space-y-2 rounded-lg border border-border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <ConciergeAvatar
+                        config={resolveAgentAvatarConfig(agent)}
+                        size="md"
+                        live
+                      />
+                      <div>
+                        <p className="text-xs font-semibold">
+                          {t("avatarStudioTitle")}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          open-bot-avatar / DiceBear / Upload
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      onClick={() => setAvatarStudioOpen((v) => !v)}
+                    >
+                      {avatarStudioOpen
+                        ? locale === "zh"
+                          ? "收起"
+                          : "Hide"
+                        : locale === "zh"
+                          ? "更换形象"
+                          : "Customize"}
+                    </Button>
+                  </div>
+                  {avatarStudioOpen ? (
+                    <AvatarPicker
+                      value={resolveAgentAvatarConfig(agent)}
+                      onChange={(nextCfg: AvatarConfigDto) => {
+                        void rpc
+                          .call("updateAgent", {
+                            agentId: agent.id,
+                            avatarConfig: nextCfg,
+                            ...(nextCfg.kind === "bot"
+                              ? { avatarColor: nextCfg.color }
+                              : {}),
+                            ...(nextCfg.kind === "emoji"
+                              ? {
+                                  avatarEmoji: nextCfg.emoji,
+                                  avatarColor: nextCfg.color,
+                                }
+                              : {}),
+                          })
+                          .then(onUpdated);
+                      }}
+                    />
+                  ) : null}
+                </div>
+
                 <SettingsRowList>
                   <SettingsWithControl
                     label={locale === "zh" ? "自主权等级" : "Autonomy Level"}
@@ -866,6 +969,14 @@ export function AgentDrawer({
         agentId={agent.id}
         agentName={agent.name}
         onApplied={onUpdated}
+      />
+
+      <CreateLessonDialog
+        open={lessonOpen}
+        onOpenChange={setLessonOpen}
+        agentId={agent.id}
+        agentName={agent.name}
+        onCreated={onUpdated}
       />
     </>
   );

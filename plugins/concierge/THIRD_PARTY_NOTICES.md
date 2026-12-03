@@ -1,20 +1,20 @@
 # Third-Party Notices
 
-Concierge (`bb-plugin-concierge`) is a clean-room fused rebuild for BB built on `packages/bb-ui`, drawing architectural inspiration and design invariants from the following open-source projects in the BB ecosystem:
+`bb-plugin-concierge` bundles or uses the following open-source libraries and vector asset packs:
 
-- **Front Desk Agents** (`denya/bb-plugin-agents`) — MIT License — <https://github.com/denya/bb-plugin-agents>
-  - Design invariants for light front-desk context budgets, multi-worker delegation, inter-agent exchange loop guards, and model fallback policies.
-- **Pals** (`serjdrej/bb-pals`) — MIT License — <https://github.com/serjdrej/bb-pals>
-  - SQLite storage layout, L0–L3 graduated autonomy gates, Today command center framing, curated memory blocks, and bilingual localization structure.
-- **BB Shared UI (`@bb-ui/*`)** (`get-bb/bb`) — MIT License — <https://github.com/get-bb/bb>
-  - Official shared-ui primitive mirror synced via `scripts/sync-bb-ui.mjs`.
-- **Souls** (`MacHatter1/bb-plugin-souls`) — MIT License — <https://github.com/MacHatter1/bb-plugin-souls>
-  - Persona interview, version history rollback, and post-compaction restoration patterns.
-- **Human Tasks** (`kvaliotti/bb-plugin-human-tasks`) — MIT License — <https://github.com/kvaliotti/bb-plugin-human-tasks>
-  - Structured human-in-the-loop blocking checklists, credential leak warnings, and auto-resume flows.
-- **Approval Reviewer** (`architawr/bb-plugin-approval-reviewer`) — MIT License — <https://github.com/architawr/bb-plugin-approval-reviewer>
-  - Three-tier command evaluation and compound-shell parsing guards.
-- **Mailroom** (`notpritam/bb-plugin-mailroom`) — MIT License — <https://github.com/notpritam/bb-plugin-mailroom>
-  - Calm read-only inbox ergonomics and draft-only email safety boundaries.
-- **BB Assistant / Chief of Staff / Briefs & Inline Decisions / RSS / alphaOS Notion** — <https://github.com/ChaningJang/bb-plugin-assistant>, <https://github.com/jjanousek/bb-plugins-public>, <https://github.com/brsbl/bb-plugins>, <https://github.com/Bayathy/bb-plugin-rss>, <https://github.com/briandecoded/alphaos-notion>
-  - Preflight command probing, `Done/Open/Need` envelopes, inline action cards, `Keep unread` audit logging, and calm reader patterns.
+1. **open-bot-avatar** (`^0.5.2`) — MIT License
+   - Copyright (c) Dominik Scholz (`https://github.com/DominikScholz/open-bot-avatar`)
+   - Includes 7 built-in shapes plus 10 silhouettes (`cat`, `rocket`, `ghost`, `brain`, `shield`, `star`, `bunny`, `cloud`, `magnifier`, `book`) sourced from the upstream MIT `gallery/` collection.
+   - Materials (`glass`, `fluffy`) and DOM runtime (`open-bot-avatar/dom`) are used under the MIT License.
+
+2. **@dicebear/core** (`^11.2.0`) — MIT License
+   - Copyright (c) Florian Körner (`https://github.com/dicebear/dicebear`)
+
+3. **@dicebear/styles** (`^11.2.0`) — Individual Style Collections (CC0 1.0 Public Domain)
+   - Only CC0 1.0 Public Domain illustrated character styles are imported:
+     - `notionists.json` — Artist: Zoish, License: CC0 1.0 (`https://creativecommons.org/publicdomain/zero/1.0/`)
+     - `lorelei.json` — Artist: Lisa Wischofsky, License: CC0 1.0 (`https://creativecommons.org/publicdomain/zero/1.0/`)
+     - `open-peeps.json` — Artist: Pablo Stanley, License: CC0 1.0 (`https://creativecommons.org/publicdomain/zero/1.0/`)
+
+4. **boring-avatars** (`^2.0.4`) — MIT License
+   - Copyright (c) boringdesigners (`https://github.com/boringdesigners/boring-avatars`)

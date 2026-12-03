@@ -92,6 +92,41 @@ export const agentSectionSchema = z.object({
 });
 export type AgentSectionDto = z.infer<typeof agentSectionSchema>;
 
+export const avatarBotMaterialSchema = z.enum(["flat", "glass", "fluffy"]);
+export type AvatarBotMaterial = z.infer<typeof avatarBotMaterialSchema>;
+
+export const avatarDicebearStyleSchema = z.enum([
+  "notionists",
+  "lorelei",
+  "open-peeps",
+]);
+export type AvatarDicebearStyle = z.infer<typeof avatarDicebearStyleSchema>;
+
+export const avatarConfigSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("bot"),
+    shape: z.string().min(1).max(32),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    material: avatarBotMaterialSchema,
+  }),
+  z.object({
+    kind: z.literal("dicebear"),
+    style: avatarDicebearStyleSchema,
+    seed: z.string().min(1).max(80),
+    bg: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable(),
+  }),
+  z.object({
+    kind: z.literal("upload"),
+    dataUrl: z.string().min(1).max(360_000),
+  }),
+  z.object({
+    kind: z.literal("emoji"),
+    emoji: z.string().min(1).max(16),
+    color: z.string().min(1).max(32),
+  }),
+]);
+export type AvatarConfigDto = z.infer<typeof avatarConfigSchema>;
+
 export const agentSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -99,6 +134,7 @@ export const agentSummarySchema = z.object({
   roleTitle: z.string(),
   avatarColor: z.string(),
   avatarEmoji: z.string(),
+  avatarConfig: avatarConfigSchema.nullable(),
   sectionId: z.string().nullable(),
   pinned: z.boolean(),
   archived: z.boolean(),
@@ -129,7 +165,7 @@ export const soulRevisionSchema = z.object({
   version: z.number().int().positive(),
   title: z.string(),
   instructions: z.string(),
-  sourceKind: z.enum(["template", "interview", "manual", "rollback"]),
+  sourceKind: z.enum(["template", "interview", "manual", "rollback", "lesson"]),
   diffNote: z.string().nullable(),
   isActive: z.boolean(),
   createdAt: z.number().int(),
@@ -145,7 +181,7 @@ export const memoryBlockSchema = z.object({
   pinned: z.boolean(),
   active: z.boolean(),
   localOnly: z.boolean(),
-  source: z.enum(["user", "assistant", "interview"]),
+  source: z.enum(["user", "assistant", "interview", "lesson"]),
   revision: z.number().int().nonnegative(),
   updatedAt: z.number().int(),
 });
@@ -279,6 +315,9 @@ export const humanTaskSchema = z.object({
 });
 export type HumanTaskDto = z.infer<typeof humanTaskSchema>;
 
+export const routineScheduleKindSchema = z.enum(["cron", "once"]);
+export type RoutineScheduleKind = z.infer<typeof routineScheduleKindSchema>;
+
 export const routineSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -286,6 +325,8 @@ export const routineSchema = z.object({
   title: z.string(),
   cron: z.string(),
   timezone: z.string(),
+  scheduleKind: routineScheduleKindSchema,
+  runOnceAt: z.number().int().nullable(),
   prompt: z.string(),
   enabled: z.boolean(),
   lastStatus: z.enum(["idle", "running", "ok", "quiet", "failed"]),
@@ -394,6 +435,226 @@ export const providerCatalogItemSchema = z.object({
 });
 export type ProviderCatalogItemDto = z.infer<typeof providerCatalogItemSchema>;
 
+export const agentBlueprintSchema = z.object({
+  name: z.string(),
+  roleTitle: z.string(),
+  autonomyLevel: autonomyLevelSchema,
+  avatarConfig: avatarConfigSchema,
+  instructions: z.string(),
+  starterMemories: z.array(
+    z.object({
+      key: z.string(),
+      title: z.string(),
+      body: z.string(),
+      pinned: z.boolean(),
+    }),
+  ),
+  suggestedRoutine: z
+    .object({
+      title: z.string(),
+      cron: z.string(),
+      prompt: z.string(),
+    })
+    .nullable(),
+});
+export type AgentBlueprintDto = z.infer<typeof agentBlueprintSchema>;
+
+export const teamPackMemberSchema = z.object({
+  name: z.string(),
+  roleTitle: z.string(),
+  autonomyLevel: autonomyLevelSchema,
+  avatarConfig: avatarConfigSchema,
+});
+export type TeamPackMemberDto = z.infer<typeof teamPackMemberSchema>;
+
+export const teamPackSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  tagline: z.string(),
+  channelName: z.string(),
+  channelTopic: z.string(),
+  members: z.array(teamPackMemberSchema),
+});
+export type TeamPackDto = z.infer<typeof teamPackSchema>;
+
+export const channelMemberSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  roleTitle: z.string(),
+  avatarConfig: avatarConfigSchema.nullable(),
+  avatarColor: z.string(),
+  avatarEmoji: z.string(),
+  activity: agentActivitySchema,
+  role: z.enum(["lead", "member"]),
+});
+export type ChannelMemberSummaryDto = z.infer<typeof channelMemberSummarySchema>;
+
+export const channelTaskStatusSchema = z.enum([
+  "todo",
+  "running",
+  "needs_you",
+  "done",
+  "cancelled",
+]);
+export type ChannelTaskStatus = z.infer<typeof channelTaskStatusSchema>;
+
+export const channelTaskSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  assigneeAgentId: z.string().nullable(),
+  assigneeAgentName: z.string().nullable(),
+  assigneeAvatarConfig: avatarConfigSchema.nullable(),
+  createdByAgentId: z.string().nullable(),
+  title: z.string(),
+  prompt: z.string(),
+  status: channelTaskStatusSchema,
+  summary: z.string().nullable(),
+  projectionThreadId: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ChannelTaskDto = z.infer<typeof channelTaskSchema>;
+
+export const channelMessageSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  seq: z.number().int().positive(),
+  senderKind: z.enum(["user", "agent", "system", "task_card"]),
+  senderAgentId: z.string().nullable(),
+  senderLabel: z.string(),
+  senderAvatarConfig: avatarConfigSchema.nullable(),
+  body: z.string(),
+  taskId: z.string().nullable(),
+  createdAt: z.number().int(),
+});
+export type ChannelMessageDto = z.infer<typeof channelMessageSchema>;
+
+export const channelSummarySchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  topic: z.string(),
+  leadAgentId: z.string().nullable(),
+  leadAgentName: z.string().nullable(),
+  coverSeed: z.string(),
+  archived: z.boolean(),
+  memberCount: z.number().int().nonnegative(),
+  openTasksCount: z.number().int().nonnegative(),
+  members: z.array(channelMemberSummarySchema),
+  lastMessagePreview: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ChannelSummaryDto = z.infer<typeof channelSummarySchema>;
+
+export const channelDetailSchema = z.object({
+  channel: channelSummarySchema,
+  messages: z.array(channelMessageSchema),
+  tasks: z.array(channelTaskSchema),
+});
+export type ChannelDetailDto = z.infer<typeof channelDetailSchema>;
+
+export const lessonProposalSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  sourceKind: z.enum([
+    "approval_denial",
+    "approval_note",
+    "manual_feedback",
+    "worker_review",
+  ]),
+  sourceRefId: z.string().nullable(),
+  targetKind: z.enum(["soul_append", "memory_block"]),
+  title: z.string(),
+  rationale: z.string(),
+  proposedContent: z.string(),
+  status: z.enum(["pending", "accepted", "dismissed"]),
+  createdAt: z.number().int(),
+  decidedAt: z.number().int().nullable(),
+});
+export type LessonProposalDto = z.infer<typeof lessonProposalSchema>;
+
+export const tasksInboxSchema = z.object({
+  approvals: z.array(approvalRequestSchema),
+  humanTasks: z.array(humanTaskSchema),
+  workerTasks: z.array(
+    workerTaskSchema.extend({
+      agentName: z.string(),
+      agentAvatarConfig: avatarConfigSchema.nullable(),
+    }),
+  ),
+  channelTasks: z.array(
+    channelTaskSchema.extend({
+      channelName: z.string(),
+    }),
+  ),
+  lessonProposals: z.array(lessonProposalSchema),
+  counts: z.object({
+    needsYou: z.number().int().nonnegative(),
+    inProgress: z.number().int().nonnegative(),
+    todo: z.number().int().nonnegative(),
+    completed: z.number().int().nonnegative(),
+  }),
+});
+export type TasksInboxDto = z.infer<typeof tasksInboxSchema>;
+
+export const usageOverviewSchema = z.object({
+  days: z.number().int(),
+  totals: z.object({
+    tokens: z.number().int().nonnegative(),
+    turns: z.number().int().nonnegative(),
+    costUsdCents: z.number().nonnegative(),
+  }),
+  dailySeries: z.array(
+    z.object({
+      day: z.string(),
+      tokens: z.number().int().nonnegative(),
+      turns: z.number().int().nonnegative(),
+    }),
+  ),
+  byAgent: z.array(
+    z.object({
+      agentId: z.string(),
+      agentName: z.string(),
+      avatarConfig: avatarConfigSchema.nullable(),
+      avatarColor: z.string(),
+      avatarEmoji: z.string(),
+      tokens: z.number().int().nonnegative(),
+      turns: z.number().int().nonnegative(),
+      runsToday: z.number().int().nonnegative(),
+      dailyBudget: z.number().int().nonnegative(),
+    }),
+  ),
+  byProviderModel: z.array(
+    z.object({
+      providerId: z.string(),
+      model: z.string(),
+      tokens: z.number().int().nonnegative(),
+      turns: z.number().int().nonnegative(),
+    }),
+  ),
+  autonomyBudget: z.object({
+    usedToday: z.number().int().nonnegative(),
+    dailyLimit: z.number().int().nonnegative(),
+    percent: z.number().min(0).max(100),
+  }),
+  providerLimits: z.array(
+    z.object({
+      providerId: z.string(),
+      planLabel: z.string().nullable(),
+      windows: z.array(
+        z.object({
+          label: z.string(),
+          usedPercent: z.number(),
+          resetsAt: z.string().nullable(),
+        }),
+      ),
+    }),
+  ),
+});
+export type UsageOverviewDto = z.infer<typeof usageOverviewSchema>;
+
 export const todaySnapshotSchema = z.object({
   globalPaused: z.boolean(),
   approvals: z.array(approvalRequestSchema),
@@ -407,6 +668,8 @@ export const todaySnapshotSchema = z.object({
     nowBriefings: z.number().int().nonnegative(),
     activeAgents: z.number().int().nonnegative(),
     runningWorkers: z.number().int().nonnegative(),
+    pendingLessons: z.number().int().nonnegative(),
+    tasksNeedsYouCount: z.number().int().nonnegative(),
   }),
 });
 export type TodaySnapshotDto = z.infer<typeof todaySnapshotSchema>;
@@ -423,12 +686,15 @@ export const agentDetailSchema = z.object({
   humanTasks: z.array(humanTaskSchema),
   exchanges: z.array(agentExchangeSchema),
   autonomyPolicy: autonomyPolicySchema,
+  lessonProposals: z.array(lessonProposalSchema),
+  briefings: z.array(briefingItemSchema),
 });
 export type AgentDetailDto = z.infer<typeof agentDetailSchema>;
 
 export const workspaceOverviewSchema = z.object({
   sections: z.array(agentSectionSchema),
   agents: z.array(agentSummarySchema),
+  channels: z.array(channelSummarySchema),
   settings: conciergeSettingsSchema,
   todayCounts: todaySnapshotSchema.shape.counts,
 });

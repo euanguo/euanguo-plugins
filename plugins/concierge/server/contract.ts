@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  agentBlueprintSchema,
   agentDetailSchema,
   agentExchangeSchema,
   agentSectionSchema,
@@ -7,9 +8,13 @@ import {
   approvalRequestSchema,
   autonomyLevelSchema,
   autonomyPolicySchema,
+  avatarConfigSchema,
   briefingHorizonSchema,
   briefingItemSchema,
   briefingStatusSchema,
+  channelDetailSchema,
+  channelSummarySchema,
+  channelTaskSchema,
   chatEntrySchema,
   chatViewModeSchema,
   conciergeSettingsSchema,
@@ -18,12 +23,17 @@ import {
   humanTaskKindSchema,
   humanTaskSchema,
   humanTaskStatusSchema,
+  lessonProposalSchema,
   localeSettingSchema,
   memoryBlockSchema,
   providerCatalogItemSchema,
+  routineScheduleKindSchema,
   routineSchema,
   soulRevisionSchema,
+  tasksInboxSchema,
+  teamPackSchema,
   todaySnapshotSchema,
+  usageOverviewSchema,
   workerTaskSchema,
   workspaceOverviewSchema,
 } from "../lib/schemas/concierge.ts";
@@ -73,6 +83,7 @@ export const conciergeRpcContract = defineRpcContract({
       roleTitle: z.string().min(1).max(120),
       avatarEmoji: z.string().max(16).optional(),
       avatarColor: z.string().max(32).optional(),
+      avatarConfig: avatarConfigSchema.nullable().optional(),
       sectionId: z.string().nullable().optional(),
       autonomyLevel: autonomyLevelSchema.optional(),
       frontDeskProvider: z.string().nullable().optional(),
@@ -84,6 +95,24 @@ export const conciergeRpcContract = defineRpcContract({
       preferredChatMode: chatViewModeSchema.optional(),
       instructions: z.string().min(1).max(16000),
       templateId: z.string().optional(),
+      suggestedRoutine: z
+        .object({
+          title: z.string().min(1).max(100),
+          cron: z.string().min(5).max(80),
+          prompt: z.string().min(1).max(4000),
+        })
+        .nullable()
+        .optional(),
+      starterMemories: z
+        .array(
+          z.object({
+            key: z.string().min(1).max(60),
+            title: z.string().min(1).max(80),
+            body: z.string().min(1).max(500),
+            pinned: z.boolean().optional(),
+          }),
+        )
+        .optional(),
     }),
     output: agentSummarySchema,
   },
@@ -95,6 +124,7 @@ export const conciergeRpcContract = defineRpcContract({
       roleTitle: z.string().min(1).max(120).optional(),
       avatarEmoji: z.string().max(16).optional(),
       avatarColor: z.string().max(32).optional(),
+      avatarConfig: avatarConfigSchema.nullable().optional(),
       sectionId: z.string().nullable().optional(),
       pinned: z.boolean().optional(),
       archived: z.boolean().optional(),
@@ -272,7 +302,9 @@ export const conciergeRpcContract = defineRpcContract({
       id: z.string().optional(),
       agentId: z.string().min(1),
       title: z.string().min(1).max(100),
-      cron: z.string().min(5).max(80),
+      cron: z.string().min(1).max(80),
+      scheduleKind: routineScheduleKindSchema.optional(),
+      runOnceAt: z.number().int().nullable().optional(),
       prompt: z.string().min(1).max(4000),
       enabled: z.boolean().optional(),
     }),
@@ -471,6 +503,146 @@ export const conciergeRpcContract = defineRpcContract({
       agentId: z.string().min(1),
     }),
     output: z.object({ ok: z.literal(true) }),
+  },
+
+  previewQuickHire: {
+    input: z.object({
+      prompt: z.string().min(1).max(2000),
+    }),
+    output: agentBlueprintSchema,
+  },
+
+  listTeamPacks: {
+    input: z.object({}),
+    output: z.object({
+      packs: z.array(teamPackSchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  hireTeamPack: {
+    input: z.object({
+      packId: z.string().min(1),
+      createChannel: z.boolean().optional(),
+      sectionId: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      agents: z.array(agentSummarySchema),
+      channel: channelSummarySchema.nullable(),
+    }),
+  },
+
+  getTasksInbox: {
+    input: z.object({}),
+    output: tasksInboxSchema,
+    experimental_retryable: true,
+  },
+
+  getUsageOverview: {
+    input: z.object({
+      days: z.number().int().min(1).max(90).optional(),
+    }),
+    output: usageOverviewSchema,
+    experimental_retryable: true,
+  },
+
+  listChannels: {
+    input: z.object({
+      includeArchived: z.boolean().optional(),
+    }),
+    output: z.object({
+      channels: z.array(channelSummarySchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  createChannel: {
+    input: z.object({
+      name: z.string().min(1).max(60),
+      topic: z.string().max(300).optional(),
+      leadAgentId: z.string().nullable().optional(),
+      memberAgentIds: z.array(z.string().min(1)).min(1).max(12),
+    }),
+    output: channelSummarySchema,
+  },
+
+  getChannelDetail: {
+    input: z.object({
+      channelId: z.string().min(1),
+    }),
+    output: channelDetailSchema,
+    experimental_retryable: true,
+  },
+
+  sendChannelMessage: {
+    input: z.object({
+      channelId: z.string().min(1),
+      text: z.string().min(1).max(20000),
+    }),
+    output: channelDetailSchema,
+  },
+
+  assignChannelTask: {
+    input: z.object({
+      channelId: z.string().min(1),
+      assigneeAgentId: z.string().min(1),
+      title: z.string().min(1).max(140),
+      prompt: z.string().min(1).max(20000),
+    }),
+    output: channelTaskSchema,
+  },
+
+  updateChannelTaskStatus: {
+    input: z.object({
+      taskId: z.string().min(1),
+      action: z.enum(["continue", "reassign", "cancel", "done"]),
+      newAssigneeAgentId: z.string().nullable().optional(),
+      note: z.string().max(2000).nullable().optional(),
+    }),
+    output: channelTaskSchema,
+  },
+
+  archiveChannel: {
+    input: z.object({
+      channelId: z.string().min(1),
+    }),
+    output: z.object({ ok: z.literal(true) }),
+  },
+
+  listLessonProposals: {
+    input: z.object({
+      agentId: z.string().optional(),
+      status: z.enum(["pending", "all"]).optional(),
+    }),
+    output: z.object({
+      proposals: z.array(lessonProposalSchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  createLessonProposal: {
+    input: z.object({
+      agentId: z.string().min(1),
+      targetKind: z.enum(["soul_append", "memory_block"]),
+      title: z.string().min(1).max(120),
+      rationale: z.string().min(1).max(600),
+      proposedContent: z.string().min(1).max(2000),
+    }),
+    output: lessonProposalSchema,
+  },
+
+  acceptLessonProposal: {
+    input: z.object({
+      proposalId: z.string().min(1),
+    }),
+    output: lessonProposalSchema,
+  },
+
+  dismissLessonProposal: {
+    input: z.object({
+      proposalId: z.string().min(1),
+    }),
+    output: lessonProposalSchema,
   },
 });
 

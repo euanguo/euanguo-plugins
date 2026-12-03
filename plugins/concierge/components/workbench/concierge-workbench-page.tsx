@@ -10,12 +10,16 @@ import {
   parseConciergeSubPath,
 } from "../../lib/ui/subpath.ts";
 import { BriefingsView } from "../briefings/briefings-view.tsx";
+import { ChannelView } from "../channels/channel-view.tsx";
+import { NewChannelDialog } from "../channels/new-channel-dialog.tsx";
 import { AgentChatView } from "../chat/agent-chat-view.tsx";
 import { RoutinesView } from "../routines/routines-view.tsx";
 import { NewAgentDialog } from "../sidebar/new-agent-dialog.tsx";
+import { TasksView } from "../tasks/tasks-view.tsx";
 import { TodayView } from "../today/today-view.tsx";
 import { ConciergeLocaleProvider } from "../ui/locale-context.tsx";
 import { MobileAgentsDrawer, MobileNavBar } from "../ui/mobile-nav-bar.tsx";
+import { UsageView } from "../usage/usage-view.tsx";
 
 export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useConciergeWorkspace();
@@ -23,10 +27,12 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const isCompact = useIsCompactViewport();
   const route = parseConciergeSubPath(subPath);
   const agents = data?.agents ?? [];
+  const channels = data?.channels ?? [];
   const sections = data?.sections ?? [];
 
   const [mobileAgentsOpen, setMobileAgentsOpen] = useState(false);
   const [mobileNewAgentOpen, setMobileNewAgentOpen] = useState(false);
+  const [mobileNewChannelOpen, setMobileNewChannelOpen] = useState(false);
 
   const navTo = (target: Parameters<typeof formatConciergeSubPath>[0]) => {
     navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
@@ -59,18 +65,30 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
           {!(loading && !data) && route.view === "today" ? (
             <TodayView agents={agents} />
           ) : null}
+          {!(loading && !data) && route.view === "tasks" ? (
+            <TasksView agents={agents} />
+          ) : null}
           {!(loading && !data) && route.view === "briefings" ? (
             <BriefingsView agents={agents} />
           ) : null}
           {!(loading && !data) && route.view === "routines" ? (
             <RoutinesView agents={agents} />
           ) : null}
+          {!(loading && !data) && route.view === "usage" ? <UsageView /> : null}
+          {!(loading && !data) && route.view === "channel" ? (
+            <ChannelView channelId={route.channelId} agents={agents} />
+          ) : null}
           {!(loading && !data) && route.view === "agent" ? (
             <AgentChatView
               agentId={route.agentId}
               agents={agents}
+              channels={channels}
               onSelectAgent={(nextId) => navTo({ view: "agent", agentId: nextId })}
+              onSelectChannel={(nextCid) =>
+                navTo({ view: "channel", channelId: nextCid })
+              }
               onOpenNewAgent={() => setMobileNewAgentOpen(true)}
+              onOpenNewChannel={() => setMobileNewChannelOpen(true)}
               onAgentDeleted={() => {
                 refresh();
                 navTo({ view: "today" });
@@ -79,8 +97,8 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
           ) : null}
         </div>
 
-        {/* Hide bottom nav bar inside chat view so ThreadChat composer sits directly above soft keyboard */}
-        {isCompact && route.view !== "agent" ? (
+        {/* Hide bottom nav bar inside active chat/channel composer screens on mobile */}
+        {isCompact && route.view !== "agent" && route.view !== "channel" ? (
           <>
             <MobileNavBar
               route={route}
@@ -92,9 +110,16 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
               open={mobileAgentsOpen}
               onOpenChange={setMobileAgentsOpen}
               agents={agents}
+              channels={channels}
               activeAgentId={null}
+              activeChannelId={null}
               onSelectAgent={(agentId) => navTo({ view: "agent", agentId })}
+              onSelectChannel={(channelId) =>
+                navTo({ view: "channel", channelId })
+              }
+              onNavigate={navTo}
               onCreateAgent={() => setMobileNewAgentOpen(true)}
+              onCreateChannel={() => setMobileNewChannelOpen(true)}
             />
           </>
         ) : null}
@@ -106,6 +131,20 @@ export function ConciergeWorkbenchPage({ subPath }: PluginNavPanelProps) {
           onCreated={(agentId) => {
             refresh();
             navTo({ view: "agent", agentId });
+          }}
+          onChannelCreated={(channelId) => {
+            refresh();
+            navTo({ view: "channel", channelId });
+          }}
+        />
+
+        <NewChannelDialog
+          open={mobileNewChannelOpen}
+          onOpenChange={setMobileNewChannelOpen}
+          agents={agents}
+          onCreated={(channelId) => {
+            refresh();
+            navTo({ view: "channel", channelId });
           }}
         />
       </div>

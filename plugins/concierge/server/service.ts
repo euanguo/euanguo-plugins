@@ -11,6 +11,7 @@ import {
 } from "../lib/domain/permission-routing.ts";
 import {
   CONCIERGE_BRIEFING_CHANNEL,
+  CONCIERGE_CHANNEL_CHANNEL,
   CONCIERGE_CHAT_CHANNEL,
   CONCIERGE_STATE_CHANNEL,
   CONCIERGE_TODAY_CHANNEL,
@@ -49,10 +50,16 @@ export function createConciergeService(args: {
     bb.realtime.publish(CONCIERGE_TODAY_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_CHAT_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_BRIEFING_CHANNEL, { at: Date.now() });
+    bb.realtime.publish(CONCIERGE_CHANNEL_CHANNEL, { at: Date.now() });
   }
 
   function publishChat(): void {
     bb.realtime.publish(CONCIERGE_CHAT_CHANNEL, { at: Date.now() });
+    bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
+  }
+
+  function publishChannel(): void {
+    bb.realtime.publish(CONCIERGE_CHANNEL_CHANNEL, { at: Date.now() });
     bb.realtime.publish(CONCIERGE_STATE_CHANNEL, { at: Date.now() });
   }
 
@@ -513,6 +520,7 @@ export function createConciergeService(args: {
   return {
     publishAll,
     publishChat,
+    publishChannel,
     resolveHostAndPersonalProject,
     findRawSessionOptions,
     listProvidersCatalog,

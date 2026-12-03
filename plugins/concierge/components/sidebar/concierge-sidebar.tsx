@@ -1,9 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   type PluginNavPanelProps,
-  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_showErrorToast,
-  experimental_useThread,
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
@@ -13,7 +11,6 @@ import {
   type ActionMenuSurface,
 } from "@bb-ui/action-menu-items";
 import { Alert, AlertDescription } from "@bb-ui/alert";
-import { Avatar, AvatarFallback } from "@bb-ui/avatar";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_ROW_ACTION_SIZE_CLASS } from "@bb-ui/coarse-pointer-sizing";
@@ -55,6 +52,9 @@ import {
   parseConciergeSubPath,
 } from "../../lib/ui/subpath.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
+import { ChannelCover } from "../channels/channel-view.tsx";
+import { NewChannelDialog } from "../channels/new-channel-dialog.tsx";
+import { AgentLiveAvatar } from "../ui/concierge-avatar.tsx";
 import {
   ConciergeLocaleProvider,
   useConciergeLocale,
@@ -62,81 +62,16 @@ import {
 import { Z_MENU } from "../ui/overlay-layers.ts";
 import { NewAgentDialog } from "./new-agent-dialog.tsx";
 
-function activityDotClass(agent: AgentSummaryDto): string {
-  if (agent.paused) return "bg-muted-foreground/40";
-  switch (agent.activity) {
-    case "working":
-      return "bg-emerald-500 animate-pulse";
-    case "waiting":
-      return "bg-amber-500";
-    case "error":
-      return "bg-destructive";
-    default:
-      return "bg-muted-foreground/40";
-  }
-}
-
-function AgentAvatarStatus({ agent }: { agent: AgentSummaryDto }) {
-  const liveThread = experimental_useThread(agent.rootThreadId ?? "");
-  const isNativeWorking =
-    liveThread.status === "ready" &&
-    (liveThread.thread.status === "active" ||
-      liveThread.thread.status === "starting" ||
-      liveThread.thread.status === "stopping");
-  const isNativeError =
-    liveThread.status === "ready" && liveThread.thread.status === "error";
-
-  const showNativeGlyph =
-    !agent.paused &&
-    agent.rootThreadId &&
-    (isNativeWorking ||
-      isNativeError ||
-      agent.activity === "working" ||
-      agent.activity === "waiting" ||
-      agent.pendingApprovals > 0 ||
-      agent.activity === "error");
-
-  const indicator =
-    agent.activity === "waiting" || agent.pendingApprovals > 0
-      ? "waiting-for-input"
-      : isNativeError || agent.activity === "error"
-        ? "unread-error"
-        : isNativeWorking || agent.activity === "working"
-          ? "runtime"
-          : null;
-
-  return (
-    <div className="relative shrink-0">
-      <Avatar className="size-7 text-xs">
-        <AvatarFallback
-          style={{ backgroundColor: agent.avatarColor }}
-          className="text-white"
-        >
-          {agent.avatarEmoji}
-        </AvatarFallback>
-      </Avatar>
-      {showNativeGlyph && indicator ? (
-        <span className="absolute -bottom-1 -right-1 flex size-3.5 items-center justify-center rounded-full bg-background ring-1 ring-border">
-          <ThreadStatusGlyph indicator={indicator} size="compact" />
-        </span>
-      ) : (
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background ${activityDotClass(agent)}`}
-        />
-      )}
-    </div>
-  );
-}
-
 function SidebarContent({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useConciergeWorkspace();
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
   const isCompact = useIsCompactViewport();
   const route = parseConciergeSubPath(subPath);
-  const { t } = useConciergeLocale();
+  const { locale, t } = useConciergeLocale();
 
   const [newOpen, setNewOpen] = useState(false);
+  const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AgentSummaryDto | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -153,10 +88,12 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
     () => (data?.agents ?? []).filter((a) => !a.archived),
     [data?.agents],
   );
+  const channels = data?.channels ?? [];
   const sections = data?.sections ?? [];
   const counts = data?.todayCounts;
   const todayAttention =
     (counts?.pendingApprovals ?? 0) + (counts?.blockingHumanTasks ?? 0);
+  const tasksAttention = counts?.tasksNeedsYouCount ?? 0;
 
   async function togglePauseAll() {
     if (!data) return;
@@ -337,7 +274,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
               className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden px-2.5 py-1.5 text-left font-normal hover:bg-transparent"
               onClick={() => navTo({ view: "agent", agentId: agent.id })}
             >
-              <AgentAvatarStatus agent={agent} />
+              <AgentLiveAvatar agent={agent} size="sm" live />
               <div className="w-0 min-w-0 flex-1 overflow-hidden">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-[13px] font-medium leading-tight">
@@ -448,6 +385,23 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
 
         <Button
           type="button"
+          variant={route.view === "tasks" ? "secondary" : "ghost"}
+          className="w-full justify-between px-2.5 font-normal"
+          onClick={() => navTo({ view: "tasks" })}
+        >
+          <span className="flex items-center gap-2 text-[13px] font-medium">
+            <Icon name="ListChecks" className="size-4 text-emerald-500" />
+            {t("navTasks")}
+          </span>
+          {tasksAttention > 0 ? (
+            <Badge className="concierge-badge-warning h-5 px-1.5 text-[10px]">
+              {tasksAttention}
+            </Badge>
+          ) : null}
+        </Button>
+
+        <Button
+          type="button"
           variant={route.view === "briefings" ? "secondary" : "ghost"}
           className="w-full justify-between px-2.5 font-normal"
           onClick={() => navTo({ view: "briefings" })}
@@ -471,6 +425,16 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         >
           <Icon name="Clock" className="size-4 text-muted-foreground" />
           {t("navRoutines")}
+        </Button>
+
+        <Button
+          type="button"
+          variant={route.view === "usage" ? "secondary" : "ghost"}
+          className="w-full justify-start gap-2 px-2.5 text-[13px] font-medium"
+          onClick={() => navTo({ view: "usage" })}
+        >
+          <Icon name="BarChart3" className="size-4 text-muted-foreground" />
+          {t("navUsage")}
         </Button>
       </div>
 
@@ -509,6 +473,64 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           {ungrouped.length > 0 ? (
             <div className="space-y-0.5">{ungrouped.map(renderAgentRow)}</div>
           ) : null}
+
+          <Separator className="my-2" />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                # {t("channelsHeading")}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-1.5 text-xs"
+                onClick={() => setNewChannelOpen(true)}
+              >
+                <Icon name="Plus" className="size-3" />
+                {t("newChannel")}
+              </Button>
+            </div>
+
+            {channels.length === 0 ? (
+              <p className="px-2 py-1 text-[11px] text-muted-foreground/75">
+                {locale === "zh"
+                  ? "可新建多助理协作频道"
+                  : "Create a team #channel"}
+              </p>
+            ) : (
+              <div className="space-y-0.5">
+                {channels.map((ch) => {
+                  const selected =
+                    route.view === "channel" && route.channelId === ch.id;
+                  return (
+                    <Button
+                      key={ch.id}
+                      type="button"
+                      variant={selected ? "secondary" : "ghost"}
+                      className="h-auto min-h-9 w-full justify-start gap-2 px-2 py-1.5 text-left font-normal"
+                      onClick={() => navTo({ view: "channel", channelId: ch.id })}
+                    >
+                      <ChannelCover seed={ch.coverSeed} size={22} />
+                      <div className="w-0 min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-[13px] font-medium">
+                            #{ch.name}
+                          </span>
+                          {ch.openTasksCount > 0 ? (
+                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                              {ch.openTasksCount}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </div>
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </ScrollArea>
 
@@ -519,6 +541,20 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         onCreated={(agentId) => {
           refresh();
           navTo({ view: "agent", agentId });
+        }}
+        onChannelCreated={(channelId) => {
+          refresh();
+          navTo({ view: "channel", channelId });
+        }}
+      />
+
+      <NewChannelDialog
+        open={newChannelOpen}
+        onOpenChange={setNewChannelOpen}
+        agents={liveAgents}
+        onCreated={(channelId) => {
+          refresh();
+          navTo({ view: "channel", channelId });
         }}
       />
 

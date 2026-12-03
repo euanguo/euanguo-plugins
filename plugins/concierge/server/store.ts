@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  defaultBotAvatarForTemplate,
+  parseStoredAvatarConfig,
+  validateAvatarConfig,
+} from "../lib/domain/avatar.ts";
 import { buildFrontDeskSeed } from "../lib/domain/context-seed.ts";
 import {
   classifyLocalOnlyMemory,
@@ -14,10 +19,17 @@ import type {
   ApprovalRequestDto,
   AutonomyLevel,
   AutonomyPolicyDto,
+  AvatarConfigDto,
   BriefingActionDto,
   BriefingHorizon,
   BriefingItemDto,
   BriefingStatus,
+  ChannelDetailDto,
+  ChannelMemberSummaryDto,
+  ChannelMessageDto,
+  ChannelSummaryDto,
+  ChannelTaskDto,
+  ChannelTaskStatus,
   ChatEntryDto,
   ChatEntryKind,
   ChatViewMode,
@@ -28,11 +40,14 @@ import type {
   HumanTaskDto,
   HumanTaskKind,
   HumanTaskStatus,
+  LessonProposalDto,
   MemoryBlockDto,
   PermissionMode,
   PreflightStatus,
   RoutineDto,
+  RoutineScheduleKind,
   SoulRevisionDto,
+  TasksInboxDto,
   TodaySnapshotDto,
   WorkerTaskDto,
   WorkspaceOverviewDto,
@@ -276,6 +291,9 @@ export function createConciergeStore(db: SqlDatabase) {
       roleTitle: String(row.role_title),
       avatarColor: String(row.avatar_color),
       avatarEmoji: String(row.avatar_emoji),
+      avatarConfig: parseStoredAvatarConfig(
+        row.avatar_config_json as string | null | undefined,
+      ),
       sectionId: (row.section_id as string | null) ?? null,
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
@@ -766,6 +784,11 @@ export function createConciergeStore(db: SqlDatabase) {
       title: String(r.title),
       cron: String(r.cron),
       timezone: String(r.timezone),
+      scheduleKind:
+        ((r.schedule_kind as RoutineScheduleKind | null) ?? "cron") === "once"
+          ? "once"
+          : "cron",
+      runOnceAt: (r.run_once_at as number | null) ?? null,
       prompt: String(r.prompt),
       enabled: Boolean(r.enabled),
       lastStatus: r.last_status as RoutineDto["lastStatus"],
@@ -999,6 +1022,7 @@ export function createConciergeStore(db: SqlDatabase) {
     roleTitle: string;
     avatarEmoji?: string;
     avatarColor?: string;
+    avatarConfig?: AvatarConfigDto | null;
     sectionId?: string | null;
     autonomyLevel?: AutonomyLevel;
     frontDeskProvider?: string | null;
@@ -1022,20 +1046,27 @@ export function createConciergeStore(db: SqlDatabase) {
         idx += 1;
       }
 
+      const resolvedAvatarConfig = input.avatarConfig
+        ? validateAvatarConfig(input.avatarConfig)
+        : input.templateId
+          ? defaultBotAvatarForTemplate(input.templateId)
+          : null;
+
       db.prepare(
         `INSERT INTO agents (
-          id, slug, name, role_title, avatar_color, avatar_emoji, section_id,
+          id, slug, name, role_title, avatar_color, avatar_emoji, avatar_config_json, section_id,
           autonomy_level, front_desk_provider, front_desk_model, front_desk_reasoning,
           worker_provider, worker_model, worker_reasoning, preferred_chat_mode,
           last_activity_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         slug,
         input.name.trim(),
         input.roleTitle.trim(),
-        input.avatarColor ?? "#4f6d7a",
+        input.avatarColor ?? "#3b82f6",
         input.avatarEmoji ?? "🧭",
+        resolvedAvatarConfig ? JSON.stringify(resolvedAvatarConfig) : null,
         input.sectionId ?? null,
         input.autonomyLevel ?? "L1",
         input.frontDeskProvider ?? null,
@@ -1071,6 +1102,7 @@ export function createConciergeStore(db: SqlDatabase) {
       roleTitle: string;
       avatarEmoji: string;
       avatarColor: string;
+      avatarConfig: AvatarConfigDto | null;
       sectionId: string | null;
       pinned: boolean;
       archived: boolean;
@@ -1090,7 +1122,14 @@ export function createConciergeStore(db: SqlDatabase) {
     const existing = getAgentSummary(agentId);
     if (!existing) throw new ConciergeStoreError("NOT_FOUND", "Agent not found");
 
-    const next = { ...existing, ...patch };
+    const nextAvatarConfig =
+      patch.avatarConfig !== undefined
+        ? patch.avatarConfig
+          ? validateAvatarConfig(patch.avatarConfig)
+          : null
+        : existing.avatarConfig;
+
+    const next = { ...existing, ...patch, avatarConfig: nextAvatarConfig };
     if (patch.paused === true && patch.activity === undefined) {
       next.activity = "paused";
     } else if (
@@ -1103,7 +1142,7 @@ export function createConciergeStore(db: SqlDatabase) {
     const now = Date.now();
     db.prepare(
       `UPDATE agents SET
-        name = ?, role_title = ?, avatar_emoji = ?, avatar_color = ?,
+        name = ?, role_title = ?, avatar_emoji = ?, avatar_color = ?, avatar_config_json = ?,
         section_id = ?, pinned = ?, archived = ?, paused = ?,
         autonomy_level = ?, front_desk_provider = ?, front_desk_model = ?,
         front_desk_reasoning = ?, worker_provider = ?, worker_model = ?,
@@ -1115,6 +1154,7 @@ export function createConciergeStore(db: SqlDatabase) {
       next.roleTitle,
       next.avatarEmoji,
       next.avatarColor,
+      next.avatarConfig ? JSON.stringify(next.avatarConfig) : null,
       next.sectionId,
       next.pinned ? 1 : 0,
       next.archived ? 1 : 0,
@@ -1256,6 +1296,10 @@ export function createConciergeStore(db: SqlDatabase) {
       humanTasks: listHumanTasks(true).filter((t) => t.agentId === agentId),
       exchanges: listAgentExchanges(agentId, 30),
       autonomyPolicy: getAutonomyPolicy(agentId),
+      lessonProposals: listLessonProposals({ agentId, status: "all" }),
+      briefings: listBriefingItems()
+        .filter((b) => b.agentId === agentId && b.status !== "dismissed")
+        .slice(0, 30),
     };
   }
 
@@ -1978,6 +2022,8 @@ export function createConciergeStore(db: SqlDatabase) {
     title: string;
     cron: string;
     timezone?: string;
+    scheduleKind?: RoutineScheduleKind;
+    runOnceAt?: number | null;
     prompt: string;
     enabled?: boolean;
     nextRunAt?: number | null;
@@ -1985,16 +2031,30 @@ export function createConciergeStore(db: SqlDatabase) {
     const id = input.id ?? `rtn_${randomUUID().slice(0, 8)}`;
     const now = Date.now();
     const tz = input.timezone ?? getGlobalSettings().timezone;
+    const scheduleKind: RoutineScheduleKind =
+      input.scheduleKind === "once" ? "once" : "cron";
+    const runOnceAt = input.runOnceAt ?? null;
     const existing = db
-      .prepare("SELECT id, next_run_at FROM routines WHERE id = ?")
-      .get(id) as { id: string; next_run_at: number | null } | undefined;
+      .prepare("SELECT id, next_run_at, schedule_kind, run_once_at FROM routines WHERE id = ?")
+      .get(id) as
+      | {
+          id: string;
+          next_run_at: number | null;
+          schedule_kind?: string;
+          run_once_at?: number | null;
+        }
+      | undefined;
     if (existing) {
       db.prepare(
-        `UPDATE routines SET title = ?, cron = ?, timezone = ?, prompt = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE routines SET title = ?, cron = ?, timezone = ?, schedule_kind = ?, run_once_at = ?, prompt = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
       ).run(
         input.title.trim(),
         input.cron.trim(),
         tz,
+        input.scheduleKind ?? existing.schedule_kind ?? "cron",
+        input.runOnceAt !== undefined
+          ? input.runOnceAt
+          : (existing.run_once_at ?? null),
         input.prompt.trim(),
         input.enabled !== undefined ? Number(input.enabled) : 1,
         input.nextRunAt !== undefined ? input.nextRunAt : existing.next_run_at,
@@ -2003,14 +2063,16 @@ export function createConciergeStore(db: SqlDatabase) {
       );
     } else {
       db.prepare(
-        `INSERT INTO routines (id, agent_id, title, cron, timezone, prompt, enabled, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO routines (id, agent_id, title, cron, timezone, schedule_kind, run_once_at, prompt, enabled, next_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         input.agentId,
         input.title.trim(),
         input.cron.trim(),
         tz,
+        scheduleKind,
+        runOnceAt,
         input.prompt.trim(),
         input.enabled === false ? 0 : 1,
         input.nextRunAt ?? null,
@@ -2089,10 +2151,768 @@ export function createConciergeStore(db: SqlDatabase) {
     );
   }
 
+  function listChannelMembers(channelId: string): ChannelMemberSummaryDto[] {
+    const rows = db
+      .prepare(
+        `SELECT cm.role, a.*
+         FROM channel_members cm
+         JOIN agents a ON a.id = cm.agent_id
+         WHERE cm.channel_id = ?
+         ORDER BY CASE WHEN cm.role = 'lead' THEN 0 ELSE 1 END, cm.joined_at ASC`,
+      )
+      .all(channelId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      roleTitle: String(r.role_title),
+      avatarConfig: parseStoredAvatarConfig(
+        r.avatar_config_json as string | null | undefined,
+      ),
+      avatarColor: String(r.avatar_color),
+      avatarEmoji: String(r.avatar_emoji),
+      activity: (r.activity as AgentActivity) ?? "idle",
+      role: r.role === "lead" ? "lead" : "member",
+    }));
+  }
+
+  function mapChannelRow(r: Record<string, unknown>): ChannelSummaryDto {
+    const channelId = String(r.id);
+    const members = listChannelMembers(channelId);
+    const openTaskRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM channel_tasks
+         WHERE channel_id = ? AND status IN ('todo','running','needs_you')`,
+      )
+      .get(channelId) as { cnt: number };
+    const lastMsgRow = db
+      .prepare(
+        `SELECT body FROM channel_messages
+         WHERE channel_id = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(channelId) as { body: string } | undefined;
+    const leadId = (r.lead_agent_id as string | null) ?? null;
+    const leadMember = leadId ? members.find((m) => m.id === leadId) : null;
+    return {
+      id: channelId,
+      slug: String(r.slug),
+      name: String(r.name),
+      topic: String(r.topic ?? ""),
+      leadAgentId: leadId,
+      leadAgentName: leadMember?.name ?? null,
+      coverSeed: String(r.cover_seed),
+      archived: Boolean(r.archived),
+      memberCount: members.length,
+      openTasksCount: Number(openTaskRow.cnt ?? 0),
+      members,
+      lastMessagePreview: lastMsgRow
+        ? lastMsgRow.body.replace(/\s+/g, " ").trim().slice(0, 120)
+        : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  function listChannels(includeArchived = false): ChannelSummaryDto[] {
+    const rows = (
+      includeArchived
+        ? db.prepare("SELECT * FROM channels ORDER BY updated_at DESC").all()
+        : db
+            .prepare(
+              "SELECT * FROM channels WHERE archived = 0 ORDER BY updated_at DESC",
+            )
+            .all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map(mapChannelRow);
+  }
+
+  function getChannelSummary(channelId: string): ChannelSummaryDto | null {
+    const row = db
+      .prepare("SELECT * FROM channels WHERE id = ?")
+      .get(channelId) as Record<string, unknown> | undefined;
+    return row ? mapChannelRow(row) : null;
+  }
+
+  function createChannel(input: {
+    name: string;
+    topic?: string;
+    leadAgentId?: string | null;
+    memberAgentIds: readonly string[];
+    coverSeed?: string;
+  }): ChannelSummaryDto {
+    const uniqueMembers = Array.from(new Set(input.memberAgentIds.filter(Boolean)));
+    if (uniqueMembers.length === 0) {
+      throw new ConciergeStoreError(
+        "VALIDATION",
+        "A collaborative channel requires at least one assistant member.",
+      );
+    }
+    const leadId =
+      input.leadAgentId && uniqueMembers.includes(input.leadAgentId)
+        ? input.leadAgentId
+        : (uniqueMembers[0] ?? null);
+
+    return withTransaction(db, () => {
+      const now = Date.now();
+      const id = `chn_${randomUUID().slice(0, 8)}`;
+      const baseSlug = slugify(input.name);
+      let slug = baseSlug;
+      let idx = 2;
+      while (db.prepare("SELECT 1 FROM channels WHERE slug = ?").get(slug)) {
+        slug = `${baseSlug}-${idx}`;
+        idx += 1;
+      }
+
+      db.prepare(
+        `INSERT INTO channels (id, slug, name, topic, lead_agent_id, cover_seed, archived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      ).run(
+        id,
+        slug,
+        input.name.trim(),
+        (input.topic ?? "").trim(),
+        leadId,
+        input.coverSeed ?? `${slug}-${id}`,
+        now,
+        now,
+      );
+
+      for (const memberId of uniqueMembers) {
+        db.prepare(
+          `INSERT INTO channel_members (channel_id, agent_id, role, joined_at)
+           VALUES (?, ?, ?, ?)`,
+        ).run(id, memberId, memberId === leadId ? "lead" : "member", now);
+      }
+
+      const created = getChannelSummary(id);
+      if (!created) throw new ConciergeStoreError("NOT_FOUND", "Channel not created");
+      return created;
+    });
+  }
+
+  function archiveChannel(channelId: string, archived = true): void {
+    db.prepare(
+      "UPDATE channels SET archived = ?, updated_at = ? WHERE id = ?",
+    ).run(archived ? 1 : 0, Date.now(), channelId);
+  }
+
+  function getChannelProjection(
+    channelId: string,
+    agentId: string,
+  ): { channelId: string; agentId: string; threadId: string } | null {
+    const row = db
+      .prepare(
+        "SELECT * FROM channel_projections WHERE channel_id = ? AND agent_id = ?",
+      )
+      .get(channelId, agentId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      channelId: String(row.channel_id),
+      agentId: String(row.agent_id),
+      threadId: String(row.thread_id),
+    };
+  }
+
+  function saveChannelProjection(
+    channelId: string,
+    agentId: string,
+    threadId: string,
+  ): void {
+    db.prepare(
+      `INSERT INTO channel_projections (channel_id, agent_id, thread_id, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(channel_id, agent_id) DO UPDATE SET
+         thread_id = excluded.thread_id,
+         updated_at = excluded.updated_at`,
+    ).run(channelId, agentId, threadId, Date.now());
+  }
+
+  function findChannelProjectionByThreadId(
+    threadId: string,
+  ): { channelId: string; agentId: string; threadId: string } | null {
+    const row = db
+      .prepare("SELECT * FROM channel_projections WHERE thread_id = ? LIMIT 1")
+      .get(threadId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      channelId: String(row.channel_id),
+      agentId: String(row.agent_id),
+      threadId: String(row.thread_id),
+    };
+  }
+
+  function listChannelMessages(
+    channelId: string,
+    limit = 120,
+  ): ChannelMessageDto[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM (
+           SELECT m.*, a.avatar_config_json AS sender_avatar_json
+           FROM channel_messages m
+           LEFT JOIN agents a ON a.id = m.sender_agent_id
+           WHERE m.channel_id = ?
+           ORDER BY m.seq DESC LIMIT ?
+         ) ORDER BY seq ASC`,
+      )
+      .all(channelId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      channelId: String(r.channel_id),
+      seq: Number(r.seq),
+      senderKind: r.sender_kind as ChannelMessageDto["senderKind"],
+      senderAgentId: (r.sender_agent_id as string | null) ?? null,
+      senderLabel: String(r.sender_label),
+      senderAvatarConfig: parseStoredAvatarConfig(
+        r.sender_avatar_json as string | null | undefined,
+      ),
+      body: String(r.body),
+      taskId: (r.task_id as string | null) ?? null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  function appendChannelMessage(input: {
+    channelId: string;
+    senderKind: ChannelMessageDto["senderKind"];
+    senderAgentId?: string | null;
+    senderLabel: string;
+    body: string;
+    taskId?: string | null;
+  }): ChannelMessageDto {
+    return withTransaction(db, () => {
+      const seqRow = db
+        .prepare(
+          "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM channel_messages WHERE channel_id = ?",
+        )
+        .get(input.channelId) as { max_seq: number };
+      const seq = Number(seqRow.max_seq) + 1;
+      const id = `cmsg_${randomUUID().slice(0, 8)}`;
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO channel_messages
+         (id, channel_id, seq, sender_kind, sender_agent_id, sender_label, body, task_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.channelId,
+        seq,
+        input.senderKind,
+        input.senderAgentId ?? null,
+        input.senderLabel,
+        input.body,
+        input.taskId ?? null,
+        now,
+      );
+      db.prepare("UPDATE channels SET updated_at = ? WHERE id = ?").run(
+        now,
+        input.channelId,
+      );
+      const agent = input.senderAgentId
+        ? getAgentSummary(input.senderAgentId)
+        : null;
+      return {
+        id,
+        channelId: input.channelId,
+        seq,
+        senderKind: input.senderKind,
+        senderAgentId: input.senderAgentId ?? null,
+        senderLabel: input.senderLabel,
+        senderAvatarConfig: agent?.avatarConfig ?? null,
+        body: input.body,
+        taskId: input.taskId ?? null,
+        createdAt: now,
+      };
+    });
+  }
+
+  function mapChannelTaskRow(
+    r: Record<string, unknown>,
+  ): ChannelTaskDto & { channelName: string } {
+    return {
+      id: String(r.id),
+      channelId: String(r.channel_id),
+      channelName: String(r.channel_name ?? r.channel_id),
+      assigneeAgentId: (r.assignee_agent_id as string | null) ?? null,
+      assigneeAgentName: (r.assignee_agent_name as string | null) ?? null,
+      assigneeAvatarConfig: parseStoredAvatarConfig(
+        r.assignee_avatar_json as string | null | undefined,
+      ),
+      createdByAgentId: (r.created_by_agent_id as string | null) ?? null,
+      title: String(r.title),
+      prompt: String(r.prompt),
+      status: r.status as ChannelTaskStatus,
+      summary: (r.summary as string | null) ?? null,
+      projectionThreadId: (r.projection_thread_id as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  function listChannelTasks(
+    channelId?: string,
+    limit = 60,
+  ): Array<ChannelTaskDto & { channelName: string }> {
+    const sql = channelId
+      ? `SELECT t.*, c.name AS channel_name, a.name AS assignee_agent_name, a.avatar_config_json AS assignee_avatar_json
+         FROM channel_tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_agent_id
+         WHERE t.channel_id = ?
+         ORDER BY t.updated_at DESC LIMIT ?`
+      : `SELECT t.*, c.name AS channel_name, a.name AS assignee_agent_name, a.avatar_config_json AS assignee_avatar_json
+         FROM channel_tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_agent_id
+         WHERE c.archived = 0
+         ORDER BY t.updated_at DESC LIMIT ?`;
+    const rows = (
+      channelId ? db.prepare(sql).all(channelId, limit) : db.prepare(sql).all(limit)
+    ) as Array<Record<string, unknown>>;
+    return rows.map(mapChannelTaskRow);
+  }
+
+  function getChannelTask(taskId: string): ChannelTaskDto | null {
+    const row = db
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.name AS assignee_agent_name, a.avatar_config_json AS assignee_avatar_json
+         FROM channel_tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_agent_id
+         WHERE t.id = ?`,
+      )
+      .get(taskId) as Record<string, unknown> | undefined;
+    return row ? mapChannelTaskRow(row) : null;
+  }
+
+  function findActiveChannelTaskByProjectionThread(
+    threadId: string,
+  ): ChannelTaskDto | null {
+    const row = db
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.name AS assignee_agent_name, a.avatar_config_json AS assignee_avatar_json
+         FROM channel_tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_agent_id
+         WHERE t.projection_thread_id = ? AND t.status IN ('todo','running')
+         ORDER BY t.updated_at DESC LIMIT 1`,
+      )
+      .get(threadId) as Record<string, unknown> | undefined;
+    return row ? mapChannelTaskRow(row) : null;
+  }
+
+  function createChannelTask(input: {
+    channelId: string;
+    assigneeAgentId: string | null;
+    createdByAgentId?: string | null;
+    title: string;
+    prompt: string;
+    status?: ChannelTaskStatus;
+    projectionThreadId?: string | null;
+  }): ChannelTaskDto {
+    const id = `ctk_${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO channel_tasks
+       (id, channel_id, assignee_agent_id, created_by_agent_id, title, prompt, status, projection_thread_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.channelId,
+      input.assigneeAgentId,
+      input.createdByAgentId ?? null,
+      input.title.trim(),
+      input.prompt.trim(),
+      input.status ?? "todo",
+      input.projectionThreadId ?? null,
+      now,
+      now,
+    );
+    const created = getChannelTask(id);
+    if (!created) throw new ConciergeStoreError("NOT_FOUND", "Channel task not created");
+    return created;
+  }
+
+  function updateChannelTask(
+    taskId: string,
+    patch: Partial<{
+      assigneeAgentId: string | null;
+      status: ChannelTaskStatus;
+      summary: string | null;
+      projectionThreadId: string | null;
+    }>,
+  ): ChannelTaskDto {
+    const existing = getChannelTask(taskId);
+    if (!existing) throw new ConciergeStoreError("NOT_FOUND", "Channel task missing");
+    const next = { ...existing, ...patch };
+    const now = Date.now();
+    db.prepare(
+      `UPDATE channel_tasks SET
+         assignee_agent_id = ?, status = ?, summary = ?, projection_thread_id = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      next.assigneeAgentId,
+      next.status,
+      next.summary,
+      next.projectionThreadId,
+      now,
+      taskId,
+    );
+    const updated = getChannelTask(taskId);
+    if (!updated) throw new ConciergeStoreError("NOT_FOUND", "Updated channel task missing");
+    return updated;
+  }
+
+  function getChannelDetail(channelId: string): ChannelDetailDto {
+    const channel = getChannelSummary(channelId);
+    if (!channel) throw new ConciergeStoreError("NOT_FOUND", "Channel not found");
+    return {
+      channel,
+      messages: listChannelMessages(channelId, 120),
+      tasks: listChannelTasks(channelId, 60),
+    };
+  }
+
+  function mapLessonProposalRow(r: Record<string, unknown>): LessonProposalDto {
+    return {
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      agentName: String(r.agent_name ?? r.agent_id),
+      sourceKind: r.source_kind as LessonProposalDto["sourceKind"],
+      sourceRefId: (r.source_ref_id as string | null) ?? null,
+      targetKind: r.target_kind as LessonProposalDto["targetKind"],
+      title: String(r.title),
+      rationale: String(r.rationale),
+      proposedContent: String(r.proposed_content),
+      status: r.status as LessonProposalDto["status"],
+      createdAt: Number(r.created_at),
+      decidedAt: (r.decided_at as number | null) ?? null,
+    };
+  }
+
+  function listLessonProposals(options?: {
+    agentId?: string;
+    status?: "pending" | "all";
+  }): LessonProposalDto[] {
+    const status = options?.status ?? "pending";
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (options?.agentId) {
+      conditions.push("lp.agent_id = ?");
+      params.push(options.agentId);
+    }
+    if (status === "pending") {
+      conditions.push("lp.status = 'pending'");
+    }
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const sql = `SELECT lp.*, a.name AS agent_name
+      FROM lesson_proposals lp
+      JOIN agents a ON a.id = lp.agent_id
+      ${whereClause}
+      ORDER BY lp.created_at DESC LIMIT 80`;
+    const rows = db.prepare(sql).all(...(params as string[])) as Array<
+      Record<string, unknown>
+    >;
+    return rows.map(mapLessonProposalRow);
+  }
+
+  function getLessonProposal(proposalId: string): LessonProposalDto | null {
+    const row = db
+      .prepare(
+        `SELECT lp.*, a.name AS agent_name
+         FROM lesson_proposals lp
+         JOIN agents a ON a.id = lp.agent_id
+         WHERE lp.id = ?`,
+      )
+      .get(proposalId) as Record<string, unknown> | undefined;
+    return row ? mapLessonProposalRow(row) : null;
+  }
+
+  function createLessonProposal(input: {
+    agentId: string;
+    sourceKind: LessonProposalDto["sourceKind"];
+    sourceRefId?: string | null;
+    targetKind: LessonProposalDto["targetKind"];
+    title: string;
+    rationale: string;
+    proposedContent: string;
+  }): LessonProposalDto {
+    const combined = `${input.title}\n${input.rationale}\n${input.proposedContent}`;
+    const sensitive = detectSensitiveContent(combined);
+    if (sensitive.length > 0) {
+      throw new ConciergeStoreError(
+        "SENSITIVE_REJECTED",
+        "Sensitive credentials detected; refused to store lesson proposal.",
+      );
+    }
+    const id = `lsn_${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO lesson_proposals
+       (id, agent_id, source_kind, source_ref_id, target_kind, title, rationale, proposed_content, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    ).run(
+      id,
+      input.agentId,
+      input.sourceKind,
+      input.sourceRefId ?? null,
+      input.targetKind,
+      input.title.trim().slice(0, 120),
+      input.rationale.trim().slice(0, 600),
+      input.proposedContent.trim().slice(0, 2000),
+      now,
+    );
+    const created = getLessonProposal(id);
+    if (!created) throw new ConciergeStoreError("NOT_FOUND", "Lesson proposal not created");
+    return created;
+  }
+
+  function updateLessonProposalStatus(
+    proposalId: string,
+    status: "accepted" | "dismissed",
+  ): LessonProposalDto {
+    const existing = getLessonProposal(proposalId);
+    if (!existing) {
+      throw new ConciergeStoreError("NOT_FOUND", "Lesson proposal not found");
+    }
+    const now = Date.now();
+    db.prepare(
+      "UPDATE lesson_proposals SET status = ?, decided_at = ? WHERE id = ?",
+    ).run(status, now, proposalId);
+    const updated = getLessonProposal(proposalId);
+    if (!updated) throw new ConciergeStoreError("NOT_FOUND", "Updated proposal missing");
+    return updated;
+  }
+
+  function recordUsageDelta(input: {
+    agentId: string | null;
+    threadId: string;
+    providerId: string;
+    model: string;
+    sourceKind: "chat" | "worker" | "routine" | "channel" | "exchange";
+    currentTotalTokens: number;
+    currentInputTokens?: number;
+    currentOutputTokens?: number;
+    currentCostUsdCents?: number;
+  }): void {
+    const now = Date.now();
+    const currentTokens = Math.max(0, Math.round(input.currentTotalTokens));
+    const currentCost = Math.max(0, Number(input.currentCostUsdCents ?? 0));
+
+    withTransaction(db, () => {
+      const wm = db
+        .prepare("SELECT * FROM thread_usage_watermarks WHERE thread_id = ?")
+        .get(input.threadId) as
+        | { last_total_tokens: number; last_cost_usd_cents: number }
+        | undefined;
+
+      const prevTokens = Number(wm?.last_total_tokens ?? 0);
+      const prevCost = Number(wm?.last_cost_usd_cents ?? 0);
+      // If context rolled or compacted downwards, credit currentTokens safely as new delta.
+      const deltaTokens =
+        currentTokens >= prevTokens ? currentTokens - prevTokens : currentTokens;
+      const deltaCost =
+        currentCost >= prevCost ? currentCost - prevCost : currentCost;
+
+      db.prepare(
+        `INSERT INTO usage_events
+         (id, agent_id, thread_id, provider_id, model, source_kind, input_tokens, output_tokens, total_tokens, cost_usd_cents, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        `usg_${randomUUID().slice(0, 8)}`,
+        input.agentId,
+        input.threadId,
+        input.providerId,
+        input.model,
+        input.sourceKind,
+        Math.max(0, Math.round(input.currentInputTokens ?? 0)),
+        Math.max(0, Math.round(input.currentOutputTokens ?? 0)),
+        deltaTokens,
+        deltaCost,
+        now,
+      );
+
+      db.prepare(
+        `INSERT INTO thread_usage_watermarks (thread_id, last_total_tokens, last_cost_usd_cents, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           last_total_tokens = excluded.last_total_tokens,
+           last_cost_usd_cents = excluded.last_cost_usd_cents,
+           updated_at = excluded.updated_at`,
+      ).run(input.threadId, currentTokens, currentCost, now);
+    });
+  }
+
+  function queryUsageStats(days: number): {
+    totals: { tokens: number; turns: number; costUsdCents: number };
+    dailySeries: Array<{ day: string; tokens: number; turns: number }>;
+    byAgent: Array<{
+      agentId: string;
+      agentName: string;
+      avatarConfig: AvatarConfigDto | null;
+      avatarColor: string;
+      avatarEmoji: string;
+      tokens: number;
+      turns: number;
+      runsToday: number;
+      dailyBudget: number;
+    }>;
+    byProviderModel: Array<{
+      providerId: string;
+      model: string;
+      tokens: number;
+      turns: number;
+    }>;
+  } {
+    const safeDays = days >= 30 ? 30 : 7;
+    const now = new Date();
+    const startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (safeDays - 1));
+    const sinceMs = startDate.getTime();
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM usage_events WHERE created_at >= ? ORDER BY created_at ASC`,
+      )
+      .all(sinceMs) as Array<Record<string, unknown>>;
+
+    const dayBuckets = new Map<string, { tokens: number; turns: number }>();
+    for (let i = 0; i < safeDays; i += 1) {
+      const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      dayBuckets.set(key, { tokens: 0, turns: 0 });
+    }
+
+    let totalTokens = 0;
+    let totalTurns = 0;
+    let totalCostUsdCents = 0;
+    const agentAgg = new Map<string, { tokens: number; turns: number }>();
+    const modelAgg = new Map<string, { providerId: string; model: string; tokens: number; turns: number }>();
+
+    for (const r of rows) {
+      const tokens = Number(r.total_tokens ?? 0);
+      const cost = Number(r.cost_usd_cents ?? 0);
+      const createdAt = Number(r.created_at);
+      const d = new Date(createdAt);
+      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      totalTokens += tokens;
+      totalTurns += 1;
+      totalCostUsdCents += cost;
+
+      const bucket = dayBuckets.get(dayKey);
+      if (bucket) {
+        bucket.tokens += tokens;
+        bucket.turns += 1;
+      }
+
+      const aid = (r.agent_id as string | null) ?? "unassigned";
+      const prevA = agentAgg.get(aid) ?? { tokens: 0, turns: 0 };
+      prevA.tokens += tokens;
+      prevA.turns += 1;
+      agentAgg.set(aid, prevA);
+
+      const providerId = String(r.provider_id || "default");
+      const model = String(r.model || "default");
+      const pmKey = `${providerId}::${model}`;
+      const prevM = modelAgg.get(pmKey) ?? { providerId, model, tokens: 0, turns: 0 };
+      prevM.tokens += tokens;
+      prevM.turns += 1;
+      modelAgg.set(pmKey, prevM);
+    }
+
+    const settings = getGlobalSettings();
+    const agents = listAgents(false);
+    const byAgent = agents.map((agent) => {
+      const agg = agentAgg.get(agent.id) ?? { tokens: 0, turns: 0 };
+      const policy = getAutonomyPolicy(agent.id);
+      return {
+        agentId: agent.id,
+        agentName: agent.name,
+        avatarConfig: agent.avatarConfig,
+        avatarColor: agent.avatarColor,
+        avatarEmoji: agent.avatarEmoji,
+        tokens: agg.tokens,
+        turns: agg.turns,
+        runsToday: countTodayDecisions(agent.id),
+        dailyBudget: policy.dailyBudgetOverride ?? settings.dailyAutonomyBudget,
+      };
+    });
+
+    const dailySeries = Array.from(dayBuckets.entries()).map(([day, val]) => ({
+      day,
+      tokens: val.tokens,
+      turns: val.turns,
+    }));
+
+    const byProviderModel = Array.from(modelAgg.values()).sort(
+      (a, b) => b.tokens - a.tokens || b.turns - a.turns,
+    );
+
+    return {
+      totals: {
+        tokens: totalTokens,
+        turns: totalTurns,
+        costUsdCents: Number(totalCostUsdCents.toFixed(2)),
+      },
+      dailySeries,
+      byAgent,
+      byProviderModel,
+    };
+  }
+
+  function getTasksInbox(): TasksInboxDto {
+    const approvals = listApprovals("pending");
+    const humanTasks = listHumanTasks(false);
+    const allAgents = new Map(listAgents(true).map((a) => [a.id, a]));
+    const workerTasks = listWorkerTasks().slice(0, 40).map((w) => {
+      const ag = allAgents.get(w.agentId);
+      return {
+        ...w,
+        agentName: ag?.name ?? w.agentId,
+        agentAvatarConfig: ag?.avatarConfig ?? null,
+      };
+    });
+    const channelTasks = listChannelTasks(undefined, 40);
+    const lessonProposals = listLessonProposals({ status: "pending" });
+
+    const waitingWorkers = workerTasks.filter((w) => w.status === "waiting").length;
+    const runningWorkers = workerTasks.filter(
+      (w) => w.status === "queued" || w.status === "running",
+    ).length;
+    const runningChannel = channelTasks.filter((t) => t.status === "running").length;
+    const needsYouChannel = channelTasks.filter((t) => t.status === "needs_you").length;
+    const todoChannel = channelTasks.filter((t) => t.status === "todo").length;
+    const doneWorkers = workerTasks.filter(
+      (w) => w.status === "done" || w.status === "failed" || w.status === "stopped",
+    ).length;
+    const doneChannel = channelTasks.filter(
+      (t) => t.status === "done" || t.status === "cancelled",
+    ).length;
+
+    return {
+      approvals,
+      humanTasks,
+      workerTasks,
+      channelTasks,
+      lessonProposals,
+      counts: {
+        needsYou:
+          approvals.length +
+          humanTasks.length +
+          waitingWorkers +
+          needsYouChannel +
+          lessonProposals.length,
+        inProgress: runningWorkers + runningChannel,
+        todo: todoChannel,
+        completed: doneWorkers + doneChannel,
+      },
+    };
+  }
+
   function isConciergeOwnedThread(threadId: string): boolean {
     if (findAgentByRootThreadId(threadId)) return true;
     if (findWorkerTaskByThreadId(threadId)) return true;
     if (findAgentExchangeByThreadId(threadId)) return true;
+    if (findChannelProjectionByThreadId(threadId)) return true;
     return false;
   }
 
@@ -2106,6 +2926,11 @@ export function createConciergeStore(db: SqlDatabase) {
     const recentDecisions = listDecisionLog(25);
     const agents = listAgents(false);
     const workers = listWorkerTasks();
+    const pendingLessons = listLessonProposals({ status: "pending" }).length;
+    const waitingWorkers = workers.filter((w) => w.status === "waiting").length;
+    const needsYouChannel = listChannelTasks(undefined, 80).filter(
+      (t) => t.status === "needs_you",
+    ).length;
 
     return {
       globalPaused: settings.globalPaused,
@@ -2126,6 +2951,13 @@ export function createConciergeStore(db: SqlDatabase) {
         runningWorkers: workers.filter(
           (w) => w.status === "queued" || w.status === "running",
         ).length,
+        pendingLessons,
+        tasksNeedsYouCount:
+          approvals.length +
+          humanTasks.length +
+          waitingWorkers +
+          needsYouChannel +
+          pendingLessons,
       },
     };
   }
@@ -2134,6 +2966,7 @@ export function createConciergeStore(db: SqlDatabase) {
     return {
       sections: listSections(),
       agents: listAgents(true),
+      channels: listChannels(false),
       settings: getGlobalSettings(),
       todayCounts: getTodaySnapshot().counts,
     };
@@ -2166,6 +2999,7 @@ export function createConciergeStore(db: SqlDatabase) {
           roleTitle: chiefTpl.roleTitle.zh,
           avatarEmoji: chiefTpl.avatarEmoji,
           avatarColor: chiefTpl.avatarColor,
+          avatarConfig: chiefTpl.avatarConfig,
           sectionId: personalSec.id,
           autonomyLevel: chiefTpl.defaultAutonomy,
           instructions: chiefTpl.instructions.zh,
@@ -2269,6 +3103,28 @@ export function createConciergeStore(db: SqlDatabase) {
     updateBriefingStatus,
     getTodaySnapshot,
     getWorkspaceOverview,
+    getTasksInbox,
+    listChannels,
+    getChannelSummary,
+    getChannelDetail,
+    createChannel,
+    archiveChannel,
+    getChannelProjection,
+    saveChannelProjection,
+    findChannelProjectionByThreadId,
+    listChannelMessages,
+    appendChannelMessage,
+    listChannelTasks,
+    getChannelTask,
+    findActiveChannelTaskByProjectionThread,
+    createChannelTask,
+    updateChannelTask,
+    listLessonProposals,
+    getLessonProposal,
+    createLessonProposal,
+    updateLessonProposalStatus,
+    recordUsageDelta,
+    queryUsageStats,
     ensureDefaultSeed,
     refreshContextCacheForAgent,
     isConciergeOwnedThread,
