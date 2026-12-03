@@ -51,6 +51,12 @@ was deliberate.
 owners. The mode changes only where conversations are drawn: Threads expands a
 workspace into thread families and keeps Pinned above the tree; Workspaces stops
 at the workspace and draws its conversations as tabs under the thread header.
+In the non-compact strip, the selected conversation renders as a 3-piece
+browser-tab cutout (`cap-start`, `body`, `cap-end`) over a recessed track so its
+`var(--background)` fill merges seamlessly into the conversation canvas below;
+tab clicks launch optimistic compositor-only Web Animations API keyframes
+immediately and hand off `document.timeline` `startTime` plus per-workspace
+scroll offset across host header remounts.
 
 **Feature Hub** is the single multi-repo workspace cockpit with four tabs:
 **Overview** (brief, external references, park/wake), **Changes** (a

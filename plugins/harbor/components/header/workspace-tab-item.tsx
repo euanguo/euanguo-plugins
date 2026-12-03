@@ -195,6 +195,7 @@ export function WorkspaceTabItem({
       <div
         ref={active ? activeRef : undefined}
         data-tab-pill=""
+        data-tab-id={tab.thread.id}
         data-active={active ? "true" : undefined}
         className={cn(
           TAB_CLASS,

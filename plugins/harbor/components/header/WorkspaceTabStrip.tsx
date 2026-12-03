@@ -1,5 +1,5 @@
 import { experimental_useProviders as useProviders } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   WorkspaceCompactTabBar,
   WorkspaceTabSwitcher,
@@ -12,6 +12,7 @@ import {
 } from "@/components/header/workspace-tab-item";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import { WorkspaceTabShape } from "@/components/header/WorkspaceTabShape";
+import type { TabShapeController } from "@/hooks/tab-strip-motion";
 import { useNarrowPane } from "@/hooks/use-narrow-pane";
 import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
@@ -25,6 +26,7 @@ import { cn } from "@/lib/ui/utils";
 export function WorkspaceTabStrip({
   tabs,
   activeThreadId,
+  scopeKey = null,
   untitled,
   newChatLabel = "New conversation in this workspace",
   onNewChat,
@@ -40,6 +42,7 @@ export function WorkspaceTabStrip({
 }: {
   tabs: readonly WorkspaceTab[];
   activeThreadId: string | null;
+  scopeKey?: string | null;
   untitled: boolean;
   newChatLabel?: string;
   onNewChat(): void;
@@ -58,6 +61,12 @@ export function WorkspaceTabStrip({
   const { ref: stripRef, narrow: narrowPane } = useNarrowPane();
   const compact = compactViewport || narrowPane;
   const activeRef = useRef<HTMLDivElement | null>(null);
+  const shapeControllerRef = useRef<TabShapeController | null>(null);
+  const pendingNavRef = useRef<{
+    cancelled: boolean;
+    timerId: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const [optimisticThreadId, setOptimisticThreadId] = useState<string | null>(null);
   const { providers } = useProviders();
   const providerInfoById = useMemo<ReadonlyMap<string, ProviderGlyphInfo>>(
     () =>
@@ -70,26 +79,77 @@ export function WorkspaceTabStrip({
     [providers],
   );
 
+  const cancelPendingNav = useCallback(() => {
+    const pending = pendingNavRef.current;
+    if (pending === null) return;
+    pending.cancelled = true;
+    if (pending.timerId !== null) clearTimeout(pending.timerId);
+    pendingNavRef.current = null;
+  }, []);
+
+  useEffect(() => cancelPendingNav, [cancelPendingNav]);
+
+  useEffect(() => {
+    setOptimisticThreadId(null);
+  }, [activeThreadId, untitled]);
+
+  useEffect(() => {
+    if (optimisticThreadId === null) return;
+    const timer = setTimeout(() => setOptimisticThreadId(null), 1000);
+    return () => clearTimeout(timer);
+  }, [optimisticThreadId]);
+
+  const effectiveActiveId = untitled ? "__untitled__" : (optimisticThreadId ?? activeThreadId);
+
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeThreadId, compact]);
+  }, [activeThreadId, compact, tabs.length]);
 
   const pinnedTabs = tabs.filter((tab) => tab.thread.isPinned);
   const scrollingTabs = tabs.filter((tab) => !tab.thread.isPinned);
   const singleScrollingTab =
     !untitled && pinnedTabs.length === 0 && scrollingTabs.length === 1;
 
+  const handleOpenTab =
+    onOpenTab === undefined
+      ? undefined
+      : (tab: WorkspaceTab) => {
+          cancelPendingNav();
+          if (!compact && tab.thread.id !== effectiveActiveId) {
+            const ready = shapeControllerRef.current?.slideToTab(tab.thread.id) ?? null;
+            setOptimisticThreadId(tab.thread.id);
+            if (ready !== null) {
+              const token: {
+                cancelled: boolean;
+                timerId: ReturnType<typeof setTimeout> | null;
+              } = { cancelled: false, timerId: null };
+              pendingNavRef.current = token;
+              const fire = () => {
+                if (token.cancelled) return;
+                token.cancelled = true;
+                if (token.timerId !== null) clearTimeout(token.timerId);
+                if (pendingNavRef.current === token) pendingNavRef.current = null;
+                onOpenTab(tab);
+              };
+              token.timerId = setTimeout(fire, 50);
+              void ready.then(fire, () => {});
+              return;
+            }
+          }
+          onOpenTab(tab);
+        };
+
   const switcher =
-    onOpenTab === undefined ? null : (
+    handleOpenTab === undefined ? null : (
       <WorkspaceTabSwitcher
         tabs={tabs}
-        activeThreadId={activeThreadId}
+        activeThreadId={effectiveActiveId}
         untitled={untitled}
         compact={compact}
         touchSized={compactViewport}
         closable={closable}
         canParkTab={canParkTab}
-        onOpenTab={onOpenTab}
+        onOpenTab={handleOpenTab}
         onCloseTab={onCloseTab}
         onSnooze={onSnooze}
         onTogglePin={onTogglePin}
@@ -102,13 +162,13 @@ export function WorkspaceTabStrip({
       key={tab.thread.id}
       tab={tab}
       tabs={tabs}
-      active={tab.thread.id === activeThreadId}
+      active={tab.thread.id === effectiveActiveId}
       activeRef={activeRef}
       closable={closable}
       singleScrollingTab={singleScrollingTab}
       providerInfoById={providerInfoById}
       canParkTab={canParkTab}
-      onOpenTab={onOpenTab}
+      onOpenTab={handleOpenTab}
       onCloseTab={onCloseTab}
       onTogglePin={onTogglePin}
       onSnooze={onSnooze}
@@ -138,7 +198,11 @@ export function WorkspaceTabStrip({
         />
       ) : (
         <>
-          <WorkspaceTabShape />
+          <WorkspaceTabShape
+            scopeKey={scopeKey}
+            activeTabId={effectiveActiveId}
+            controllerRef={shapeControllerRef}
+          />
           <button
             type="button"
             aria-label={newChatLabel}
@@ -155,7 +219,7 @@ export function WorkspaceTabStrip({
           >
             {pinnedTabs.length === 0 ? null : (
               <>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1 pl-1.5">
                   {pinnedTabs.map(renderTab)}
                 </div>
                 {scrollingTabs.length === 0 ? null : (
@@ -164,7 +228,12 @@ export function WorkspaceTabStrip({
               </>
             )}
             {untitled ? (
-              <div className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")} data-active="true">
+              <div
+                className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")}
+                data-tab-pill=""
+                data-tab-id="__untitled__"
+                data-active="true"
+              >
                 <span
                   role="tab"
                   tabIndex={0}
@@ -185,7 +254,7 @@ export function WorkspaceTabStrip({
                 ) : null}
               </div>
             ) : null}
-            <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px]">
               {scrollingTabs.map(renderTab)}
             </ScrollStrip>
           </div>

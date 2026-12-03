@@ -1,270 +1,123 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
-/**
- * The two ways a small tab strip shows which tab is selected.
- *
- * Both are one absolutely positioned surface sized and placed from layout, so a
- * switch reads as movement rather than a background blinking from one label to
- * the next. The tabs keep their own hover and focus states on top of it, which
- * is why it never has to be hit-tested.
- *
- * - `useSlidingPill` is the plain pill for a strip of equal-width chips.
- * - `useTabShape` is the browser-tab surface for the conversation strip: it
- *   hangs from the selected tab's top edge down to the strip's bottom edge,
- *   border included, so it covers the hairline and joins the canvas below.
- */
+import {
+  type Clip,
+  type SlideMemory,
+  type TabShapeFrame,
+  type TabShapeMemory,
+  buildTabShapeKeyframes,
+  computeRevealScrollLeft,
+  pieceTransforms,
+  sameTabShapeFrame,
+  SCROLL_REVEAL_PADDING_PX,
+  slidingPillFrame,
+  slideEdgesAt,
+  TAB_SHAPE_BODY_BASE_WIDTH,
+  TAB_SHAPE_CAP_OVERLAP_PX,
+  TAB_SHAPE_DURATION_MS,
+  TAB_SHAPE_EASING,
+  tabEdgeDelays,
+  tabShapeFrame,
+  tabShapeReplay,
+} from "../lib/ui/tab-strip-motion-math.ts";
 
-/** Rendered inside the strip; the hook places it. */
+export {
+  buildTabShapeKeyframes,
+  computeRevealScrollLeft,
+  easedProgress,
+  pieceTransforms,
+  SCROLL_REVEAL_PADDING_PX,
+  slideAt,
+  slideEdgesAt,
+  slidingPillFrame,
+  TAB_SHAPE_BODY_BASE_WIDTH,
+  TAB_SHAPE_CAP_OVERLAP_PX,
+  TAB_SHAPE_DURATION_MS,
+  TAB_SHAPE_EASING,
+  TAB_SHAPE_TRAILING_DELAY_MS,
+  tabEdgeDelays,
+  tabShapeFrame,
+  tabShapeReplay,
+  type Bezier,
+  type SlideMemory,
+  type SlidingPillFrame,
+  type TabShapeFrame,
+  type TabShapeMemory,
+  type TabShapeReplayResult,
+} from "../lib/ui/tab-strip-motion-math.ts";
+
+/** Rendered inside `SegmentedBar`; all items are `flex-1` so only transform animates. */
 export const SLIDING_PILL_CLASS =
-  "pointer-events-none absolute top-0 left-0 z-0 rounded-md opacity-0 transition-[transform,width,height] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none data-[initializing=true]:transition-none";
+  "pointer-events-none absolute top-0 left-0 z-0 rounded-md opacity-0 transition-[transform] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none data-[initializing=true]:transition-none";
 
-interface Box {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-interface Clip {
-  readonly left: number;
-  readonly right: number;
-}
-
-export interface SlidingPillFrame {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface TabShapeFrame {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-  /** The tab is cut by its scroller: that side has no edge to draw a corner on. */
-  readonly clipStart: boolean;
-  readonly clipEnd: boolean;
-}
-
-/**
- * Where the pill sits, in the strip's own coordinates.
- *
- * `clip` is the visible box of the scroll container the tab lives in: a tab half
- * scrolled out of view takes the pill with it, cut at the edge instead of
- * floating over its neighbours.
- */
-export function slidingPillFrame(
-  strip: Pick<Box, "left" | "top">,
-  active: Box,
-  clip: Clip | null = null,
-): SlidingPillFrame {
-  const { start, end } = span(active, clip);
-  return {
-    left: start - strip.left,
-    top: active.top - strip.top,
-    width: Math.max(0, end - start),
-    height: active.height,
-  };
-}
-
-/**
- * Where the tab shape sits, in the strip's own coordinates.
- *
- * Two edges rather than a left and a width: the shape stretches on a switch —
- * its leading edge leaves immediately, its trailing edge catches up a beat
- * later — so the two sides are animated separately.
- *
- * `row` is the strip's border box, which is why the height reaches the bottom of
- * it: that last pixel is the hairline, and covering it is what makes the shape
- * read as part of the canvas under the strip instead of a chip on top of it.
- *
- * The clip flags are read from the clamp, not from a tolerance band. A strip
- * whose first tab sits flush against the scroller's edge is not clipped, and
- * squaring off that corner is the one thing the eye notices immediately.
- */
-export function tabShapeFrame(
-  row: { readonly left: number; readonly top: number; readonly bottom: number },
-  active: Box,
-  clip: Clip | null = null,
-): TabShapeFrame {
-  const { start, end, clipStart, clipEnd } = span(active, clip);
-  const left = start - row.left;
-  const width = Math.max(0, end - start);
-  return {
-    left,
-    top: active.top - row.top,
-    height: Math.max(0, row.bottom - active.top),
-    width,
-    clipStart,
-    clipEnd,
-  };
-}
-
-function span(active: Box, clip: Clip | null): { start: number; end: number; clipStart: boolean; clipEnd: boolean } {
-  if (clip === null) {
-    return { start: active.left, end: active.left + active.width, clipStart: false, clipEnd: false };
-  }
-  const start = Math.max(active.left, clip.left);
-  const end = Math.min(active.left + active.width, clip.right);
-  return {
-    start,
-    end,
-    clipStart: start > active.left + 0.5,
-    clipEnd: end < active.left + active.width - 0.5,
-  };
-}
-
-/** A cubic-bezier easing as its four control points. */
-export type Bezier = readonly [number, number, number, number];
-
-/**
- * The slide the previous mount started, so an interrupted switch can pick the
- * shape up where it actually is rather than where it was heading.
- */
-export interface SlideMemory {
-  readonly from: TabShapeFrame;
-  readonly to: TabShapeFrame;
-  readonly startedAt: number;
-  readonly duration: number;
-  readonly delay: number;
-  readonly easing: Bezier;
-}
-
-/** `y` of the eased curve at linear time `x`, by bisecting the bezier. */
-export function easedProgress(x: number, [x1, y1, x2, y2]: Bezier): number {
-  const t = Math.min(1, Math.max(0, x));
-  if (t === 0 || t === 1) return t;
-  const bezier = (u: number, a: number, b: number) => 3 * a * u * (1 - u) ** 2 + 3 * b * u ** 2 * (1 - u) + u ** 3;
-  let low = 0;
-  let high = 1;
-  for (let i = 0; i < 20; i += 1) {
-    const mid = (low + high) / 2;
-    if (bezier(mid, x1, x2) < t) low = mid;
-    else high = mid;
-  }
-  return bezier((low + high) / 2, y1, y2);
-}
-
-/**
- * Where the shape is, visually, part way through a slide.
- *
- * The left edge leaves at once and the width settles a beat later, so the two
- * are read as separate progress values rather than one.
- */
-export function slideAt(
-  slide: SlideMemory,
-  now: number,
-): { readonly left: number; readonly width: number } | null {
-  const elapsed = now - slide.startedAt;
-  if (elapsed < 0) return null;
-  if (elapsed > slide.delay + slide.duration) return null;
-  const progress = (delay: number) => {
-    const t = (elapsed - delay) / slide.duration;
-    return t <= 0 ? 0 : easedProgress(t, slide.easing);
-  };
-  const leftP = progress(0);
-  const widthP = progress(slide.delay);
-  return {
-    left: slide.from.left + (slide.to.left - slide.from.left) * leftP,
-    width: slide.from.width + (slide.to.width - slide.from.width) * widthP,
-  };
-}
-
-/** `200ms` and `cubic-bezier(0.22, 1, 0.36, 1)` as the element resolved them. */
-function timingOf(element: HTMLElement): { duration: number; easing: Bezier } | null {
-  const style = getComputedStyle(element);
-  const duration = Number.parseFloat(style.transitionDuration) * 1000;
-  const match = style.transitionTimingFunction.match(/cubic-bezier\(([^)]+)\)/);
-  const group = match?.[1];
-  if (!Number.isFinite(duration) || group === undefined) return null;
-  const points = group.split(",").map((value) => Number.parseFloat(value));
-  if (points.length !== 4 || points.some((value) => !Number.isFinite(value))) return null;
-  return { duration, easing: points as unknown as Bezier };
-}
-
-/**
- * Where the shape was, and which strip it was in.
- *
- * Modules are cached, so this outlives a remount: bb replaces the whole header
- * row whenever the conversation changes, and the element carrying the previous
- * position is gone by the time the next one mounts. Without it every switch is a
- * first placement — and a first placement must not animate, or the shape would
- * fly in from wherever it happened to start.
- *
- * The strip's own box is the identity, not a name passed down from React: a
- * strip that mounts before its workspace resolves still has the same geometry as
- * the one it replaced, while a second pane at another offset is a different
- * strip and never inherits a slide from this one.
- */
-interface TabShapeMemory {
-  readonly frame: TabShapeFrame;
-  readonly stripLeft: number;
-  readonly stripWidth: number;
-  /** Set while a slide is in flight, so the next mount can interrupt it. */
-  readonly slide: SlideMemory | null;
-}
+const SAVED_SCROLL_MAX_ENTRIES = 64;
+const ACTIVE = '[data-active="true"]';
+const TAB_PILL = "[data-tab-pill]";
+const SCROLLER = "[data-harbor-scroll-strip]";
 
 let previousShape: TabShapeMemory | null = null;
+const savedScrollByScope = new Map<string, number>();
 
-function sameFrame(a: TabShapeFrame, b: TabShapeFrame): boolean {
-  return (
-    Math.abs(a.left - b.left) < 0.5 &&
-    Math.abs(a.width - b.width) < 0.5 &&
-    Math.abs(a.top - b.top) < 0.5 &&
-    Math.abs(a.height - b.height) < 0.5
-  );
+function rememberScroll(scopeKey: string | null | undefined, scrollLeft: number): void {
+  if (!scopeKey) return;
+  if (savedScrollByScope.has(scopeKey)) savedScrollByScope.delete(scopeKey);
+  savedScrollByScope.set(scopeKey, scrollLeft);
+  if (savedScrollByScope.size > SAVED_SCROLL_MAX_ENTRIES) {
+    const oldest = savedScrollByScope.keys().next().value;
+    if (oldest !== undefined) savedScrollByScope.delete(oldest);
+  }
 }
 
-/**
- * What a freshly mounted shape should do: slide in from `previous`, or snap.
- *
- * Snapping is the honest answer when there is no history, when the shape is not
- * even in this strip any more, or when it is already where it belongs. The strip
- * is allowed to have changed width on the way — opening a panel between two
- * conversations is not a reason to lose the slide — so what is checked is that
- * the old spot still exists in the strip, and that the strip is the same one: a
- * second pane starts at its own offset and never inherits a slide from this one.
- */
-export function tabShapeReplay(
-  previous: TabShapeMemory | null,
-  frame: TabShapeFrame,
-  strip: { readonly left: number; readonly width: number },
-  now: number,
-): { readonly from: TabShapeFrame } | null {
-  if (previous === null) return null;
-  if (Math.abs(previous.stripLeft - strip.left) > 8) return null;
-  // A switch that interrupts a slide starts from where the shape actually is,
-  // not from where that slide was heading: that is what keeps a quick
-  // click-click-click from teleporting on every other press.
-  const live = previous.slide === null ? null : slideAt(previous.slide, now);
-  const from = live === null ? previous.frame : { ...previous.frame, left: live.left, width: live.width };
-  if (from.left < -1) return null;
-  if (from.left + from.width > strip.width + 1) return null;
-  if (sameFrame(from, frame)) return null;
-  return { from };
-}
+type SyncReason = "mount" | "scroll" | "resize" | "mutation" | "verify";
 
 /**
- * Runs `sync` now, then once per frame whenever what it measured can have moved:
- * the strip resized, a tab added, closed or retitled, or a sideways scroll inside
- * it. One placement per frame, because each one forces a layout to read.
+ * Runs `sync` on mount and whenever geometry or selection changes, tagging the
+ * trigger so running slides skip layout reads on benign mutations while never
+ * missing genuine row resizes or scrolls.
  */
-function observeStrip(strip: HTMLElement, sync: () => void, parts: string | null = null): () => void {
+function observeStrip(
+  strip: HTMLElement,
+  sync: (reason: SyncReason, resizedRow: boolean) => void,
+  parts: string | null = null,
+): () => void {
   let frame = 0;
-  const schedule = () => {
+  let pendingReason: SyncReason = "mutation";
+  let pendingRowResize = false;
+  let lastRowWidth: number | null = null;
+
+  const schedule = (reason: SyncReason, resizedRow = false) => {
     watchParts();
+    if (reason === "scroll") pendingReason = "scroll";
+    else if (reason === "resize" && pendingReason !== "scroll") pendingReason = "resize";
+    if (resizedRow) pendingRowResize = true;
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      sync();
+      const r = pendingReason;
+      const rr = pendingRowResize;
+      pendingReason = "mutation";
+      pendingRowResize = false;
+      sync(r, rr);
     });
   };
 
-  // A tab can change width without the strip changing width at all — a title
-  // lands later than the tab does — so the tabs are watched on their own.
-  const sizes = new ResizeObserver(schedule);
   const watched = new Set<Element>();
+  const sizes = new ResizeObserver((entries) => {
+    let rowResized = false;
+    for (const entry of entries) {
+      if (entry.target === strip) {
+        const w = entry.contentRect.width;
+        if (lastRowWidth === null) {
+          lastRowWidth = w;
+        } else if (Math.abs(w - lastRowWidth) > 0.5) {
+          lastRowWidth = w;
+          rowResized = true;
+        }
+      }
+    }
+    schedule("resize", rowResized);
+  });
+
   const watchParts = () => {
     if (parts === null) return;
     for (const part of watched) {
@@ -281,22 +134,24 @@ function observeStrip(strip: HTMLElement, sync: () => void, parts: string | null
 
   watchParts();
   sizes.observe(strip);
-  sync();
-  // Tabs are added, closed and reselected under a surface that has to follow.
-  const mutations = new MutationObserver(schedule);
+  sync("mount", false);
+
+  const mutations = new MutationObserver(() => schedule("mutation", false));
   mutations.observe(strip, {
     attributes: true,
     attributeFilter: ["data-active"],
     childList: true,
     subtree: true,
   });
-  // Wide tabs move sideways inside their own scroller, and scroll does not bubble.
-  strip.addEventListener("scroll", schedule, true);
+
+  const onScroll = () => schedule("scroll", false);
+  strip.addEventListener("scroll", onScroll, true);
+
   return () => {
     if (frame !== 0) cancelAnimationFrame(frame);
     sizes.disconnect();
     mutations.disconnect();
-    strip.removeEventListener("scroll", schedule, true);
+    strip.removeEventListener("scroll", onScroll, true);
   };
 }
 
@@ -310,10 +165,6 @@ function clipOf(active: HTMLElement, strip: HTMLElement): Clip | null {
   }
   return null;
 }
-
-const TRAILING_EDGE_DELAY_MS = 60;
-const ACTIVE = '[data-active="true"]';
-const TAB_PILL = "[data-tab-pill]";
 
 function trackPill(strip: HTMLElement, pill: HTMLElement): () => void {
   let placed = false;
@@ -331,7 +182,6 @@ function trackPill(strip: HTMLElement, pill: HTMLElement): () => void {
     pill.style.height = `${frame.height}px`;
     pill.style.transform = `translate3d(${frame.left}px, ${frame.top}px, 0)`;
     if (!placed) {
-      // Land before the transition applies, so mount is never a slide-in.
       void pill.getBoundingClientRect();
       delete pill.dataset.initializing;
       placed = true;
@@ -339,178 +189,419 @@ function trackPill(strip: HTMLElement, pill: HTMLElement): () => void {
   });
 }
 
-/**
- * Puts the shape where `frame` says, at `scale` of the destination width.
- *
- * The outer box is always the destination tab — its left edge carried by
- * `translate3d`, its width final — and the inner surface is scaled to cover the
- * start width. Both properties are animations the compositor owns, which is what
- * keeps the switch moving while the timeline below is still rendering.
- */
-function placeShape(
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function toMs(value: CSSNumberish | null | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return null;
+}
+
+function findTabById(row: HTMLElement, tabId: string): HTMLElement | null {
+  for (const el of row.querySelectorAll<HTMLElement>(TAB_PILL)) {
+    if (el.dataset.tabId === tabId) return el;
+  }
+  return null;
+}
+
+function readShapeMetrics(capStart: HTMLElement, body: HTMLElement): {
+  curve: number;
+  capWidth: number;
+  bodyBaseWidth: number;
+} {
+  const capWidth = Number.parseFloat(getComputedStyle(capStart).width) || 10;
+  const curve = Math.max(0, capWidth - TAB_SHAPE_CAP_OVERLAP_PX);
+  const bodyBaseWidth = body.offsetWidth || TAB_SHAPE_BODY_BASE_WIDTH;
+  return { curve, capWidth, bodyBaseWidth };
+}
+
+function placePieces(
   shape: HTMLElement,
-  inner: HTMLElement,
+  body: HTMLElement,
+  capStart: HTMLElement,
+  capEnd: HTMLElement,
   frame: TabShapeFrame,
-  width: number,
-  left: number,
-  scale: number,
+  curve: number,
+  capWidth: number,
+  bodyBaseWidth: number,
 ): void {
   shape.style.top = `${frame.top}px`;
-  shape.style.width = `${width}px`;
   shape.style.height = `${frame.height}px`;
-  shape.style.transform = `translate3d(${left}px, 0, 0)`;
-  inner.style.transform = `scaleX(${scale})`;
   shape.dataset.clipStart = frame.clipStart ? "true" : "false";
   shape.dataset.clipEnd = frame.clipEnd ? "true" : "false";
+  const transforms = pieceTransforms(frame.left, frame.width, curve, capWidth, bodyBaseWidth);
+  capStart.style.transform = transforms.capStart;
+  capEnd.style.transform = transforms.capEnd;
+  body.style.transform = transforms.body;
 }
 
-/**
- * How much to stretch the surface to cover the tab the shape came from.
- *
- * Clamped: a 26px tab standing in for a 200px one would thicken the 1px border
- * four times over, which reads as a glitch rather than a stretch.
- */
-function startScale(fromWidth: number, toWidth: number): number {
-  if (toWidth <= 0) return 1;
-  return Math.min(1.4, Math.max(0.7, fromWidth / toWidth));
+export interface TabShapeController {
+  /**
+   * Optimistically launch the tab slide synchronously on click before host navigation.
+   * Resolves once the WAAPI animation commits to the compositor (`anim.ready`), or
+   * returns `null` when no animation was started.
+   */
+  slideToTab(tabId: string): Promise<void> | null;
 }
 
-/**
- * The surface leaves with the tab at once and settles to the new tab's width a
- * beat later.
- *
- * Only the width is delayed. Delaying the move instead while the width shrinks
- * makes the leading edge back up before it travels — a pinch, which is what the
- * first cut of this did and what the frames showed.
- */
-function arrow(shape: HTMLElement, inner: HTMLElement): void {
-  shape.style.transitionDelay = "0ms";
-  inner.style.transitionDelay = `${TRAILING_EDGE_DELAY_MS}ms`;
-}
-
-/** Sit where the previous shape sat, then let the transitions carry it across. */
-function parkThenSlide(
+function trackTabShape(
+  row: HTMLElement,
   shape: HTMLElement,
-  inner: HTMLElement,
-  replay: { from: TabShapeFrame },
-  to: TabShapeFrame,
-): void {
-  shape.dataset.instant = "true";
-  placeShape(shape, inner, to, to.width, replay.from.left, startScale(replay.from.width, to.width));
-  // Commit the start value, or the two writes collapse and nothing animates.
-  void shape.getBoundingClientRect();
-  delete shape.dataset.instant;
-  arrow(shape, inner);
-  placeShape(shape, inner, to, to.width, to.left, 1);
-}
-
-function snap(shape: HTMLElement, inner: HTMLElement, frame: TabShapeFrame): void {
-  shape.dataset.instant = "true";
-  placeShape(shape, inner, frame, frame.width, frame.left, 1);
-  void shape.getBoundingClientRect();
-  delete shape.dataset.instant;
-}
-
-function trackTabShape(row: HTMLElement, shape: HTMLElement, inner: HTMLElement): () => void {
-  // `stripWidth` rides along because the right edge is written as a distance
-  // from it: a pane that narrows under the same tab leaves the frame identical
-  // and the shape hanging off the edge unless that is compared too.
+  body: HTMLElement,
+  capStart: HTMLElement,
+  capEnd: HTMLElement,
+  scopeKey: string | null,
+  activeTabIdRef: RefObject<string | null>,
+  controllerRef?: RefObject<TabShapeController | null>,
+): () => void {
   let placed: { frame: TabShapeFrame; tab: Element; stripWidth: number } | null = null;
-  /** The slide currently running, kept so its frames cost no layout at all. */
-  let running: SlideMemory | null = null;
+  let running: { slide: SlideMemory; anims: Animation[] } | null = null;
+  let dirtyDuringSlide = false;
+  let expectedScrollLeft: number | null = null;
+  let optimisticTab: HTMLElement | null = null;
+  let scrollSavedOnMount = false;
+
+  const scroller = row.querySelector<HTMLElement>(SCROLLER);
+  if (scroller !== null && scopeKey !== null) {
+    const saved = savedScrollByScope.get(scopeKey);
+    if (saved !== undefined) {
+      const prevScroll = scroller.scrollLeft;
+      scroller.scrollLeft = saved;
+      if (Math.abs(scroller.scrollLeft - prevScroll) >= 0.5) {
+        expectedScrollLeft = scroller.scrollLeft;
+      }
+      scrollSavedOnMount = true;
+    }
+  }
+
+  const cancelRunning = () => {
+    if (running === null) return;
+    for (const anim of running.anims) anim.cancel();
+    running = null;
+  };
+
+  const revealInScroller = (tab: HTMLElement): boolean => {
+    if (scroller === null || !scroller.contains(tab)) return false;
+    const scrollerBox = scroller.getBoundingClientRect();
+    const tabBox = tab.getBoundingClientRect();
+    if (scrollerBox.width <= 0 || tabBox.width <= 0) return false;
+    const offsetLeft = scroller.scrollLeft + (tabBox.left - scrollerBox.left);
+    const nextScroll = computeRevealScrollLeft(
+      {
+        scrollLeft: scroller.scrollLeft,
+        scrollWidth: scroller.scrollWidth,
+        clientWidth: scroller.clientWidth,
+      },
+      { offsetLeft, offsetWidth: tabBox.width },
+      SCROLL_REVEAL_PADDING_PX,
+    );
+    if (nextScroll === null) return false;
+    scroller.scrollLeft = nextScroll;
+    expectedScrollLeft = scroller.scrollLeft;
+    rememberScroll(scopeKey, scroller.scrollLeft);
+    return true;
+  };
+
+  const launchWaapi = (
+    slide: SlideMemory,
+    curve: number,
+    capWidth: number,
+    bodyBaseWidth: number,
+  ): Promise<void> | null => {
+    if (prefersReducedMotion() || typeof body.animate !== "function") return null;
+    const { capStart: csKf, capEnd: ceKf, body: bKf, totalDuration } = buildTabShapeKeyframes(
+      slide,
+      curve,
+      capWidth,
+      bodyBaseWidth,
+    );
+    const options: KeyframeAnimationOptions = {
+      duration: totalDuration,
+      easing: "linear",
+      fill: "none",
+    };
+    const anims = [
+      body.animate(bKf, options),
+      capStart.animate(csKf, options),
+      capEnd.animate(ceKf, options),
+    ];
+    if (slide.timelineStartTime !== null) {
+      for (const anim of anims) anim.startTime = slide.timelineStartTime;
+    }
+    const leadAnim = anims[0];
+    const readyPromise = Promise.all(anims.map((anim) => anim.ready)).then(() => {
+      if (slide.timelineStartTime === null && leadAnim !== undefined) {
+        const st = toMs(leadAnim.startTime);
+        if (st !== null) slide.timelineStartTime = st;
+      }
+    });
+    void readyPromise.catch(() => {});
+    const current = { slide, anims };
+    running = current;
+    void Promise.all(anims.map((anim) => anim.finished))
+      .then(() => {
+        if (running !== current) return;
+        running = null;
+        optimisticTab = null;
+        if (dirtyDuringSlide) {
+          dirtyDuringSlide = false;
+          sync("verify", false);
+        }
+      })
+      .catch(() => {});
+    return readyPromise;
+  };
+
+  const currentLiveFrame = (fallback: TabShapeFrame | null): TabShapeFrame | null => {
+    if (running !== null) {
+      const leadAnim = running.anims[0];
+      const elapsed =
+        toMs(leadAnim?.currentTime) ?? performance.now() - running.slide.startedAt;
+      const live = slideEdgesAt(running.slide, elapsed);
+      if (live !== null) {
+        return { ...running.slide.to, left: live.left, width: live.width };
+      }
+    }
+    return fallback;
+  };
 
   const hide = () => {
+    cancelRunning();
     shape.dataset.hidden = "true";
     shape.dataset.ready = "false";
     delete shape.dataset.clipStart;
     delete shape.dataset.clipEnd;
     placed = null;
-    // The remembered frame stays: a strip that mounts before its conversations
-    // resolve is hidden for a beat, and forgetting the old position there is what
-    // would turn the switch that follows back into a jump.
   };
 
-  return observeStrip(
-    row,
-    () => {
-      const tab = row.querySelector<HTMLElement>(ACTIVE);
-      // While a slide is running under an unchanged tab there is nothing to
-      // measure, and every measurement here would be a forced layout on a main
-      // thread that is busy rendering the conversation being switched to.
-      if (tab !== null && tab === placed?.tab && running !== null && slideAt(running, performance.now()) !== null) {
-        return;
-      }
-      const box = tab?.getBoundingClientRect() ?? null;
-      if (tab === null || box === null || box.width <= 0) {
-        hide();
-        return;
-      }
-      const clip = clipOf(tab, row);
-      const area = row.getBoundingClientRect();
-      if (row.clientWidth <= 0) {
-        hide();
-        return;
-      }
-      const frame = tabShapeFrame(
-        { left: area.left, top: area.top, bottom: area.bottom },
-        box,
-        clip,
-      );
-      if (frame.width < 6 || frame.height <= 0) {
-        hide();
-        return;
-      }
-
-      // A change under the same tab is the strip moving, not a switch: resize,
-      // scroll, a title landing. Those must not slide.
-      const sameTab = placed !== null && placed.tab === tab;
-      const strip = { left: area.left, width: row.clientWidth };
-      // Nothing moved: leave the transitions alone. Writing the same frame again
-      // under `data-instant` would cancel a slide that is still in flight.
+  const sync = (reason: SyncReason, resizedRow: boolean) => {
+    if (reason === "scroll" && scroller !== null) {
       if (
-        sameTab &&
-        placed !== null &&
-        Math.abs(placed.stripWidth - strip.width) < 0.5 &&
-        sameFrame(placed.frame, frame)
+        !resizedRow &&
+        expectedScrollLeft !== null &&
+        Math.abs(scroller.scrollLeft - expectedScrollLeft) < 1
       ) {
+        expectedScrollLeft = null;
         return;
       }
-      const replay = sameTab ? null : tabShapeReplay(previousShape, frame, strip, performance.now());
-      delete shape.dataset.hidden;
-      shape.dataset.ready = "true";
-      let slide: SlideMemory | null = null;
-      running = null;
-      if (replay === null) {
-        snap(shape, inner, frame);
-      } else {
-        parkThenSlide(shape, inner, replay, frame);
-        const timing = timingOf(shape);
-        if (timing !== null) {
+      expectedScrollLeft = null;
+      rememberScroll(scopeKey, scroller.scrollLeft);
+    }
+
+    const activeDomTab = row.querySelector<HTMLElement>(ACTIVE);
+    const tab = optimisticTab?.isConnected ? optimisticTab : activeDomTab;
+
+    // While a slide is running and neither the strip row nor the active tab
+    // changed, skip forced layout reads so the main thread stays clear for the
+    // incoming timeline. Genuine row resizes and manual scrolls cancel & snap.
+    if (running !== null) {
+      const shouldSkip =
+        (reason === "mutation" || (reason === "resize" && !resizedRow)) &&
+        tab !== null &&
+        tab === placed?.tab;
+      if (shouldSkip) {
+        dirtyDuringSlide = true;
+        return;
+      }
+      if (reason === "scroll" || resizedRow) {
+        cancelRunning();
+      }
+    }
+
+    if (tab === null) {
+      hide();
+      return;
+    }
+
+    const hadPlaced = placed !== null;
+    const sameTab = placed !== null && placed.tab === tab;
+    if ((!hadPlaced || (!sameTab && optimisticTab === null)) && reason !== "scroll") {
+      revealInScroller(tab);
+      if (scroller !== null && !scrollSavedOnMount) {
+        rememberScroll(scopeKey, scroller.scrollLeft);
+        scrollSavedOnMount = true;
+      }
+    }
+
+    const box = tab.getBoundingClientRect();
+    if (box.width <= 0) {
+      hide();
+      return;
+    }
+
+    const clip = clipOf(tab, row);
+    const area = row.getBoundingClientRect();
+    if (row.clientWidth <= 0) {
+      hide();
+      return;
+    }
+    const frame = tabShapeFrame(
+      { left: area.left, top: area.top, bottom: area.bottom },
+      box,
+      clip,
+    );
+    if (frame.width < 6 || frame.height <= 0) {
+      hide();
+      return;
+    }
+
+    const strip = { left: area.left, width: row.clientWidth };
+    if (
+      sameTab &&
+      placed !== null &&
+      Math.abs(placed.stripWidth - strip.width) < 0.5 &&
+      sameTabShapeFrame(placed.frame, frame)
+    ) {
+      return;
+    }
+
+    const { curve, capWidth, bodyBaseWidth } = readShapeMetrics(capStart, body);
+    const liveFrom = running !== null ? currentLiveFrame(placed?.frame ?? null) : null;
+
+    delete shape.dataset.hidden;
+    shape.dataset.ready = "true";
+
+    let slide: SlideMemory | null = null;
+    if (sameTab || reason === "scroll" || resizedRow) {
+      cancelRunning();
+      placePieces(shape, body, capStart, capEnd, frame, curve, capWidth, bodyBaseWidth);
+    } else if (liveFrom !== null && !sameTabShapeFrame(liveFrom, frame)) {
+      cancelRunning();
+      const delays = tabEdgeDelays(liveFrom, frame);
+      slide = {
+        from: liveFrom,
+        to: frame,
+        startedAt: performance.now(),
+        timelineStartTime: null,
+        duration: TAB_SHAPE_DURATION_MS,
+        leftDelay: delays.leftDelay,
+        rightDelay: delays.rightDelay,
+        easing: TAB_SHAPE_EASING,
+      };
+      placePieces(shape, body, capStart, capEnd, frame, curve, capWidth, bodyBaseWidth);
+      launchWaapi(slide, curve, capWidth, bodyBaseWidth);
+    } else {
+      const replay = tabShapeReplay(previousShape, frame, strip, performance.now(), {
+        scopeKey,
+        activeTabId: tab.dataset.tabId ?? activeTabIdRef.current ?? null,
+      });
+      cancelRunning();
+      placePieces(shape, body, capStart, capEnd, frame, curve, capWidth, bodyBaseWidth);
+      if (replay?.kind === "continue") {
+        slide = replay.slide;
+        launchWaapi(slide, curve, capWidth, bodyBaseWidth);
+      } else if (replay?.kind === "slide") {
+        const delays = tabEdgeDelays(replay.from, frame);
+        slide = {
+          from: replay.from,
+          to: frame,
+          startedAt: performance.now(),
+          timelineStartTime: null,
+          duration: TAB_SHAPE_DURATION_MS,
+          leftDelay: delays.leftDelay,
+          rightDelay: delays.rightDelay,
+          easing: TAB_SHAPE_EASING,
+        };
+        launchWaapi(slide, curve, capWidth, bodyBaseWidth);
+      }
+    }
+
+    placed = { frame, tab, stripWidth: strip.width };
+    previousShape = {
+      frame,
+      stripLeft: strip.left,
+      stripWidth: strip.width,
+      scopeKey,
+      targetTabId: tab.dataset.tabId ?? activeTabIdRef.current ?? null,
+      slide,
+      unmountedAt: null,
+    };
+  };
+
+  if (controllerRef !== undefined) {
+    controllerRef.current = {
+      slideToTab(tabId: string): Promise<void> | null {
+        const tab = findTabById(row, tabId);
+        if (tab === null || row.clientWidth <= 0) return null;
+
+        const fromFrame = currentLiveFrame(placed?.frame ?? previousShape?.frame ?? null);
+        revealInScroller(tab);
+
+        const box = tab.getBoundingClientRect();
+        const area = row.getBoundingClientRect();
+        if (box.width <= 0) return null;
+        const frame = tabShapeFrame(
+          { left: area.left, top: area.top, bottom: area.bottom },
+          box,
+          clipOf(tab, row),
+        );
+        if (frame.width < 6 || frame.height <= 0) return null;
+
+        const { curve, capWidth, bodyBaseWidth } = readShapeMetrics(capStart, body);
+        delete shape.dataset.hidden;
+        shape.dataset.ready = "true";
+        cancelRunning();
+        placePieces(shape, body, capStart, capEnd, frame, curve, capWidth, bodyBaseWidth);
+
+        let slide: SlideMemory | null = null;
+        let ready: Promise<void> | null = null;
+        if (fromFrame !== null && !sameTabShapeFrame(fromFrame, frame)) {
+          const delays = tabEdgeDelays(fromFrame, frame);
           slide = {
-            from: replay.from,
+            from: fromFrame,
             to: frame,
             startedAt: performance.now(),
-            duration: timing.duration,
-            delay: TRAILING_EDGE_DELAY_MS,
-            easing: timing.easing,
+            timelineStartTime: null,
+            duration: TAB_SHAPE_DURATION_MS,
+            leftDelay: delays.leftDelay,
+            rightDelay: delays.rightDelay,
+            easing: TAB_SHAPE_EASING,
           };
-          running = slide;
+          ready = launchWaapi(slide, curve, capWidth, bodyBaseWidth);
+          if (ready === null) slide = null;
         }
-      }
 
-      placed = { frame, tab, stripWidth: strip.width };
-      previousShape = { frame, stripLeft: strip.left, stripWidth: strip.width, slide };
-    },
-    TAB_PILL,
-  );
+        optimisticTab = tab;
+        placed = { frame, tab, stripWidth: row.clientWidth };
+        previousShape = {
+          frame,
+          stripLeft: area.left,
+          stripWidth: row.clientWidth,
+          scopeKey,
+          targetTabId: tabId,
+          slide,
+          unmountedAt: null,
+        };
+        return ready;
+      },
+    };
+  }
+
+  const stopObserving = observeStrip(row, sync, TAB_PILL);
+
+  return () => {
+    stopObserving();
+    if (scroller !== null) rememberScroll(scopeKey, scroller.scrollLeft);
+    if (running !== null) {
+      const leadAnim = running.anims[0];
+      const st = toMs(leadAnim?.startTime);
+      if (st !== null) running.slide.timelineStartTime = st;
+      cancelRunning();
+    }
+    if (previousShape !== null && previousShape.scopeKey === scopeKey) {
+      previousShape = { ...previousShape, unmountedAt: performance.now() };
+    }
+    if (controllerRef !== undefined) controllerRef.current = null;
+  };
 }
 
 /**
  * Refs for a pill strip and its pill, tracked from the moment both are in the DOM.
- *
- * Callback refs rather than an effect: a strip is not always rendered — a narrow
- * pane swaps it for a chip menu and back — and a pill that was never wired to
- * the new element would leave the selection unmarked.
  */
 export function useSlidingPill<T extends HTMLElement = HTMLDivElement>() {
   const bar = useRef<T | null>(null);
@@ -521,7 +612,6 @@ export function useSlidingPill<T extends HTMLElement = HTMLDivElement>() {
     const strip = bar.current;
     const pill = thumb.current;
     if (strip === null || pill === null) return;
-    // Both refs report the same commit; only the first one sets up.
     if (tracked.current?.bar === strip) return;
     tracked.current?.stop();
     tracked.current = { bar: strip, stop: trackPill(strip, pill) };
@@ -553,20 +643,40 @@ export function useSlidingPill<T extends HTMLElement = HTMLDivElement>() {
 }
 
 /**
- * The tab shape for the strip it is rendered into.
- *
- * Rendered as a child of the strip, which must be `relative`: the shape hangs
- * from the selected `[data-active="true"]` tab to the strip's own bottom edge.
+ * The 3-piece browser-tab shape for the conversation strip it sits inside.
  */
-export function useTabShape<T extends HTMLElement = HTMLSpanElement>() {
+export function useTabShape<T extends HTMLElement = HTMLSpanElement>({
+  scopeKey = null,
+  activeTabId = null,
+  controllerRef,
+}: {
+  readonly scopeKey?: string | null;
+  readonly activeTabId?: string | null;
+  readonly controllerRef?: RefObject<TabShapeController | null>;
+} = {}) {
   const ref = useRef<T>(null);
+  const activeTabIdRef = useRef<string | null>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
   useLayoutEffect(() => {
     const shape = ref.current;
     const row = shape?.parentElement;
-    const inner = shape?.firstElementChild;
     if (shape === null || row === null || row === undefined) return;
-    if (!(inner instanceof HTMLElement)) return;
-    return trackTabShape(row, shape, inner);
-  }, []);
+    const body = shape.querySelector<HTMLElement>("[data-tab-shape-body]");
+    const capStart = shape.querySelector<HTMLElement>("[data-tab-shape-cap='start']");
+    const capEnd = shape.querySelector<HTMLElement>("[data-tab-shape-cap='end']");
+    if (body === null || capStart === null || capEnd === null) return;
+    return trackTabShape(
+      row,
+      shape,
+      body,
+      capStart,
+      capEnd,
+      scopeKey,
+      activeTabIdRef,
+      controllerRef,
+    );
+  }, [controllerRef, scopeKey]);
+
   return ref;
 }

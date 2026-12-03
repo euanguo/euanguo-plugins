@@ -319,6 +319,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       <WorkspaceTabStrip
         tabs={tabs}
         activeThreadId={null}
+        scopeKey={workspace?.key ?? targetFeatureId ?? environmentId ?? null}
         untitled
         newChatLabel={
           targetFeatureId !== null

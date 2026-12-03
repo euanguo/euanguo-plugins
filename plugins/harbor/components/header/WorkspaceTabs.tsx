@@ -174,6 +174,7 @@ export function WorkspaceTabs({
       <WorkspaceTabStrip
         tabs={tabs}
         activeThreadId={threadId}
+        scopeKey={workspace.key}
         untitled={false}
         canParkTab={(tab) => shelves.canPark(tab.thread)}
         onNewChat={() =>

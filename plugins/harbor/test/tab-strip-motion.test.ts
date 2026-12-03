@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  buildTabShapeKeyframes,
+  computeRevealScrollLeft,
   easedProgress,
+  pieceTransforms,
   SLIDING_PILL_CLASS,
   slideAt,
+  slideEdgesAt,
   slidingPillFrame,
+  TAB_SHAPE_BODY_BASE_WIDTH,
+  TAB_SHAPE_EASING,
+  tabEdgeDelays,
   tabShapeFrame,
   tabShapeReplay,
   type SlideMemory,
@@ -25,30 +32,37 @@ describe("slidingPillFrame", () => {
   });
 
   it("cuts a half-scrolled tab at the scroller's visible edge", () => {
-    assert.deepEqual(slidingPillFrame(strip, { left: 120, top: 44, width: 80, height: 28 }, { left: 140, right: 180 }), {
-      left: 40,
-      top: 4,
-      width: 40,
-      height: 28,
-    });
+    assert.deepEqual(
+      slidingPillFrame(strip, { left: 120, top: 44, width: 80, height: 28 }, { left: 140, right: 180 }),
+      {
+        left: 40,
+        top: 4,
+        width: 40,
+        height: 28,
+      },
+    );
   });
 
   it("collapses rather than inverting when the active tab is scrolled out of view", () => {
-    const frame = slidingPillFrame(strip, { left: 0, top: 44, width: 40, height: 28 }, { left: 140, right: 180 });
+    const frame = slidingPillFrame(
+      strip,
+      { left: 0, top: 44, width: 40, height: 28 },
+      { left: 140, right: 180 },
+    );
     assert.equal(frame.width, 0);
   });
 });
 
 describe("tabShapeFrame", () => {
-  // A 36px strip with a 1px bottom hairline; a 28px tab centred in it.
+  // A 36px strip with a 1px bottom hairline; a 28px tab centred at 3.5px.
   const row = { left: 100, top: 40, bottom: 76 };
   const active = { left: 160, top: 43.5, width: 80, height: 28 };
 
-  it("hangs from the tab's top edge to the strip's bottom edge, hairline included", () => {
+  it("snaps top and height to integer CSS pixels while covering the bottom hairline", () => {
     assert.deepEqual(tabShapeFrame(row, active), {
       left: 60,
-      top: 3.5,
-      height: 32.5,
+      top: 4,
+      height: 32,
       width: 80,
       clipStart: false,
       clipEnd: false,
@@ -78,103 +92,324 @@ describe("tabShapeFrame", () => {
   });
 });
 
+describe("tabEdgeDelays", () => {
+  it("leads with the right edge and delays the left edge when moving right", () => {
+    const delays = tabEdgeDelays({ left: 40, width: 164 }, { left: 380, width: 164 }, 55);
+    assert.deepEqual(delays, { leftDelay: 55, rightDelay: 0 });
+  });
+
+  it("leads with the left edge and delays the right edge when moving left", () => {
+    const delays = tabEdgeDelays({ left: 380, width: 164 }, { left: 40, width: 164 }, 55);
+    assert.deepEqual(delays, { leftDelay: 0, rightDelay: 55 });
+  });
+
+  it("scales down trailing delay for short hops", () => {
+    const delays = tabEdgeDelays({ left: 100, width: 80 }, { left: 140, width: 80 }, 55);
+    assert.deepEqual(delays, { leftDelay: 18, rightDelay: 0 });
+  });
+
+  it("uses zero delay when resizing/expanding in place so neither edge backtracks", () => {
+    const expand = tabEdgeDelays({ left: 120, width: 80 }, { left: 100, width: 140 }, 55);
+    assert.deepEqual(expand, { leftDelay: 0, rightDelay: 0 });
+  });
+});
+
+describe("slideEdgesAt and slideAt", () => {
+  const from: TabShapeFrame = {
+    left: 40,
+    width: 164,
+    top: 4,
+    height: 32,
+    clipStart: false,
+    clipEnd: false,
+  };
+  const to: TabShapeFrame = {
+    left: 380,
+    width: 164,
+    top: 4,
+    height: 32,
+    clipStart: false,
+    clipEnd: false,
+  };
+
+  it("stretches equal-width tabs wider mid-flight when moving right", () => {
+    const slide: SlideMemory = {
+      from,
+      to,
+      startedAt: 1000,
+      timelineStartTime: null,
+      duration: 190,
+      leftDelay: 55,
+      rightDelay: 0,
+      easing: TAB_SHAPE_EASING,
+    };
+
+    assert.deepEqual(slideEdgesAt(slide, 0), { left: 40, right: 204, width: 164 });
+
+    const early = slideEdgesAt(slide, 40);
+    assert.ok(early !== null);
+    assert.equal(early.left, 40);
+    assert.ok(early.right > 204);
+    assert.ok(early.width > 164);
+
+    const mid = slideEdgesAt(slide, 100);
+    assert.ok(mid !== null);
+    assert.ok(mid.width > 200);
+
+    assert.equal(slideAt(slide, 1300), null);
+  });
+
+  it("handles wide-to-narrow switches cleanly with zero clamping distortion", () => {
+    const wide: TabShapeFrame = { ...from, left: 40, width: 224 };
+    const narrow: TabShapeFrame = { ...to, left: 400, width: 80 };
+    const delays = tabEdgeDelays(wide, narrow);
+    const slide: SlideMemory = {
+      from: wide,
+      to: narrow,
+      startedAt: 1000,
+      timelineStartTime: null,
+      duration: 190,
+      leftDelay: delays.leftDelay,
+      rightDelay: delays.rightDelay,
+      easing: TAB_SHAPE_EASING,
+    };
+
+    for (let t = 0; t <= 190 + delays.leftDelay; t += 15) {
+      const sample = slideEdgesAt(slide, t);
+      assert.ok(sample !== null);
+      assert.ok(sample.width >= narrow.width - 0.01);
+    }
+    const end = slideEdgesAt(slide, 190 + delays.leftDelay);
+    assert.ok(end !== null);
+    assert.ok(Math.abs(end.left - 400) < 0.001);
+    assert.ok(Math.abs(end.width - 80) < 0.001);
+  });
+});
+
+describe("pieceTransforms and buildTabShapeKeyframes", () => {
+  it("translates end caps purely without scaleX at normal widths", () => {
+    const t = pieceTransforms(60, 160, 8, 10, TAB_SHAPE_BODY_BASE_WIDTH);
+    assert.equal(t.capStart, "translate3d(60.00px, 0, 0)");
+    assert.equal(t.capEnd, "translate3d(210.00px, 0, 0)");
+    assert.equal(t.body, "translate3d(68.00px, 0, 0) scaleX(1.44000)");
+  });
+
+  it("shrinks caps gracefully without overflow when width is smaller than two caps", () => {
+    const t = pieceTransforms(10, 12, 8, 10, TAB_SHAPE_BODY_BASE_WIDTH);
+    assert.equal(t.capStart, "translate3d(10.00px, 0, 0) scaleX(0.60000)");
+    assert.equal(t.capEnd, "translate3d(16.00px, 0, 0) scaleX(0.60000)");
+    assert.equal(t.body, "translate3d(16.00px, 0, 0) scaleX(0)");
+  });
+
+  it("builds transform-only WAAPI keyframes with exact start and end transforms", () => {
+    const from: TabShapeFrame = {
+      left: 40,
+      top: 4,
+      width: 180,
+      height: 32,
+      clipStart: false,
+      clipEnd: false,
+    };
+    const to: TabShapeFrame = {
+      left: 300,
+      top: 4,
+      width: 164,
+      height: 32,
+      clipStart: false,
+      clipEnd: false,
+    };
+    const slide: SlideMemory = {
+      from,
+      to,
+      startedAt: 0,
+      timelineStartTime: null,
+      duration: 190,
+      leftDelay: 55,
+      rightDelay: 0,
+      easing: TAB_SHAPE_EASING,
+    };
+    const kfs = buildTabShapeKeyframes(slide, 8, 10, TAB_SHAPE_BODY_BASE_WIDTH, 24);
+    assert.equal(kfs.totalDuration, 245);
+    assert.equal(kfs.capStart.length, 25);
+    assert.equal(kfs.capStart[0]?.transform, "translate3d(40.00px, 0, 0)");
+    assert.equal(kfs.capStart.at(-1)?.transform, "translate3d(300.00px, 0, 0)");
+    assert.equal(kfs.capEnd[0]?.transform, "translate3d(210.00px, 0, 0)");
+    assert.equal(kfs.capEnd.at(-1)?.transform, "translate3d(454.00px, 0, 0)");
+    for (const kf of [...kfs.capStart, ...kfs.capEnd, ...kfs.body]) {
+      assert.deepEqual(Object.keys(kf).sort(), ["offset", "transform"]);
+    }
+  });
+});
+
+describe("computeRevealScrollLeft", () => {
+  it("returns null when non-overflowing or already comfortably visible", () => {
+    assert.equal(
+      computeRevealScrollLeft(
+        { scrollLeft: 0, scrollWidth: 300, clientWidth: 300 },
+        { offsetLeft: 10, offsetWidth: 100 },
+      ),
+      null,
+    );
+    assert.equal(
+      computeRevealScrollLeft(
+        { scrollLeft: 100, scrollWidth: 900, clientWidth: 300 },
+        { offsetLeft: 140, offsetWidth: 120 },
+      ),
+      null,
+    );
+  });
+
+  it("reveals tabs clipped on the left or right with fillet breathing room", () => {
+    assert.equal(
+      computeRevealScrollLeft(
+        { scrollLeft: 192, scrollWidth: 1300, clientWidth: 308 },
+        { offsetLeft: 150, offsetWidth: 164 },
+        10,
+      ),
+      140,
+    );
+    assert.equal(
+      computeRevealScrollLeft(
+        { scrollLeft: 0, scrollWidth: 1300, clientWidth: 308 },
+        { offsetLeft: 420, offsetWidth: 164 },
+        10,
+      ),
+      286,
+    );
+  });
+});
+
 describe("tabShapeReplay", () => {
-  const noSlide = (frame: TabShapeFrame) => ({ frame, stripLeft: 320, stripWidth: 600, slide: null });
   const frame: TabShapeFrame = {
     left: 60,
-    top: 3.5,
-    height: 32.5,
+    top: 4,
+    height: 32,
     width: 80,
     clipStart: false,
     clipEnd: false,
   };
-  const strip = { left: 320, width: 600 };
+  const stripBox = { left: 320, width: 600 };
+  const baseMemory = (overFrame: TabShapeFrame) => ({
+    frame: overFrame,
+    stripLeft: 320,
+    stripWidth: 600,
+    scopeKey: "ws:1",
+    targetTabId: "thr_a",
+    slide: null,
+    unmountedAt: 950,
+  });
 
-  it("slides from the shape a previous mount left behind", () => {
+  it("slides from the shape a previous mount left behind in the same workspace", () => {
     const from = { ...frame, left: 300 };
-    assert.deepEqual(tabShapeReplay(noSlide(from), frame, strip, 1000), { from });
+    assert.deepEqual(
+      tabShapeReplay(baseMemory(from), frame, stripBox, 1000, {
+        scopeKey: "ws:1",
+        activeTabId: "thr_b",
+      }),
+      { kind: "slide", from },
+    );
   });
 
-  it("reads the direction from the centres, so a wider tab still leads correctly", () => {
-    const from = { ...frame, left: 10, width: 40 };
-    assert.deepEqual(tabShapeReplay(noSlide(from), frame, strip, 1000)?.from, from);
+  it("continues an in-flight optimistic slide seamlessly across remounts", () => {
+    const from = { ...frame, left: 300, width: 120 };
+    const slide: SlideMemory = {
+      from,
+      to: frame,
+      startedAt: 900,
+      timelineStartTime: 5000,
+      duration: 190,
+      leftDelay: 0,
+      rightDelay: 55,
+      easing: TAB_SHAPE_EASING,
+    };
+    const res = tabShapeReplay(
+      { ...baseMemory(frame), targetTabId: "thr_b", slide },
+      frame,
+      stripBox,
+      1000,
+      { scopeKey: "ws:1", activeTabId: "thr_b", timelineNow: 5110 },
+    );
+    assert.equal(res?.kind, "continue");
+    if (res?.kind === "continue") {
+      assert.equal(res.elapsed, 110);
+    }
   });
 
-  it("snaps with no history, from another pane, or when the old spot is gone", () => {
-    assert.equal(tabShapeReplay(null, frame, strip, 1000), null);
-    assert.equal(tabShapeReplay({ ...noSlide(frame), stripLeft: 700 }, frame, strip, 1000), null);
-    assert.equal(tabShapeReplay({ ...noSlide(frame), stripWidth: 30 }, frame, strip, 1000), null);
-    assert.equal(tabShapeReplay(noSlide(frame), { ...frame, left: 60.2 }, strip, 1000), null);
+  it("interrupts an in-flight slide from its exact visual edges", () => {
+    const to: TabShapeFrame = { ...frame, left: 420, width: 158 };
+    const from: TabShapeFrame = { ...frame, left: 40, width: 183 };
+    const slide: SlideMemory = {
+      from,
+      to,
+      startedAt: 1000,
+      timelineStartTime: 2000,
+      duration: 190,
+      leftDelay: 55,
+      rightDelay: 0,
+      easing: TAB_SHAPE_EASING,
+    };
+    const mid = slideEdgesAt(slide, 110);
+    assert.ok(mid !== null);
+    const replay = tabShapeReplay(
+      { ...baseMemory(to), targetTabId: "thr_b", slide, unmountedAt: 1110 },
+      { ...frame, left: 260, width: 164 },
+      { left: 320, width: 900 },
+      1110,
+      { scopeKey: "ws:1", activeTabId: "thr_c", timelineNow: 2110 },
+    );
+    assert.equal(replay?.kind, "slide");
+    if (replay?.kind === "slide") {
+      assert.ok(Math.abs(replay.from.left - mid.left) < 0.001);
+      assert.ok(Math.abs(replay.from.width - mid.width) < 0.001);
+    }
   });
 
-  it("still slides when the strip changed width on the way", () => {
-    const from = { ...frame, left: 200 };
-    assert.deepEqual(tabShapeReplay({ ...noSlide(from), stripWidth: 960 }, frame, strip, 1000), { from });
+  it("snaps across workspaces, across panes, after stale unmounts, or when unchanged", () => {
+    const from = { ...frame, left: 300 };
+    assert.equal(tabShapeReplay(null, frame, stripBox, 1000, { scopeKey: "ws:1" }), null);
+    assert.equal(
+      tabShapeReplay(baseMemory(from), frame, stripBox, 1000, { scopeKey: "ws:2" }),
+      null,
+    );
+    assert.equal(
+      tabShapeReplay({ ...baseMemory(from), stripLeft: 700 }, frame, stripBox, 1000, {
+        scopeKey: "ws:1",
+      }),
+      null,
+    );
+    assert.equal(
+      tabShapeReplay({ ...baseMemory(from), unmountedAt: 100 }, frame, stripBox, 3000, {
+        scopeKey: "ws:1",
+      }),
+      null,
+    );
+    assert.equal(
+      tabShapeReplay(baseMemory(frame), { ...frame, left: 60.2 }, stripBox, 1000, {
+        scopeKey: "ws:1",
+      }),
+      null,
+    );
   });
 });
 
 describe("easedProgress", () => {
-  const ease = [0.22, 1, 0.36, 1] as const;
-
-  it("runs from 0 to 1 and never backwards", () => {
-    assert.equal(easedProgress(0, ease), 0);
-    assert.equal(easedProgress(1, ease), 1);
-    const values = [0.1, 0.2, 0.4, 0.6, 0.8, 0.9].map((t) => easedProgress(t, ease));
+  it("runs from 0 to 1 monotonically without a slow dead tail", () => {
+    assert.equal(easedProgress(0, TAB_SHAPE_EASING), 0);
+    assert.equal(easedProgress(1, TAB_SHAPE_EASING), 1);
+    const values = [0.1, 0.2, 0.4, 0.6, 0.8, 0.9].map((t) =>
+      easedProgress(t, TAB_SHAPE_EASING),
+    );
     assert.deepEqual(values, [...values].sort((a, b) => a - b));
-  });
-
-  it("front-loads, as the curve says it should", () => {
-    assert.ok(easedProgress(0.25, ease) > 0.6);
-    assert.ok(easedProgress(0.5, ease) > 0.9);
-  });
-});
-
-describe("slideAt", () => {
-  const from: TabShapeFrame = { left: 40, width: 183, top: 3.5, height: 32.5, clipStart: false, clipEnd: false };
-  const to: TabShapeFrame = { left: 556, width: 158, top: 3.5, height: 32.5, clipStart: false, clipEnd: false };
-  const slide: SlideMemory = {
-    from,
-    to,
-    startedAt: 1000,
-    duration: 200,
-    delay: 60,
-    easing: [0.22, 1, 0.36, 1],
-  };
-
-  it("is the start frame at the moment of the switch and the target once done", () => {
-    assert.deepEqual(slideAt(slide, 1000), { left: 40, width: 183 });
-    assert.equal(slideAt(slide, 1300), null);
-  });
-
-  it("moves the left edge at once and settles the width a beat later", () => {
-    const early = slideAt(slide, 1030);
-    assert.ok((early?.left ?? 0) > 40);
-    assert.equal(early?.width, 183);
-    const later = slideAt(slide, 1160);
-    assert.ok((later?.width ?? 0) < 183);
-    assert.ok((later?.left ?? 0) < 556);
-  });
-});
-
-describe("tabShapeReplay interrupting a slide", () => {
-  const to: TabShapeFrame = { left: 556, top: 3.5, width: 158, height: 32.5, clipStart: false, clipEnd: false };
-  const from: TabShapeFrame = { ...to, left: 40, width: 183 };
-  const slide: SlideMemory = { from, to, startedAt: 1000, duration: 200, delay: 60, easing: [0.22, 1, 0.36, 1] };
-  const strip = { left: 320, width: 900 };
-
-  it("starts the next switch where the shape visually is, not at the old target", () => {
-    const mid = slideAt(slide, 1120);
-    assert.ok(mid !== null);
-    const replay = tabShapeReplay({ frame: to, stripLeft: 320, stripWidth: 900, slide }, { ...to, left: 300 }, strip, 1120);
-    assert.ok(replay !== null);
-    assert.ok(Math.abs(replay.from.left - (mid?.left ?? -1)) < 0.001);
+    assert.ok(easedProgress(0.5, TAB_SHAPE_EASING) > 0.7);
+    assert.ok(easedProgress(0.5, TAB_SHAPE_EASING) < 0.9);
   });
 });
 
 describe("SLIDING_PILL_CLASS", () => {
-  it("keeps the motion opt-out and the first-placement escape hatch", () => {
+  it("keeps transform-only compositor transition, motion opt-out, and first-placement escape", () => {
     const tokens = SLIDING_PILL_CLASS.split(/\s+/u);
     assert.ok(tokens.includes("pointer-events-none"));
+    assert.ok(tokens.includes("transition-[transform]"));
     assert.ok(tokens.includes("motion-reduce:transition-none"));
     assert.ok(tokens.includes("data-[initializing=true]:transition-none"));
   });

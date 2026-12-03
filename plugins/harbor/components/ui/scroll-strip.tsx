@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/ui/utils";
 import { scrollFadeStyle } from "@/lib/ui/scroll-fade";
 
@@ -64,6 +64,10 @@ export function ScrollStrip({
         : next,
     );
   }, []);
+
+  useLayoutEffect(() => {
+    measure();
+  }, [measure]);
 
   /**
    * Re-measure on scroll and whenever the strip or its contents change size.

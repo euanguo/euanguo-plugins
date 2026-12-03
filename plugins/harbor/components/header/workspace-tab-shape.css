@@ -1,76 +1,80 @@
 /*
- * The selected conversation tab, drawn as a browser tab.
+ * The selected conversation tab, drawn as a 3-piece browser-tab cutout.
  *
- * The shape hangs from the selected tab's top edge down to the strip's bottom
- * edge — border included, so it covers the strip's hairline and its own fill
- * meets the canvas under the strip. Its top corners are the tab's radius; its
- * bottom corners are squared off by two radial-gradient fillets that turn the
- * strip's line up into the tab's sides, which is what makes it read as one
- * surface cut out of the canvas rather than a chip resting on it.
+ * The non-compact strip sits on a subtle recessed track so the active tab
+ * cutout — filled with `var(--background)`, matching the conversation canvas
+ * below it — reads as one continuous surface rising out of the timeline,
+ * framed by a 1px hairline and two radial-gradient concave fillets.
  *
- * Everything it animates is a transform, and every transform runs on the
- * compositor. That is not decoration: switching conversations renders the whole
- * new timeline on the main thread (130–300ms long tasks, measured), so a shape
- * animated with `left`/`right` barely gets a frame and appears to teleport.
- *
- * Two elements, because the two things move on different clocks:
- *
- * - the outer box is the destination tab, carried by `translate3d`, which is the
- *   left edge — it leaves with the tab immediately;
- * - the inner box holds the border, radius, fill and fillets, and reaches the
- *   destination width through `scaleX`, 60ms behind.
- *
- * The width is the side that waits on purpose: shrinking it first while the
- * shape is still standing on the old tab makes the leading edge back up before
- * it travels, and the frames show that as a pinch.
- *
- * Both delays, the translate and the scale are written per switch by
- * `useTabShape` in `hooks/tab-strip-motion.ts`; duration and easing live here.
+ * The shape is split into three compositor-only elements (`cap-start`, `body`,
+ * `cap-end`) animated via Web Animations API `transform` keyframes in
+ * `hooks/tab-strip-motion.ts`. Only the flat `body` scales horizontally; the
+ * end caps strictly translate so top radii, vertical borders, and concave
+ * fillets never distort at any tab width ratio.
  */
+[data-harbor-workspace-tabs]:not([data-compact="true"]) {
+  background-color: light-dark(
+    color-mix(in oklab, var(--foreground) 3.5%, var(--background)),
+    var(--surface-recessed, color-mix(in srgb, #000 22%, var(--background)))
+  );
+}
+
 .harbor-tab-shape {
   --tab-shape-line: var(--border-hairline);
   --tab-shape-curve: calc(var(--radius, 0.625rem) - 2px);
-  --tab-shape-duration: 200ms;
-  --tab-shape-ease: cubic-bezier(0.35, 0.75, 0.35, 1);
   position: absolute;
   z-index: 0;
   top: 0;
   left: 0;
+  right: 0;
+  height: 0;
   pointer-events: none;
-  will-change: transform;
-  transition: transform var(--tab-shape-duration) var(--tab-shape-ease);
-}
-
-/*
- * The tab's own surface. Its fill is the canvas the timeline is drawn on, so the
- * tab and the conversation below it are visibly one surface; the hairline and the
- * two fillets are what describe the edge between them.
- */
-.harbor-tab-shape > span {
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--tab-shape-line);
-  border-bottom: 0;
-  border-start-start-radius: var(--tab-shape-curve);
-  border-start-end-radius: var(--tab-shape-curve);
-  background-color: var(--background);
-  transform-origin: left center;
-  will-change: transform;
-  transition: transform var(--tab-shape-duration) var(--tab-shape-ease);
-}
-
-/* A first placement, a strip that jumped, or a hidden one must not animate. */
-.harbor-tab-shape:is([data-hidden="true"], [data-ready="false"], [data-instant="true"]),
-.harbor-tab-shape:is([data-hidden="true"], [data-ready="false"], [data-instant="true"]) > span {
-  transition: none;
 }
 
 .harbor-tab-shape:is([data-hidden="true"], [data-ready="false"]) {
   visibility: hidden;
 }
 
-.harbor-tab-shape > span::before,
-.harbor-tab-shape > span::after {
+.harbor-tab-shape-body {
+  box-sizing: border-box;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100px;
+  z-index: 0;
+  border-top: 1px solid var(--tab-shape-line);
+  background-color: var(--background);
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.harbor-tab-shape-cap {
+  box-sizing: border-box;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--tab-shape-curve) + 2px);
+  z-index: 1;
+  border-top: 1px solid var(--tab-shape-line);
+  background-color: var(--background);
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.harbor-tab-shape-cap-start {
+  border-inline-start: 1px solid var(--tab-shape-line);
+  border-start-start-radius: var(--tab-shape-curve);
+}
+
+.harbor-tab-shape-cap-end {
+  border-inline-end: 1px solid var(--tab-shape-line);
+  border-start-end-radius: var(--tab-shape-curve);
+}
+
+.harbor-tab-shape-cap-start::before,
+.harbor-tab-shape-cap-end::after {
   content: "";
   position: absolute;
   bottom: 0;
@@ -80,7 +84,7 @@
 }
 
 /* `0.15px` of slack on each side of the hairline keeps it off a half pixel. */
-.harbor-tab-shape > span::before {
+.harbor-tab-shape-cap-start::before {
   left: calc(-1 * var(--tab-shape-curve) - 1px);
   background:
     radial-gradient(
@@ -97,7 +101,7 @@
     );
 }
 
-.harbor-tab-shape > span::after {
+.harbor-tab-shape-cap-end::after {
   right: calc(-1 * var(--tab-shape-curve) - 1px);
   background:
     radial-gradient(
@@ -115,27 +119,20 @@
 }
 
 /* A tab cut by its scroller has no edge on that side to draw a corner on. */
-.harbor-tab-shape[data-clip-start="true"] > span {
+.harbor-tab-shape[data-clip-start="true"] .harbor-tab-shape-cap-start {
   border-start-start-radius: 0;
   border-inline-start-color: transparent;
 }
 
-.harbor-tab-shape[data-clip-start="true"] > span::before {
+.harbor-tab-shape[data-clip-start="true"] .harbor-tab-shape-cap-start::before {
   display: none;
 }
 
-.harbor-tab-shape[data-clip-end="true"] > span {
+.harbor-tab-shape[data-clip-end="true"] .harbor-tab-shape-cap-end {
   border-start-end-radius: 0;
   border-inline-end-color: transparent;
 }
 
-.harbor-tab-shape[data-clip-end="true"] > span::after {
+.harbor-tab-shape[data-clip-end="true"] .harbor-tab-shape-cap-end::after {
   display: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .harbor-tab-shape,
-  .harbor-tab-shape > span {
-    transition: none;
-  }
 }
