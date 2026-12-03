@@ -67,6 +67,7 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
   const [newKind, setNewKind] = useState<"reference" | "constraint">("reference");
   const [newContent, setNewContent] = useState("");
   const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedId && wikiPages[0]) {
@@ -84,6 +85,11 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
       .call("getWikiPage", { projectKey: project.projectKey, id: selectedId })
       .then((res) => {
         if (!cancelled) setPageDetail(res.page);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setActionError(err instanceof Error ? err.message : String(err));
+        }
       });
     return () => {
       cancelled = true;
@@ -92,12 +98,15 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
 
   const handleRebuildLint = async () => {
     setRebuilding(true);
+    setActionError(null);
     try {
       const res = await rpc.call("rebuildWikiIndex", {
         projectKey: project.projectKey,
       });
       setLintSummary(res);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setRebuilding(false);
     }
@@ -106,6 +115,7 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
   const handleCreate = async () => {
     if (!newTitle.trim() || !newContent.trim()) return;
     setSaving(true);
+    setActionError(null);
     try {
       await rpc.call("upsertWikiPage", {
         projectKey: project.projectKey,
@@ -117,6 +127,8 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
       setNewContent("");
       setCreateOpen(false);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -134,6 +146,12 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
 
   return (
     <div className="space-y-4">
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-1 items-center gap-2">
           <Input
@@ -151,7 +169,7 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
             onClick={handleRebuildLint}
           >
             <Icon
-              name="RefreshCw"
+              name={rebuilding ? "Loading" : "FolderSync"}
               className={rebuilding ? "mr-1 size-3.5 animate-spin" : "mr-1 size-3.5"}
             />
             重建索引 & Lint
@@ -273,7 +291,7 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
       </div>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+        <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>写入外置 Wiki 条目</DialogTitle>
             <DialogDescription>

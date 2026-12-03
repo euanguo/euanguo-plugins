@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { type PluginNavPanelProps, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -49,6 +50,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   const [syncing, setSyncing] = useState(false);
   const [showDisabled, setShowDisabled] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const allProjects = data?.projects ?? [];
   const enabledProjects = allProjects.filter((p) => p.enabled);
@@ -79,9 +81,12 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
 
   const handleToggleProject = async (projectKey: string, enabled: boolean) => {
     setTogglingKey(projectKey);
+    setActionError(null);
     try {
       await rpc.call("setProjectActivation", { projectKey, enabled });
       refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setTogglingKey(null);
     }
@@ -89,9 +94,12 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
 
   const handleSync = async () => {
     setSyncing(true);
+    setActionError(null);
     try {
       await rpc.call("syncBbProjects", {});
       refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSyncing(false);
     }
@@ -106,7 +114,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   return (
     <TooltipProvider>
       <div
-        className="flex h-full flex-col gap-2 px-2 py-2 text-xs"
+        className="flex flex-col gap-2 px-2 py-2 text-xs"
         data-bb-plugin="evolve"
       >
         <div className="flex items-center justify-between gap-1.5 px-1">
@@ -145,9 +153,23 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
           />
         </div>
 
+        {actionError ? (
+          <Alert variant="destructive" className="mx-1 px-2 py-1.5">
+            <AlertDescription className="text-[11px] break-all">
+              {actionError}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         <Separator />
 
-        <ScrollArea className="min-h-0 flex-1" data-evolve-scroll="">
+        <ScrollArea
+          className="min-h-0 flex-1"
+          viewportProps={{
+            className: "max-h-[calc(100dvh-13rem)] h-auto overscroll-contain",
+          }}
+          data-evolve-scroll=""
+        >
           <div className="space-y-1.5 pr-1">
             {loading && allProjects.length === 0 ? (
               <div className="space-y-2 p-1">

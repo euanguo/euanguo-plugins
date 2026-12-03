@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -60,6 +61,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
   const [saving, setSaving] = useState(false);
   const [lastCommit, setLastCommit] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RuleOverlayDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const openNew = () => {
     setEditingId(undefined);
@@ -82,6 +84,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
   const handleSave = async () => {
     if (!title.trim() || !content.trim()) return;
     setSaving(true);
+    setActionError(null);
     try {
       const scopePaths = scopePathsText
         .split(",")
@@ -98,6 +101,8 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
       setLastCommit(res.commit);
       setEditOpen(false);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -105,6 +110,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
 
   const handleToggle = async (item: RuleOverlayDto, enabled: boolean) => {
     setSaving(true);
+    setActionError(null);
     try {
       const res = await rpc.call("upsertOverlay", {
         projectKey: project.projectKey,
@@ -117,6 +123,8 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
       });
       setLastCommit(res.commit);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -125,6 +133,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
   const handleDelete = async () => {
     if (!deleteTarget) return;
     setSaving(true);
+    setActionError(null);
     try {
       await rpc.call("deleteOverlay", {
         projectKey: project.projectKey,
@@ -132,6 +141,8 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
       });
       setDeleteTarget(null);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -152,6 +163,12 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
 
   return (
     <div className="space-y-4">
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Rule Overlays Manager */}
         <Card className="lg:col-span-7">
@@ -344,7 +361,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
       </Card>
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent>
+        <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>
               {editingId ? "编辑 Project Rule Overlay" : "新增 Project Rule Overlay"}

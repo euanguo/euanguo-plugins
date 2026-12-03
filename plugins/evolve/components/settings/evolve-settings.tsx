@@ -81,6 +81,7 @@ export function EvolveSettingsSection() {
   >({});
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
   const [catalogFetchError, setCatalogFetchError] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const settings = data?.settings;
   const diagnostics = data?.diagnostics;
@@ -234,9 +235,12 @@ export function EvolveSettingsSection() {
 
   const patchSettings = async (patch: Record<string, unknown>) => {
     setSaving(true);
+    setSettingsError(null);
     try {
       await rpc.call("updateSettings", patch);
       refresh();
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -302,6 +306,10 @@ export function EvolveSettingsSection() {
           : `安装未完全成功: ${res.error ?? "请检查网络或手动执行 bb evolve setup"}`,
       );
       refresh();
+    } catch (err) {
+      setSetupResult(
+        `安装失败: ${err instanceof Error ? err.message : String(err)}`,
+      );
     } finally {
       setSetupBusy(false);
     }
@@ -339,6 +347,13 @@ export function EvolveSettingsSection() {
 
   return (
     <div className="space-y-6" data-bb-plugin="evolve">
+      {settingsError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertTitle className="text-xs">保存配置失败</AlertTitle>
+          <AlertDescription className="text-xs">{settingsError}</AlertDescription>
+        </Alert>
+      ) : null}
       <SettingsSection
         title="按项目开启与侧栏显示范围"
         description="仅在开启的项目中注入 Evolve 上下文/工具、执行 Closeout 自动捕获并显示在左侧栏；未开启项目保持完全静默。"

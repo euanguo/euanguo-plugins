@@ -171,7 +171,12 @@ export function ProjectActivationManager({
           message="没有匹配的 BB 项目；可尝试清空过滤条件或点击扫描 Worktrees。"
         />
       ) : (
-        <ScrollArea className={`${maxListHeightClass} rounded-md border border-border`}>
+        <ScrollArea
+          className="rounded-md border border-border"
+          viewportProps={{
+            className: `${maxListHeightClass} h-auto overscroll-contain`,
+          }}
+        >
           <div className="divide-y divide-border/70">
             {filteredProjects.map((proj) => (
               <div

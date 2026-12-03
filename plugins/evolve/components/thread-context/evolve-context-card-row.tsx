@@ -30,7 +30,7 @@ export function EvolveContextCardRow({
 
   return (
     <ThreadContextCardRow
-      icon="Workflow"
+      icon="evolve-mark"
       label={`Evolve: ${data.projectName ?? data.projectKey}`}
       trailing={trailingParts.join(" · ")}
       title={`外置 Evolve 仓库 (${data.evolveRoot ?? ""})`}
@@ -59,7 +59,7 @@ export function EvolveInfoSummaryRow({
     : `${data.activeOverlays.length} 规则 · ${data.topConstraints.length} 记忆`;
 
   return (
-    <DetailRow icon="Workflow" label="Evolve">
+    <DetailRow icon="evolve-mark" label="Evolve">
       <Button
         variant="ghost"
         size="sm"

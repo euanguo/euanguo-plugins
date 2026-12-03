@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -47,6 +48,7 @@ export function OverviewView({
 }: OverviewViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const { project, worktrees, pendingCandidates, captures } = detail;
 
   const handleCodegraph = async (
@@ -54,13 +56,17 @@ export function OverviewView({
     mode: "sync" | "rebuild",
   ) => {
     setBusyKey(worktreeKey);
+    setActionError(null);
     try {
-      await rpc.call("indexCodegraph", {
+      const res = await rpc.call("indexCodegraph", {
         projectKey: project.projectKey,
         worktreeKey,
         mode,
       });
+      if (!res.ok && res.error) setActionError(res.error);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyKey(null);
     }
@@ -71,6 +77,7 @@ export function OverviewView({
     action: "approve_memory" | "promote_overlay" | "promote_wiki" | "reject",
   ) => {
     setBusyKey(candidateId);
+    setActionError(null);
     try {
       await rpc.call("resolveCandidate", {
         projectKey: project.projectKey,
@@ -78,6 +85,8 @@ export function OverviewView({
         action,
       });
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyKey(null);
     }
@@ -85,6 +94,12 @@ export function OverviewView({
 
   return (
     <div className="space-y-4">
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
       {/* KPI Metrics Grid */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Card

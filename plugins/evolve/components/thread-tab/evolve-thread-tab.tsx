@@ -105,6 +105,7 @@ export function EvolveThreadTab({
   const handleSearch = async () => {
     if (!snap?.projectKey || !recallQuery.trim()) return;
     setSearching(true);
+    setStatusNote(null);
     try {
       const res = await rpc.call("searchMemory", {
         projectKey: snap.projectKey,
@@ -112,6 +113,8 @@ export function EvolveThreadTab({
         limit: 8,
       });
       setRecallHits(res.results);
+    } catch (err) {
+      setStatusNote(err instanceof Error ? err.message : String(err));
     } finally {
       setSearching(false);
     }
@@ -133,6 +136,8 @@ export function EvolveThreadTab({
       setQuickNote("");
       setStatusNote("已写入项目外置 MemoryStore（下轮自动生效）");
       ctx.refresh();
+    } catch (err) {
+      setStatusNote(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -226,12 +231,15 @@ export function EvolveThreadTab({
                 onClick={async () => {
                   if (!snap.projectKey) return;
                   setBusyAction("enable");
+                  setStatusNote(null);
                   try {
                     await rpc.call("setProjectActivation", {
                       projectKey: snap.projectKey,
                       enabled: true,
                     });
                     ctx.refresh();
+                  } catch (err) {
+                    setStatusNote(err instanceof Error ? err.message : String(err));
                   } finally {
                     setBusyAction(null);
                   }

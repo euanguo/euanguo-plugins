@@ -62,7 +62,8 @@ export function CodegraphView({
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedWorktreeKey && worktrees[0]) {
+    const exists = worktrees.some((w) => w.worktreeKey === selectedWorktreeKey);
+    if (!exists && worktrees[0]) {
       setSelectedWorktreeKey(worktrees[0].worktreeKey);
     }
   }, [selectedWorktreeKey, worktrees]);
@@ -94,6 +95,7 @@ export function CodegraphView({
   const handleClean = async () => {
     if (!activeWorktree) return;
     setBusyAction("clean");
+    setActionError(null);
     try {
       await rpc.call("cleanCodegraph", {
         projectKey: project.projectKey,
@@ -102,6 +104,8 @@ export function CodegraphView({
       setHits([]);
       setSelectedSymbol(null);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -132,6 +136,7 @@ export function CodegraphView({
   ) => {
     if (!activeWorktree) return;
     setBusyAction(`inspect:${symbolId}`);
+    setActionError(null);
     try {
       const res = await rpc.call("inspectCodeSymbol", {
         projectKey: project.projectKey,
@@ -144,6 +149,8 @@ export function CodegraphView({
         neighbors: res.neighbors,
         direction,
       });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }

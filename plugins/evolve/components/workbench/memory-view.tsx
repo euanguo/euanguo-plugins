@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -65,9 +66,11 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const [clearAllOpen, setClearAllOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const runSearch = async (text: string, type = kindFilter) => {
     setBusyId("search");
+    setActionError(null);
     try {
       const res = await rpc.call("searchMemory", {
         projectKey: project.projectKey,
@@ -77,6 +80,8 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
       });
       setSearchResults(res.results);
       setSearchStrategy(res.strategy);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -89,6 +94,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
     overrideContent?: string,
   ) => {
     setBusyId(candidateId);
+    setActionError(null);
     try {
       await rpc.call("resolveCandidate", {
         projectKey: project.projectKey,
@@ -99,6 +105,8 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
       });
       setEditingCandidate(null);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -107,6 +115,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const handleCreateMemory = async () => {
     if (!newContent.trim()) return;
     setBusyId("create");
+    setActionError(null);
     try {
       await rpc.call("addMemory", {
         projectKey: project.projectKey,
@@ -119,6 +128,8 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
       setAddOpen(false);
       setSearchResults(null);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -127,6 +138,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const handleDeleteMemory = async () => {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
+    setActionError(null);
     try {
       await rpc.call("updateMemoryStatus", {
         projectKey: project.projectKey,
@@ -138,6 +150,8 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
         prev ? prev.filter((item) => item.id !== deleteTarget.id) : null,
       );
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -145,12 +159,15 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
 
   const handleClearAllPending = async () => {
     setBusyId("clear-pending");
+    setActionError(null);
     try {
       await rpc.call("clearPendingCandidates", {
         projectKey: project.projectKey,
       });
       setClearAllOpen(false);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -164,6 +181,12 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
 
   return (
     <div className="space-y-4">
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
       {/* Pending Candidates Queue */}
       <Card>
         <CardHeader className="pb-2">
@@ -394,7 +417,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
 
       {/* Add Memory Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent>
+        <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>写入外置工作记忆</DialogTitle>
             <DialogDescription>
@@ -461,7 +484,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
           if (!open) setEditingCandidate(null);
         }}
       >
-        <DialogContent>
+        <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>编辑并审批候选知识</DialogTitle>
           </DialogHeader>
@@ -504,6 +527,20 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                   }
                 >
                   升格 Overlay
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busyId === editingCandidate.id}
+                  onClick={() =>
+                    handleResolveCandidate(
+                      editingCandidate.id,
+                      "promote_wiki",
+                      editTitle,
+                      editContent,
+                    )
+                  }
+                >
+                  沉淀 Wiki
                 </Button>
                 <Button
                   disabled={busyId === editingCandidate.id}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -47,10 +48,12 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
   const [definitionOfDone, setDefinitionOfDone] = useState("");
   const [command, setCommand] = useState("ew-orchestrate");
   const [creating, setCreating] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const handleCreate = async () => {
     if (!objective.trim() || !definitionOfDone.trim()) return;
     setCreating(true);
+    setActionError(null);
     try {
       await rpc.call("createSession", {
         projectKey: project.projectKey,
@@ -62,6 +65,8 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
       setDefinitionOfDone("");
       setOpenDialog(false);
       onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
@@ -69,6 +74,12 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
 
   return (
     <div className="space-y-4">
+      {actionError ? (
+        <Alert variant="destructive">
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">
@@ -150,7 +161,7 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
       )}
 
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent>
+        <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>开启主题 Workflow Session</DialogTitle>
             <DialogDescription>

@@ -67,6 +67,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [syncing, setSyncing] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [enablingCurrent, setEnablingCurrent] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const diagnostics = dashboard.data?.diagnostics;
   const settings = dashboard.data?.settings;
@@ -77,6 +78,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const handleToggleCurrentProject = async (enabled: boolean) => {
     if (!activeProjectKey) return;
     setEnablingCurrent(true);
+    setActionError(null);
     try {
       await rpc.call("setProjectActivation", {
         projectKey: activeProjectKey,
@@ -84,12 +86,15 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
       });
       dashboard.refresh();
       detailState.refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setEnablingCurrent(false);
     }
   };
 
   const setProject = (projectKey: string) => {
+    setActionError(null);
     navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
       subPath: formatEvolveSubPath(projectKey, route.section),
     });
@@ -103,10 +108,16 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
   const handleSetupRuntime = async () => {
     setSettingUp(true);
+    setActionError(null);
     try {
-      await rpc.call("setupNativeRuntime", {});
+      const res = await rpc.call("setupNativeRuntime", {});
+      if ((!res.serverOk || !res.hostOk) && res.error) {
+        setActionError(res.error);
+      }
       dashboard.refresh();
       detailState.refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSettingUp(false);
     }
@@ -114,10 +125,13 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
   const handleSyncProjects = async () => {
     setSyncing(true);
+    setActionError(null);
     try {
       await rpc.call("syncBbProjects", {});
       dashboard.refresh();
       detailState.refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSyncing(false);
     }
@@ -251,16 +265,19 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
       ) : null}
 
       {/* Error State (never swallow RPC failures as empty screen) */}
-      {dashboard.error || detailState.error ? (
+      {dashboard.error || detailState.error || actionError ? (
         <Alert variant="destructive">
           <Icon name="AlertCircle" className="size-4" />
-          <AlertTitle>Evolve 数据加载失败</AlertTitle>
+          <AlertTitle>Evolve 操作或数据加载失败</AlertTitle>
           <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="break-all">{detailState.error ?? dashboard.error}</span>
+            <span className="break-all">
+              {actionError ?? detailState.error ?? dashboard.error}
+            </span>
             <Button
               size="sm"
               variant="outline"
               onClick={() => {
+                setActionError(null);
                 dashboard.refresh();
                 detailState.refresh();
               }}
@@ -334,6 +351,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="overview" className="mt-4">
             <OverviewView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               onNavigateSection={setSection}
               onRefresh={detailState.refresh}
@@ -342,6 +360,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="memory" className="mt-4">
             <MemoryView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               onRefresh={detailState.refresh}
             />
@@ -349,6 +368,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="wiki" className="mt-4">
             <WikiView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               onRefresh={detailState.refresh}
             />
@@ -356,6 +376,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="rules" className="mt-4">
             <RulesSkillsView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               onRefresh={detailState.refresh}
             />
@@ -363,6 +384,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="sessions" className="mt-4">
             <SessionsView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               onRefresh={detailState.refresh}
             />
@@ -370,6 +392,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           <TabsContent value="codegraph" className="mt-4">
             <CodegraphView
+              key={detailState.data.project.projectKey}
               detail={detailState.data}
               codegraphAvailable={diagnostics?.codegraphAvailable ?? false}
               codegraphError={diagnostics?.codegraphError ?? null}
