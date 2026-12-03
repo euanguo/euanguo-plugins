@@ -63,6 +63,7 @@ Use neutral, obviously synthetic names when writing tests, fixtures, architectur
 ## 4. Architecture & Living Documentation Sync (架构同步规范)
 
 1. **Plugin Architecture Docs as Source of Truth**:
+   - `plugins/concierge/` follows [`plugins/concierge/docs/ARCHITECTURE.md`](plugins/concierge/docs/ARCHITECTURE.md) and [`plugins/concierge/PLUGIN_OVERVIEW.md`](plugins/concierge/PLUGIN_OVERVIEW.md).
    - `plugins/evolve/` follows [`plugins/evolve/docs/ARCHITECTURE.md`](plugins/evolve/docs/ARCHITECTURE.md) and [`plugins/evolve/AGENTS.md`](plugins/evolve/AGENTS.md).
    - `plugins/harbor/` follows [`plugins/harbor/docs/DESIGN.md`](plugins/harbor/docs/DESIGN.md) and [`plugins/harbor/PLUGIN_OVERVIEW.md`](plugins/harbor/PLUGIN_OVERVIEW.md).
    - Any iteration that changes project/worktree identity, SQLite/storage schemas, RPC/host contracts, agent tools/skills, UI navigation/panel flows, or `@bb-ui/*` component wiring MUST update the corresponding architecture doc in the same change.

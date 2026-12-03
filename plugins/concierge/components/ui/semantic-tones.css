@@ -1,0 +1,46 @@
+/* Theme-aware semantic tokens & overlay portal stacking for bb-plugin-concierge */
+.concierge-badge-success {
+  background-color: light-dark(rgb(21 128 61 / 0.12), rgb(52 211 153 / 0.16));
+  color: light-dark(#15803d, #34d399);
+}
+
+.concierge-badge-warning {
+  background-color: light-dark(rgb(180 83 9 / 0.12), rgb(251 191 36 / 0.16));
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.concierge-badge-info {
+  background-color: light-dark(rgb(3 105 161 / 0.12), rgb(56 189 248 / 0.16));
+  color: light-dark(#0369a1, #38bdf8);
+}
+
+.concierge-badge-danger {
+  background-color: light-dark(rgb(185 28 28 / 0.12), rgb(248 113 113 / 0.16));
+  color: light-dark(#b91c1c, #f87171);
+}
+
+/* Keep Concierge sidebar scrollport calm inside BB sidebar host */
+[data-sidebar="content"]:has([data-concierge-scroll]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+[data-concierge-scroll] {
+  scrollbar-width: none;
+}
+
+[data-concierge-scroll]::-webkit-scrollbar {
+  display: none;
+}
+
+/* Radix Popper wrapper stacking fix for scoped BB portals */
+[data-radix-popper-content-wrapper]:has([data-bb-plugin="concierge"]) {
+  z-index: 80 !important;
+}
+
+/* Override Radix ScrollArea viewport inner display:table so long previews truncate cleanly inside sidebar and panes */
+[data-bb-plugin="concierge"] [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}

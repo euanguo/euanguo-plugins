@@ -1,0 +1,435 @@
+import { z } from "zod";
+
+export const localeSettingSchema = z.enum(["auto", "zh", "en"]);
+export type LocaleSetting = z.infer<typeof localeSettingSchema>;
+
+export const resolvedLocaleSchema = z.enum(["zh", "en"]);
+export type ResolvedLocale = z.infer<typeof resolvedLocaleSchema>;
+
+export const autonomyLevelSchema = z.enum(["L0", "L1", "L2", "L3"]);
+export type AutonomyLevel = z.infer<typeof autonomyLevelSchema>;
+
+export const permissionModeSchema = z.enum(["accept-edits", "auto", "full"]);
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
+
+export const chatViewModeSchema = z.enum(["im", "native"]);
+export type ChatViewMode = z.infer<typeof chatViewModeSchema>;
+
+export const agentActivitySchema = z.enum([
+  "idle",
+  "working",
+  "waiting",
+  "error",
+  "paused",
+]);
+export type AgentActivity = z.infer<typeof agentActivitySchema>;
+
+export const humanTaskKindSchema = z.enum([
+  "access",
+  "setup",
+  "payment",
+  "review",
+  "communicate",
+  "physical",
+]);
+export type HumanTaskKind = z.infer<typeof humanTaskKindSchema>;
+
+export const humanTaskStatusSchema = z.enum([
+  "pending",
+  "snoozed",
+  "delegated_to_agent",
+  "done",
+  "returned",
+]);
+export type HumanTaskStatus = z.infer<typeof humanTaskStatusSchema>;
+
+export const briefingHorizonSchema = z.enum([
+  "now",
+  "next",
+  "later",
+  "nice_to_know",
+]);
+export type BriefingHorizon = z.infer<typeof briefingHorizonSchema>;
+
+export const briefingStatusSchema = z.enum([
+  "open",
+  "snoozed",
+  "done",
+  "dismissed",
+]);
+export type BriefingStatus = z.infer<typeof briefingStatusSchema>;
+
+export const dataSourceKindSchema = z.enum([
+  "rss",
+  "calendar",
+  "email",
+  "notion",
+  "local_vault",
+  "mcp_cli",
+]);
+export type DataSourceKind = z.infer<typeof dataSourceKindSchema>;
+
+export const preflightStatusSchema = z.enum([
+  "untested",
+  "passed",
+  "failed",
+]);
+export type PreflightStatus = z.infer<typeof preflightStatusSchema>;
+
+export const approvalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "denied",
+  "expired",
+]);
+export type ApprovalStatus = z.infer<typeof approvalStatusSchema>;
+
+export const agentSectionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  sortOrder: z.number().int(),
+  collapsed: z.boolean(),
+});
+export type AgentSectionDto = z.infer<typeof agentSectionSchema>;
+
+export const agentSummarySchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  roleTitle: z.string(),
+  avatarColor: z.string(),
+  avatarEmoji: z.string(),
+  sectionId: z.string().nullable(),
+  pinned: z.boolean(),
+  archived: z.boolean(),
+  paused: z.boolean(),
+  autonomyLevel: autonomyLevelSchema,
+  frontDeskProvider: z.string().nullable(),
+  frontDeskModel: z.string().nullable(),
+  frontDeskReasoning: z.string().nullable(),
+  workerProvider: z.string().nullable(),
+  workerModel: z.string().nullable(),
+  workerReasoning: z.string().nullable(),
+  rootThreadId: z.string().nullable(),
+  preferredChatMode: chatViewModeSchema,
+  activity: agentActivitySchema,
+  unreadCount: z.number().int().nonnegative(),
+  pendingApprovals: z.number().int().nonnegative(),
+  pendingHumanTasks: z.number().int().nonnegative(),
+  activeWorkers: z.number().int().nonnegative(),
+  lastMessagePreview: z.string().nullable(),
+  lastActivityAt: z.number().int(),
+  revision: z.number().int().nonnegative(),
+});
+export type AgentSummaryDto = z.infer<typeof agentSummarySchema>;
+
+export const soulRevisionSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  version: z.number().int().positive(),
+  title: z.string(),
+  instructions: z.string(),
+  sourceKind: z.enum(["template", "interview", "manual", "rollback"]),
+  diffNote: z.string().nullable(),
+  isActive: z.boolean(),
+  createdAt: z.number().int(),
+});
+export type SoulRevisionDto = z.infer<typeof soulRevisionSchema>;
+
+export const memoryBlockSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  key: z.string(),
+  title: z.string(),
+  body: z.string(),
+  pinned: z.boolean(),
+  active: z.boolean(),
+  localOnly: z.boolean(),
+  source: z.enum(["user", "assistant", "interview"]),
+  revision: z.number().int().nonnegative(),
+  updatedAt: z.number().int(),
+});
+export type MemoryBlockDto = z.infer<typeof memoryBlockSchema>;
+
+export const chatEntryKindSchema = z.enum([
+  "user",
+  "assistant",
+  "worker_result",
+  "approval_card",
+  "human_task_card",
+  "exchange_stack",
+  "briefing_card",
+  "system_notice",
+]);
+export type ChatEntryKind = z.infer<typeof chatEntryKindSchema>;
+
+export const chatEntrySchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  seq: z.number().int().positive(),
+  kind: chatEntryKindSchema,
+  senderLabel: z.string(),
+  body: z.string(),
+  payloadJson: z.string().nullable(),
+  linkedThreadId: z.string().nullable(),
+  starred: z.boolean(),
+  createdAt: z.number().int(),
+});
+export type ChatEntryDto = z.infer<typeof chatEntrySchema>;
+
+export const workerTaskSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  title: z.string(),
+  kind: z.string(),
+  prompt: z.string(),
+  status: z.enum(["queued", "running", "waiting", "done", "failed", "stopped"]),
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  reasoning: z.string().nullable(),
+  permissionMode: permissionModeSchema.nullable(),
+  cwd: z.string().nullable(),
+  threadId: z.string().nullable(),
+  summary: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type WorkerTaskDto = z.infer<typeof workerTaskSchema>;
+
+export const agentExchangeSchema = z.object({
+  id: z.string(),
+  fromAgentId: z.string(),
+  fromAgentName: z.string(),
+  toAgentId: z.string(),
+  toAgentName: z.string(),
+  question: z.string(),
+  answer: z.string().nullable(),
+  depth: z.number().int().positive(),
+  tainted: z.boolean(),
+  status: z.enum(["open", "answered", "escalated", "expired"]),
+  threadId: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type AgentExchangeDto = z.infer<typeof agentExchangeSchema>;
+
+export const approvalRequestSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  taskId: z.string().nullable(),
+  threadId: z.string().nullable(),
+  interactionId: z.string().nullable(),
+  autonomyLevel: autonomyLevelSchema,
+  title: z.string(),
+  actionSummary: z.string(),
+  riskSummary: z.string(),
+  reviewerVerdict: z.string().nullable(),
+  status: approvalStatusSchema,
+  decisionNote: z.string().nullable(),
+  expiresAt: z.number().int(),
+  createdAt: z.number().int(),
+  decidedAt: z.number().int().nullable(),
+  revision: z.number().int().nonnegative(),
+});
+export type ApprovalRequestDto = z.infer<typeof approvalRequestSchema>;
+
+export const autonomyPolicySchema = z.object({
+  agentId: z.string(),
+  alwaysAllow: z.array(z.string()),
+  denyUnlessAsked: z.array(z.string()),
+  alwaysDeny: z.array(z.string()),
+  dailyBudgetOverride: z.number().int().positive().nullable(),
+  updatedAt: z.number().int(),
+});
+export type AutonomyPolicyDto = z.infer<typeof autonomyPolicySchema>;
+
+export const decisionLogSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  approvalId: z.string().nullable(),
+  autonomyLevel: autonomyLevelSchema,
+  outcome: z.enum(["allowed", "approved", "denied", "expired", "blocked"]),
+  title: z.string(),
+  reason: z.string(),
+  createdAt: z.number().int(),
+});
+export type DecisionLogDto = z.infer<typeof decisionLogSchema>;
+
+export const humanTaskSchema = z.object({
+  id: z.string(),
+  agentId: z.string().nullable(),
+  agentName: z.string().nullable(),
+  threadId: z.string().nullable(),
+  workerTaskId: z.string().nullable(),
+  kind: humanTaskKindSchema,
+  blocking: z.boolean(),
+  title: z.string(),
+  stepsMarkdown: z.string(),
+  actionUrl: z.string().nullable(),
+  expectedEnvVars: z.array(z.string()),
+  agentCapabilityHint: z.string().nullable(),
+  status: humanTaskStatusSchema,
+  snoozedUntil: z.number().int().nullable(),
+  resolutionNote: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+  revision: z.number().int().nonnegative(),
+});
+export type HumanTaskDto = z.infer<typeof humanTaskSchema>;
+
+export const routineSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  title: z.string(),
+  cron: z.string(),
+  timezone: z.string(),
+  prompt: z.string(),
+  enabled: z.boolean(),
+  lastStatus: z.enum(["idle", "running", "ok", "quiet", "failed"]),
+  lastRunAt: z.number().int().nullable(),
+  nextRunAt: z.number().int().nullable(),
+  consecutiveFailures: z.number().int().nonnegative(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type RoutineDto = z.infer<typeof routineSchema>;
+
+export const dataSourceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: dataSourceKindSchema,
+  target: z.string(),
+  agentId: z.string().nullable(),
+  pollMinutes: z.number().int().min(5).max(1440),
+  enabled: z.boolean(),
+  readOnly: z.boolean(),
+  preflightStatus: preflightStatusSchema,
+  preflightMessage: z.string().nullable(),
+  lastSyncAt: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type DataSourceDto = z.infer<typeof dataSourceSchema>;
+
+export const briefingActionSchema = z.object({
+  label: z.string(),
+  kind: z.enum(["delegate_agent", "open_url", "copy_draft", "mark_done"]),
+  payload: z.string(),
+});
+export type BriefingActionDto = z.infer<typeof briefingActionSchema>;
+
+export const briefingItemSchema = z.object({
+  id: z.string(),
+  sourceId: z.string().nullable(),
+  sourceKind: dataSourceKindSchema.or(z.literal("system")),
+  agentId: z.string().nullable(),
+  horizon: briefingHorizonSchema,
+  status: briefingStatusSchema,
+  dedupeKey: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  sourceUrl: z.string().nullable(),
+  draftReply: z.string().nullable(),
+  actions: z.array(briefingActionSchema),
+  snoozedUntil: z.number().int().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type BriefingItemDto = z.infer<typeof briefingItemSchema>;
+
+export const conciergeSettingsSchema = z.object({
+  locale: localeSettingSchema,
+  defaultFrontDeskProvider: z.string().nullable(),
+  defaultFrontDeskModel: z.string().nullable(),
+  defaultFrontDeskReasoning: z.string().nullable(),
+  defaultWorkerProvider: z.string().nullable(),
+  defaultWorkerModel: z.string().nullable(),
+  defaultWorkerReasoning: z.string().nullable(),
+  respectQuietHours: z.boolean(),
+  quietStartMinute: z.number().int().min(0).max(1439),
+  quietEndMinute: z.number().int().min(0).max(1439),
+  timezone: z.string(),
+  dailyAutonomyBudget: z.number().int().min(1).max(500),
+  globalPaused: z.boolean(),
+  costGuardedProviders: z.array(z.string()),
+  fallbackChain: z.array(
+    z.object({
+      providerId: z.string(),
+      model: z.string(),
+      reasoning: z.string().nullable(),
+    }),
+  ),
+  resetAtTokens: z.number().int().min(16_000).max(512_000),
+  ownerName: z.string(),
+});
+export type ConciergeSettingsDto = z.infer<typeof conciergeSettingsSchema>;
+
+export const providerModelOptionSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  displayName: z.string(),
+  description: z.string(),
+  isDefault: z.boolean(),
+  defaultReasoningEffort: z.string(),
+});
+export type ProviderModelOptionDto = z.infer<typeof providerModelOptionSchema>;
+
+export const providerCatalogItemSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  available: z.boolean(),
+  permissionModes: z.array(permissionModeSchema),
+  reasoningLevels: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+    }),
+  ),
+  models: z.array(providerModelOptionSchema),
+  modelLoadError: z.string().nullable(),
+});
+export type ProviderCatalogItemDto = z.infer<typeof providerCatalogItemSchema>;
+
+export const todaySnapshotSchema = z.object({
+  globalPaused: z.boolean(),
+  approvals: z.array(approvalRequestSchema),
+  humanTasks: z.array(humanTaskSchema),
+  briefings: z.array(briefingItemSchema),
+  recentDecisions: z.array(decisionLogSchema),
+  counts: z.object({
+    pendingApprovals: z.number().int().nonnegative(),
+    blockingHumanTasks: z.number().int().nonnegative(),
+    openHumanTasks: z.number().int().nonnegative(),
+    nowBriefings: z.number().int().nonnegative(),
+    activeAgents: z.number().int().nonnegative(),
+    runningWorkers: z.number().int().nonnegative(),
+  }),
+});
+export type TodaySnapshotDto = z.infer<typeof todaySnapshotSchema>;
+
+export const agentDetailSchema = z.object({
+  agent: agentSummarySchema,
+  activeSoul: soulRevisionSchema.nullable(),
+  soulRevisions: z.array(soulRevisionSchema),
+  memoryBlocks: z.array(memoryBlockSchema),
+  chatEntries: z.array(chatEntrySchema),
+  workerTasks: z.array(workerTaskSchema),
+  routines: z.array(routineSchema),
+  approvals: z.array(approvalRequestSchema),
+  humanTasks: z.array(humanTaskSchema),
+  exchanges: z.array(agentExchangeSchema),
+  autonomyPolicy: autonomyPolicySchema,
+});
+export type AgentDetailDto = z.infer<typeof agentDetailSchema>;
+
+export const workspaceOverviewSchema = z.object({
+  sections: z.array(agentSectionSchema),
+  agents: z.array(agentSummarySchema),
+  settings: conciergeSettingsSchema,
+  todayCounts: todaySnapshotSchema.shape.counts,
+});
+export type WorkspaceOverviewDto = z.infer<typeof workspaceOverviewSchema>;
