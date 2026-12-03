@@ -2,7 +2,7 @@
 
 > **定位声明（Embed & Bridge，而非 Rewrite）**  
 > 本插件是上游开源项目 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（基准版本 `v0.8.3`）的 **BB 嵌入式桥接版本（BB Edition）**。  
-> 核心原则是 **“完整内置上游仓库能力，通过 BB 插件机制巧接其运行时与存储逻辑，实现 100% 业务仓零侵入”** —— **不重写**上游的记忆存储、混合检索、Wiki、工作流状态机、Closeout 提炼与技能体系，而是在外围构建精准的 BB Bridge（工程识别、Worktree 路由、外置根重定向、生命周期钩子、CodeGraph 外部沙盒）与原生的 `@bb-ui/*` 可视化工作台。
+> 核心原则是 **“完整内置上游仓库能力，通过 BB 插件机制桥接其运行时与存储逻辑，实现 100% 业务仓零侵入”** —— **不重写**上游的记忆存储、混合检索、Wiki、工作流状态机、Closeout 提炼与技能体系，而是在外围构建精准的 BB Bridge（工程识别、Worktree 路由、外置根重定向、生命周期钩子、CodeGraph 外部沙盒）与原生的 `@bb-ui/*` 可视化工作台。
 
 ---
 
@@ -28,16 +28,16 @@
 
 1. **`./memory`（`MemoryStore`、混合检索引擎、`closeout`、`retrospective`）**
    - 直接复用 SQLite `memory.db` / `closeout.db` schema、词法 + FTS + 时间衰减 + 图谱关联（graph-hop）检索、中文分词（`@node-rs/jieba`）与遗忘/强化权重逻辑。
-   - **巧接方式**：将构造函数目标路径从 `<businessRepo>/.evolve/memory.db` 重定向到 BB 外置 `<evolveRoot>/.evolve/memory.db`。
+   - **桥接方式**：将构造函数目标路径从 `<businessRepo>/.evolve/memory.db` 重定向到 BB 外置 `<evolveRoot>/.evolve/memory.db`。
 2. **`./wiki`（`Wiki`）**
    - 直接复用 `purpose.md`、`schema.md`、`entries/*.md` 编排、索引重建（`rebuildIndex`）、结构校验（`lint`）与上下文切片生成器。
-   - **巧接方式**：`new Wiki(evolveRoot)`，自动将全部 Wiki 文件落在 `<evolveRoot>/wiki/`。
+   - **桥接方式**：`new Wiki(evolveRoot)`，自动将全部 Wiki 文件落在 `<evolveRoot>/wiki/`。
 3. **`.` & `./orchestrator`（`KnowledgeStore`、`WorkflowStore`、`ContextEnvelope`、`workflow-skills`、`skill-replay`、`skill-learnings`）**
    - 直接复用多层级知识聚合、Topic Session & Workflow Run 状态机、上下文信封打包、`bindWorkflowSkill` Git commit 钉扎与技能回放比较。
-   - **巧接方式**：把 `evolveRoot` 初始化为插件托管的外置私有 Git 仓（承载项目级 Overlays 与演进版 Skill），让上游 `WorkflowStore` 与 `bindWorkflowSkill` 面向 `evolveRoot` 执行真实 Git commit 钉扎而不污染业务仓。
+   - **桥接方式**：把 `evolveRoot` 初始化为插件托管的外置私有 Git 仓（承载项目级 Overlays 与演进版 Skill），让上游 `WorkflowStore` 与 `bindWorkflowSkill` 面向 `evolveRoot` 执行真实 Git commit 钉扎而不污染业务仓。
 4. **`./code`（`CodeGraph` & `@colbymchenry/codegraph`）**
    - 直接复用 AST 符号解析、调用图谱、Impact 影响分析、Dead Code 检出与图谱搜索。
-   - **巧接方式**：通过 Host 侧“外置沙盒根 / 存储重定向桥接”（见第 4.4 节）使 `.codegraph/` 与任何 Git exclude 探测仅落在 BB Host 数据目录内，完全隔离业务仓。
+   - **桥接方式**：通过 Host 侧“外置沙盒根 / 存储重定向桥接”（见第 4.4 节）使 `.codegraph/` 与任何 Git exclude 探测仅落在 BB Host 数据目录内，完全隔离业务仓。
 5. **上游原生工作流资产（`skills/`、`workflows/index.json`、`agents/`、`rules/AGENTS.md`）**
    - 直接内置上游 `ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`、`ew-skill-design`、`workflow-evolve` 等技能包，通过 BB `manifest.bb.skills` + `bb.agents.configure` 暴露给各 Agent Provider。
 
@@ -92,9 +92,9 @@ flowchart TB
 
 ---
 
-## 4. 四大“巧接（Bridge）”核心机制详述
+## 4. 四大“桥接（Bridge）”核心机制详述
 
-### 4.1 巧接一：Project & Worktree 统一识别与外置 `evolveRoot` 映射
+### 4.1 桥接一：Project & Worktree 统一识别、按项目启停与外置 `evolveRoot` 映射
 
 **解决痛点**：用户在主仓库、BB 新建 Worktree、Harbor Feature Worktree 或终端 `git worktree add` 目录之间切换对话时，传统做法每个目录一份独立上下文或往业务目录写 `.evolve/`。本插件在零修改业务仓的前提下让它们**共享同一个 `projectKey` 与外置 `evolveRoot`**。
 
@@ -109,9 +109,9 @@ flowchart TB
    - 上游 `MemoryStore`、`Wiki`、`WorkflowStore`、`KnowledgeStore`、`closeout` 全量接收 `evolveRoot` 作为工程根目录参数。
    - **效果**：业务项目下连 `.evolve` 文件夹名都不会出现；所有 Worktree 读写的是同一个外置记忆库与 Wiki。
 
-### 4.2 巧接二：零侵入运行时上下文注入、工具桥接与 Closeout 捕获
+### 4.2 桥接二：零侵入运行时上下文注入、工具桥接与 Closeout 捕获
 
-**解决痛点**：上游 CLI 通过 `evolve install` 向业务仓写入 `AGENTS.md` / `.claude/hooks.json` / `skills/`，并通过 IDE hook 在每回合拉起提炼。BB 插件全面用 SDK 生命周期能力“无形接管”。
+**解决痛点**：上游 CLI 通过 `evolve install` 向业务仓写入 `AGENTS.md` / `.claude/hooks.json` / `skills/`，并通过 IDE hook 在每回合拉起提炼。BB 插件全面用 SDK 生命周期能力“无形接管”；同时支持按项目维度显式启停（`activationMode: "all_except_excluded" | "allowlist"` + `isProjectEnabled()`），未开启项目返回 `{ tools: [], skills: [] }` 且跳过 Closeout 与侧栏展示。
 
 1. **前置条件 —— 同步缓存驱动 `bb.agents.configure`**：
    - BB 的 `contributeInstructions(ctx)` 是**同步回调**（严禁异步 I/O，且单次贡献总长度上限为 **32,768 chars**）。
@@ -138,19 +138,19 @@ flowchart TB
        2. **阶段 B（按需后台模型提炼，可配置）**：当捕获信号达到阈值（如存在实质代码变更/多轮排错，或用户点击“立即提炼”）时，通过后台非阻塞任务/只读隔离线程（`visibility: "hidden"` 或直接驱动上游 `harvestConversation` / `retrospective`）从对话文本中抽取结构化记忆、Wiki 更新提案与 Rule Overlay 候选，写入外置 `Pending Candidates` 队列等待用户在左栏/右侧面板一键审阅（或按项目配置自动入库高置信度事实）。
      - `experimental_environment.removed`：清理对应 Worktree 的 CodeGraph 外部索引目录，释放磁盘空间。
 
-### 4.3 巧接三：Project Rule Overlays + 外置私有 Git 仓（Skill 自进化闭环）
+### 4.3 桥接三：Project Rule Overlays + 外置私有 Git 仓（Skill 自进化闭环）
 
 **解决痛点**：用户希望既保留上游 `ew-*` Skill 生态及 `bindWorkflowSkill`（Git commit 钉扎）与 `workflow-evolve` / `skill-replay` 自我演进闭环，又不许向业务项目写入任何 `skills/` 目录或产生 commit。
 
 1. **双轨 Skill & Rule 架构**：
    - **全局底座 Skills**：上游仓库的 `skills/`（`ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-skill-design`、`workflow-evolve` 等）作为插件自带技能注册到 `package.json -> bb.skills`，由 BB 分发给线程。
    - **项目规则 Overlay（Project Rule Overlays）**：项目在多次开发与 Closeout 复盘中提炼出的特定规范、架构禁忌、领域词汇与 Skill 行为微调，以声明式规则/补丁片形式存放在外置 `<evolveRoot>/overlays/` 下，通过 `bb.agents.configure` 实时叠加上下文。
-2. **外置 `<evolveRoot>` 私有 Git 仓巧接上游 `workflow-skills`**：
+2. **外置 `<evolveRoot>` 私有 Git 仓桥接上游 `workflow-skills`**：
    - 初始化 `<evolveRoot>` 时将其建为一个独立的插件私有 Git 仓（`.gitignore` 忽略 `.evolve/*.db*` / `.lock` 等二进制或锁文件），承载 `overlays/`、`wiki/` 与从插件内置镜像过来的项目微调 `skills/`。
    - 通过 `git diff --cached --name-only` 精确检测暂存区变更，并以 `--no-verify -c commit.gpgsign=false -c core.hooksPath=/dev/null` 在 `<evolveRoot>` 内执行私仓提交与 SHA 生成，不受宿主用户全局 GPG/Hooks 影响。
    - 当运行上游 `WorkflowStore` / `bindWorkflowSkill` / `skill-replay` 时，传入 `<evolveRoot>` —— 上游的 Git commit 钉扎、版本回放对比与回滚功能**原封不动生效**，而业务仓的 Git 工作区始终保持干净（`git status` 零感知）。
 
-### 4.4 巧接四：CodeGraph 外部沙盒桥接与原生二进制运行时策略
+### 4.4 桥接四：CodeGraph 外部沙盒桥接与原生二进制运行时策略
 
 **解决痛点**：上游 `./code`（`CodeGraph`）底层调用 `@colbymchenry/codegraph`，其默认行为存在两个硬约束：
 1. 默认在扫描根目录下生成 `<root>/.codegraph/`，且上游 `src/code.ts` 会调用 `ensureGitLocalExcludes(this.root)` 向 `<root>/.git/info/exclude` 写入条目；
@@ -270,12 +270,15 @@ flowchart LR
   - 提炼后台任务使用的默认 Provider / Model 预算；
   - `configure()` 注入字符上限设置（始终安全小于 SDK 32,768 字符上限）；
   - 宿主机 `CodeGraph` 运行时诊断与一键安装/校验状态；
+  - 按项目启停配置（`ProjectActivationManager`：`all_except_excluded` / `allowlist`、单项目开关、批量全开/全闭）；
   - 外置数据总览与导入/导出管理。
 
-### 6.5 桌面与移动端响应式工作台约束
+### 6.5 桌面与移动端响应式渲染及原生 BB 组件规范
 
-- `EvolveWorkbenchPage` 外层使用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，保证在 BB 固定高度 `navPanel` 容器中长表格与多卡片可自然纵向滚动；顶部栏集成 `@bb-ui/select` 项目切换器（支持窄屏/手机端或折叠侧栏时切换项目与查看 `worktrees` 数量），`TabsList` 自动换行适配窄屏。
-- 统一使用 BB 宿主 `experimental_Icon` 已内置矢量集（`Workflow`、`GridView`、`Layers`、`FileText`、`SlidersHorizontal`、`ListTodo`、`Code`、`GitBranch`、`FolderGit`、`FolderSync`、`Lock`、`Loading`、`Clock` 等），避免缺省名回退为闪电图标；全部 `<SelectContent>` 附加 `[data-bb-plugin="evolve"]` 确保浮层层级正确。
+- **移动端与桌面端自适应 + 原生 BB 基础组件**：
+  - `EvolveWorkbenchPage` 外层采用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，顶部提供 `@bb-ui/select` 项目切换与 `开启项目 (X/Y)` 弹窗，桌面端展示 `<Table>`、移动端（`< md`）自动切换卡片视图消除横向溢出；
+  - 全部文本/代码/确认弹窗复用 `@get-bb/plugin-sdk/app` 的 `Markdown`、`experimental_SourceCode`、`experimental_DetailRow` 与 `@bb-ui/*`（`ConfirmDeleteDialog`、`SettingsSection`、`Switch`、`Alert`、`Button`），禁用手写 `<pre>` 与裸 `<button>`；
+  - 统一使用 BB 宿主 `experimental_Icon` 已内置矢量集，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve。
 
 ---
 
@@ -320,6 +323,7 @@ plugins/evolve/
 ├── lib/
 │   ├── realtime-channels.ts
 │   ├── domain/
+│   │   ├── project-activation.ts # 按项目启停策略 (all_except_excluded / allowlist)
 │   │   └── project-identity.ts   # git-remote / git-common-dir 规范化与纯 CJK ASCII Slug 回退
 │   ├── schemas/
 │   │   ├── evolve.ts
@@ -345,9 +349,12 @@ plugins/evolve/
 │   │   ├── tab-ref.ts
 │   │   └── evolve-thread-tab.tsx
 │   ├── thread-context/evolve-context-card-row.tsx
-│   ├── settings/evolve-settings.tsx
+│   ├── settings/
+│   │   ├── evolve-settings.tsx
+│   │   └── project-activation-manager.tsx
 │   └── ui/semantic-tones.css
-└── test/                         # 自动化单测与零侵入集成测试（7/7 通过）
+└── test/                         # 自动化单测与零侵入集成测试（8/8 通过）
+    ├── project-activation.test.ts
     ├── project-identity.test.ts
     ├── external-bridge.test.ts
     ├── codegraph-sandbox.test.ts

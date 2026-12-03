@@ -195,7 +195,7 @@ export function CodegraphView({
               value={activeWorktree?.worktreeKey ?? ""}
               onValueChange={setSelectedWorktreeKey}
             >
-              <SelectTrigger className="w-72">
+              <SelectTrigger className="w-full sm:w-72">
                 <SelectValue placeholder="选择 Worktree..." />
               </SelectTrigger>
               <SelectContent data-bb-plugin="evolve">
@@ -345,21 +345,21 @@ export function CodegraphView({
                           关联图谱节点:
                         </div>
                         {selectedSymbol.neighbors.map((n) => (
-                          <button
+                          <Button
                             key={`${n.id}-${n.edgeKind}`}
-                            type="button"
+                            variant="outline"
                             onClick={() =>
                               handleInspect(n.id, selectedSymbol.direction)
                             }
-                            className="flex w-full items-center justify-between rounded border border-border/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent/40"
+                            className="h-auto w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-xs font-normal"
                           >
                             <span className="font-mono font-medium">
                               {n.name}
                             </span>
-                            <span className="font-mono text-[11px] text-muted-foreground">
+                            <span className="truncate font-mono text-[11px] text-muted-foreground">
                               {n.edgeKind} · {n.filePath}:{n.startLine}
                             </span>
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     ) : null}

@@ -18,7 +18,8 @@ Open **Evolve** from the left navigation rail (with live pending-candidate badge
 
 - **Workbench (`navPanel` + `experimental_sidebar`)**: Browse projects and worktrees in the sidebar or mobile header switcher, inspect zero-intrusion status matrices, approve or promote Closeout candidates (`Memory` / `Rule Overlay` / `Wiki`), search hybrid memory, author and lint external Wiki pages, preview exact `bb.agents.configure` injection budgets, manage Topic Sessions, and explore CodeGraph symbol call graphs.
 - **Thread Right Panel (`experimental_tab`) & Context Row**: Inspect *"What Agent Sees"* for the active turn, run unified recall across Memory + Wiki + CodeGraph, insert snippets directly into the composer, capture constraints on the spot, or trigger on-demand Closeout extraction.
-- **CLI & Agent Tools**: Exposes native `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, and `evolve_closeout` tools, the embedded upstream `ew-*` workflow skill suite, plus `bb evolve status` and `bb evolve sync`.
+- **Per-project activation & quiet opt-out**: Enable or disable Evolve per project from Settings, the Workbench header (`开启项目`), or `bb evolve enable|disable`—keeping disabled projects out of the left sidebar and skipping agent injection and Closeout captures cleanly.
+- **CLI & Agent Tools**: Exposes native `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, and `evolve_closeout` tools, the embedded upstream `ew-*` workflow skill suite, plus `bb evolve status`, `bb evolve sync`, `bb evolve enable`, and `bb evolve disable`.
 
 ## Requirements
 

@@ -2,7 +2,10 @@ import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import "./components/ui/semantic-tones.css";
 import { EvolveSettingsSection } from "./components/settings/evolve-settings.tsx";
 import { EvolveSidebar } from "./components/sidebar/evolve-sidebar.tsx";
-import { EvolveContextCardRow } from "./components/thread-context/evolve-context-card-row.tsx";
+import {
+  EvolveContextCardRow,
+  EvolveInfoSummaryRow,
+} from "./components/thread-context/evolve-context-card-row.tsx";
 import { EvolveThreadTab } from "./components/thread-tab/evolve-thread-tab.tsx";
 import { EVOLVE_THREAD_TAB_REF } from "./components/thread-tab/tab-ref.ts";
 import { EvolveWorkbenchPage } from "./components/workbench/evolve-workbench-page.tsx";
@@ -45,6 +48,13 @@ export default definePluginApp((app) => {
     group: "evolve",
     order: 2,
     component: EvolveContextCardRow,
+  });
+
+  app.slots.experimental_threadInfoRow({
+    id: "evolve-info",
+    group: "evolve",
+    order: 2,
+    component: EvolveInfoSummaryRow,
   });
 
   app.slots.settingsSection({

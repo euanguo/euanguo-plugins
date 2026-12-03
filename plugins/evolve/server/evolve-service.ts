@@ -36,6 +36,13 @@ import {
 } from "../bridge/upstream-loader.ts";
 import { evolveHostContract, evolveHostSignals } from "../host/contract.ts";
 import {
+  DEFAULT_PROJECT_ACTIVATION_SETTINGS,
+  isProjectEnabled,
+  setBulkProjectsActivation,
+  switchActivationMode,
+  toggleProjectActivation,
+} from "../lib/domain/project-activation.ts";
+import {
   computeProjectIdentity,
   type ObservedWorktreeFact,
 } from "../lib/domain/project-identity.ts";
@@ -69,6 +76,7 @@ export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
   maxInjectedMemories: 12,
   extractorProviderId: null,
   extractorModel: null,
+  ...DEFAULT_PROJECT_ACTIVATION_SETTINGS,
 };
 
 export interface EvolveServiceContext {
@@ -85,6 +93,14 @@ export interface EvolveServiceContext {
   getSettings(): EvolveSettingsDto;
   updateSettings(patch: Partial<EvolveSettingsDto>): Promise<EvolveSettingsDto>;
   loadSettings(): Promise<EvolveSettingsDto>;
+  setProjectActivation(args: {
+    projectKey: string;
+    enabled: boolean;
+  }): Promise<EvolveSettingsDto>;
+  batchSetProjectActivation(args: {
+    action: "enable_all" | "disable_all" | "switch_mode";
+    mode?: EvolveSettingsDto["activationMode"];
+  }): Promise<EvolveSettingsDto>;
   getUpstream(): Promise<UpstreamCoreBundle | null>;
   getDiagnostics(): Promise<EvolveRuntimeDiagnosticsDto>;
   syncBbProjects(): Promise<{
@@ -330,6 +346,14 @@ export function createEvolveService(args: {
         extractorProviderId:
           raw?.extractorProviderId ?? DEFAULT_EVOLVE_SETTINGS.extractorProviderId,
         extractorModel: raw?.extractorModel ?? DEFAULT_EVOLVE_SETTINGS.extractorModel,
+        activationMode:
+          raw?.activationMode ?? DEFAULT_EVOLVE_SETTINGS.activationMode,
+        enabledProjectKeys: Array.isArray(raw?.enabledProjectKeys)
+          ? raw.enabledProjectKeys
+          : DEFAULT_EVOLVE_SETTINGS.enabledProjectKeys,
+        disabledProjectKeys: Array.isArray(raw?.disabledProjectKeys)
+          ? raw.disabledProjectKeys
+          : DEFAULT_EVOLVE_SETTINGS.disabledProjectKeys,
       };
     } catch {
       cachedSettings = { ...DEFAULT_EVOLVE_SETTINGS };
@@ -658,7 +682,7 @@ export function createEvolveService(args: {
       }
     }
 
-    const projects = syncCache.listProjectSummaries(store);
+    const projects = syncCache.listProjectSummaries(store, cachedSettings);
     bb.realtime.publish(EVOLVE_STATE_CHANNEL, { synced: true });
     return { projects, syncedEnvironments };
   };
@@ -674,6 +698,32 @@ export function createEvolveService(args: {
     getSettings: () => cachedSettings,
     updateSettings,
     loadSettings,
+    async setProjectActivation({ projectKey, enabled }) {
+      const current = await loadSettings();
+      const toggled = toggleProjectActivation(current, projectKey, enabled);
+      const next = await updateSettings(toggled);
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+        activationChanged: true,
+      });
+      return next;
+    },
+    async batchSetProjectActivation({ action, mode }) {
+      const current = await loadSettings();
+      const knownKeys = store.listProjects().map((p) => p.project_key);
+      let patched = {
+        activationMode: current.activationMode,
+        enabledProjectKeys: current.enabledProjectKeys,
+        disabledProjectKeys: current.disabledProjectKeys,
+      };
+      if (action === "switch_mode" && mode) {
+        patched = switchActivationMode(current, mode, knownKeys);
+      } else if (action === "enable_all") {
+        patched = setBulkProjectsActivation(current, knownKeys, true);
+      } else if (action === "disable_all") {
+        patched = setBulkProjectsActivation(current, knownKeys, false);
+      }
+      return updateSettings(patched);
+    },
     getUpstream,
     getDiagnostics,
     syncBbProjects,
@@ -691,7 +741,7 @@ export function createEvolveService(args: {
       }
       syncCache.refreshProject({ projectKey, store, upstream });
       const summary = syncCache
-        .listProjectSummaries(store)
+        .listProjectSummaries(store, cachedSettings)
         .find((p) => p.projectKey === projectKey);
       if (!summary) {
         throw new Error(`Project summary missing after refresh: ${projectKey}`);
@@ -1235,7 +1285,10 @@ export function createEvolveService(args: {
       const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
       if (!thread) return null;
 
-      // Skip internal Evolve closeout extractor threads cleanly.
+      // Skip internal Evolve closeout extractor threads cleanly (by title and plugin metadata).
+      if (thread.title?.startsWith("Evolve Closeout (")) {
+        return null;
+      }
       const meta = await bb.sdk.threads
         .getPluginMetadata({ threadId, pluginId: bb.pluginId })
         .catch(() => null);
@@ -1265,6 +1318,10 @@ export function createEvolveService(args: {
         branchName: environment?.name ?? null,
         hostId: environment?.hostId ?? null,
       });
+      await loadSettings();
+      if (!isProjectEnabled(reg.projectKey, cachedSettings)) {
+        return null;
+      }
 
       let dirtyFiles: string[] = [];
       if (environment?.hostId && environment?.path) {
@@ -1352,6 +1409,37 @@ export function createEvolveService(args: {
           (worktreePath && w.path === worktreePath),
       );
       const resolvedBranch = worktreeRow?.branch ?? branch;
+      const projectEnabled = projectKey
+        ? isProjectEnabled(projectKey, cachedSettings)
+        : cachedSettings.activationMode === "all_except_excluded";
+
+      if (!projectEnabled) {
+        return {
+          threadId,
+          projectKey: snapshot?.projectKey ?? projectKey,
+          projectName: snapshot?.displayName ?? proj?.name ?? null,
+          projectEnabled: false,
+          worktreeKey: worktreeRow?.worktreeKey ?? worktreeKey,
+          worktreePath: worktreeRow?.path ?? worktreePath,
+          worktreeBranch: resolvedBranch,
+          evolveRoot: snapshot?.evolveRoot ?? null,
+          zeroIntrusionVerified: true,
+          injectedInstructions:
+            "本项目当前未开启 Evolve（已暂停 Agent 对话注入、工具暴露与 Closeout 自动捕获）。",
+          injectedChars: 0,
+          injectedSkills: [],
+          activeOverlays: [],
+          topConstraints: [],
+          pendingCandidates: snapshot?.pendingCandidatesCount ?? 0,
+          recentCaptures: store.listCaptures({
+            ...(projectKey ? { projectKey } : {}),
+            threadId,
+            limit: 10,
+          }),
+          boundSessionId: binding?.sessionId ?? null,
+          codegraphStatus: worktreeRow?.codegraphStatus ?? null,
+        };
+      }
 
       const built = buildEvolveDynamicInstructions({
         snapshot,
@@ -1373,6 +1461,7 @@ export function createEvolveService(args: {
         threadId,
         projectKey: snapshot?.projectKey ?? projectKey,
         projectName: snapshot?.displayName ?? proj?.name ?? null,
+        projectEnabled: true,
         worktreeKey: worktreeRow?.worktreeKey ?? worktreeKey,
         worktreePath: worktreeRow?.path ?? worktreePath,
         worktreeBranch: resolvedBranch,

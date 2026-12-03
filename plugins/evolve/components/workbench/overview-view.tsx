@@ -182,11 +182,11 @@ export function OverviewView({
                   </code>
                   <span>（来源：{project.identitySource}）</span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-1.5">
                   <span className="shrink-0">外置根目录：</span>
-                  <code className="min-w-0 truncate rounded bg-muted px-1 py-0.5 font-mono text-[11px]" title={project.evolveRoot}>
+                  <TruncateStart className="min-w-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
                     {project.evolveRoot}
-                  </code>
+                  </TruncateStart>
                 </div>
               </CardDescription>
             </div>
@@ -203,56 +203,46 @@ export function OverviewView({
               message="尚未检测到 Worktree 路径，打开该项目下任意对话即可自动挂载。"
             />
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>分支 / 角色</TableHead>
-                  <TableHead>工作树路径</TableHead>
-                  <TableHead>CodeGraph 沙盒状态</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              {/* Mobile Worktree Cards */}
+              <div className="space-y-2 md:hidden">
                 {worktrees.map((wt) => (
-                  <TableRow key={wt.worktreeKey}>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <Icon name="GitBranch" className="size-3.5 text-muted-foreground" />
-                        <span className="font-mono text-xs font-medium">
+                  <div
+                    key={wt.worktreeKey}
+                    className="space-y-2 rounded-md border border-border p-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Icon
+                          name="GitBranch"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                        <span className="truncate font-mono font-medium">
                           {wt.branch ?? "HEAD"}
                         </span>
-                        {wt.isMainWorktree ? (
-                          <Pill variant="secondary" size="sm">
-                            主仓
-                          </Pill>
-                        ) : (
-                          <Pill variant="outline" size="sm">
-                            Worktree
-                          </Pill>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-[260px]">
-                      <TruncateStart className="font-mono text-xs text-muted-foreground">
-                        {wt.path}
-                      </TruncateStart>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          variant="outline"
-                          className={statusBadgeClass(wt.codegraphStatus)}
+                        <Pill
+                          variant={wt.isMainWorktree ? "secondary" : "outline"}
+                          size="sm"
                         >
-                          {wt.codegraphStatus}
-                        </Badge>
-                        {wt.codegraphNodeCount > 0 ? (
-                          <span className="text-xs text-muted-foreground">
-                            {wt.codegraphFileCount} 文件 / {wt.codegraphNodeCount} 符号
-                          </span>
-                        ) : null}
+                          {wt.isMainWorktree ? "主仓" : "Worktree"}
+                        </Pill>
                       </div>
-                    </TableCell>
-                    <TableCell className="text-right">
+                      <Badge
+                        variant="outline"
+                        className={statusBadgeClass(wt.codegraphStatus)}
+                      >
+                        {wt.codegraphStatus}
+                      </Badge>
+                    </div>
+                    <TruncateStart className="font-mono text-[11px] text-muted-foreground">
+                      {wt.path}
+                    </TruncateStart>
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[11px] text-muted-foreground">
+                        {wt.codegraphNodeCount > 0
+                          ? `${wt.codegraphFileCount} 文件 / ${wt.codegraphNodeCount} 符号`
+                          : "尚未建立外部图谱"}
+                      </span>
                       <Button
                         size="sm"
                         variant="outline"
@@ -260,9 +250,7 @@ export function OverviewView({
                         onClick={() => handleCodegraph(wt.worktreeKey, "sync")}
                       >
                         <Icon
-                          name={
-                            busyKey === wt.worktreeKey ? "Loading" : "Code"
-                          }
+                          name={busyKey === wt.worktreeKey ? "Loading" : "Code"}
                           className={
                             busyKey === wt.worktreeKey
                               ? "mr-1 size-3 animate-spin"
@@ -271,11 +259,88 @@ export function OverviewView({
                         />
                         增量建图
                       </Button>
-                    </TableCell>
-                  </TableRow>
+                    </div>
+                  </div>
                 ))}
-              </TableBody>
-            </Table>
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>分支 / 角色</TableHead>
+                      <TableHead>工作树路径</TableHead>
+                      <TableHead>CodeGraph 沙盒状态</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {worktrees.map((wt) => (
+                      <TableRow key={wt.worktreeKey}>
+                        <TableCell className="whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <Icon name="GitBranch" className="size-3.5 text-muted-foreground" />
+                            <span className="font-mono text-xs font-medium">
+                              {wt.branch ?? "HEAD"}
+                            </span>
+                            {wt.isMainWorktree ? (
+                              <Pill variant="secondary" size="sm">
+                                主仓
+                              </Pill>
+                            ) : (
+                              <Pill variant="outline" size="sm">
+                                Worktree
+                              </Pill>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="max-w-[260px]">
+                          <TruncateStart className="font-mono text-xs text-muted-foreground">
+                            {wt.path}
+                          </TruncateStart>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <Badge
+                              variant="outline"
+                              className={statusBadgeClass(wt.codegraphStatus)}
+                            >
+                              {wt.codegraphStatus}
+                            </Badge>
+                            {wt.codegraphNodeCount > 0 ? (
+                              <span className="text-xs text-muted-foreground">
+                                {wt.codegraphFileCount} 文件 / {wt.codegraphNodeCount} 符号
+                              </span>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyKey === wt.worktreeKey}
+                            onClick={() => handleCodegraph(wt.worktreeKey, "sync")}
+                          >
+                            <Icon
+                              name={
+                                busyKey === wt.worktreeKey ? "Loading" : "Code"
+                              }
+                              className={
+                                busyKey === wt.worktreeKey
+                                  ? "mr-1 size-3 animate-spin"
+                                  : "mr-1 size-3"
+                              }
+                            />
+                            增量建图
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

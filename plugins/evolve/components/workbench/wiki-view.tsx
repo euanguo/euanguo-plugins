@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_SourceCode as SourceCode,
+  Markdown,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -167,9 +171,12 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
             {lintSummary.lintFindingsCount} 项 Lint 发现
           </AlertTitle>
           <AlertDescription>
-            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs">
-              {lintSummary.lintReportText}
-            </pre>
+            <div className="mt-1 max-h-40 overflow-auto rounded border border-border">
+              <SourceCode
+                content={lintSummary.lintReportText}
+                path="lint-report.txt"
+              />
+            </div>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -196,17 +203,13 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
                   filteredPages.map((p) => {
                     const active = p.id === selectedId;
                     return (
-                      <button
+                      <Button
                         key={p.id}
-                        type="button"
+                        variant={active ? "secondary" : "ghost"}
                         onClick={() => setSelectedId(p.id)}
-                        className={
-                          active
-                            ? "w-full rounded-md border border-border bg-accent/50 p-2 text-left"
-                            : "w-full rounded-md p-2 text-left hover:bg-accent/30"
-                        }
+                        className="h-auto w-full flex-col items-stretch justify-start gap-0.5 p-2 text-left font-normal"
                       >
-                        <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex w-full items-center justify-between gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">
                             {p.title}
                           </span>
@@ -214,10 +217,10 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
                             {p.type}
                           </Badge>
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                        <div className="w-full truncate font-mono text-[10px] text-muted-foreground">
                           {p.path}
                         </div>
-                      </button>
+                      </Button>
                     );
                   })
                 )}

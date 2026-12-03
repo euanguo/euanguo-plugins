@@ -8,6 +8,7 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 
 - **Zero files touched in business repositories**: Never creates or edits `.evolve/`, `wiki/`, `.codegraph/`, `AGENTS.md`, `CLAUDE.md`, `skills/`, or `.git/info/exclude` inside any project checkout or Git worktree.
 - **Automatic multi-worktree folding**: Main checkouts, BB managed worktrees, Harbor Feature worktrees, and manual `git worktree add` directories sharing the same repository identity (`git-remote` or `git-common-dir`) automatically resolve to a shared external `<evolveRoot>` under `<pluginDataDir>/projects/<projectKey>/`.
+- **Per-project opt-in / opt-out activation**: Configure which BB projects enable Evolve (or exclude unwanted projects via `all_except_excluded` / `allowlist` modes) in Settings, the Workbench scope dialog, sidebar quick switch, or `bb evolve enable|disable` — hiding disabled projects from the sidebar and keeping their agents and Closeout pipelines silent.
 - **Sandboxed CodeGraph**: Host workers index each worktree through an isolated external symlink-forest sandbox under `<hostDataDir>/sandboxes/<projectKey>/<worktreeKey>/` so `.codegraph/` and Git exclude writes stay strictly outside user repositories.
 - **External Private Git Skill & Overlay Versioning**: Project Rule Overlays (`overlays/RULES_OVERLAY.md`) and mirrored `skills/` live inside an isolated private Git repo inside `<evolveRoot>`, allowing upstream `WorkflowStore` / `bindWorkflowSkill` commit pinning cleanly offline.
 - **Graceful `--omit=optional` Runtime Recovery**: Memory, Wiki, Overlays, Sessions, and Closeout run out of the box even when optional native platform addons were skipped; users can install native `@node-rs/jieba` + `@colbymchenry/codegraph` binaries into plugin-private runtime storage with one click or `bb evolve`.
@@ -27,7 +28,9 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 - **CLI**:
   - `bb evolve status [--json]`
   - `bb evolve sync`
-  - `bb evolve recall <query> [--project <key>]`
+  - `bb evolve enable <projectKey|displayName>`
+  - `bb evolve disable <projectKey|displayName>`
+  - `bb evolve recall <projectKey> <query>`
 
 ## Development & Verification
 

@@ -2,10 +2,12 @@ import { useState } from "react";
 import {
   type ExperimentalThreadTabProps,
   experimental_useTabVisible as useTabVisible,
+  Markdown,
   useBbNavigate,
   useComposer,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -210,10 +212,41 @@ export function EvolveThreadTab({
           </CardContent>
         </Card>
 
+        {/* Status Note & Project Disabled Notice */}
+        {snap && !snap.projectEnabled ? (
+          <Alert>
+            <Icon name="Info" className="size-3.5" />
+            <AlertTitle className="text-xs">本项目当前未开启 Evolve</AlertTitle>
+            <AlertDescription className="mt-1 space-y-2 text-[11px]">
+              <p>已跳过上下文注入、工具暴露与 Closeout 自动捕获。</p>
+              <Button
+                size="sm"
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  if (!snap.projectKey) return;
+                  setBusyAction("enable");
+                  try {
+                    await rpc.call("setProjectActivation", {
+                      projectKey: snap.projectKey,
+                      enabled: true,
+                    });
+                    ctx.refresh();
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+              >
+                {busyAction === "enable" ? "开启中..." : "在本项目开启 Evolve"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {statusNote ? (
-          <div className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] text-foreground">
-            {statusNote}
-          </div>
+          <Alert>
+            <Icon name="Info" className="size-3.5" />
+            <AlertDescription className="text-[11px]">{statusNote}</AlertDescription>
+          </Alert>
         ) : null}
 
         {ctx.loading && !snap ? (
@@ -267,9 +300,9 @@ export function EvolveThreadTab({
                     </Button>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="mt-1">
-                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-border bg-muted/40 p-2 font-mono text-[10px] leading-relaxed">
-                      {snap.injectedInstructions}
-                    </pre>
+                    <div className="max-h-56 overflow-auto rounded border border-border bg-muted/40 p-2 text-[11px] leading-relaxed">
+                      <Markdown content={snap.injectedInstructions} />
+                    </div>
                   </CollapsibleContent>
                 </Collapsible>
               </CardContent>

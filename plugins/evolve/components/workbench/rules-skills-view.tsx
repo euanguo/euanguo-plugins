@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -251,9 +251,9 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
           </CardHeader>
           <CardContent>
             <ScrollArea className="h-[320px] rounded-md border border-border bg-muted/40 p-3">
-              <pre className="whitespace-pre-wrap font-mono text-xs text-foreground">
-                {effectivePreview}
-              </pre>
+              <div className="prose prose-sm max-w-none text-xs text-foreground dark:prose-invert">
+                <Markdown content={effectivePreview} />
+              </div>
             </ScrollArea>
           </CardContent>
         </Card>
@@ -270,22 +270,18 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Skill 名称</TableHead>
-                <TableHead>来源</TableHead>
-                <TableHead>外置 Git Pin Commit</TableHead>
-                <TableHead>说明</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {skills.map((sk) => (
-                <TableRow key={sk.name}>
-                  <TableCell className="whitespace-nowrap font-mono text-xs font-medium">
+          {/* Mobile Skill Cards */}
+          <div className="space-y-2 md:hidden">
+            {skills.map((sk) => (
+              <div
+                key={sk.name}
+                className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-mono font-medium text-foreground">
                     {sk.name}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
+                  </span>
+                  <div className="flex items-center gap-1">
                     <Badge
                       variant={
                         sk.source === "upstream-bundled" ? "secondary" : "outline"
@@ -293,17 +289,57 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                     >
                       {sk.source}
                     </Badge>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                    {sk.boundCommit ? sk.boundCommit.slice(0, 10) : "-"}
-                  </TableCell>
-                  <TableCell className="max-w-md truncate text-xs text-muted-foreground">
-                    {sk.description}
-                  </TableCell>
+                    {sk.boundCommit ? (
+                      <Pill variant="outline" size="sm">
+                        {sk.boundCommit.slice(0, 7)}
+                      </Pill>
+                    ) : null}
+                  </div>
+                </div>
+                <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                  {sk.description}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Skill 名称</TableHead>
+                  <TableHead>来源</TableHead>
+                  <TableHead>外置 Git Pin Commit</TableHead>
+                  <TableHead>说明</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {skills.map((sk) => (
+                  <TableRow key={sk.name}>
+                    <TableCell className="whitespace-nowrap font-mono text-xs font-medium">
+                      {sk.name}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <Badge
+                        variant={
+                          sk.source === "upstream-bundled" ? "secondary" : "outline"
+                        }
+                      >
+                        {sk.source}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                      {sk.boundCommit ? sk.boundCommit.slice(0, 10) : "-"}
+                    </TableCell>
+                    <TableCell className="max-w-md truncate text-xs text-muted-foreground">
+                      {sk.description}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </CardContent>
       </Card>
 

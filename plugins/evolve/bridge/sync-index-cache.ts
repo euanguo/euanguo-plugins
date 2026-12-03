@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
+  isProjectEnabled,
+  type ProjectActivationSettings,
+} from "../lib/domain/project-activation.ts";
+import {
   computeProjectIdentity,
   normalizeFsPath,
   normalizeRemoteUrl,
@@ -186,6 +190,7 @@ export class ProjectSyncIndexCache {
 
   listProjectSummaries(
     store: ReturnType<typeof createEvolveRepoStore>,
+    activationSettings?: ProjectActivationSettings,
   ): ProjectSummary[] {
     const projects = store.listProjects();
     return projects.map((proj) => {
@@ -208,6 +213,9 @@ export class ProjectSyncIndexCache {
         pendingCandidateCount,
         openSessionCount: cached?.openSessions.length ?? 0,
         worktrees,
+        enabled: activationSettings
+          ? isProjectEnabled(proj.project_key, activationSettings)
+          : true,
         updatedAt: Math.max(proj.updated_at, cached?.updatedAt ?? 0),
       };
     });

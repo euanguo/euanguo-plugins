@@ -20,9 +20,11 @@ import {
 import { Skeleton } from "@bb-ui/skeleton";
 import { Slider } from "@bb-ui/slider";
 import { Switch } from "@bb-ui/switch";
+import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
 import type { CloseoutMode } from "../../lib/schemas/evolve.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ProjectActivationManager } from "./project-activation-manager.tsx";
 
 export function EvolveSettingsSection() {
   const rpc = useRpc<EvolveRpcContract>();
@@ -74,14 +76,25 @@ export function EvolveSettingsSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-bb-plugin="evolve">
+      <SettingsSection
+        title="按项目开启与侧栏显示范围"
+        description="仅在开启的项目中注入 Evolve 上下文/工具、执行 Closeout 自动捕获并显示在左侧栏；未开启项目保持完全静默。"
+      >
+        <ProjectActivationManager
+          settings={settings}
+          projects={data?.projects ?? []}
+          onUpdated={refresh}
+        />
+      </SettingsSection>
+
       <SettingsSection
         title="上下文装配与 Closeout 提炼策略"
         description="控制每个线程自动注入的字符预算与对话结束后的自动化捕获方式（全量落盘均在外置 BB 插件目录）。"
       >
         <SettingsRowList>
-          <SettingsRow className="justify-between">
-            <div>
+          <SettingsRow className="justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
                 对话结束捕获 (thread.idle / archived)
               </div>
@@ -98,8 +111,8 @@ export function EvolveSettingsSection() {
             />
           </SettingsRow>
 
-          <SettingsRow className="justify-between gap-4">
-            <div>
+          <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">模型 Closeout 提炼策略</div>
               <div className="text-xs text-muted-foreground">
                 选择何时自动派生后台隐藏线程调用上游 harvestConversation 抽取候选记忆
@@ -111,7 +124,7 @@ export function EvolveSettingsSection() {
                 void patchSettings({ closeoutMode: v as CloseoutMode })
               }
             >
-              <SelectTrigger className="w-56">
+              <SelectTrigger className="w-full sm:w-56">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent data-bb-plugin="evolve">
@@ -122,7 +135,7 @@ export function EvolveSettingsSection() {
             </Select>
           </SettingsRow>
 
-          <SettingsRow className="justify-between gap-4">
+          <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
                 单回合上下文注入上限 ({settings.contextBudgetChars} 字符)
@@ -131,7 +144,7 @@ export function EvolveSettingsSection() {
                 始终控制在 BB SDK 32,768 字符安全红线以内
               </div>
             </div>
-            <div className="w-48">
+            <div className="w-full sm:w-48">
               <Slider
                 min={2000}
                 max={28000}
@@ -144,7 +157,7 @@ export function EvolveSettingsSection() {
             </div>
           </SettingsRow>
 
-          <SettingsRow className="justify-between gap-4">
+          <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
                 默认注入置顶记忆条数 ({settings.maxInjectedMemories})
@@ -153,7 +166,7 @@ export function EvolveSettingsSection() {
                 除全部激活 Rule Overlays 外，默认附带的高优工作记忆数
               </div>
             </div>
-            <div className="w-48">
+            <div className="w-full sm:w-48">
               <Slider
                 min={1}
                 max={30}
@@ -264,11 +277,11 @@ export function EvolveSettingsSection() {
               {diagnostics.codegraphAvailable ? "就绪" : "待初始化"}
             </Badge>
           </SettingsRow>
-          <SettingsRow className="justify-between gap-4">
+          <SettingsRow className="flex-col items-stretch gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="shrink-0">外置项目库根目录</span>
-            <code className="truncate font-mono text-xs text-muted-foreground">
+            <TruncateStart className="max-w-full font-mono text-xs text-muted-foreground sm:max-w-[60%]">
               {diagnostics.storageRoot}
-            </code>
+            </TruncateStart>
           </SettingsRow>
         </SettingsRowList>
 

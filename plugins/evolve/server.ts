@@ -6,6 +6,8 @@ import {
   isInternalEvolveThread,
 } from "./bridge/runtime-context.ts";
 import type { UpstreamCoreBundle } from "./bridge/upstream-loader.ts";
+import { isProjectEnabled } from "./lib/domain/project-activation.ts";
+import { computeProjectIdentity } from "./lib/domain/project-identity.ts";
 import {
   EVOLVE_CODEGRAPH_CHANNEL,
   EVOLVE_STATE_CHANNEL,
@@ -67,6 +69,37 @@ export default function register(bb: BbPluginApi): void {
     });
 
     const settings = service.getSettings();
+    const candidateKey =
+      match.snapshot?.projectKey ??
+      computeProjectIdentity({
+        bbProjectId: ctx.project.id,
+        bbProjectName: ctx.project.name,
+        bbProjectRemote: ctx.project.gitRemoteUrl,
+        environmentPath: ctx.environment.path,
+      }).projectKey;
+
+    if (!isProjectEnabled(candidateKey, settings)) {
+      if (!match.snapshot) {
+        queueMicrotask(() => {
+          void service
+            .ensureProjectRegistered({
+              bbProjectId: ctx.project.id,
+              bbProjectName: ctx.project.name,
+              bbProjectRemote: ctx.project.gitRemoteUrl,
+              environmentId: ctx.environment.id,
+              environmentPath: ctx.environment.path,
+              branchName: ctx.environment.branchName,
+              hostId: ctx.host.id,
+            })
+            .catch(() => {});
+        });
+      }
+      return {
+        tools: [],
+        skills: [],
+      };
+    }
+
     const { instructions } = buildEvolveDynamicInstructions({
       snapshot: match.snapshot,
       projectName: ctx.project.name,
@@ -123,9 +156,9 @@ export default function register(bb: BbPluginApi): void {
         service.getDiagnostics(),
         service.loadSettings(),
       ]);
-      const projects = service.syncCache.listProjectSummaries(service.store);
+      const projects = service.syncCache.listProjectSummaries(service.store, settings);
       const totalPendingCandidates = projects.reduce(
-        (sum, p) => sum + p.pendingCandidateCount,
+        (sum, p) => sum + (p.enabled ? p.pendingCandidateCount : 0),
         0,
       );
       return {
@@ -207,6 +240,12 @@ export default function register(bb: BbPluginApi): void {
     },
     async updateSettings(input) {
       return service.updateSettings(input);
+    },
+    async setProjectActivation(input) {
+      return service.setProjectActivation(input);
+    },
+    async batchSetProjectActivation(input) {
+      return service.batchSetProjectActivation(input);
     },
     async setupNativeRuntime(input) {
       return service.setupNativeRuntime(input.hostId);

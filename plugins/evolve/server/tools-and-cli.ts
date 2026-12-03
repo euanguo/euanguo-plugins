@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { isProjectEnabled } from "../lib/domain/project-activation.ts";
 import type { EvolveServiceContext } from "./evolve-service.ts";
 
 function textResult(payload: unknown, isError = false) {
@@ -27,6 +28,11 @@ async function resolveProjectAndWorktreeForTool(
   if (binding) {
     const proj = service.store.getProject(binding.projectKey);
     if (proj) {
+      if (!isProjectEnabled(binding.projectKey, service.getSettings())) {
+        throw new Error(
+          `Evolve is disabled for project ${proj.display_name} (${binding.projectKey}). Enable it in BB Evolve settings.`,
+        );
+      }
       return {
         projectKey: binding.projectKey,
         worktreeKey: binding.worktreeKey,
@@ -38,6 +44,11 @@ async function resolveProjectAndWorktreeForTool(
   if (!snap.projectKey || !snap.evolveRoot) {
     throw new Error(
       `Unable to resolve external Evolve project for thread ${threadId}`,
+    );
+  }
+  if (!snap.projectEnabled) {
+    throw new Error(
+      `Evolve is disabled for project ${snap.projectName ?? snap.projectKey} (${snap.projectKey}). Enable it in BB Evolve settings.`,
     );
   }
   return {
@@ -392,23 +403,72 @@ export function registerEvolveToolsAndCli(
         summary: "Search external project memory (`bb evolve recall <projectKey> <query>`)",
         usage: "bb evolve recall <projectKey> <query>",
       },
+      {
+        name: "enable",
+        summary: "Enable Evolve on a project (`bb evolve enable <projectKey|name>`)",
+        usage: "bb evolve enable <projectKey|name>",
+      },
+      {
+        name: "disable",
+        summary: "Disable Evolve on a project (`bb evolve disable <projectKey|name>`)",
+        usage: "bb evolve disable <projectKey|name>",
+      },
     ],
     async run(argv) {
       const sub = argv[0] ?? "status";
       const asJson = argv.includes("--json");
 
       if (sub === "status") {
-        const diagnostics = await service.getDiagnostics();
-        const projects = service.syncCache.listProjectSummaries(service.store);
+        const [diagnostics, settings] = await Promise.all([
+          service.getDiagnostics(),
+          service.loadSettings(),
+        ]);
+        const projects = service.syncCache.listProjectSummaries(service.store, settings);
         return {
           exitCode: 0,
           stdout: asJson
-            ? JSON.stringify({ diagnostics, projects }, null, 2)
+            ? JSON.stringify({ diagnostics, settings, projects }, null, 2)
             : [
-                `upstream: ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamLoaded ? "loaded" : "not-loaded"})`,
+                `upstream: ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamLoaded ? "loaded" : "not-loaded"}) | mode: ${settings.activationMode}`,
                 `jieba: ${diagnostics.jiebaAvailable ? "ready" : "missing"} | codegraph: ${diagnostics.codegraphAvailable ? "ready" : "missing"}`,
-                `projects (${projects.length}): ${projects.map((p) => `${p.displayName}[${p.projectKey}]`).join(", ") || "(none yet)"}`,
+                `projects (${projects.length}): ${projects.map((p) => `${p.displayName}[${p.projectKey}]:${p.enabled ? "on" : "off"}`).join(", ") || "(none yet)"}`,
               ].join("\n"),
+          stderr: "",
+        };
+      }
+
+      if (sub === "enable" || sub === "disable") {
+        const target = argv.slice(1).find((t) => t !== "--json");
+        if (!target) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: `Usage: bb evolve ${sub} <projectKey|displayName>`,
+          };
+        }
+        const settings = await service.loadSettings();
+        const projects = service.syncCache.listProjectSummaries(service.store, settings);
+        const match = projects.find(
+          (p) =>
+            p.projectKey === target ||
+            p.displayName.toLowerCase() === target.toLowerCase(),
+        );
+        if (!match) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: `Project not found: ${target}`,
+          };
+        }
+        const updated = await service.setProjectActivation({
+          projectKey: match.projectKey,
+          enabled: sub === "enable",
+        });
+        return {
+          exitCode: 0,
+          stdout: asJson
+            ? JSON.stringify({ projectKey: match.projectKey, enabled: sub === "enable", settings: updated }, null, 2)
+            : `${sub === "enable" ? "Enabled" : "Disabled"} Evolve for ${match.displayName} [${match.projectKey}].`,
           stderr: "",
         };
       }

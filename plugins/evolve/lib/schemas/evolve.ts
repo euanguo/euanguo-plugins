@@ -40,6 +40,7 @@ export const projectSummarySchema = z.object({
   pendingCandidateCount: z.number().int().nonnegative(),
   openSessionCount: z.number().int().nonnegative(),
   worktrees: z.array(worktreeRecordSchema),
+  enabled: z.boolean().default(true),
   updatedAt: z.number(),
 });
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
@@ -218,6 +219,12 @@ export const closeoutModeSchema = z.enum([
 ]);
 export type CloseoutMode = z.infer<typeof closeoutModeSchema>;
 
+export const projectActivationModeSchema = z.enum([
+  "all_except_excluded",
+  "allowlist",
+]);
+export type ProjectActivationMode = z.infer<typeof projectActivationModeSchema>;
+
 export const evolveSettingsSchema = z.object({
   closeoutMode: closeoutModeSchema,
   autoCaptureOnIdle: z.boolean(),
@@ -225,6 +232,9 @@ export const evolveSettingsSchema = z.object({
   maxInjectedMemories: z.number().int().min(1).max(30),
   extractorProviderId: z.string().nullable(),
   extractorModel: z.string().nullable(),
+  activationMode: projectActivationModeSchema.default("all_except_excluded"),
+  enabledProjectKeys: z.array(z.string()).default([]),
+  disabledProjectKeys: z.array(z.string()).default([]),
 });
 export type EvolveSettingsDto = z.infer<typeof evolveSettingsSchema>;
 
@@ -232,6 +242,7 @@ export const threadContextSnapshotSchema = z.object({
   threadId: z.string(),
   projectKey: z.string().nullable(),
   projectName: z.string().nullable(),
+  projectEnabled: z.boolean().default(true),
   worktreeKey: z.string().nullable(),
   worktreePath: z.string().nullable(),
   worktreeBranch: z.string().nullable(),

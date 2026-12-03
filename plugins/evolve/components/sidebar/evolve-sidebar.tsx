@@ -14,6 +14,7 @@ import { Pill } from "@bb-ui/pill";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
+import { Switch } from "@bb-ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-ui/tooltip";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
@@ -45,14 +46,24 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   const route = parseEvolveSubPath(subPath);
   const [filter, setFilter] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [showDisabled, setShowDisabled] = useState(false);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
 
-  const projects = data?.projects ?? [];
-  const activeProjectKey = route.projectKey ?? projects[0]?.projectKey ?? null;
+  const allProjects = data?.projects ?? [];
+  const enabledProjects = allProjects.filter((p) => p.enabled);
+  const disabledCount = allProjects.length - enabledProjects.length;
+  const visibleBase = showDisabled
+    ? allProjects
+    : allProjects.filter(
+        (p) => p.enabled || p.projectKey === route.projectKey,
+      );
+  const activeProjectKey =
+    route.projectKey ?? enabledProjects[0]?.projectKey ?? allProjects[0]?.projectKey ?? null;
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
+    if (!q) return visibleBase;
+    return visibleBase.filter(
       (p) =>
         p.displayName.toLowerCase().includes(q) ||
         p.projectKey.toLowerCase().includes(q) ||
@@ -63,7 +74,17 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
             (w.branch ?? "").toLowerCase().includes(q),
         ),
     );
-  }, [filter, projects]);
+  }, [filter, visibleBase]);
+
+  const handleToggleProject = async (projectKey: string, enabled: boolean) => {
+    setTogglingKey(projectKey);
+    try {
+      await rpc.call("setProjectActivation", { projectKey, enabled });
+      refresh();
+    } finally {
+      setTogglingKey(null);
+    }
+  };
 
   const handleSync = async () => {
     setSyncing(true);
@@ -127,7 +148,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
 
         <ScrollArea className="min-h-0 flex-1" data-evolve-scroll="">
           <div className="space-y-1.5 pr-1">
-            {loading && projects.length === 0 ? (
+            {loading && allProjects.length === 0 ? (
               <div className="space-y-2 p-1">
                 <Skeleton className="h-7 w-full" />
                 <Skeleton className="h-7 w-full" />
@@ -135,7 +156,9 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
               </div>
             ) : filtered.length === 0 ? (
               <EmptyStatePanel className="mx-1 py-4 text-xs">
-                未找到匹配项目。打开任意项目对话或点击上方同步。
+                {allProjects.length > 0 && enabledProjects.length === 0 && !showDisabled
+                  ? "所有项目当前均已关闭 Evolve；可点击下方“显示未开启”勾选开启。"
+                  : "未找到匹配项目。打开任意项目对话或点击上方同步。"}
               </EmptyStatePanel>
             ) : (
               filtered.map((proj) => {
@@ -156,22 +179,35 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                       }
                     >
                       <CollapsibleTrigger asChild>
-                        <button
-                          type="button"
+                        <Button
+                          variant="ghost"
                           onClick={() => navigateTo(proj.projectKey, route.section)}
-                          className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-1 text-left"
+                          className="h-auto w-full justify-between gap-1.5 px-1.5 py-1 text-left font-normal"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <Icon
                               name={isSelected ? "ChevronDown" : "ChevronRight"}
                               className="size-3 shrink-0 text-muted-foreground"
                             />
-                            <span className="truncate font-medium text-foreground">
+                            <span
+                              className={
+                                proj.enabled
+                                  ? "truncate font-medium text-foreground"
+                                  : "truncate font-medium text-muted-foreground line-through"
+                              }
+                            >
                               {proj.displayName}
                             </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            {proj.pendingCandidateCount > 0 ? (
+                            {!proj.enabled ? (
+                              <Badge
+                                variant="secondary"
+                                className="px-1 py-0 text-[10px]"
+                              >
+                                关
+                              </Badge>
+                            ) : proj.pendingCandidateCount > 0 ? (
                               <Badge
                                 variant="outline"
                                 className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
@@ -183,22 +219,18 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                               {`${proj.worktrees.length}wt`}
                             </Pill>
                           </div>
-                        </button>
+                        </Button>
                       </CollapsibleTrigger>
 
                       <CollapsibleContent className="mt-1 space-y-0.5 pl-2">
                         {SECTION_ITEMS.map((sec) => {
                           const secActive = isSelected && route.section === sec.id;
                           return (
-                            <button
+                            <Button
                               key={sec.id}
-                              type="button"
+                              variant={secActive ? "secondary" : "ghost"}
                               onClick={() => navigateTo(proj.projectKey, sec.id)}
-                              className={
-                                secActive
-                                  ? "flex w-full items-center justify-between rounded bg-background px-2 py-1 text-left font-medium text-foreground shadow-2xs"
-                                  : "flex w-full items-center justify-between rounded px-2 py-1 text-left text-muted-foreground hover:bg-background/60 hover:text-foreground"
-                              }
+                              className="h-auto w-full justify-between px-2 py-1 text-left text-xs font-normal"
                             >
                               <span className="flex items-center gap-1.5 truncate">
                                 <Icon name={sec.icon} className="size-3 shrink-0" />
@@ -214,7 +246,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                                   {proj.wikiCount}
                                 </span>
                               ) : null}
-                            </button>
+                            </Button>
                           );
                         })}
 
@@ -242,6 +274,18 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                             ))}
                           </div>
                         ) : null}
+
+                        <div className="mt-1.5 flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px] text-muted-foreground">
+                          <span>在本项目启用</span>
+                          <Switch
+                            checked={proj.enabled}
+                            disabled={togglingKey === proj.projectKey}
+                            aria-label={`在本项目启用 ${proj.displayName}`}
+                            onCheckedChange={(checked) =>
+                              void handleToggleProject(proj.projectKey, checked)
+                            }
+                          />
+                        </div>
                       </CollapsibleContent>
                     </div>
                   </Collapsible>
@@ -252,8 +296,19 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
         </ScrollArea>
 
         <Separator />
-        <div className="flex items-center justify-between px-1 text-[11px] text-muted-foreground">
-          <span>业务仓 0 文件侵入</span>
+        <div className="flex items-center justify-between gap-1 px-1 text-[11px] text-muted-foreground">
+          {disabledCount > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-1.5 text-[11px]"
+              onClick={() => setShowDisabled((v) => !v)}
+            >
+              {showDisabled ? "隐藏未开启" : `未开启 (${disabledCount})`}
+            </Button>
+          ) : (
+            <span>已开启 {enabledProjects.length} 个项目</span>
+          )}
           <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
             v{data?.diagnostics.upstreamVersion ?? "0.8.3"}
           </Badge>

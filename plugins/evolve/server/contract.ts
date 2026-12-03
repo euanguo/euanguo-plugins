@@ -6,6 +6,7 @@ import {
   codeSymbolHitSchema,
   evolveSettingsSchema,
   memoryItemSchema,
+  projectActivationModeSchema,
   projectSummarySchema,
   ruleOverlaySchema,
   runtimeDiagnosticsSchema,
@@ -266,6 +267,22 @@ export const evolveRpcContract = defineRpcContract({
 
   updateSettings: {
     input: evolveSettingsSchema.partial(),
+    output: evolveSettingsSchema,
+  },
+
+  setProjectActivation: {
+    input: z.object({
+      projectKey: z.string(),
+      enabled: z.boolean(),
+    }),
+    output: evolveSettingsSchema,
+  },
+
+  batchSetProjectActivation: {
+    input: z.object({
+      action: z.enum(["enable_all", "disable_all", "switch_mode"]),
+      mode: projectActivationModeSchema.optional(),
+    }),
     output: evolveSettingsSchema,
   },
 

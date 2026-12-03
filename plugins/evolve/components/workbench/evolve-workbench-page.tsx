@@ -7,6 +7,13 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@bb-ui/dialog";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import {
@@ -29,6 +36,7 @@ import {
   parseEvolveSubPath,
 } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ProjectActivationManager } from "../settings/project-activation-manager.tsx";
 import { CodegraphView } from "./codegraph-view.tsx";
 import { MemoryView } from "./memory-view.tsx";
 import { OverviewView } from "./overview-view.tsx";
@@ -42,19 +50,44 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<EvolveRpcContract>();
 
   const dashboard = useEvolveDashboard();
-  const projects = dashboard.data?.projects ?? [];
+  const allProjects = dashboard.data?.projects ?? [];
+  const enabledProjects = allProjects.filter((p) => p.enabled);
   const queryProjectKey =
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("project")
       : null;
   const activeProjectKey =
-    route.projectKey ?? queryProjectKey ?? projects[0]?.projectKey ?? null;
+    route.projectKey ??
+    queryProjectKey ??
+    enabledProjects[0]?.projectKey ??
+    null;
   const detailState = useEvolveProjectDetail(activeProjectKey);
 
   const [settingUp, setSettingUp] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [enablingCurrent, setEnablingCurrent] = useState(false);
 
   const diagnostics = dashboard.data?.diagnostics;
+  const settings = dashboard.data?.settings;
+  const switcherProjects = allProjects.filter(
+    (p) => p.enabled || p.projectKey === activeProjectKey,
+  );
+
+  const handleToggleCurrentProject = async (enabled: boolean) => {
+    if (!activeProjectKey) return;
+    setEnablingCurrent(true);
+    try {
+      await rpc.call("setProjectActivation", {
+        projectKey: activeProjectKey,
+        enabled,
+      });
+      dashboard.refresh();
+      detailState.refresh();
+    } finally {
+      setEnablingCurrent(false);
+    }
+  };
 
   const setProject = (projectKey: string) => {
     navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
@@ -114,26 +147,38 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               ) : null}
             </div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              内置并巧接上游 self-evolving-workflow，同一项目与全部 Git Worktrees 共享外置 Memory / Wiki / Rule Overlays / Sessions / CodeGraph
+              内置并桥接上游 self-evolving-workflow，同一项目与全部 Git Worktrees 共享外置 Memory / Wiki / Rule Overlays / Sessions / CodeGraph
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {projects.length > 0 && activeProjectKey ? (
+            {switcherProjects.length > 0 && activeProjectKey ? (
               <Select value={activeProjectKey} onValueChange={setProject}>
                 <SelectTrigger className="h-8 w-full min-w-[180px] text-xs sm:w-52">
-                  <Icon name="FolderGit" className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />
-                  <SelectValue placeholder="切换项目" />
+                  <div className="flex min-w-0 items-center gap-1.5 truncate">
+                    <Icon name="FolderGit" className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">
+                      <SelectValue placeholder="切换项目" />
+                    </span>
+                  </div>
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
-                  {projects.map((p) => (
+                  {switcherProjects.map((p) => (
                     <SelectItem key={p.projectKey} value={p.projectKey} className="text-xs">
-                      {p.displayName} ({p.worktrees.length}wt)
+                      {p.displayName} ({p.worktrees.length}wt{p.enabled ? "" : " · 已关闭"})
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setScopeOpen(true)}
+            >
+              <Icon name="SlidersHorizontal" className="mr-1 size-3.5" />
+              开启项目 ({enabledProjects.length}/{allProjects.length})
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -159,6 +204,26 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
             </Button>
           </div>
         </div>
+
+        {/* Project Disabled Banner */}
+        {detailState.data && !detailState.data.project.enabled ? (
+          <Alert>
+            <Icon name="Info" className="size-4" />
+            <AlertTitle>本项目当前未开启 Evolve</AlertTitle>
+            <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Agent 上下文与工具注入、Closeout 自动捕获均已暂停，也不会占用默认侧栏列表。
+              </span>
+              <Button
+                size="sm"
+                disabled={enablingCurrent}
+                onClick={() => void handleToggleCurrentProject(true)}
+              >
+                {enablingCurrent ? "开启中..." : "在本项目开启 Evolve"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
       {/* Upstream Native Binary Health Banner */}
       {diagnostics && (!diagnostics.upstreamLoaded || !diagnostics.codegraphAvailable) ? (
@@ -216,14 +281,24 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <EmptyStatePanel className="py-12">
           <div className="mx-auto max-w-md space-y-3 text-center">
             <p className="text-sm font-medium text-foreground">
-              尚未发现已绑定的 BB 项目
+              {allProjects.length > 0
+                ? "当前没有开启 Evolve 的项目"
+                : "尚未发现已绑定的 BB 项目"}
             </p>
             <p className="text-xs text-muted-foreground">
-              点击上方“扫描 BB 项目 & Worktrees”或打开任意项目线程，Evolve 将在不改动项目任何文件的前提下建立外置知识库。
+              {allProjects.length > 0
+                ? `已检测到 ${allProjects.length} 个 BB 项目，请勾选需要开启 Evolve 的项目；其余项目将保持静默并从侧栏隐藏。`
+                : "点击上方“扫描 Worktrees”或打开任意项目线程，Evolve 将在不改动项目任何文件的前提下建立外置知识库。"}
             </p>
-            <Button size="sm" onClick={handleSyncProjects} disabled={syncing}>
-              立即扫描并建立外置库
-            </Button>
+            {allProjects.length > 0 ? (
+              <Button size="sm" onClick={() => setScopeOpen(true)}>
+                选择要开启的项目 ({allProjects.length})
+              </Button>
+            ) : (
+              <Button size="sm" onClick={handleSyncProjects} disabled={syncing}>
+                立即扫描并建立外置库
+              </Button>
+            )}
           </div>
         </EmptyStatePanel>
       ) : detailState.loading && !detailState.data ? (
@@ -304,6 +379,28 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
         </Tabs>
       ) : null}
       </div>
+
+      <Dialog open={scopeOpen} onOpenChange={setScopeOpen}>
+        <DialogContent className="max-w-xl" data-bb-plugin="evolve">
+          <DialogHeader>
+            <DialogTitle>配置开启 Evolve 的项目</DialogTitle>
+            <DialogDescription>
+              开启的项目会显示在侧栏并启用对话注入与 Closeout；关闭的项目完全静默且保留其外置历史数据。
+            </DialogDescription>
+          </DialogHeader>
+          {settings ? (
+            <ProjectActivationManager
+              settings={settings}
+              projects={allProjects}
+              onUpdated={() => {
+                dashboard.refresh();
+                detailState.refresh();
+              }}
+              maxListHeightClass="max-h-80"
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
