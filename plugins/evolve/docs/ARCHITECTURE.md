@@ -100,13 +100,14 @@ flowchart TB
 
 **解决痛点**：在单仓多 Worktree 与多仓组合工作区/容器目录场景下，既要让同一仓库的所有 Worktree 自动共享同一 `projectKey` 与外置库，又要避免不同的非 Git 工作区或容器子目录互相坍缩串台——同时**不耦合任何第三方多仓插件的私有格式**。
 
-1. **三类通用物理拓扑（Host 纯文件系统探测 + `project-identity.ts`）**：
+1. **三类通用物理拓扑 + BB Personal 空间折叠（Host 纯文件系统探测 + `project-identity.ts`）**：
+   - **BB `Personal` 沙盒折叠**：当 `project.kind === "personal"` 或 `environment.workspaceProvisionType === "personal"` 时，无条件折叠为唯一的 `bb-project` 身份（`topology = "plain-directory"`、`normalizedRemote = null`），忽略每个 `thr_*` 沙盒目录的路径差异，也不向下扫描或建成员仓；`syncBbProjects()` 过滤 `destroyed` / `teardown` / `removed` 环境并自动清理空的 legacy `thr_*` 噪声行。
    - **`single-repo`**：自身或祖先目录含 `.git`。按 `git-remote` → `git-common-dir` 归一化生成 `projectKey`，绝不向下扫描子目录（保护 monorepo 与 submodule）。
-   - **`composite-workspace`**：自身及祖先不含 `.git`，且 `depth = 1` 直接子目录/软链包含 `1..12` 个 Git 仓（超过 `MAX_COMPOSITE_CHILD_REPOS = 12` 自动降级为 `plain-directory`，防止打开大根目录上下文爆炸）。工作区本身按 `dir:<realPath>` 独立建库，同时把每个成员子仓注册为标准 `single-repo` 并写入 `evolve_workspace_members`（保留用户手动覆盖的 `role_override`：`primary | reference | muted`；默认实体子目录 `dir` 为 `primary`，软链 `symlink` 为 `reference`）。
-   - **`plain-directory`**：已确认非 Git 且无有效组合子仓的目录，优先按 `dir:<realPath>` 隔离；仅当 Host 离线且非容器子路径时，才慎重使用唯一 `bb-project` 兜底（同时 `syncBbProjects` 自动清理已被独立子目录替代的空 `bb-project` 容器壳）。
+   - **`composite-workspace`**：自身及祖先不含 `.git`，且 `depth = 1` 直接子目录/软链包含 `1..12` 个 Git 仓（超过 `MAX_COMPOSITE_CHILD_REPOS = 12` 自动降级为 `plain-directory`，防止打开大根目录上下文爆炸）。工作区本身按 `dir:<realPath>` 独立建库，同时把每个成员子仓注册为标准 `single-repo` 并写入 `evolve_workspace_members`（保留用户手动覆盖的 `role_override`：`primary | reference | muted`；默认实体子目录 `dir` 为 `primary`，软链 `symlink` 为 `reference`）。其中未正式注册为 BB Project 的纯磁盘子仓标记 **`is_implicit_member = 1`**：参与联邦 Recall / CodeGraph / 多仓总览下钻并直接跟随父工作区启停状态，但从顶层项目列表、统计计数与设置面板中隐藏；若用户后续将其加入 BB Project 则自动升级为 `0`。
+   - **`plain-directory`**：已确认非 Git 且无有效组合子仓的目录，优先按 `dir:<realPath>` 隔离；仅当 Host 离线且非容器子路径时，才慎重使用唯一 `bb-project` 兜底（同时 `syncBbProjects` 自动清理已被独立子目录替代的空 `bb-project` 容器壳与失联孤立隐式子仓）。
 2. **外置根目录与继承式启停**：
    - 将解析结果写入 `data.db` 的 `evolve_projects`、`evolve_worktrees` 与 `evolve_workspace_members` 表，并分配外置根目录 `<storageRoot>/projects/<projectKey>`。
-   - **继承启停（`resolveProjectActivation`）**：优先级为 `explicit-disabled` > `explicit-enabled` > `inherited-member`（多仓工作区任一非 `muted` 成员仓开启即自动激活） > `default-mode`。
+   - **继承启停（`resolveProjectActivation`）**：优先级为 `explicit-disabled` > `explicit-enabled` > `inherited-member`（多仓工作区任一非 `muted` 且显式注册的成员仓开启即自动激活；`is_implicit_member` 不参与反向拉起，而是跟随父工作区开关） > `default-mode`。
    - 软链成员仓的 `member_worktree_key` 直接对齐其真实路径 `deterministicHex64(realPath)`，从而零重复复用源仓库已有的 worktree 与 CodeGraph 沙盒。
 
 ### 4.2 桥接二：两层联邦上下文注入、工具扇出与 Closeout 跨仓回流

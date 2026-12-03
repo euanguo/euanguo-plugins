@@ -62,6 +62,7 @@ export const workspaceMemberRecordSchema = z.object({
   effectiveRole: workspaceMemberRoleSchema,
   branch: z.string().nullable(),
   enabled: z.boolean(),
+  isImplicitMember: z.boolean().default(false),
   codegraphStatus: worktreeRecordSchema.shape.codegraphStatus.default("unindexed"),
   lastSeenAt: z.number(),
 });
@@ -86,6 +87,7 @@ export const projectSummarySchema = z.object({
   worktrees: z.array(worktreeRecordSchema),
   members: z.array(workspaceMemberRecordSchema).default([]),
   enabled: z.boolean().default(true),
+  isImplicitMember: z.boolean().default(false),
   activationReason: activationReasonSchema.default("default-mode"),
   updatedAt: z.number(),
 });

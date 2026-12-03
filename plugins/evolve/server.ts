@@ -63,6 +63,8 @@ export default function register(bb: BbPluginApi): void {
     const match = service.syncCache.lookupSync({
       bbProjectId: ctx.project.id,
       bbProjectName: ctx.project.name,
+      bbProjectKind: ctx.project.kind,
+      workspaceProvisionType: ctx.environment.workspaceProvisionType,
       gitRemoteUrl: ctx.project.gitRemoteUrl,
       environmentPath: ctx.environment.path,
     });
@@ -73,6 +75,8 @@ export default function register(bb: BbPluginApi): void {
       computeProjectIdentity({
         bbProjectId: ctx.project.id,
         bbProjectName: ctx.project.name,
+        bbProjectKind: ctx.project.kind,
+        workspaceProvisionType: ctx.environment.workspaceProvisionType,
         bbProjectRemote: ctx.project.gitRemoteUrl,
         environmentPath: ctx.environment.path,
       }).projectKey;
@@ -84,6 +88,8 @@ export default function register(bb: BbPluginApi): void {
             .ensureProjectRegistered({
               bbProjectId: ctx.project.id,
               bbProjectName: ctx.project.name,
+              bbProjectKind: ctx.project.kind,
+              workspaceProvisionType: ctx.environment.workspaceProvisionType,
               bbProjectRemote: ctx.project.gitRemoteUrl,
               environmentId: ctx.environment.id,
               environmentPath: ctx.environment.path,
@@ -137,6 +143,8 @@ export default function register(bb: BbPluginApi): void {
           .ensureProjectRegistered({
             bbProjectId: ctx.project.id,
             bbProjectName: ctx.project.name,
+            bbProjectKind: ctx.project.kind,
+            workspaceProvisionType: ctx.environment.workspaceProvisionType,
             bbProjectRemote: ctx.project.gitRemoteUrl,
             environmentId: ctx.environment.id,
             environmentPath: ctx.environment.path,
@@ -287,11 +295,15 @@ export default function register(bb: BbPluginApi): void {
       const cached = service.syncCache.lookupSync({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectKind: project?.kind ?? null,
+        workspaceProvisionType: env?.workspaceProvisionType ?? null,
         bbProjectSourcePath: sourceMatch?.path ?? null,
         gitRemoteUrl: project?.gitRemoteUrl ?? null,
         environmentPath: env?.path ?? null,
       });
-      if (cached.snapshot && (!env?.path || cached.worktree)) {
+      const isPersonalEnv =
+        project?.kind === "personal" || env?.workspaceProvisionType === "personal";
+      if (cached.snapshot && (isPersonalEnv || !env?.path || cached.worktree)) {
         service.store.upsertThreadBinding({
           threadId: thread.id,
           projectKey: cached.snapshot.projectKey,
@@ -304,6 +316,8 @@ export default function register(bb: BbPluginApi): void {
       const reg = await service.ensureProjectRegistered({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectKind: project?.kind ?? null,
+        workspaceProvisionType: env?.workspaceProvisionType ?? null,
         bbProjectRemote: project?.gitRemoteUrl ?? null,
         bbProjectSourcePath: sourceMatch?.path ?? null,
         environmentId: env?.id ?? thread.environmentId,
@@ -314,6 +328,8 @@ export default function register(bb: BbPluginApi): void {
       const refreshed = service.syncCache.lookupSync({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectKind: project?.kind ?? null,
+        workspaceProvisionType: env?.workspaceProvisionType ?? null,
         bbProjectSourcePath: sourceMatch?.path ?? null,
         gitRemoteUrl: project?.gitRemoteUrl ?? null,
         environmentPath: env?.path ?? null,

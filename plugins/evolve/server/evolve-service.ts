@@ -5,6 +5,17 @@ import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
 type BbEnvironmentItem = Awaited<
   ReturnType<BbPluginApi["sdk"]["environments"]["list"]>
 >[number];
+
+function isActiveEnvironment(env: BbEnvironmentItem): boolean {
+  if (env.status === "destroyed") return false;
+  if (env.lifecycle?.phase === "destroyed" || env.lifecycle?.phase === "teardown") {
+    return false;
+  }
+  if (env.hostLifecycle === "removed" || env.hostLifecycle === "removing") {
+    return false;
+  }
+  return true;
+}
 import {
   runCloseoutCapturePipeline,
   resolveCandidateAction,
@@ -75,7 +86,11 @@ import type {
   WorkspaceMemberRecord,
   WorktreeRecord,
 } from "../lib/schemas/evolve.ts";
-import { createEvolveRepoStore, type SqlDatabase } from "./db.ts";
+import {
+  createEvolveRepoStore,
+  type SqlDatabase,
+  type StoredProjectRow,
+} from "./db.ts";
 
 const SETTINGS_KV_KEY = "evolve:settings:v1";
 
@@ -121,6 +136,12 @@ export interface EvolveServiceContext {
   ensureProjectRegistered(input: {
     readonly bbProjectId?: string | null;
     readonly bbProjectName?: string | null;
+    readonly bbProjectKind?: "personal" | "standard" | null;
+    readonly workspaceProvisionType?:
+      | "managed-worktree"
+      | "personal"
+      | "unmanaged"
+      | null;
     readonly bbProjectRemote?: string | null;
     readonly bbProjectSourcePath?: string | null;
     readonly environmentId?: string | null;
@@ -483,8 +504,17 @@ export function createEvolveService(args: {
       syncCache.getSnapshot(projectKey)?.topology ??
       "single-repo";
     const members = store.listWorkspaceMembers(projectKey);
+    const projectByKey = new Map(
+      store.listProjects().map((p) => [p.project_key, p]),
+    );
     const activeMemberKeys = members
-      .filter((m) => effectiveMemberRole(m.mount_kind, m.role_override) !== "muted")
+      .filter((m) => {
+        const memberProj = projectByKey.get(m.member_project_key);
+        return (
+          effectiveMemberRole(m.mount_kind, m.role_override) !== "muted" &&
+          memberProj?.is_implicit_member !== 1
+        );
+      })
       .map((m) => m.member_project_key);
     return resolveProjectActivation(projectKey, settings, {
       topology,
@@ -498,6 +528,7 @@ export function createEvolveService(args: {
   ): FederatedMemberContextInput[] => {
     const memberRows = store.listWorkspaceMembers(projectKey);
     if (memberRows.length === 0) return [];
+    const parentEnabled = resolveActivationForProject(projectKey, settings).enabled;
     const projectByKey = new Map(
       store.listProjects().map((p) => [p.project_key, p]),
     );
@@ -512,7 +543,10 @@ export function createEvolveService(args: {
           m.dir_name,
         mountKind: m.mount_kind,
         effectiveRole: effectiveMemberRole(m.mount_kind, m.role_override),
-        enabled: isProjectEnabled(m.member_project_key, settings),
+        enabled:
+          memberProj?.is_implicit_member === 1
+            ? parentEnabled
+            : isProjectEnabled(m.member_project_key, settings),
         snapshot: syncCache.getSnapshot(m.member_project_key),
       };
     });
@@ -521,6 +555,13 @@ export function createEvolveService(args: {
   const registerObservedEnvironment = async (args: {
     readonly bbProjectId: string | null;
     readonly bbProjectName: string | null;
+    readonly bbProjectKind?: "personal" | "standard" | null;
+    readonly workspaceProvisionType?:
+      | "managed-worktree"
+      | "personal"
+      | "unmanaged"
+      | null;
+    readonly isImplicitMember?: boolean;
     readonly bbProjectRemote: string | null;
     readonly bbProjectSourcePath?: string | null;
     readonly environmentId: string | null;
@@ -530,14 +571,65 @@ export function createEvolveService(args: {
     readonly hostFact: ObservedWorktreeFact | null;
     readonly upstream: UpstreamCoreBundle | null;
   }) => {
+    const isPersonalSpace =
+      args.bbProjectKind === "personal" ||
+      args.workspaceProvisionType === "personal";
+
     const resolved = computeProjectIdentity({
       bbProjectId: args.bbProjectId,
       bbProjectName: args.bbProjectName,
+      bbProjectKind: args.bbProjectKind ?? null,
+      workspaceProvisionType: args.workspaceProvisionType ?? null,
       bbProjectRemote: args.bbProjectRemote,
       bbProjectSourcePath: args.bbProjectSourcePath ?? null,
       environmentPath: args.environmentPath,
       hostFact: args.hostFact,
     });
+
+    if (isPersonalSpace) {
+      const existingPersonalRow = args.bbProjectId
+        ? store.findBbProjectFallbackRow(args.bbProjectId)
+        : null;
+      const effectiveProjectKey =
+        existingPersonalRow?.project_key ?? resolved.projectKey;
+      const evolveRoot = resolveExternalProjectRoot(
+        storageRoot,
+        effectiveProjectKey,
+      );
+      if (args.bbProjectId) {
+        syncCache.clearContainerBbProject(args.bbProjectId);
+      }
+      store.upsertProject({
+        projectKey: effectiveProjectKey,
+        displayName: resolved.displayName,
+        bbProjectId:
+          args.bbProjectId ?? existingPersonalRow?.bb_project_id ?? null,
+        identitySource: "bb-project",
+        topology: "plain-directory",
+        isImplicitMember: false,
+        normalizedRemote: null,
+        commonDir: null,
+        evolveRoot,
+      });
+      if (args.upstream) {
+        ensureExternalEvolveRoot({
+          evolveRoot,
+          pluginRoot,
+          upstream: args.upstream,
+        });
+      }
+      store.reconcileWorkspaceMembers(effectiveProjectKey, []);
+      syncCache.refreshProject({
+        projectKey: effectiveProjectKey,
+        store,
+        upstream: args.upstream,
+      });
+      return {
+        projectKey: effectiveProjectKey,
+        worktreeKey: null,
+        evolveRoot,
+      };
+    }
 
     // Offline fallback: prefer matching existing worktree path first; never collapse distinct container folders by bbProjectId.
     const wtByEnvPath =
@@ -610,6 +702,7 @@ export function createEvolveService(args: {
       identitySource:
         offlineFallbackMatch?.identity_source ?? resolved.identitySource,
       topology: effectiveTopology,
+      isImplicitMember: args.isImplicitMember ?? false,
       normalizedRemote:
         resolved.normalizedRemote ??
         offlineFallbackMatch?.normalized_remote ??
@@ -722,6 +815,7 @@ export function createEvolveService(args: {
             bbProjectId: existingMember?.bb_project_id ?? null,
             identitySource: existingMember?.identity_source ?? childId.identitySource,
             topology: "single-repo",
+            isImplicitMember: true,
             normalizedRemote:
               childId.normalizedRemote ?? existingMember?.normalized_remote ?? null,
             commonDir: childId.commonDir ?? existingMember?.common_dir ?? null,
@@ -798,6 +892,9 @@ export function createEvolveService(args: {
     return registerObservedEnvironment({
       bbProjectId: input.bbProjectId ?? null,
       bbProjectName: input.bbProjectName ?? null,
+      bbProjectKind: input.bbProjectKind ?? null,
+      workspaceProvisionType: input.workspaceProvisionType ?? null,
+      isImplicitMember: false,
       bbProjectRemote: input.bbProjectRemote ?? null,
       bbProjectSourcePath: input.bbProjectSourcePath ?? null,
       environmentId: input.environmentId ?? null,
@@ -817,9 +914,59 @@ export function createEvolveService(args: {
     ]);
 
     const projectById = new Map(bbProjects.map((p) => [p.id, p]));
-    const pathsByHost = new Map<string, string[]>();
+    const missingProjectIds = Array.from(
+      new Set(
+        bbEnvironments
+          .map((e) => e.projectId)
+          .filter((id) => Boolean(id) && !projectById.has(id)),
+      ),
+    );
+    if (missingProjectIds.length > 0) {
+      const extraProjects = await Promise.all(
+        missingProjectIds.map((projectId) =>
+          bb.sdk.projects.get({ projectId }).catch(() => null),
+        ),
+      );
+      for (const extra of extraProjects) {
+        if (extra) {
+          projectById.set(extra.id, extra);
+        }
+      }
+    }
+
+    const personalBbProjectIds = new Set<string>();
+    for (const proj of projectById.values()) {
+      if (proj.kind === "personal") {
+        personalBbProjectIds.add(proj.id);
+      }
+    }
     for (const env of bbEnvironments) {
+      if (env.workspaceProvisionType === "personal" && env.projectId) {
+        personalBbProjectIds.add(env.projectId);
+      }
+    }
+
+    const activeEnvironments: BbEnvironmentItem[] = [];
+    for (const env of bbEnvironments) {
+      if (isActiveEnvironment(env)) {
+        activeEnvironments.push(env);
+        continue;
+      }
+      const deadWt = store.findWorktreeByEnvironmentId(env.id);
+      if (deadWt) {
+        store.deleteWorktree(deadWt.worktreeKey);
+      }
+    }
+
+    const pathsByHost = new Map<string, string[]>();
+    for (const env of activeEnvironments) {
       if (!env.path) continue;
+      if (
+        personalBbProjectIds.has(env.projectId) ||
+        env.workspaceProvisionType === "personal"
+      ) {
+        continue;
+      }
       const list = pathsByHost.get(env.hostId) ?? [];
       list.push(env.path);
       pathsByHost.set(env.hostId, list);
@@ -854,15 +1001,46 @@ export function createEvolveService(args: {
     };
 
     const registeredEnvPathsByBbProj = new Map<string, string[]>();
+    const seenPersonalBbProjectIds = new Set<string>();
     let syncedEnvironments = 0;
-    for (const env of bbEnvironments) {
+    for (const env of activeEnvironments) {
       if (!env.path) continue;
       const proj = projectById.get(env.projectId);
+      const isPersonalEnv =
+        personalBbProjectIds.has(env.projectId) ||
+        proj?.kind === "personal" ||
+        env.workspaceProvisionType === "personal";
+      if (isPersonalEnv) {
+        syncedEnvironments += 1;
+        if (!seenPersonalBbProjectIds.has(env.projectId)) {
+          seenPersonalBbProjectIds.add(env.projectId);
+          await registerObservedEnvironment({
+            bbProjectId: env.projectId,
+            bbProjectName: proj?.name ?? "Personal",
+            bbProjectKind: "personal",
+            workspaceProvisionType: "personal",
+            isImplicitMember: false,
+            bbProjectRemote: null,
+            bbProjectSourcePath: null,
+            environmentId: null,
+            environmentPath: null,
+            branchName: null,
+            hostId: env.hostId,
+            hostFact: null,
+            upstream,
+          });
+        }
+        continue;
+      }
+
       const fact = factByHostPath.get(`${env.hostId}::${env.path}`) ?? null;
       const bbProjectSourcePath = pickProjectSourcePath(proj, env.hostId);
       await registerObservedEnvironment({
         bbProjectId: env.projectId,
         bbProjectName: proj?.name ?? env.name ?? null,
+        bbProjectKind: proj?.kind ?? null,
+        workspaceProvisionType: env.workspaceProvisionType ?? null,
+        isImplicitMember: false,
         bbProjectRemote: proj?.gitRemoteUrl ?? null,
         bbProjectSourcePath,
         environmentId: env.id,
@@ -881,6 +1059,28 @@ export function createEvolveService(args: {
     // Ensure standalone projects without active environments still register, but skip
     // parent container roots whose child directories are already registered separately.
     for (const proj of bbProjects) {
+      if (proj.kind === "personal") {
+        if (!seenPersonalBbProjectIds.has(proj.id)) {
+          seenPersonalBbProjectIds.add(proj.id);
+          await registerObservedEnvironment({
+            bbProjectId: proj.id,
+            bbProjectName: proj.name || "Personal",
+            bbProjectKind: "personal",
+            workspaceProvisionType: "personal",
+            isImplicitMember: false,
+            bbProjectRemote: null,
+            bbProjectSourcePath: null,
+            environmentId: null,
+            environmentPath: null,
+            branchName: null,
+            hostId: null,
+            hostFact: null,
+            upstream,
+          });
+        }
+        continue;
+      }
+
       const envPaths = registeredEnvPathsByBbProj.get(proj.id) ?? [];
       const defaultSource = proj.sources?.find((s) => s.isDefault) ?? proj.sources?.[0];
       const hasChildEnvUnderSource = Boolean(
@@ -893,13 +1093,16 @@ export function createEvolveService(args: {
       }
 
       const existing = store.findProjectByBbProjectId(proj.id);
-      if (existing) continue;
+      if (existing && existing.is_implicit_member !== 1) continue;
       const fact = defaultSource
         ? factByHostPath.get(`${defaultSource.hostId}::${defaultSource.path}`) ?? null
         : null;
       await registerObservedEnvironment({
         bbProjectId: proj.id,
         bbProjectName: proj.name,
+        bbProjectKind: proj.kind,
+        workspaceProvisionType: null,
+        isImplicitMember: false,
         bbProjectRemote: proj.gitRemoteUrl ?? null,
         bbProjectSourcePath: defaultSource?.path ?? null,
         environmentId: null,
@@ -911,15 +1114,100 @@ export function createEvolveService(args: {
       });
     }
 
-    // Prune empty superseded duplicate project rows and legacy empty container shells
+    for (const personalBbId of personalBbProjectIds) {
+      if (seenPersonalBbProjectIds.has(personalBbId)) continue;
+      seenPersonalBbProjectIds.add(personalBbId);
+      const personalProj = projectById.get(personalBbId);
+      await registerObservedEnvironment({
+        bbProjectId: personalBbId,
+        bbProjectName: personalProj?.name || "Personal",
+        bbProjectKind: "personal",
+        workspaceProvisionType: "personal",
+        isImplicitMember: false,
+        bbProjectRemote: null,
+        bbProjectSourcePath: null,
+        environmentId: null,
+        environmentPath: null,
+        branchName: null,
+        hostId: null,
+        hostFact: null,
+        upstream,
+      });
+    }
+
+    // Prune empty superseded duplicate rows, legacy container shells, stale personal sandboxes,
+    // and orphaned implicit member repos.
+    const hasStoredKnowledgeContent = (proj: StoredProjectRow): boolean => {
+      const hasCandidates =
+        store.listCandidates({ projectKey: proj.project_key, status: "all", limit: 1 }).length > 0;
+      const hasOverlays = readRuleOverlays(proj.evolve_root).length > 0;
+      const hasMemDb =
+        upstream !== null && existsSync(upstream.memory.defaultMemoryDbPath(proj.evolve_root));
+      const wikiEntriesDir = path.join(proj.evolve_root, "wiki", "entries");
+      const hasWikiEntries =
+        existsSync(wikiEntriesDir) &&
+        readdirSync(wikiEntriesDir).some((name) => name.endsWith(".md"));
+      const hasSessions =
+        (syncCache.getSnapshot(proj.project_key)?.openSessions.length ?? 0) > 0;
+      return (
+        hasCandidates ||
+        hasOverlays ||
+        hasMemDb ||
+        hasWikiEntries ||
+        hasSessions
+      );
+    };
+
+    const hasStoredProjectContent = (proj: StoredProjectRow): boolean => {
+      if (hasStoredKnowledgeContent(proj)) return true;
+      return store.listCaptures({ projectKey: proj.project_key, limit: 1 }).length > 0;
+    };
+
     const allStoredProjects = store.listProjects();
+    const allMembersBeforePrune = store.listWorkspaceMembers();
     const worktreeCountByKey = new Map<string, number>(
       allStoredProjects.map((p) => [p.project_key, store.listWorktrees(p.project_key).length]),
     );
     const projectsRootPrefix = path.resolve(storageRoot, "projects") + path.sep;
+    const personalLinkedMemberKeys = new Set<string>();
+    const removeProjectAndEmptyRoot = (proj: StoredProjectRow): void => {
+      store.deleteProject(proj.project_key);
+      syncCache.removeProject(proj.project_key);
+      const resolvedRoot = path.resolve(proj.evolve_root);
+      if (resolvedRoot.startsWith(projectsRootPrefix) && existsSync(resolvedRoot)) {
+        rmSync(resolvedRoot, { recursive: true, force: true });
+      }
+    };
+
     for (const proj of allStoredProjects) {
+      const isPersonalBbProj = Boolean(
+        proj.bb_project_id && personalBbProjectIds.has(proj.bb_project_id),
+      );
+      const isStalePersonalRow =
+        isPersonalBbProj && proj.identity_source !== "bb-project";
+      if (isStalePersonalRow) {
+        if (hasStoredKnowledgeContent(proj)) continue;
+        const canonicalPersonal = proj.bb_project_id
+          ? store.findBbProjectFallbackRow(proj.bb_project_id)
+          : null;
+        if (canonicalPersonal) {
+          store.reassignProjectBindingsAndCaptures(
+            proj.project_key,
+            canonicalPersonal.project_key,
+          );
+        }
+        for (const m of allMembersBeforePrune) {
+          if (m.workspace_project_key === proj.project_key) {
+            personalLinkedMemberKeys.add(m.member_project_key);
+          }
+        }
+        removeProjectAndEmptyRoot(proj);
+        continue;
+      }
+
       const wtCount = worktreeCountByKey.get(proj.project_key) ?? 0;
       const isLegacyContainerShell =
+        !isPersonalBbProj &&
         proj.identity_source === "bb-project" &&
         Boolean(proj.bb_project_id) &&
         allStoredProjects.some(
@@ -930,23 +1218,7 @@ export function createEvolveService(args: {
         );
 
       if (wtCount > 0 && !isLegacyContainerShell) continue;
-
-      const hasCandidates =
-        store.listCandidates({ projectKey: proj.project_key, status: "all", limit: 1 }).length > 0;
-      const hasCaptures =
-        store.listCaptures({ projectKey: proj.project_key, limit: 1 }).length > 0;
-      const hasOverlays = readRuleOverlays(proj.evolve_root).length > 0;
-      const hasMemDb =
-        upstream !== null && existsSync(upstream.memory.defaultMemoryDbPath(proj.evolve_root));
-      const wikiEntriesDir = path.join(proj.evolve_root, "wiki", "entries");
-      const hasWikiEntries =
-        existsSync(wikiEntriesDir) &&
-        readdirSync(wikiEntriesDir).some((name) => name.endsWith(".md"));
-      const hasSessions =
-        (syncCache.getSnapshot(proj.project_key)?.openSessions.length ?? 0) > 0;
-      if (hasCandidates || hasCaptures || hasOverlays || hasMemDb || hasWikiEntries || hasSessions) {
-        continue;
-      }
+      if (hasStoredProjectContent(proj)) continue;
 
       const hashSuffix = proj.project_key.slice(-13);
       const superseded =
@@ -965,11 +1237,32 @@ export function createEvolveService(args: {
         });
       if (!superseded) continue;
 
-      store.deleteProject(proj.project_key);
-      syncCache.removeProject(proj.project_key);
-      const resolvedRoot = path.resolve(proj.evolve_root);
-      if (resolvedRoot.startsWith(projectsRootPrefix) && existsSync(resolvedRoot)) {
-        rmSync(resolvedRoot, { recursive: true, force: true });
+      removeProjectAndEmptyRoot(proj);
+    }
+
+    const remainingReferencedMembers = new Set(
+      store.listWorkspaceMembers().map((m) => m.member_project_key),
+    );
+    for (const proj of store.listProjects()) {
+      if (remainingReferencedMembers.has(proj.project_key)) continue;
+      const isOrphanImplicit = proj.is_implicit_member === 1;
+      const isOrphanPersonalChild =
+        personalLinkedMemberKeys.has(proj.project_key) &&
+        proj.bb_project_id === null;
+      if (!isOrphanImplicit && !isOrphanPersonalChild) continue;
+      if (hasStoredProjectContent(proj)) continue;
+      removeProjectAndEmptyRoot(proj);
+    }
+
+    for (const personalBbId of personalBbProjectIds) {
+      syncCache.clearContainerBbProject(personalBbId);
+      const personalRow = store.findBbProjectFallbackRow(personalBbId);
+      if (personalRow) {
+        syncCache.refreshProject({
+          projectKey: personalRow.project_key,
+          store,
+          upstream,
+        });
       }
     }
 
@@ -1538,10 +1831,11 @@ export function createEvolveService(args: {
       if (targetsCompositeRoot) {
         const members = store.listWorkspaceMembers(projectKey).filter((m) => {
           const role = effectiveMemberRole(m.mount_kind, m.role_override);
-          return (
-            role === "primary" &&
-            isProjectEnabled(m.member_project_key, cachedSettings)
-          );
+          const memberProj = store.getProject(m.member_project_key);
+          const memberActive =
+            memberProj?.is_implicit_member === 1 ||
+            isProjectEnabled(m.member_project_key, cachedSettings);
+          return role === "primary" && memberActive;
         });
         if (members.length === 0) {
           return {
@@ -1687,10 +1981,11 @@ export function createEvolveService(args: {
       if (isCompositeSearch) {
         const members = store.listWorkspaceMembers(projectKey).filter((m) => {
           const role = effectiveMemberRole(m.mount_kind, m.role_override);
-          return (
-            role !== "muted" &&
-            isProjectEnabled(m.member_project_key, cachedSettings)
-          );
+          const memberProj = store.getProject(m.member_project_key);
+          const memberActive =
+            memberProj?.is_implicit_member === 1 ||
+            isProjectEnabled(m.member_project_key, cachedSettings);
+          return role !== "muted" && memberActive;
         });
         const readyMembers = members
           .map((m) => ({
@@ -1863,6 +2158,8 @@ export function createEvolveService(args: {
       const reg = await ensureProjectRegistered({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectKind: project?.kind ?? null,
+        workspaceProvisionType: environment?.workspaceProvisionType ?? null,
         bbProjectRemote: project?.gitRemoteUrl ?? null,
         bbProjectSourcePath: sourceMatch?.path ?? null,
         environmentId: environment?.id ?? thread.environmentId ?? null,
@@ -1883,10 +2180,11 @@ export function createEvolveService(args: {
       if (registeredProj?.workspace_topology === "composite-workspace") {
         const activeMembers = store.listWorkspaceMembers(reg.projectKey).filter((m) => {
           const role = effectiveMemberRole(m.mount_kind, m.role_override);
-          return (
-            role !== "muted" &&
-            isProjectEnabled(m.member_project_key, cachedSettings)
-          );
+          const memberProj = store.getProject(m.member_project_key);
+          const memberActive =
+            memberProj?.is_implicit_member === 1 ||
+            isProjectEnabled(m.member_project_key, cachedSettings);
+          return role !== "muted" && memberActive;
         });
         memberDirToProjectKey = new Map(
           activeMembers.map((m) => [m.dir_name, m.member_project_key]),
@@ -1996,6 +2294,8 @@ export function createEvolveService(args: {
         const reg = await ensureProjectRegistered({
           bbProjectId: proj?.id ?? resolvedProjId,
           bbProjectName: proj?.name ?? null,
+          bbProjectKind: proj?.kind ?? null,
+          workspaceProvisionType: env?.workspaceProvisionType ?? null,
           bbProjectRemote: proj?.gitRemoteUrl ?? null,
           bbProjectSourcePath: sourceMatch?.path ?? null,
           environmentId: env?.id ?? resolvedEnvId,

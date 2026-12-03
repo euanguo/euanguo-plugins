@@ -62,16 +62,28 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const allProjects = data?.projects ?? [];
-  const enabledProjects = allProjects.filter((p) => p.enabled);
-  const disabledCount = allProjects.length - enabledProjects.length;
+  const topLevelProjects = useMemo(
+    () => (data?.projects ?? []).filter((p) => !p.isImplicitMember),
+    [data?.projects],
+  );
+  const allProjects = useMemo(() => {
+    if (!route.projectKey) return topLevelProjects;
+    const selectedImplicit = (data?.projects ?? []).find(
+      (p) => p.projectKey === route.projectKey && p.isImplicitMember,
+    );
+    return selectedImplicit
+      ? [selectedImplicit, ...topLevelProjects]
+      : topLevelProjects;
+  }, [data?.projects, route.projectKey, topLevelProjects]);
+  const enabledProjects = topLevelProjects.filter((p) => p.enabled);
+  const disabledCount = topLevelProjects.length - enabledProjects.length;
   const visibleBase = showDisabled
     ? allProjects
     : allProjects.filter(
         (p) => p.enabled || p.projectKey === route.projectKey,
       );
   const activeProjectKey =
-    route.projectKey ?? enabledProjects[0]?.projectKey ?? allProjects[0]?.projectKey ?? null;
+    route.projectKey ?? enabledProjects[0]?.projectKey ?? topLevelProjects[0]?.projectKey ?? null;
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -359,7 +371,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
           data-evolve-scroll=""
         >
           <div className="space-y-1.5 pr-1">
-            {loading && allProjects.length === 0 ? (
+            {loading && topLevelProjects.length === 0 ? (
               <div className="space-y-2 p-1">
                 <Skeleton className="h-7 w-full" />
                 <Skeleton className="h-7 w-full" />
@@ -367,7 +379,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
               </div>
             ) : filtered.length === 0 ? (
               <EmptyStatePanel className="mx-1 py-4 text-xs">
-                {allProjects.length > 0 && enabledProjects.length === 0 && !showDisabled
+                {topLevelProjects.length > 0 && enabledProjects.length === 0 && !showDisabled
                   ? "所有项目当前均已关闭 Evolve；可点击下方“显示未开启”勾选开启。"
                   : "未找到匹配项目。打开任意项目对话或点击上方同步。"}
               </EmptyStatePanel>

@@ -176,6 +176,12 @@ function findMatchingBranch(
 export function computeProjectIdentity(args: {
   readonly bbProjectId?: string | null;
   readonly bbProjectName?: string | null;
+  readonly bbProjectKind?: "personal" | "standard" | null;
+  readonly workspaceProvisionType?:
+    | "managed-worktree"
+    | "personal"
+    | "unmanaged"
+    | null;
   readonly bbProjectRemote?: string | null;
   readonly bbProjectSourcePath?: string | null;
   readonly environmentPath?: string | null;
@@ -192,6 +198,30 @@ export function computeProjectIdentity(args: {
     "unknown";
   const worktreePath = normalizeFsPath(rawWorktreePath);
   const worktreeKey = deterministicHex64(worktreePath);
+
+  if (
+    args.bbProjectKind === "personal" ||
+    args.workspaceProvisionType === "personal"
+  ) {
+    const bbId = args.bbProjectId?.trim() || "personal";
+    const displayBase = args.bbProjectName?.trim() || "Personal";
+    const slug = deriveSlug(displayBase, "personal") || "personal";
+    const canonicalInput = `bb-project:${bbId}`;
+    const hash = deterministicHex64(canonicalInput).slice(0, 12);
+    return {
+      projectKey: `${slug}-${hash}`,
+      displayName: displayBase,
+      identitySource: "bb-project",
+      topology: "plain-directory",
+      canonicalInput,
+      normalizedRemote: null,
+      commonDir: null,
+      worktreeKey,
+      worktreePath,
+      worktreeBranch: null,
+      isMainWorktree: false,
+    };
+  }
 
   const normalizedRemote = normalizeRemoteUrl(
     args.hostFact?.remoteUrl ?? args.bbProjectRemote ?? null,

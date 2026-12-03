@@ -226,4 +226,54 @@ describe("project-identity", () => {
     });
     assert.equal(offlineChild.projectKey, dirA.projectKey);
   });
+
+  it("folds BB Personal space per-thread sandboxes into one canonical plain-directory project", () => {
+    const thrA = computeProjectIdentity({
+      bbProjectId: "proj_personal",
+      bbProjectName: "Personal",
+      bbProjectKind: "personal",
+      workspaceProvisionType: "personal",
+      environmentPath: "/work/personal/workspaces/thr_111",
+      hostFact: {
+        path: "/work/personal/workspaces/thr_111",
+        realPath: "/work/personal/workspaces/thr_111",
+        isDirectory: true,
+        isMainWorktree: false,
+        isLinkedWorktree: false,
+        isNestedRepository: false,
+        repositoryRoot: null,
+        commonDir: null,
+        remoteUrl: null,
+        worktrees: [],
+        childRepos: [
+          {
+            dirName: "cloned-repo",
+            path: "/work/personal/workspaces/thr_111/cloned-repo",
+            realPath: "/work/personal/workspaces/thr_111/cloned-repo",
+            mountKind: "dir",
+            repositoryRoot: "/work/personal/workspaces/thr_111/cloned-repo",
+            commonDir: "/work/personal/workspaces/thr_111/cloned-repo/.git",
+            remoteUrl: "https://github.com/example/cloned-repo.git",
+            branch: "main",
+            isMainWorktree: true,
+            isLinkedWorktree: false,
+          },
+        ],
+        childReposTruncated: false,
+      },
+    });
+    const thrB = computeProjectIdentity({
+      bbProjectId: "proj_personal",
+      bbProjectName: "Personal",
+      workspaceProvisionType: "personal",
+      environmentPath: "/work/personal/workspaces/thr_222",
+      hostFact: null,
+    });
+
+    assert.equal(thrA.projectKey, thrB.projectKey);
+    assert.equal(thrA.identitySource, "bb-project");
+    assert.equal(thrA.topology, "plain-directory");
+    assert.equal(thrA.displayName, "Personal");
+    assert.equal(thrA.normalizedRemote, null);
+  });
 });

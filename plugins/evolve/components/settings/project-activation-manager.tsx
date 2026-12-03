@@ -45,18 +45,22 @@ export function ProjectActivationManager({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const enabledCount = projects.filter((p) => p.enabled).length;
+  const visibleProjects = useMemo(
+    () => projects.filter((p) => !p.isImplicitMember),
+    [projects],
+  );
+  const enabledCount = visibleProjects.filter((p) => p.enabled).length;
 
   const filteredProjects = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
+    if (!q) return visibleProjects;
+    return visibleProjects.filter(
       (p) =>
         p.displayName.toLowerCase().includes(q) ||
         p.projectKey.toLowerCase().includes(q) ||
         (p.normalizedRemote ?? "").toLowerCase().includes(q),
     );
-  }, [filter, projects]);
+  }, [filter, visibleProjects]);
 
   const handleToggleProject = async (projectKey: string, enabled: boolean) => {
     setBusyKey(projectKey);
@@ -133,15 +137,15 @@ export function ProjectActivationManager({
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline" className="text-[11px]">
-            已开启 {enabledCount}/{projects.length}
+            已开启 {enabledCount}/{visibleProjects.length}
           </Badge>
           <Button
             size="sm"
             variant="outline"
             disabled={
               busyKey !== null ||
-              projects.length === 0 ||
-              enabledCount === projects.length
+              visibleProjects.length === 0 ||
+              enabledCount === visibleProjects.length
             }
             onClick={() => void handleBatch("enable_all")}
           >
@@ -150,7 +154,9 @@ export function ProjectActivationManager({
           <Button
             size="sm"
             variant="outline"
-            disabled={busyKey !== null || projects.length === 0 || enabledCount === 0}
+            disabled={
+              busyKey !== null || visibleProjects.length === 0 || enabledCount === 0
+            }
             onClick={() => void handleBatch("disable_all")}
           >
             全部关闭

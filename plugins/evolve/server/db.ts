@@ -97,6 +97,7 @@ export const EVOLVE_MIGRATIONS = [
      PRIMARY KEY (workspace_project_key, dir_name)
    )`,
   `ALTER TABLE evolve_candidates ADD COLUMN suggested_target_project_key TEXT`,
+  `ALTER TABLE evolve_projects ADD COLUMN is_implicit_member INTEGER NOT NULL DEFAULT 0`,
 ];
 
 export interface StoredProjectRow {
@@ -106,6 +107,7 @@ export interface StoredProjectRow {
   readonly bb_project_id: string | null;
   readonly identity_source: ProjectSummary["identitySource"];
   readonly workspace_topology?: WorkspaceTopology;
+  readonly is_implicit_member?: number;
   readonly normalized_remote: string | null;
   readonly common_dir: string | null;
   readonly evolve_root: string;
@@ -149,6 +151,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       readonly bbProjectId: string | null;
       readonly identitySource: ProjectSummary["identitySource"];
       readonly topology?: WorkspaceTopology;
+      readonly isImplicitMember?: boolean;
       readonly normalizedRemote: string | null;
       readonly commonDir: string | null;
       readonly evolveRoot: string;
@@ -157,13 +160,18 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       db.prepare(
         `INSERT INTO evolve_projects (
            project_key, display_name, bb_project_id, identity_source,
-           workspace_topology, normalized_remote, common_dir, evolve_root, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           workspace_topology, is_implicit_member, normalized_remote, common_dir, evolve_root, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_key) DO UPDATE SET
            display_name = excluded.display_name,
            bb_project_id = COALESCE(excluded.bb_project_id, evolve_projects.bb_project_id),
            identity_source = excluded.identity_source,
            workspace_topology = excluded.workspace_topology,
+           is_implicit_member = CASE
+             WHEN excluded.is_implicit_member = 0 THEN 0
+             WHEN COALESCE(excluded.bb_project_id, evolve_projects.bb_project_id) IS NULL THEN 1
+             ELSE evolve_projects.is_implicit_member
+           END,
            normalized_remote = COALESCE(excluded.normalized_remote, evolve_projects.normalized_remote),
            common_dir = COALESCE(excluded.common_dir, evolve_projects.common_dir),
            evolve_root = excluded.evolve_root,
@@ -174,6 +182,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         input.bbProjectId,
         input.identitySource,
         input.topology ?? "single-repo",
+        input.isImplicitMember ? 1 : 0,
         input.normalizedRemote,
         input.commonDir,
         input.evolveRoot,
@@ -214,6 +223,16 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       );
     },
 
+    findBbProjectFallbackRow(bbProjectId: string): StoredProjectRow | null {
+      return (
+        (db
+          .prepare(
+            "SELECT * FROM evolve_projects WHERE bb_project_id = ? AND identity_source = 'bb-project' ORDER BY updated_at DESC LIMIT 1",
+          )
+          .get(bbProjectId) as StoredProjectRow | undefined) ?? null
+      );
+    },
+
     countProjectsByBbProjectId(bbProjectId: string): number {
       const row = db
         .prepare(
@@ -237,6 +256,19 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       db.prepare("DELETE FROM evolve_projects WHERE project_key = ?").run(
         projectKey,
       );
+    },
+
+    reassignProjectBindingsAndCaptures(
+      fromProjectKey: string,
+      toProjectKey: string,
+    ): void {
+      if (fromProjectKey === toProjectKey) return;
+      db.prepare(
+        "UPDATE evolve_captures SET project_key = ?, worktree_key = NULL WHERE project_key = ?",
+      ).run(toProjectKey, fromProjectKey);
+      db.prepare(
+        "UPDATE evolve_thread_bindings SET project_key = ?, worktree_key = NULL WHERE project_key = ?",
+      ).run(toProjectKey, fromProjectKey);
     },
 
     reconcileWorkspaceMembers(

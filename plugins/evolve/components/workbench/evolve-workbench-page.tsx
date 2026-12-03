@@ -54,7 +54,8 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
   const dashboard = useEvolveDashboard();
   const allProjects = dashboard.data?.projects ?? [];
-  const enabledProjects = allProjects.filter((p) => p.enabled);
+  const topLevelProjects = allProjects.filter((p) => !p.isImplicitMember);
+  const enabledProjects = topLevelProjects.filter((p) => p.enabled);
   const queryProjectKey =
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("project")
@@ -82,7 +83,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const diagnostics = dashboard.data?.diagnostics;
   const settings = dashboard.data?.settings;
   const switcherProjects = allProjects.filter(
-    (p) => p.enabled || p.projectKey === activeProjectKey,
+    (p) => (!p.isImplicitMember && p.enabled) || p.projectKey === activeProjectKey,
   );
 
   const handleToggleCurrentProject = async (enabled: boolean) => {
@@ -256,7 +257,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               onClick={() => setScopeOpen(true)}
             >
               <Icon name="SlidersHorizontal" className="mr-1 size-3.5" />
-              开启项目 ({enabledProjects.length}/{allProjects.length})
+              开启项目 ({enabledProjects.length}/{topLevelProjects.length})
             </Button>
             <Button
               size="sm"
@@ -363,18 +364,18 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <EmptyStatePanel className="py-12">
           <div className="mx-auto max-w-md space-y-3 text-center">
             <p className="text-sm font-medium text-foreground">
-              {allProjects.length > 0
+              {topLevelProjects.length > 0
                 ? "当前没有开启 Evolve 的项目"
                 : "尚未发现已绑定的 BB 项目"}
             </p>
             <p className="text-xs text-muted-foreground">
-              {allProjects.length > 0
-                ? `已检测到 ${allProjects.length} 个 BB 项目，请勾选需要开启 Evolve 的项目；其余项目将保持静默并从侧栏隐藏。`
+              {topLevelProjects.length > 0
+                ? `已检测到 ${topLevelProjects.length} 个 BB 项目，请勾选需要开启 Evolve 的项目；其余项目将保持静默并从侧栏隐藏。`
                 : "点击上方“扫描 Worktrees”或打开任意项目线程，Evolve 将在不改动项目任何文件的前提下建立外置知识库。"}
             </p>
-            {allProjects.length > 0 ? (
+            {topLevelProjects.length > 0 ? (
               <Button size="sm" onClick={() => setScopeOpen(true)}>
-                选择要开启的项目 ({allProjects.length})
+                选择要开启的项目 ({topLevelProjects.length})
               </Button>
             ) : (
               <Button size="sm" onClick={handleSyncProjects} disabled={syncing}>

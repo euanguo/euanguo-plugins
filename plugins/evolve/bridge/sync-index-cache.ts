@@ -62,6 +62,7 @@ export class ProjectSyncIndexCache {
   private readonly byProjectKey = new Map<string, SyncProjectSnapshot>();
   private readonly projectKeyByEnvPath = new Map<string, string>();
   private readonly projectKeyByBbProject = new Map<string, string>();
+  private readonly personalKeyByBbProject = new Map<string, string>();
   private readonly containerBbProjectIds = new Set<string>();
   private readonly projectKeyByRemote = new Map<string, string>();
   private readonly projectKeyByCommonDir = new Map<string, string>();
@@ -79,9 +80,15 @@ export class ProjectSyncIndexCache {
       );
       if (
         proj.identity_source === "directory" ||
-        (proj.workspace_topology ?? "single-repo") !== "single-repo"
+        (proj.workspace_topology ?? "single-repo") === "composite-workspace"
       ) {
         this.containerBbProjectIds.add(proj.bb_project_id);
+      }
+      if (
+        proj.identity_source === "bb-project" &&
+        (proj.workspace_topology ?? "single-repo") === "plain-directory"
+      ) {
+        this.personalKeyByBbProject.set(proj.bb_project_id, proj.project_key);
       }
     }
     for (const [bbId, count] of countByBbProject.entries()) {
@@ -152,6 +159,9 @@ export class ProjectSyncIndexCache {
     for (const [k, v] of this.projectKeyByBbProject.entries()) {
       if (v === projectKey) this.projectKeyByBbProject.delete(k);
     }
+    for (const [k, v] of this.personalKeyByBbProject.entries()) {
+      if (v === projectKey) this.personalKeyByBbProject.delete(k);
+    }
     for (const [k, v] of this.projectKeyByRemote.entries()) {
       if (v === projectKey) this.projectKeyByRemote.delete(k);
     }
@@ -166,16 +176,29 @@ export class ProjectSyncIndexCache {
     this.projectKeyByBbProject.delete(bbProjectId);
   }
 
+  clearContainerBbProject(bbProjectId: string | null | undefined): void {
+    if (!bbProjectId) return;
+    this.containerBbProjectIds.delete(bbProjectId);
+  }
+
   private setSnapshot(snapshot: SyncProjectSnapshot): void {
     this.byProjectKey.set(snapshot.projectKey, snapshot);
     const isPureSingleGitRepo =
       snapshot.topology === "single-repo" &&
       (snapshot.identitySource === "git-remote" ||
         snapshot.identitySource === "git-common-dir");
+    const isPersonalPlainSpace =
+      snapshot.topology === "plain-directory" &&
+      snapshot.identitySource === "bb-project";
 
     if (snapshot.bbProjectId) {
-      if (
-        snapshot.topology !== "single-repo" ||
+      if (isPersonalPlainSpace) {
+        this.personalKeyByBbProject.set(
+          snapshot.bbProjectId,
+          snapshot.projectKey,
+        );
+      } else if (
+        snapshot.topology === "composite-workspace" ||
         snapshot.identitySource === "directory"
       ) {
         this.markContainerBbProject(snapshot.bbProjectId);
@@ -208,6 +231,12 @@ export class ProjectSyncIndexCache {
   lookupSync(args: {
     readonly bbProjectId?: string | null;
     readonly bbProjectName?: string | null;
+    readonly bbProjectKind?: "personal" | "standard" | null;
+    readonly workspaceProvisionType?:
+      | "managed-worktree"
+      | "personal"
+      | "unmanaged"
+      | null;
     readonly bbProjectSourcePath?: string | null;
     readonly gitRemoteUrl?: string | null;
     readonly environmentPath?: string | null;
@@ -215,6 +244,32 @@ export class ProjectSyncIndexCache {
     readonly snapshot: SyncProjectSnapshot | null;
     readonly worktree: WorktreeRecord | null;
   } {
+    const isPersonalSpace =
+      args.bbProjectKind === "personal" ||
+      args.workspaceProvisionType === "personal";
+    if (isPersonalSpace) {
+      const mappedKey = args.bbProjectId
+        ? (this.personalKeyByBbProject.get(args.bbProjectId) ??
+          this.projectKeyByBbProject.get(args.bbProjectId))
+        : undefined;
+      if (mappedKey) {
+        return {
+          snapshot: this.byProjectKey.get(mappedKey) ?? null,
+          worktree: null,
+        };
+      }
+      const fallback = computeProjectIdentity({
+        bbProjectId: args.bbProjectId ?? null,
+        bbProjectName: args.bbProjectName ?? null,
+        bbProjectKind: args.bbProjectKind ?? null,
+        workspaceProvisionType: args.workspaceProvisionType ?? null,
+      });
+      return {
+        snapshot: this.byProjectKey.get(fallback.projectKey) ?? null,
+        worktree: null,
+      };
+    }
+
     const envPath = args.environmentPath
       ? normalizeFsPath(args.environmentPath)
       : null;
@@ -301,6 +356,7 @@ export class ProjectSyncIndexCache {
         enabled: activationSettings
           ? isProjectEnabled(m.member_project_key, activationSettings)
           : true,
+        isImplicitMember: memberProj?.is_implicit_member === 1,
         codegraphStatus: memberWt?.codegraphStatus ?? "unindexed",
         lastSeenAt: m.last_seen_at,
       };
@@ -337,21 +393,24 @@ export class ProjectSyncIndexCache {
       const topology = proj.workspace_topology ?? cached?.topology ?? "single-repo";
       const customDisplayName = proj.custom_display_name ?? null;
       const displayName = customDisplayName || proj.display_name;
-      const members = this.enrichMembers(
+      const rawMembers = this.enrichMembers(
         membersByWorkspace.get(proj.project_key) ?? [],
         projectByKey,
         worktreeByKey,
         activationSettings,
       );
-      const nonMutedMemberKeys = members
-        .filter((m) => m.effectiveRole !== "muted")
+      const nonMutedExplicitMemberKeys = rawMembers
+        .filter((m) => m.effectiveRole !== "muted" && !m.isImplicitMember)
         .map((m) => m.memberProjectKey);
       const activation = activationSettings
         ? resolveProjectActivation(proj.project_key, activationSettings, {
             topology,
-            memberProjectKeys: nonMutedMemberKeys,
+            memberProjectKeys: nonMutedExplicitMemberKeys,
           })
         : { enabled: true, reason: "default-mode" as const };
+      const members = rawMembers.map((m) =>
+        m.isImplicitMember ? { ...m, enabled: activation.enabled } : m,
+      );
 
       return {
         projectKey: proj.project_key,
@@ -372,6 +431,7 @@ export class ProjectSyncIndexCache {
         worktrees,
         members,
         enabled: activation.enabled,
+        isImplicitMember: proj.is_implicit_member === 1,
         activationReason: activation.reason,
         updatedAt: Math.max(proj.updated_at, cached?.updatedAt ?? 0),
       };

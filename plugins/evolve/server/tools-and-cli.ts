@@ -44,6 +44,7 @@ function listResolvedMembers(
   projectKey: string,
 ): ResolvedMemberDescriptor[] {
   const settings = service.getSettings();
+  const parentEnabled = service.isEffectiveProjectEnabled(projectKey, settings);
   const rows = service.store.listWorkspaceMembers(projectKey);
   if (rows.length === 0) return [];
   const projectByKey = new Map(
@@ -61,7 +62,10 @@ function listResolvedMembers(
       memberWorktreeKey: row.member_worktree_key,
       evolveRoot: memberProj.evolve_root,
       effectiveRole: effectiveMemberRole(row.mount_kind, row.role_override),
-      enabled: isProjectEnabled(row.member_project_key, settings),
+      enabled:
+        memberProj.is_implicit_member === 1
+          ? parentEnabled
+          : isProjectEnabled(row.member_project_key, settings),
     });
   }
   return out;
@@ -940,6 +944,7 @@ export function registerEvolveToolsAndCli(
           service.loadSettings(),
         ]);
         const projects = service.syncCache.listProjectSummaries(service.store, settings);
+        const topLevelProjects = projects.filter((p) => !p.isImplicitMember);
         const closeoutTarget = settings.extractorProviderId
           ? `${settings.extractorProviderId}/${settings.extractorModel ?? "default"}@${settings.extractorReasoningLevel ?? "default"}`
           : "default";
@@ -950,7 +955,7 @@ export function registerEvolveToolsAndCli(
             : [
                 `upstream: ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamLoaded ? "loaded" : "not-loaded"}) | mode: ${settings.activationMode} | closeout: ${closeoutTarget}`,
                 `jieba: ${diagnostics.jiebaAvailable ? "ready" : "missing"} | codegraph: ${diagnostics.codegraphAvailable ? "ready" : "missing"}`,
-                `projects (${projects.length}): ${projects.map((p) => `${p.displayName}[${p.projectKey}]:${p.enabled ? "on" : "off"}`).join(", ") || "(none yet)"}`,
+                `projects (${topLevelProjects.length}${projects.length > topLevelProjects.length ? `, +${projects.length - topLevelProjects.length} implicit` : ""}): ${topLevelProjects.map((p) => `${p.displayName}[${p.projectKey}]:${p.enabled ? "on" : "off"}`).join(", ") || "(none yet)"}`,
               ].join("\n"),
           stderr: "",
         };

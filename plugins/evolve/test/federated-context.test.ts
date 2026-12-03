@@ -380,4 +380,215 @@ describe("federated composite-workspace context & candidate attribution", () => 
 
     db.close();
   });
+
+  it("tracks is_implicit_member upgrades, mirrors parent activation, and isolates Personal cache lookups", () => {
+    const db = new DatabaseSync(path.join(tempRoot, "implicit.db"));
+    for (const stmt of EVOLVE_MIGRATIONS) db.exec(stmt);
+    const store = createEvolveRepoStore(db as unknown as SqlDatabase);
+
+    store.upsertProject({
+      projectKey: "personal-7443155bc78b",
+      displayName: "Personal",
+      bbProjectId: "proj_personal",
+      identitySource: "bb-project",
+      topology: "plain-directory",
+      isImplicitMember: false,
+      normalizedRemote: null,
+      commonDir: null,
+      evolveRoot: path.join(tempRoot, "evolve-personal"),
+    });
+    store.upsertProject({
+      projectKey: "ws-multi-999999999999",
+      displayName: "ws-multi",
+      bbProjectId: "proj_ws",
+      identitySource: "directory",
+      topology: "composite-workspace",
+      isImplicitMember: false,
+      normalizedRemote: null,
+      commonDir: null,
+      evolveRoot: path.join(tempRoot, "evolve-ws"),
+    });
+    // Pre-migration style unlinked child repo should cleanly flip to implicit when synced under composite
+    store.upsertProject({
+      projectKey: "acme-sdk-444444444444",
+      displayName: "acme-sdk",
+      bbProjectId: null,
+      identitySource: "git-remote",
+      topology: "single-repo",
+      isImplicitMember: true,
+      normalizedRemote: "github.com/example/acme-sdk",
+      commonDir: "/work/ws/acme-sdk/.git",
+      evolveRoot: path.join(tempRoot, "evolve-sdk"),
+    });
+    store.upsertWorktree({
+      worktreeKey: "wt_sdk",
+      projectKey: "acme-sdk-444444444444",
+      hostId: "local",
+      environmentId: null,
+      path: "/work/ws/acme-sdk",
+      branch: "main",
+      isMainWorktree: true,
+    });
+    store.reconcileWorkspaceMembers("ws-multi-999999999999", [
+      {
+        memberProjectKey: "acme-sdk-444444444444",
+        dirName: "acme-sdk",
+        memberPath: "/work/ws/acme-sdk",
+        memberWorktreeKey: "wt_sdk",
+        mountKind: "dir",
+        branch: "main",
+      },
+    ]);
+
+    const cache = new ProjectSyncIndexCache();
+    cache.primeFromStore(store);
+
+    const personalLookup = cache.lookupSync({
+      bbProjectId: "proj_personal",
+      bbProjectName: "Personal",
+      bbProjectKind: "personal",
+      workspaceProvisionType: "personal",
+      environmentPath: "/work/personal/workspaces/thr_any_new",
+    });
+    assert.equal(personalLookup.snapshot ?? null, null);
+    cache.refreshProject({
+      projectKey: "personal-7443155bc78b",
+      store,
+      upstream: null,
+    });
+    const personalAfter = cache.lookupSync({
+      bbProjectId: "proj_personal",
+      bbProjectName: "Personal",
+      bbProjectKind: "personal",
+      workspaceProvisionType: "personal",
+      environmentPath: "/work/personal/workspaces/thr_another_dir",
+    });
+    assert.equal(personalAfter.snapshot?.projectKey, "personal-7443155bc78b");
+
+    // Implicit member follows parent composite workspace activation and stays hidden from top-level summary checks
+    const summariesOff = cache.listProjectSummaries(store, {
+      activationMode: "allowlist",
+      enabledProjectKeys: [],
+      disabledProjectKeys: [],
+    });
+    const wsOff = summariesOff.find((p) => p.projectKey === "ws-multi-999999999999");
+    const sdkOff = summariesOff.find((p) => p.projectKey === "acme-sdk-444444444444");
+    assert.equal(wsOff?.enabled, false);
+    assert.equal(sdkOff?.isImplicitMember, true);
+    assert.equal(wsOff?.members[0]?.isImplicitMember, true);
+    assert.equal(wsOff?.members[0]?.enabled, false);
+
+    const summariesParentOn = cache.listProjectSummaries(store, {
+      activationMode: "allowlist",
+      enabledProjectKeys: ["ws-multi-999999999999"],
+      disabledProjectKeys: [],
+    });
+    const wsOn = summariesParentOn.find((p) => p.projectKey === "ws-multi-999999999999");
+    assert.equal(wsOn?.enabled, true);
+    assert.equal(wsOn?.members[0]?.enabled, true);
+
+    // Registering the child repo as an explicit BB project promotes is_implicit_member 1 -> 0
+    store.upsertProject({
+      projectKey: "acme-sdk-444444444444",
+      displayName: "acme-sdk",
+      bbProjectId: "proj_real_sdk",
+      identitySource: "git-remote",
+      topology: "single-repo",
+      isImplicitMember: false,
+      normalizedRemote: "github.com/example/acme-sdk",
+      commonDir: "/work/ws/acme-sdk/.git",
+      evolveRoot: path.join(tempRoot, "evolve-sdk"),
+    });
+    // Subsequent composite reconcile passing isImplicitMember: true preserves 0 because bb_project_id is set
+    store.upsertProject({
+      projectKey: "acme-sdk-444444444444",
+      displayName: "acme-sdk",
+      bbProjectId: null,
+      identitySource: "git-remote",
+      topology: "single-repo",
+      isImplicitMember: true,
+      normalizedRemote: "github.com/example/acme-sdk",
+      commonDir: "/work/ws/acme-sdk/.git",
+      evolveRoot: path.join(tempRoot, "evolve-sdk"),
+    });
+    assert.equal(store.getProject("acme-sdk-444444444444")?.is_implicit_member, 0);
+
+    // Pre-existing row with bbProjectId: null and isImplicitMember: false flips to 1 when synced as composite child
+    store.upsertProject({
+      projectKey: "legacy-child-555555555555",
+      displayName: "legacy-child",
+      bbProjectId: null,
+      identitySource: "git-remote",
+      topology: "single-repo",
+      isImplicitMember: false,
+      normalizedRemote: "github.com/example/legacy-child",
+      commonDir: "/work/ws/legacy-child/.git",
+      evolveRoot: path.join(tempRoot, "evolve-legacy-child"),
+    });
+    assert.equal(store.getProject("legacy-child-555555555555")?.is_implicit_member, 0);
+    store.upsertProject({
+      projectKey: "legacy-child-555555555555",
+      displayName: "legacy-child",
+      bbProjectId: null,
+      identitySource: "git-remote",
+      topology: "single-repo",
+      isImplicitMember: true,
+      normalizedRemote: "github.com/example/legacy-child",
+      commonDir: "/work/ws/legacy-child/.git",
+      evolveRoot: path.join(tempRoot, "evolve-legacy-child"),
+    });
+    assert.equal(store.getProject("legacy-child-555555555555")?.is_implicit_member, 1);
+
+    // Reassigning stale thread captures and bindings preserves history on canonical Personal project
+    store.upsertProject({
+      projectKey: "thr-stale-666666666666",
+      displayName: "thr_stale",
+      bbProjectId: "proj_personal",
+      identitySource: "directory",
+      topology: "plain-directory",
+      isImplicitMember: false,
+      normalizedRemote: null,
+      commonDir: null,
+      evolveRoot: path.join(tempRoot, "evolve-stale"),
+    });
+    store.insertCapture({
+      id: "cap_stale_1",
+      projectKey: "thr-stale-666666666666",
+      worktreeKey: "wt_stale",
+      threadId: "thr_stale_1",
+      threadTitle: "Test",
+      trigger: "thread.idle",
+      dirtyFilesCount: 0,
+      summary: "Migrated capture summary",
+      extractedWithModel: false,
+      candidateCount: 0,
+      createdAt: Date.now(),
+    });
+    store.upsertThreadBinding({
+      threadId: "thr_stale_1",
+      projectKey: "thr-stale-666666666666",
+      worktreeKey: "wt_stale",
+      worktreePath: "/work/personal/workspaces/thr_stale_1",
+      branch: null,
+      lastInjectedChars: 120,
+    });
+    store.reassignProjectBindingsAndCaptures(
+      "thr-stale-666666666666",
+      "personal-7443155bc78b",
+    );
+    store.deleteProject("thr-stale-666666666666");
+    assert.equal(store.getProject("thr-stale-666666666666"), null);
+    assert.equal(
+      store.listCaptures({ projectKey: "personal-7443155bc78b", limit: 10 }).some(
+        (c) => c.id === "cap_stale_1",
+      ),
+      true,
+    );
+    assert.equal(
+      store.getThreadBinding("thr_stale_1")?.projectKey,
+      "personal-7443155bc78b",
+    );
+
+    db.close();
+  });
 });
