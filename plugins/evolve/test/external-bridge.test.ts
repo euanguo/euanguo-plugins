@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
+import { parse as parseYaml } from "yaml";
 import {
   createBbHiddenThreadLlmClient,
   deterministicSignalsFromTranscript,
@@ -182,6 +190,34 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     });
     assert.equal(listedSkills.some((s) => s.name === "ew-orchestrate"), true);
     assert.equal(listedSkills.some((s) => s.name === "evolve"), true);
+
+    const skillPrefixes = JSON.parse(
+      readFileSync(path.join(pluginRoot, "scripts", "skill-zh-prefixes.json"), "utf8"),
+    ) as Record<string, string>;
+    for (const [skillName, expectedPrefix] of Object.entries(skillPrefixes)) {
+      const skillItem = listedSkills.find((s) => s.name === skillName);
+      assert.ok(skillItem, `Expected skill ${skillName} in listedSkills`);
+      assert.equal(
+        skillItem.description.startsWith(`${expectedPrefix} — `),
+        true,
+        `Expected ${skillName} description to start with configured Chinese prefix`,
+      );
+      assert.equal(
+        skillItem.description.length > expectedPrefix.length + 10,
+        true,
+        `Expected ${skillName} description to preserve original English summary`,
+      );
+      assert.equal(
+        skillItem.description.includes('\\"'),
+        false,
+        `Expected unescaped quotes in parsed description for ${skillName}`,
+      );
+      const rawMarkdown = readFileSync(skillItem.packagePath, "utf8");
+      const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(rawMarkdown);
+      assert.ok(fmMatch?.[1], `Expected YAML frontmatter in ${skillItem.packagePath}`);
+      const parsedFm = parseYaml(fmMatch[1]) as { description?: unknown };
+      assert.equal(parsedFm.description, skillItem.description);
+    }
 
     // 6. Verify ZERO intrusion in business repo!
     assert.equal(existsSync(path.join(bizRepo, ".evolve")), false);

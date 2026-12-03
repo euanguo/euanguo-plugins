@@ -1,6 +1,6 @@
 ---
 name: ew-prototype
-description: "Build a throwaway prototype to settle an open design question before writing production code. Use when sanity-checking whether a logic/state model feels right, or exploring structurally different UI variants."
+description: "【抛弃式原型】写正式代码前快速做 Demo 验证交互、状态模型或 UI 方案 — Build a throwaway prototype to settle an open design question before writing production code. Use when sanity-checking whether a logic/state model feels right, or exploring structurally different UI variants."
 session-mode: none
 version: 0.1.0
 ---

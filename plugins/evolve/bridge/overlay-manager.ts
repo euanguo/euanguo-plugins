@@ -111,7 +111,18 @@ function parseFrontmatterField(markdown: string, key: string): string | null {
   if (!header?.[1]) return null;
   const line = new RegExp(`^${key}:\\s*(.+)$`, "mu").exec(header[1]);
   if (!line?.[1]) return null;
-  return line[1].trim().replace(/^["']|["']$/gu, "");
+  const raw = line[1].trim();
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed === "string") {
+        return parsed;
+      }
+    } catch {
+      // Fall back to outer-quote trimming if value is not JSON string syntax.
+    }
+  }
+  return raw.replace(/^["']|["']$/gu, "");
 }
 
 export function listSkillsFromDirectories(args: {

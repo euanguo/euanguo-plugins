@@ -1,7 +1,7 @@
 ---
 name: ew-swarm
 disable-model-invocation: true
-description: Swarm intelligence team skill — ACO-driven multi-agent exploration with hybrid LLM coordinator and Python optimization controller. Coordinator translates the task into swarm-config.json and runs K iterations of N parallel ants guided by pheromone state. Triggers on "ew-swarm", "team swarm", "swarm intelligence", "蚁群".
+description: "【蚁群多 Agent】ACO 蚁群算法多 Agent 并行探索与多解择优（需手动调用） — Swarm intelligence team skill — ACO-driven multi-agent exploration with hybrid LLM coordinator and Python optimization controller. Coordinator translates the task into swarm-config.json and runs K iterations of N parallel ants guided by pheromone state. Triggers on \"ew-swarm\", \"team swarm\", \"swarm intelligence\", \"蚁群\"."
 session-mode: run
 required_links:
   - references/team-coordination.md

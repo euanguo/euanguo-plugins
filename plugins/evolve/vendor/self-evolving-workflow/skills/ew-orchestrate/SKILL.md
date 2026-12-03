@@ -1,6 +1,6 @@
 ---
 name: ew-orchestrate
-description: Route, initialize, brainstorm, grill, blueprint, roadmap, analyze, plan, execute, verify, test, debug, review, retrospect and recover work over one canonical Session/Run chain
+description: "【主力工作流】需求规划、执行、调试、验证与复盘一条龙编排 — Route, initialize, brainstorm, grill, blueprint, roadmap, analyze, plan, execute, verify, test, debug, review, retrospect and recover work over one canonical Session/Run chain"
 argument-hint: <intent> [--goal <goal>] [--auto] [--resume <session-id>] [-y] [-c] [--amend]
 session-mode: run
 contract:

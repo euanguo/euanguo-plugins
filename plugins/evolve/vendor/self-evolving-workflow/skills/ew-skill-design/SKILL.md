@@ -1,6 +1,6 @@
 ---
 name: ew-skill-design
-description: "Author, package, consolidate, or validate an Evolve Skill package (`skills/<id>/SKILL.md` or `skills/ew-orchestrate/steps/<id>/SKILL.md`)."
+description: "【Skill 工程】按 Evolve 规范编写、整理、打包与校验 SKILL.md 技能包 — Author, package, consolidate, or validate an Evolve Skill package (`skills/<id>/SKILL.md` or `skills/ew-orchestrate/steps/<id>/SKILL.md`)."
 session-mode: none
 version: 0.8.0
 ---

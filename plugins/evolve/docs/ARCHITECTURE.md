@@ -133,7 +133,7 @@ flowchart TB
 **解决痛点**：用户希望既保留上游 `ew-*` Skill 生态及 `bindWorkflowSkill`（Git commit 钉扎）与 `workflow-evolve` / `skill-replay` 自我演进闭环，又不许向业务项目写入任何 `skills/` 目录或产生 commit。
 
 1. **双轨 Skill & Rule 架构**：
-   - **全局底座 Skills**：上游仓库的 `skills/`（`ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-skill-design`、`workflow-evolve` 等）作为插件自带技能注册到 `package.json -> bb.skills`，由 BB 分发给线程。
+   - **全局底座 Skills**：上游仓库的 `skills/`（`ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`、`ew-skill-design`、`workflow-evolve`）与插件原生 `evolve` Skill 注册到 `package.json -> bb.skills`，由 BB 分发给线程。通过 `scripts/skill-zh-prefixes.json` + `scripts/sync-upstream.mjs --localize-skills` 在各顶级 `SKILL.md` frontmatter `description` 前置中文短述（保留原始英文摘要与完整英文正文，并在上游同步时自动重新叠加），让用户 `/` 触发时首屏即看清用途且不改 AI 执行语义。
    - **项目规则 Overlay（Project Rule Overlays）**：项目在多次开发与 Closeout 复盘中提炼出的特定规范、架构禁忌、领域词汇与 Skill 行为微调，以声明式规则/补丁片形式存放在外置 `<evolveRoot>/overlays/` 下，通过 `bb.agents.configure` 实时叠加上下文。
 2. **外置 `<evolveRoot>` 私有 Git 仓桥接上游 `workflow-skills`**：
    - 初始化 `<evolveRoot>` 时将其建为一个独立的插件私有 Git 仓（`.gitignore` 忽略 `.evolve/*.db*` / `.lock` 等二进制或锁文件），承载 `overlays/`、`wiki/` 与从插件内置镜像过来的项目微调 `skills/`。

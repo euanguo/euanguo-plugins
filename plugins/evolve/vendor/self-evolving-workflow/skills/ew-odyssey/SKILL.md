@@ -1,7 +1,7 @@
 ---
 name: ew-odyssey
 disable-model-invocation: true
-description: Long-running iterative cycle — one entry, eight modes (debug|improve|planex|review|security|defensive|ui|arch). Shared archaeology/audit → fix → verify → generalize → discover → persist skeleton with mode-specific dimensions. User-invoked multi-iteration campaign entry; single-pass review/debug or bounded orchestration chains route via /ew-orchestrate and single-pass UI work via /ew-impeccable
+description: "【多轮长战役】审计→修复→验证→沉淀多轮循环（8 种专项模式，需手动调用） — Long-running iterative cycle — one entry, eight modes (debug|improve|planex|review|security|defensive|ui|arch). Shared archaeology/audit → fix → verify → generalize → discover → persist skeleton with mode-specific dimensions. User-invoked multi-iteration campaign entry; single-pass review/debug or bounded orchestration chains route via /ew-orchestrate and single-pass UI work via /ew-impeccable"
 argument-hint: <intent> --mode debug|improve|planex|review|security|defensive|ui|arch [--visual] [-y] [-c]
 session-mode: run
 contract:

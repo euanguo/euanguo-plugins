@@ -4,19 +4,37 @@
  *
  * Usage:
  *   node scripts/sync-upstream.mjs --check
+ *   node scripts/sync-upstream.mjs --localize-skills
  *   node scripts/sync-upstream.mjs --from /path/to/self-evolving-workflow
  *   node scripts/sync-upstream.mjs --npm [version-or-tag] [--apply]
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse as parseYaml } from "yaml";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUNDLED_VENDOR = path.join(PLUGIN_ROOT, "vendor", "self-evolving-workflow");
 const UPSTREAM_META_PATH = path.join(PLUGIN_ROOT, "vendor", "UPSTREAM.json");
 const PLUGIN_PKG_PATH = path.join(PLUGIN_ROOT, "package.json");
+const SKILL_ZH_PREFIXES_PATH = path.join(
+  PLUGIN_ROOT,
+  "scripts",
+  "skill-zh-prefixes.json",
+);
+const DEFAULT_SKILL_DIRS = [
+  path.join(PLUGIN_ROOT, "skills"),
+  path.join(BUNDLED_VENDOR, "skills"),
+];
 
 function parseArgs(argv) {
   let mode = "check";
@@ -28,6 +46,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--check") {
       mode = "check";
+    } else if (arg === "--localize-skills") {
+      mode = "localize";
     } else if (arg === "--apply") {
       apply = true;
     } else if (arg === "--from") {
@@ -46,6 +66,126 @@ function parseArgs(argv) {
 
 function readJson(filePath) {
   return JSON.parse(readFileSync(filePath, "utf8"));
+}
+
+function stripExistingZhPrefix(description, expectedPrefix) {
+  if (description.startsWith(`${expectedPrefix} — `)) {
+    return description.slice(expectedPrefix.length + 3);
+  }
+  const existingMatch = /^【[^】]+】[^—\r\n]* — /u.exec(description);
+  if (existingMatch) {
+    return description.slice(existingMatch[0].length);
+  }
+  return description;
+}
+
+function locateSkillMarkdown(skillDirs, skillName) {
+  for (const dir of skillDirs) {
+    const candidate = path.join(dir, skillName, "SKILL.md");
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function applyBilingualSkillDescriptions(
+  skillDirs = DEFAULT_SKILL_DIRS,
+  prefixes = readJson(SKILL_ZH_PREFIXES_PATH),
+  { dryRun = false } = {},
+) {
+  const results = [];
+  for (const [skillName, zhPrefix] of Object.entries(prefixes)) {
+    const skillPath = locateSkillMarkdown(skillDirs, skillName);
+    if (!skillPath) {
+      results.push({
+        skillName,
+        status: "MISSING",
+        path: null,
+        detail: "SKILL.md not found in plugin or bundled upstream skills",
+      });
+      continue;
+    }
+
+    const raw = readFileSync(skillPath, "utf8");
+    const fmMatch = /^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/u.exec(raw);
+    if (!fmMatch) {
+      results.push({
+        skillName,
+        status: "FAIL",
+        path: skillPath,
+        detail: "Missing YAML frontmatter",
+      });
+      continue;
+    }
+
+    const frontmatter = fmMatch[2];
+    const parsed = parseYaml(frontmatter);
+    const currentDesc =
+      parsed && typeof parsed === "object" && typeof parsed.description === "string"
+        ? parsed.description.trim()
+        : null;
+    if (!currentDesc) {
+      results.push({
+        skillName,
+        status: "FAIL",
+        path: skillPath,
+        detail: "Missing string description in YAML frontmatter",
+      });
+      continue;
+    }
+
+    const englishCore = stripExistingZhPrefix(currentDesc, zhPrefix).trim();
+    const combined = `${zhPrefix} — ${englishCore}`;
+
+    if (currentDesc === combined) {
+      results.push({
+        skillName,
+        status: "PASS",
+        path: skillPath,
+        changed: false,
+        detail: "Already localized",
+      });
+      continue;
+    }
+
+    if (dryRun) {
+      results.push({
+        skillName,
+        status: "FAIL",
+        path: skillPath,
+        changed: false,
+        detail: `Expected description prefix "${zhPrefix} — "`,
+      });
+      continue;
+    }
+
+    const descLineRegex = /^description:.*(?:\r?\n[ \t]+.*)*/mu;
+    if (!descLineRegex.test(frontmatter)) {
+      results.push({
+        skillName,
+        status: "FAIL",
+        path: skillPath,
+        detail: "Could not locate description field line in frontmatter",
+      });
+      continue;
+    }
+
+    const updatedFrontmatter = frontmatter.replace(
+      descLineRegex,
+      `description: ${JSON.stringify(combined)}`,
+    );
+    const updatedMarkdown = `${fmMatch[1]}${updatedFrontmatter}${fmMatch[3]}${raw.slice(fmMatch[0].length)}`;
+    writeFileSync(skillPath, updatedMarkdown, "utf8");
+    results.push({
+      skillName,
+      status: "PASS",
+      path: skillPath,
+      changed: true,
+      detail: "Applied bilingual description",
+    });
+  }
+  return results;
 }
 
 function extractExportTarget(entry) {
@@ -220,6 +360,20 @@ function tryReadGitCommit(dir) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.mode === "localize") {
+    const results = applyBilingualSkillDescriptions(DEFAULT_SKILL_DIRS, readJson(SKILL_ZH_PREFIXES_PATH), {
+      dryRun: false,
+    });
+    for (const row of results) {
+      const action = row.changed ? "updated" : "unchanged";
+      console.log(`  [${row.status}] ${row.skillName.padEnd(16)} -> ${row.detail} (${action})`);
+    }
+    if (results.some((r) => r.status !== "PASS")) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   let tempRoot = null;
   let candidateRoot = BUNDLED_VENDOR;
   let commitTag = null;
@@ -278,9 +432,35 @@ async function main() {
       return;
     }
 
+    if (args.mode === "check") {
+      const localizationResults = applyBilingualSkillDescriptions(
+        DEFAULT_SKILL_DIRS,
+        readJson(SKILL_ZH_PREFIXES_PATH),
+        { dryRun: true },
+      );
+      console.log("\nSkill localization check:");
+      for (const row of localizationResults) {
+        console.log(`  [${row.status}] ${row.skillName.padEnd(16)} -> ${row.detail}`);
+      }
+      if (localizationResults.some((r) => r.status !== "PASS")) {
+        console.error(
+          "\nLocalized skill descriptions are out of sync. Run: node scripts/sync-upstream.mjs --localize-skills",
+        );
+        process.exitCode = 1;
+      }
+    }
+
     if (args.mode !== "check" && (args.apply || args.mode === "from")) {
       rmSync(BUNDLED_VENDOR, { recursive: true, force: true });
       cpSync(candidateRoot, BUNDLED_VENDOR, { recursive: true });
+      const localized = applyBilingualSkillDescriptions(
+        DEFAULT_SKILL_DIRS,
+        readJson(SKILL_ZH_PREFIXES_PATH),
+        { dryRun: false },
+      );
+      if (localized.some((r) => r.status !== "PASS")) {
+        throw new Error("Failed to apply bilingual prefixes to synced skills");
+      }
       const prevMeta = existsSync(UPSTREAM_META_PATH)
         ? readJson(UPSTREAM_META_PATH)
         : {};

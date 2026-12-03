@@ -1,6 +1,6 @@
 ---
 name: evolve
-description: Zero-intrusion project memory, external Markdown Wiki, Rule Overlays, workflow sessions, and sandboxed CodeGraph bridged from self-evolving-workflow into BB.
+description: "【Evolve 底座】零侵入外置记忆、Wiki、规则叠加与代码图谱工具说明 — Zero-intrusion project memory, external Markdown Wiki, Rule Overlays, workflow sessions, and sandboxed CodeGraph bridged from self-evolving-workflow into BB."
 ---
 
 # Evolve (BB Zero-Intrusion Edition)

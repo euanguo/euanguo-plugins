@@ -1,6 +1,6 @@
 ---
 name: ew-knowledge
-description: Unified project knowledge governance — Knowledge Gate retrieval, working memory sync, Session closeout status and recovery, candidate governance, feedback, diagnostics, and migration.
+description: "【知识治理】检索项目记忆/Wiki、同步工作记忆、Closeout 收尾与候选审查 — Unified project knowledge governance — Knowledge Gate retrieval, working memory sync, Session closeout status and recovery, candidate governance, feedback, diagnostics, and migration."
 argument-hint: "[intent — e.g. 'read <query>' | 'closeout <session-id>' | 'review' | 'publish' | 'migrate' | 'sync']"
 session-mode: none
 version: 0.3.0

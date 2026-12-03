@@ -1,0 +1,11 @@
+{
+  "evolve": "【Evolve 底座】零侵入外置记忆、Wiki、规则叠加与代码图谱工具说明",
+  "ew-orchestrate": "【主力工作流】需求规划、执行、调试、验证与复盘一条龙编排",
+  "ew-knowledge": "【知识治理】检索项目记忆/Wiki、同步工作记忆、Closeout 收尾与候选审查",
+  "ew-odyssey": "【多轮长战役】审计→修复→验证→沉淀多轮循环（8 种专项模式，需手动调用）",
+  "ew-impeccable": "【前端单轮打磨】UI 设计、重构、视觉/交互审查、动效优化与提取设计系统",
+  "ew-prototype": "【抛弃式原型】写正式代码前快速做 Demo 验证交互、状态模型或 UI 方案",
+  "ew-swarm": "【蚁群多 Agent】ACO 蚁群算法多 Agent 并行探索与多解择优（需手动调用）",
+  "ew-skill-design": "【Skill 工程】按 Evolve 规范编写、整理、打包与校验 SKILL.md 技能包",
+  "workflow-evolve": "【Skill 自进化】基于运行记录、记忆与 Wiki 增量信号迭代优化现有 Skill（需手动调用）"
+}

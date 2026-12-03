@@ -1,7 +1,7 @@
 ---
 name: workflow-evolve
 disable-model-invocation: true
-description: "Agent-driven Skill evolution: collect incremental signals from host run histories, memory, and wiki; propose a Skill modify/create strategy; apply and validate."
+description: "【Skill 自进化】基于运行记录、记忆与 Wiki 增量信号迭代优化现有 Skill（需手动调用） — Agent-driven Skill evolution: collect incremental signals from host run histories, memory, and wiki; propose a Skill modify/create strategy; apply and validate."
 argument-hint: "[--session <id>] [--skill <id>] [--host codex|claude|agy|all] [--since <7d>] [--query <text>]"
 session-mode: none
 version: 0.6.0
