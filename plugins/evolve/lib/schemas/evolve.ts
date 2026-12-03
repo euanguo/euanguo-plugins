@@ -198,12 +198,25 @@ export const captureRecordSchema = z.object({
 });
 export type CaptureRecordDto = z.infer<typeof captureRecordSchema>;
 
+export const upstreamCapabilitiesSchema = z.object({
+  memory: z.boolean(),
+  wiki: z.boolean(),
+  kb: z.boolean(),
+  closeout: z.boolean(),
+  workflowRuntime: z.boolean(),
+  workflowSkills: z.boolean(),
+  knowledgeLint: z.boolean(),
+  codegraphEntrypointPresent: z.boolean(),
+});
+export type UpstreamCapabilitiesDto = z.infer<typeof upstreamCapabilitiesSchema>;
+
 export const runtimeDiagnosticsSchema = z.object({
   upstreamName: z.string(),
   upstreamVersion: z.string(),
   upstreamCommit: z.string(),
   upstreamLoaded: z.boolean(),
   upstreamError: z.string().nullable(),
+  upstreamCapabilities: upstreamCapabilitiesSchema.optional(),
   jiebaAvailable: z.boolean(),
   codegraphAvailable: z.boolean(),
   codegraphError: z.string().nullable(),
@@ -232,6 +245,7 @@ export const evolveSettingsSchema = z.object({
   maxInjectedMemories: z.number().int().min(1).max(30),
   extractorProviderId: z.string().nullable(),
   extractorModel: z.string().nullable(),
+  extractorReasoningLevel: z.string().nullable().default(null),
   activationMode: projectActivationModeSchema.default("all_except_excluded"),
   enabledProjectKeys: z.array(z.string()).default([]),
   disabledProjectKeys: z.array(z.string()).default([]),

@@ -8,9 +8,12 @@ import {
 } from "./components/thread-context/evolve-context-card-row.tsx";
 import { EvolveThreadTab } from "./components/thread-tab/evolve-thread-tab.tsx";
 import { EVOLVE_THREAD_TAB_REF } from "./components/thread-tab/tab-ref.ts";
+import { EvolveMarkGlyph } from "./components/ui/evolve-icon.tsx";
 import { EvolveWorkbenchPage } from "./components/workbench/evolve-workbench-page.tsx";
 import { useEvolveDashboard } from "./hooks/use-evolve-data.ts";
 import { EVOLVE_PANEL_PATH } from "./lib/ui/subpath.ts";
+
+const EVOLVE_ICON_NAME = "evolve-mark";
 
 function useEvolvePendingBadge() {
   const { data } = useEvolveDashboard();
@@ -23,10 +26,15 @@ function useEvolvePendingBadge() {
 }
 
 export default definePluginApp((app) => {
+  app.experimental_icons.register({
+    name: EVOLVE_ICON_NAME,
+    component: EvolveMarkGlyph,
+  });
+
   app.slots.navPanel({
     id: "evolve",
     title: "Evolve",
-    icon: "Workflow",
+    icon: EVOLVE_ICON_NAME,
     path: EVOLVE_PANEL_PATH,
     component: EvolveWorkbenchPage,
     experimental_sidebar: EvolveSidebar,
@@ -38,7 +46,7 @@ export default definePluginApp((app) => {
     context: { kind: "thread" },
     availability: "fixed",
     title: "Evolve",
-    icon: "Workflow",
+    icon: EVOLVE_ICON_NAME,
     layout: "flush",
     component: EvolveThreadTab,
   });
@@ -66,7 +74,7 @@ export default definePluginApp((app) => {
   app.slots.sidebarFooterAction({
     id: "evolve-settings",
     title: "Evolve 设置",
-    icon: "Settings",
+    icon: EVOLVE_ICON_NAME,
     run: (context) => context.openSettings(),
   });
 

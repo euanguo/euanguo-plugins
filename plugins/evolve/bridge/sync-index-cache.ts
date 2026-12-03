@@ -286,8 +286,8 @@ export class ProjectSyncIndexCache {
         }
       }
 
-      const wfDb = args.upstream.workflowRuntime.workflowDbPath(proj.evolve_root);
-      if (existsSync(wfDb)) {
+      const wfDb = args.upstream.workflowRuntime?.workflowDbPath(proj.evolve_root);
+      if (wfDb && existsSync(wfDb) && args.upstream.workflowRuntime) {
         const wfStore = new args.upstream.workflowRuntime.WorkflowStore(
           proj.evolve_root,
         );
@@ -330,14 +330,28 @@ export class ProjectSyncIndexCache {
   }
 }
 
-export function mapWorkflowSessionDto(
-  session: ReturnType<UpstreamCoreBundle["workflowRuntime"]["WorkflowStore"]["prototype"]["status"]>,
-): WorkflowSessionDto {
+export function mapWorkflowSessionDto(session: {
+  readonly id: string;
+  readonly objective: string;
+  readonly definition_of_done: string;
+  readonly status: "open" | "completed" | "failed" | "aborted" | string;
+  readonly revision: number;
+  readonly created_at: string;
+  readonly completed_at?: string | null;
+  readonly continuation?: { readonly action?: string | null } | null;
+  readonly steps: ReadonlyArray<{
+    readonly id: string;
+    readonly command: string;
+    readonly status: string;
+    readonly run_id?: string | null;
+  }>;
+  readonly runs: ReadonlyArray<unknown>;
+}): WorkflowSessionDto {
   return {
     id: session.id,
     objective: session.objective,
     definitionOfDone: session.definition_of_done,
-    status: session.status,
+    status: session.status as WorkflowSessionDto["status"],
     revision: session.revision,
     createdAt: session.created_at,
     completedAt: session.completed_at ?? null,

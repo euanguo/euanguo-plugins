@@ -7,16 +7,9 @@ import { promisify } from "node:util";
 
 import type * as CloseoutMod from "../vendor/self-evolving-workflow/dist/closeout.js";
 import type * as CodeMod from "../vendor/self-evolving-workflow/dist/code.js";
-import type * as ContextEnvelopeMod from "../vendor/self-evolving-workflow/dist/context-envelope.js";
+import type * as IndexMod from "../vendor/self-evolving-workflow/dist/index.js";
 import type * as KbMod from "../vendor/self-evolving-workflow/dist/kb.js";
-import type * as KnowledgeLintMod from "../vendor/self-evolving-workflow/dist/knowledge-lint.js";
 import type * as MemoryMod from "../vendor/self-evolving-workflow/dist/memory.js";
-import type * as RetrospectiveMod from "../vendor/self-evolving-workflow/dist/retrospective.js";
-import type * as SearchMod from "../vendor/self-evolving-workflow/dist/search.js";
-import type * as SkillAdditionMod from "../vendor/self-evolving-workflow/dist/skill-addition.js";
-import type * as SkillDesignMod from "../vendor/self-evolving-workflow/dist/skill-design.js";
-import type * as SkillReplayMod from "../vendor/self-evolving-workflow/dist/skill-replay.js";
-import type * as SkillRouteMod from "../vendor/self-evolving-workflow/dist/skill-route.js";
 import type * as WikiMod from "../vendor/self-evolving-workflow/dist/wiki.js";
 import type * as WorkflowRuntimeMod from "../vendor/self-evolving-workflow/dist/workflow-runtime.js";
 import type * as WorkflowSkillsMod from "../vendor/self-evolving-workflow/dist/workflow-skills.js";
@@ -31,23 +24,34 @@ export interface UpstreamMetadata {
   readonly license: string;
 }
 
+export interface UpstreamCapabilities {
+  readonly memory: boolean;
+  readonly wiki: boolean;
+  readonly kb: boolean;
+  readonly closeout: boolean;
+  readonly workflowRuntime: boolean;
+  readonly workflowSkills: boolean;
+  readonly knowledgeLint: boolean;
+  readonly codegraphEntrypointPresent: boolean;
+}
+
+export interface KnowledgeLintAdapter {
+  readonly lintKnowledge: typeof IndexMod.lintKnowledge;
+  readonly renderKbLintCompact: typeof IndexMod.renderKbLintCompact;
+}
+
 export interface UpstreamCoreBundle {
   readonly pluginRoot: string;
   readonly activeVendorRoot: string;
-  readonly memory: typeof MemoryMod;
-  readonly wiki: typeof WikiMod;
-  readonly kb: typeof KbMod;
-  readonly search: typeof SearchMod;
-  readonly closeout: typeof CloseoutMod;
-  readonly retrospective: typeof RetrospectiveMod;
-  readonly workflowRuntime: typeof WorkflowRuntimeMod;
-  readonly workflowSkills: typeof WorkflowSkillsMod;
-  readonly knowledgeLint: typeof KnowledgeLintMod;
-  readonly skillAddition: typeof SkillAdditionMod;
-  readonly skillRoute: typeof SkillRouteMod;
-  readonly skillDesign: typeof SkillDesignMod;
-  readonly skillReplay: typeof SkillReplayMod;
-  readonly contextEnvelope: typeof ContextEnvelopeMod;
+  readonly version: string;
+  readonly capabilities: UpstreamCapabilities;
+  readonly memory: Pick<typeof MemoryMod, "MemoryStore" | "defaultMemoryDbPath">;
+  readonly wiki: Pick<typeof WikiMod, "Wiki" | "initWiki" | "readWikiPages">;
+  readonly kb: typeof KbMod | null;
+  readonly closeout: typeof CloseoutMod | null;
+  readonly workflowRuntime: typeof WorkflowRuntimeMod | null;
+  readonly workflowSkills: typeof WorkflowSkillsMod | null;
+  readonly knowledgeLint: KnowledgeLintAdapter | null;
 }
 
 export interface UpstreamProbeReport {
@@ -61,11 +65,20 @@ export interface UpstreamProbeReport {
   readonly metadata: UpstreamMetadata;
 }
 
+interface VendorPackageJson {
+  readonly name?: string;
+  readonly version?: string;
+  readonly license?: string;
+  readonly repository?: string | { readonly url?: string };
+  readonly exports?: Record<string, string | Record<string, unknown>>;
+  readonly dependencies?: Record<string, string>;
+}
+
 const DEFAULT_METADATA: UpstreamMetadata = {
   name: "self-evolving-workflow",
   repository: "https://github.com/catlog22/self-evolving-workflow",
   version: "0.8.3",
-  commit: "973987af0a4dfdbcf25b56527d1076397edc9d3f",
+  commit: "unknown",
   license: "MIT",
 };
 
@@ -73,6 +86,101 @@ const cachedCoreByRoot = new Map<string, Promise<UpstreamCoreBundle>>();
 
 async function importEsmFile<T>(absPath: string): Promise<T> {
   return (await import(pathToFileURL(absPath).href)) as T;
+}
+
+function readVendorPackageJson(vendorRoot: string): VendorPackageJson | null {
+  const pkgPath = path.join(vendorRoot, "package.json");
+  if (!existsSync(pkgPath)) return null;
+  try {
+    return JSON.parse(readFileSync(pkgPath, "utf8")) as VendorPackageJson;
+  } catch {
+    return null;
+  }
+}
+
+function extractExportTarget(entry: unknown): string | null {
+  if (typeof entry === "string") return entry;
+  if (!entry || typeof entry !== "object") return null;
+  const obj = entry as Record<string, unknown>;
+  for (const condition of ["import", "default", "node"]) {
+    const val = obj[condition];
+    if (typeof val === "string") return val;
+    const nested = extractExportTarget(val);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function resolveEntryCandidates(
+  vendorRoot: string,
+  vendorPkg: VendorPackageJson | null,
+  options: {
+    readonly exportKeys: readonly string[];
+    readonly fallbackRelPaths: readonly string[];
+  },
+): string[] {
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+
+  const pushCandidate = (relPath: string | null | undefined) => {
+    if (!relPath) return;
+    const abs = path.resolve(vendorRoot, relPath);
+    if (!abs.startsWith(path.resolve(vendorRoot) + path.sep) && abs !== path.resolve(vendorRoot)) {
+      return;
+    }
+    if (seen.has(abs) || !existsSync(abs)) return;
+    seen.add(abs);
+    resolved.push(abs);
+  };
+
+  const exportsField = vendorPkg?.exports;
+  if (exportsField && typeof exportsField === "object") {
+    for (const key of options.exportKeys) {
+      pushCandidate(extractExportTarget(exportsField[key]));
+    }
+  }
+  for (const rel of options.fallbackRelPaths) {
+    pushCandidate(rel);
+  }
+  return resolved;
+}
+
+async function importFirstCandidate<T>(
+  candidates: readonly string[],
+  isCompatible?: (mod: Record<string, unknown>) => boolean,
+): Promise<T | null> {
+  for (const absPath of candidates) {
+    try {
+      const mod = await importEsmFile<Record<string, unknown>>(absPath);
+      if (!isCompatible || isCompatible(mod)) {
+        return mod as T;
+      }
+    } catch {
+      // Try next export/fallback path cleanly so minor upstream moves don't break startup.
+    }
+  }
+  return null;
+}
+
+function hasFunctions(mod: Record<string, unknown>, names: readonly string[]): boolean {
+  return names.every((name) => typeof mod[name] === "function");
+}
+
+function hasObjectAndFunctions(
+  mod: Record<string, unknown>,
+  names: readonly string[],
+): boolean {
+  return names.every((name) => {
+    const v = mod[name];
+    return typeof v === "function" || (typeof v === "object" && v !== null);
+  });
+}
+
+function normalizeRepositoryUrl(repo: VendorPackageJson["repository"]): string | null {
+  if (!repo) return null;
+  const raw = typeof repo === "string" ? repo : repo.url;
+  if (!raw) return null;
+  return raw.replace(/^git\+/u, "").replace(/\.git$/u, "");
 }
 
 export function resolvePluginRoot(
@@ -111,14 +219,33 @@ export function tryResolvePluginRoot(
   }
 }
 
-export function readUpstreamMetadata(pluginRoot: string): UpstreamMetadata {
+export function readUpstreamMetadata(
+  pluginRoot: string,
+  activeVendorRoot?: string | null,
+): UpstreamMetadata {
+  const vendorRoot = activeVendorRoot ?? getBundledVendorRoot(pluginRoot);
+  const pkg = readVendorPackageJson(vendorRoot);
+
+  let lockMeta: Partial<UpstreamMetadata> = {};
   const filePath = path.join(pluginRoot, "vendor", "UPSTREAM.json");
-  if (!existsSync(filePath)) return DEFAULT_METADATA;
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as UpstreamMetadata;
-  } catch {
-    return DEFAULT_METADATA;
+  if (existsSync(filePath)) {
+    try {
+      lockMeta = JSON.parse(readFileSync(filePath, "utf8")) as Partial<UpstreamMetadata>;
+    } catch {
+      lockMeta = {};
+    }
   }
+
+  return {
+    name: pkg?.name ?? lockMeta.name ?? DEFAULT_METADATA.name,
+    repository:
+      normalizeRepositoryUrl(pkg?.repository) ??
+      lockMeta.repository ??
+      DEFAULT_METADATA.repository,
+    version: pkg?.version ?? lockMeta.version ?? DEFAULT_METADATA.version,
+    commit: lockMeta.commit ?? DEFAULT_METADATA.commit,
+    license: pkg?.license ?? lockMeta.license ?? DEFAULT_METADATA.license,
+  };
 }
 
 export function getBundledVendorRoot(pluginRoot: string): string {
@@ -136,11 +263,11 @@ export function getRuntimeVendorRoot(
   if (storageRoot) {
     const runtimeRoot = getNativeRuntimeRoot(storageRoot);
     const localVendor = path.join(runtimeRoot, "vendor", "self-evolving-workflow");
-    if (existsSync(path.join(localVendor, "dist", "index.js"))) {
+    if (existsSync(path.join(localVendor, "package.json"))) {
       return localVendor;
     }
     const npmVendor = path.join(runtimeRoot, "node_modules", "self-evolving-workflow");
-    if (existsSync(path.join(npmVendor, "dist", "index.js"))) {
+    if (existsSync(path.join(npmVendor, "package.json"))) {
       return npmVendor;
     }
   }
@@ -253,56 +380,150 @@ export function loadUpstreamCore(args: {
   if (cached) return cached;
 
   const promise = (async (): Promise<UpstreamCoreBundle> => {
-    const dist = path.join(activeVendorRoot, "dist");
+    const vendorPkg = readVendorPackageJson(activeVendorRoot);
+
     const [
-      memory,
-      wiki,
+      indexMod,
+      memoryRaw,
+      wikiRaw,
       kb,
-      search,
       closeout,
-      retrospective,
       workflowRuntime,
       workflowSkills,
-      knowledgeLint,
-      skillAddition,
-      skillRoute,
-      skillDesign,
-      skillReplay,
-      contextEnvelope,
+      knowledgeLintRaw,
     ] = await Promise.all([
-      importEsmFile<typeof MemoryMod>(path.join(dist, "memory.js")),
-      importEsmFile<typeof WikiMod>(path.join(dist, "wiki.js")),
-      importEsmFile<typeof KbMod>(path.join(dist, "kb.js")),
-      importEsmFile<typeof SearchMod>(path.join(dist, "search.js")),
-      importEsmFile<typeof CloseoutMod>(path.join(dist, "closeout.js")),
-      importEsmFile<typeof RetrospectiveMod>(path.join(dist, "retrospective.js")),
-      importEsmFile<typeof WorkflowRuntimeMod>(path.join(dist, "workflow-runtime.js")),
-      importEsmFile<typeof WorkflowSkillsMod>(path.join(dist, "workflow-skills.js")),
-      importEsmFile<typeof KnowledgeLintMod>(path.join(dist, "knowledge-lint.js")),
-      importEsmFile<typeof SkillAdditionMod>(path.join(dist, "skill-addition.js")),
-      importEsmFile<typeof SkillRouteMod>(path.join(dist, "skill-route.js")),
-      importEsmFile<typeof SkillDesignMod>(path.join(dist, "skill-design.js")),
-      importEsmFile<typeof SkillReplayMod>(path.join(dist, "skill-replay.js")),
-      importEsmFile<typeof ContextEnvelopeMod>(path.join(dist, "context-envelope.js")),
+      importFirstCandidate<typeof IndexMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["."],
+          fallbackRelPaths: ["dist/index.js"],
+        }),
+      ),
+      importFirstCandidate<UpstreamCoreBundle["memory"]>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./memory", "."],
+          fallbackRelPaths: ["dist/memory.js", "dist/index.js"],
+        }),
+        (m) => hasObjectAndFunctions(m, ["MemoryStore"]),
+      ),
+      importFirstCandidate<UpstreamCoreBundle["wiki"]>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./wiki", "."],
+          fallbackRelPaths: ["dist/wiki.js", "dist/index.js"],
+        }),
+        (m) => hasObjectAndFunctions(m, ["Wiki", "initWiki"]),
+      ),
+      importFirstCandidate<typeof KbMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./kb", "."],
+          fallbackRelPaths: ["dist/kb.js", "dist/index.js"],
+        }),
+        (m) => hasObjectAndFunctions(m, ["KnowledgeStore"]),
+      ),
+      importFirstCandidate<typeof CloseoutMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./closeout", "."],
+          fallbackRelPaths: ["dist/closeout.js", "dist/index.js"],
+        }),
+        (m) => hasFunctions(m, ["harvestConversation"]),
+      ),
+      importFirstCandidate<typeof WorkflowRuntimeMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./workflow-runtime", "./orchestrator", "."],
+          fallbackRelPaths: ["dist/workflow-runtime.js", "dist/index.js"],
+        }),
+        (m) => hasObjectAndFunctions(m, ["WorkflowStore"]),
+      ),
+      importFirstCandidate<typeof WorkflowSkillsMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./workflow-skills", "."],
+          fallbackRelPaths: ["dist/workflow-skills.js", "dist/index.js"],
+        }),
+        (m) => hasFunctions(m, ["bindWorkflowSkill"]),
+      ),
+      importFirstCandidate<KnowledgeLintAdapter>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: [".", "./knowledge-lint"],
+          fallbackRelPaths: ["dist/index.js", "dist/knowledge-lint.js"],
+        }),
+        (m) => hasFunctions(m, ["lintKnowledge", "renderKbLintCompact"]),
+      ),
     ]);
+
+    const memoryMod =
+      memoryRaw ??
+      (indexMod && hasObjectAndFunctions(indexMod as unknown as Record<string, unknown>, ["MemoryStore"])
+        ? (indexMod as unknown as UpstreamCoreBundle["memory"])
+        : null);
+    const wikiMod =
+      wikiRaw ??
+      (indexMod && hasObjectAndFunctions(indexMod as unknown as Record<string, unknown>, ["Wiki", "initWiki"])
+        ? (indexMod as unknown as UpstreamCoreBundle["wiki"])
+        : null);
+
+    if (!memoryMod || !wikiMod) {
+      throw new Error(
+        `Upstream self-evolving-workflow at ${activeVendorRoot} does not expose required MemoryStore/Wiki exports.`,
+      );
+    }
+
+    const memoryAdapter: UpstreamCoreBundle["memory"] = {
+      MemoryStore: memoryMod.MemoryStore,
+      defaultMemoryDbPath:
+        typeof memoryMod.defaultMemoryDbPath === "function"
+          ? memoryMod.defaultMemoryDbPath
+          : (root: string) => path.join(root, ".evolve", "memory.db"),
+    };
+
+    const wikiAdapter: UpstreamCoreBundle["wiki"] = {
+      Wiki: wikiMod.Wiki,
+      initWiki: wikiMod.initWiki,
+      readWikiPages:
+        typeof wikiMod.readWikiPages === "function"
+          ? wikiMod.readWikiPages
+          : ((() => []) as typeof WikiMod.readWikiPages),
+    };
+
+    const knowledgeLint: KnowledgeLintAdapter | null =
+      knowledgeLintRaw ??
+      (indexMod &&
+      hasFunctions(indexMod as unknown as Record<string, unknown>, [
+        "lintKnowledge",
+        "renderKbLintCompact",
+      ])
+        ? {
+            lintKnowledge: indexMod.lintKnowledge,
+            renderKbLintCompact: indexMod.renderKbLintCompact,
+          }
+        : null);
+
+    const codeCandidates = resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+      exportKeys: ["./code", "."],
+      fallbackRelPaths: ["dist/code.js", "dist/index.js"],
+    });
+
+    const capabilities: UpstreamCapabilities = {
+      memory: Boolean(memoryAdapter.MemoryStore),
+      wiki: Boolean(wikiAdapter.Wiki),
+      kb: kb !== null,
+      closeout: closeout !== null,
+      workflowRuntime: workflowRuntime !== null,
+      workflowSkills: workflowSkills !== null,
+      knowledgeLint: knowledgeLint !== null,
+      codegraphEntrypointPresent: codeCandidates.length > 0,
+    };
 
     return {
       pluginRoot: args.pluginRoot,
       activeVendorRoot,
-      memory,
-      wiki,
+      version: vendorPkg?.version ?? readUpstreamMetadata(args.pluginRoot, activeVendorRoot).version,
+      capabilities,
+      memory: memoryAdapter,
+      wiki: wikiAdapter,
       kb,
-      search,
       closeout,
-      retrospective,
       workflowRuntime,
       workflowSkills,
       knowledgeLint,
-      skillAddition,
-      skillRoute,
-      skillDesign,
-      skillReplay,
-      contextEnvelope,
     };
   })().catch((error) => {
     cachedCoreByRoot.delete(cacheKey);
@@ -337,9 +558,19 @@ export async function loadUpstreamCodeModule(args: {
       "Upstream self-evolving-workflow code module is unavailable on this host.",
     );
   }
-  const code = await importEsmFile<typeof CodeMod>(
-    path.join(activeVendorRoot, "dist", "code.js"),
+  const vendorPkg = readVendorPackageJson(activeVendorRoot);
+  const candidates = resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+    exportKeys: ["./code", "."],
+    fallbackRelPaths: ["dist/code.js", "dist/index.js"],
+  });
+  const code = await importFirstCandidate<typeof CodeMod>(candidates, (m) =>
+    hasObjectAndFunctions(m, ["CodeGraph"]),
   );
+  if (!code) {
+    throw new Error(
+      `Upstream CodeGraph module is unavailable in ${activeVendorRoot}.`,
+    );
+  }
   return {
     code,
     activeVendorRoot,
@@ -362,6 +593,7 @@ export async function installNativeRuntimeOverlay(args: {
   const bundledVendor = args.pluginRoot
     ? getBundledVendorRoot(args.pluginRoot)
     : null;
+  const bundledPkg = bundledVendor ? readVendorPackageJson(bundledVendor) : null;
   let deps: Record<string, string> = {
     "@colbymchenry/codegraph": "1.6.4",
     "@node-rs/jieba": "2.0.1",
@@ -372,16 +604,13 @@ export async function installNativeRuntimeOverlay(args: {
     yaml: "2.8.3",
   };
 
-  if (bundledVendor && existsSync(path.join(bundledVendor, "package.json"))) {
-    const bundledPkg = JSON.parse(
-      readFileSync(path.join(bundledVendor, "package.json"), "utf8"),
-    ) as { dependencies?: Record<string, string> };
+  if (bundledVendor && bundledPkg) {
     if (bundledPkg.dependencies) deps = bundledPkg.dependencies;
     const vendorCopy = path.join(runtimeDir, "vendor", "self-evolving-workflow");
     rmSync(vendorCopy, { recursive: true, force: true });
     cpSync(bundledVendor, vendorCopy, { recursive: true });
   } else {
-    deps["self-evolving-workflow"] = args.upstreamVersion ?? "0.8.3";
+    deps["self-evolving-workflow"] = args.upstreamVersion ?? DEFAULT_METADATA.version;
   }
 
   writeFileSync(

@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { resolveCandidateAction } from "../bridge/closeout-pipeline.ts";
+import {
+  createBbHiddenThreadLlmClient,
+  deterministicSignalsFromTranscript,
+  resolveCandidateAction,
+} from "../bridge/closeout-pipeline.ts";
 import {
   ensureExternalEvolveRoot,
   resolveExternalProjectRoot,
@@ -79,6 +83,7 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     assert.match(headCommit, /^[0-9a-f]{40}$/u);
 
     // 1. Verify upstream bindWorkflowSkill pins against external evolveRoot Git repo!
+    assert.ok(upstream.workflowSkills);
     const bound = upstream.workflowSkills.bindWorkflowSkill(
       evolveRoot,
       "ew-orchestrate",
@@ -189,5 +194,176 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     assert.equal(gitStatus.trim(), "");
 
     db.close();
+  });
+
+  it("filters exploratory/voice questions while capturing declarative rules, dedupes candidates, and passes reasoningLevel on spawn", async () => {
+    const det = deterministicSignalsFromTranscript(
+      [
+        {
+          id: "u1",
+          role: "user",
+          timestamp: 1,
+          content:
+            "帮我梳理一下这些方案的界面怎么样？不要只看讨论多的。这个无头必须结合官方的订阅吗？还是说我们的同步必须挂在外部",
+        },
+        {
+          id: "u2",
+          role: "user",
+          timestamp: 2,
+          content:
+            "严禁向任何业务仓写入 .evolve/ 或 AGENTS.md 文件。所有 RPC 入参必须通过 Zod strict 校验！",
+        },
+      ],
+      [],
+    );
+    assert.equal(
+      det.some((d) => d.content.includes("必须结合官方") || d.content.includes("同步必须挂在外部")),
+      false,
+    );
+    assert.equal(det.length, 2);
+    assert.match(det[0]?.content ?? "", /严禁向任何业务仓写入/u);
+    assert.match(det[1]?.content ?? "", /Zod strict/u);
+
+    const db = new DatabaseSync(path.join(tempRoot, "dedupe.db"));
+    for (const stmt of EVOLVE_MIGRATIONS) db.exec(stmt);
+    const store = createEvolveRepoStore(db as unknown as SqlDatabase);
+    store.insertCandidate({
+      id: "cand_dedupe_1",
+      projectKey: "acme-web-123",
+      worktreeKey: null,
+      threadId: "thr_1",
+      source: "deterministic",
+      kind: "constraint",
+      title: "rule",
+      content: det[0]?.content ?? "",
+      evidence: null,
+      status: "rejected",
+      createdAt: Date.now(),
+      resolvedAt: Date.now(),
+    });
+    assert.equal(
+      store.hasMatchingCandidate({
+        projectKey: "acme-web-123",
+        kind: "constraint",
+        content: det[0]?.content ?? "",
+      }),
+      true,
+    );
+
+    store.insertCandidate({
+      id: "cand_pending_a",
+      projectKey: "acme-web-123",
+      worktreeKey: null,
+      threadId: "thr_2",
+      source: "deterministic",
+      kind: "fact",
+      title: "a",
+      content: "pending item",
+      evidence: null,
+      status: "pending",
+      createdAt: Date.now(),
+      resolvedAt: null,
+    });
+    assert.equal(store.rejectAllPendingCandidates("acme-web-123"), 1);
+    assert.equal(store.countPendingCandidates("acme-web-123"), 0);
+    db.close();
+
+    // Verify reasoningLevel propagation on hidden extractor thread spawn
+    const spawnCalls: Array<Record<string, unknown>> = [];
+    const fakeBb = {
+      sdk: {
+        threads: {
+          async spawn(arg: Record<string, unknown>) {
+            spawnCalls.push(arg);
+            return { id: "thr_hidden_1" };
+          },
+          async wait() {
+            return {};
+          },
+          async output() {
+            return { output: "[]" };
+          },
+          async archive() {
+            return { ok: true };
+          },
+        },
+      },
+    } as unknown as Parameters<typeof createBbHiddenThreadLlmClient>[0]["bb"];
+
+    const llm = createBbHiddenThreadLlmClient({
+      bb: fakeBb,
+      projectId: "proj_demo",
+      environmentId: "env_demo",
+      providerId: "pi",
+      model: "magpie/auto/deepseek-v4.1-flash",
+      reasoningLevel: "high",
+    });
+    const rawOut = await llm.chat({
+      system: "sys",
+      prompt: "user",
+      label: "harvest",
+    });
+    assert.equal(rawOut, "[]");
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0]?.providerId, "pi");
+    assert.equal(spawnCalls[0]?.model, "magpie/auto/deepseek-v4.1-flash");
+    assert.equal(spawnCalls[0]?.reasoningLevel, "high");
+  });
+
+  it("degrades gracefully when optional upstream internal dist submodules are absent (upgrade compatibility)", async () => {
+    const compatPluginRoot = path.join(tempRoot, "compat-plugin");
+    const compatVendorRoot = path.join(
+      compatPluginRoot,
+      "vendor",
+      "self-evolving-workflow",
+    );
+    mkdirSync(path.join(compatVendorRoot, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(compatVendorRoot, "package.json"),
+      JSON.stringify(
+        {
+          name: "self-evolving-workflow",
+          version: "0.9.9-sim",
+          type: "module",
+          exports: {
+            ".": { default: "./dist/index.js" },
+            "./wiki": { default: "./dist/wiki.js" },
+            "./memory": { default: "./dist/memory.js" },
+            "./code": { default: "./dist/code.js" },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(
+      path.join(compatVendorRoot, "dist", "memory.js"),
+      "export class MemoryStore {}\nexport const defaultMemoryDbPath = (r) => r + '/.evolve/memory.db';\n",
+    );
+    writeFileSync(
+      path.join(compatVendorRoot, "dist", "wiki.js"),
+      "export class Wiki { constructor(r){ this.r = r; } pages(){ return []; } }\nexport const initWiki = () => {};\n",
+    );
+    writeFileSync(
+      path.join(compatVendorRoot, "dist", "code.js"),
+      "export class CodeGraph {}\n",
+    );
+    // Simulate upstream consolidation: knowledge-lint functions live on ".", and skill-route.js / closeout.js are absent!
+    writeFileSync(
+      path.join(compatVendorRoot, "dist", "index.js"),
+      "export { MemoryStore } from './memory.js';\nexport { Wiki, initWiki } from './wiki.js';\nexport { CodeGraph } from './code.js';\nexport const lintKnowledge = () => ({ findings: [] });\nexport const renderKbLintCompact = () => 'ok';\n",
+    );
+
+    const storageRoot = path.join(tempRoot, "compat-storage");
+    const bundle = await loadUpstreamCore({
+      pluginRoot: compatPluginRoot,
+      storageRoot,
+    });
+    assert.equal(bundle.version, "0.9.9-sim");
+    assert.equal(bundle.capabilities.memory, true);
+    assert.equal(bundle.capabilities.wiki, true);
+    assert.equal(bundle.capabilities.knowledgeLint, true);
+    assert.equal(bundle.capabilities.closeout, false);
+    assert.equal(bundle.capabilities.workflowRuntime, false);
   });
 });

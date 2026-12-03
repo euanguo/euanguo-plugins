@@ -62,6 +62,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const [editingCandidate, setEditingCandidate] = useState<CandidateItemDto | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
+  const [clearAllOpen, setClearAllOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
 
@@ -142,6 +143,19 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
     }
   };
 
+  const handleClearAllPending = async () => {
+    setBusyId("clear-pending");
+    try {
+      await rpc.call("clearPendingCandidates", {
+        projectKey: project.projectKey,
+      });
+      setClearAllOpen(false);
+      onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const shownMemories =
     searchResults ??
     (kindFilter === "all"
@@ -153,7 +167,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
       {/* Pending Candidates Queue */}
       <Card>
         <CardHeader className="pb-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base">
                 Pending Candidates 待审队列 ({pendingCandidates.length})
@@ -162,6 +176,16 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                 审阅确定性捕获与上游 Closeout 抽取候选项，决定写入工作记忆、升格为规则 Overlay 或沉淀至 Wiki
               </CardDescription>
             </div>
+            {pendingCandidates.length >= 2 ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyId === "clear-pending"}
+                onClick={() => setClearAllOpen(true)}
+              >
+                全部忽略 ({pendingCandidates.length})
+              </Button>
+            ) : null}
           </div>
         </CardHeader>
         <CardContent className="space-y-2.5">
@@ -513,6 +537,20 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
           pending={busyId === deleteTarget?.id}
           onConfirm={handleDeleteMemory}
           onCancel={() => setDeleteTarget(null)}
+        />
+      </ConfirmDeleteDialog>
+
+      <ConfirmDeleteDialog
+        open={clearAllOpen}
+        onOpenChange={setClearAllOpen}
+      >
+        <ConfirmDeleteDialogContent
+          title={`确认全部忽略 ${pendingCandidates.length} 条待审候选？`}
+          description="全部忽略后，这些候选项将移出待审队列且后续不会因同一对话再次重复捕获。"
+          confirmLabel="确认全部忽略"
+          pending={busyId === "clear-pending"}
+          onConfirm={handleClearAllPending}
+          onCancel={() => setClearAllOpen(false)}
         />
       </ConfirmDeleteDialog>
     </div>

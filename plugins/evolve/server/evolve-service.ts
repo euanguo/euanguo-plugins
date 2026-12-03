@@ -76,6 +76,7 @@ export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
   maxInjectedMemories: 12,
   extractorProviderId: null,
   extractorModel: null,
+  extractorReasoningLevel: null,
   ...DEFAULT_PROJECT_ACTIVATION_SETTINGS,
 };
 
@@ -158,6 +159,7 @@ export interface EvolveServiceContext {
     overrideTitle?: string;
     overrideContent?: string;
   }): Promise<CandidateItemDto>;
+  clearPendingCandidates(projectKey: string): Promise<number>;
   getWikiPage(projectKey: string, id: string): Promise<WikiPageDetailDto | null>;
   upsertWikiPage(args: {
     projectKey: string;
@@ -346,6 +348,9 @@ export function createEvolveService(args: {
         extractorProviderId:
           raw?.extractorProviderId ?? DEFAULT_EVOLVE_SETTINGS.extractorProviderId,
         extractorModel: raw?.extractorModel ?? DEFAULT_EVOLVE_SETTINGS.extractorModel,
+        extractorReasoningLevel:
+          raw?.extractorReasoningLevel ??
+          DEFAULT_EVOLVE_SETTINGS.extractorReasoningLevel,
         activationMode:
           raw?.activationMode ?? DEFAULT_EVOLVE_SETTINGS.activationMode,
         enabledProjectKeys: Array.isArray(raw?.enabledProjectKeys)
@@ -361,13 +366,41 @@ export function createEvolveService(args: {
     return cachedSettings;
   };
 
+  const normalizeOptionalSettingString = (
+    value: string | null | undefined,
+    fallback: string | null,
+  ): string | null => {
+    if (value === undefined) return fallback;
+    if (value === null) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
   const updateSettings = async (
     patch: Partial<EvolveSettingsDto>,
   ): Promise<EvolveSettingsDto> => {
     const current = await loadSettings();
+    const extractorProviderId = normalizeOptionalSettingString(
+      patch.extractorProviderId,
+      current.extractorProviderId,
+    );
+    const providerCleared = extractorProviderId === null && patch.extractorProviderId !== undefined;
+    const extractorModel = providerCleared && patch.extractorModel === undefined
+      ? null
+      : normalizeOptionalSettingString(patch.extractorModel, current.extractorModel);
+    const extractorReasoningLevel =
+      providerCleared && patch.extractorReasoningLevel === undefined
+        ? null
+        : normalizeOptionalSettingString(
+            patch.extractorReasoningLevel,
+            current.extractorReasoningLevel,
+          );
     const next: EvolveSettingsDto = {
       ...current,
       ...patch,
+      extractorProviderId,
+      extractorModel,
+      extractorReasoningLevel,
       contextBudgetChars: Math.min(
         28_000,
         Math.max(1000, patch.contextBudgetChars ?? current.contextBudgetChars),
@@ -384,9 +417,9 @@ export function createEvolveService(args: {
   };
 
   const getDiagnostics = async (): Promise<EvolveRuntimeDiagnosticsDto> => {
-    const metadata = readUpstreamMetadata(pluginRoot);
-    const probe = probeNativePackages({ pluginRoot, storageRoot });
     const upstream = await getUpstream();
+    const metadata = readUpstreamMetadata(pluginRoot, upstream?.activeVendorRoot);
+    const probe = probeNativePackages({ pluginRoot, storageRoot });
     let hostCodegraphOk = probe.codegraphAvailable;
     let hostCodegraphErr = probe.codegraphError;
 
@@ -412,6 +445,9 @@ export function createEvolveService(args: {
       upstreamCommit: metadata.commit,
       upstreamLoaded: upstream !== null,
       upstreamError: upstreamErrorMsg,
+      ...(upstream?.capabilities
+        ? { upstreamCapabilities: upstream.capabilities }
+        : {}),
       jiebaAvailable: probe.jiebaAvailable,
       codegraphAvailable: hostCodegraphOk,
       codegraphError: hostCodegraphErr,
@@ -807,8 +843,8 @@ export function createEvolveService(args: {
           upstream,
         });
 
-        const wfDb = upstream.workflowRuntime.workflowDbPath(proj.evolve_root);
-        if (existsSync(wfDb)) {
+        const wfDb = upstream.workflowRuntime?.workflowDbPath(proj.evolve_root);
+        if (wfDb && existsSync(wfDb) && upstream.workflowRuntime) {
           const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
           try {
             const listed = wfStore.list();
@@ -983,6 +1019,15 @@ export function createEvolveService(args: {
       return updated;
     },
 
+    async clearPendingCandidates(projectKey) {
+      getMustProject(projectKey);
+      const clearedCount = store.rejectAllPendingCandidates(projectKey);
+      const upstream = await getUpstream();
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, projectKey, { clearedCount });
+      return clearedCount;
+    },
+
     async getWikiPage(projectKey, id) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
@@ -1009,6 +1054,9 @@ export function createEvolveService(args: {
       const upstream = await getUpstream();
       if (!upstream) {
         throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      if (!upstream.kb) {
+        throw new Error("Upstream KnowledgeStore module is unavailable in this self-evolving-workflow version");
       }
       ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
       const wiki = new upstream.wiki.Wiki(proj.evolve_root);
@@ -1048,18 +1096,23 @@ export function createEvolveService(args: {
       ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
       const wiki = new upstream.wiki.Wiki(proj.evolve_root);
       const built = wiki.build();
-      const lint = upstream.knowledgeLint.lintKnowledge({
-        root: proj.evolve_root,
-        scope: "project",
-        layers: [{ scope: "project", wiki }],
-      });
-      const lintReportText = upstream.knowledgeLint.renderKbLintCompact(lint);
+      const lint = upstream.knowledgeLint
+        ? upstream.knowledgeLint.lintKnowledge({
+            root: proj.evolve_root,
+            scope: "project",
+            layers: [{ scope: "project", wiki }],
+          })
+        : null;
+      const lintReportText =
+        lint && upstream.knowledgeLint
+          ? upstream.knowledgeLint.renderKbLintCompact(lint)
+          : "KnowledgeLint capability unavailable; Wiki index rebuilt.";
       syncCache.refreshProject({ projectKey, store, upstream });
       publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
       return {
         pages: built.pages,
         edges: built.edges,
-        lintFindingsCount: lint.findings.length,
+        lintFindingsCount: lint?.findings.length ?? 0,
         lintReportText,
       };
     },
@@ -1106,20 +1159,25 @@ export function createEvolveService(args: {
       if (!upstream) {
         throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
       }
+      if (!upstream.workflowRuntime) {
+        throw new Error("Upstream WorkflowStore module is unavailable in this self-evolving-workflow version");
+      }
       const headCommit = ensureExternalEvolveRoot({
         evolveRoot: proj.evolve_root,
         pluginRoot,
         upstream,
       });
       // Validate skill binds cleanly against our external private Git repo!
-      try {
-        upstream.workflowSkills.bindWorkflowSkill(
-          proj.evolve_root,
-          command,
-          headCommit,
-        );
-      } catch {
-        // Allow generic session creation even when custom command falls outside fixed list
+      if (upstream.workflowSkills) {
+        try {
+          upstream.workflowSkills.bindWorkflowSkill(
+            proj.evolve_root,
+            command,
+            headCommit,
+          );
+        } catch {
+          // Allow generic session creation even when custom command falls outside fixed list
+        }
       }
       const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
       try {
@@ -1353,6 +1411,7 @@ export function createEvolveService(args: {
         closeoutMode: cachedSettings.closeoutMode,
         extractorProviderId: cachedSettings.extractorProviderId,
         extractorModel: cachedSettings.extractorModel,
+        extractorReasoningLevel: cachedSettings.extractorReasoningLevel,
         forceModel,
       });
 

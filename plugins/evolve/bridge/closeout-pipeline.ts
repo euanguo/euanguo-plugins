@@ -7,8 +7,10 @@ import type {
   CloseoutMode,
 } from "../lib/schemas/evolve.ts";
 import type { createEvolveRepoStore } from "../server/db.ts";
-import type { ConversationMessage } from "../vendor/self-evolving-workflow/dist/memory.js";
-import type { LlmClient } from "../vendor/self-evolving-workflow/dist/upstream/llm.js";
+import type {
+  ConversationMessage,
+  LlmClient,
+} from "../vendor/self-evolving-workflow/dist/index.js";
 import { commitExternalRootChanges } from "./external-root.ts";
 import { upsertRuleOverlay } from "./overlay-manager.ts";
 import type { UpstreamCoreBundle } from "./upstream-loader.ts";
@@ -18,7 +20,37 @@ export interface ExtractedTranscript {
   readonly messages: ConversationMessage[];
 }
 
-function deterministicSignalsFromTranscript(
+const INTERROGATIVE_SENTENCE_PATTERN =
+  /(?:[?？]\s*$|(?:怎么样|如何|是不是|可不可以|能不能|会不会|有没有|对不对|好不好|行不行|吗|么|呢|岂不是|还是说)(?:[?？。.!！\s]|$))/u;
+
+const STRONG_CONSTRAINT_PATTERN =
+  /(?:严禁|禁止|切勿|务必遵守|务必记住|必须遵守|永远不要|始终保持|不要把|不要在|不要使用|不要提交|约定[：:]|规则[：:]|规范[：:]|踩坑[：:]|教训[：:]|\bmust not\b|\bnever commit\b|\balways ensure\b|\bstrictly forbidden\b)/iu;
+
+const IMPERATIVE_MUST_PATTERN = /必须/u;
+
+export function isLikelyInterrogativeText(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  if (/[?？]/u.test(normalized)) return true;
+  return INTERROGATIVE_SENTENCE_PATTERN.test(normalized);
+}
+
+export function extractDeclarativeRuleClauses(text: string): string[] {
+  return text
+    .split(/[\r\n。!！；;]+/u)
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (part.length < 10 || part.length > 360) return false;
+      if (isLikelyInterrogativeText(part)) return false;
+      if (STRONG_CONSTRAINT_PATTERN.test(part)) return true;
+      return (
+        IMPERATIVE_MUST_PATTERN.test(part) &&
+        !/(?:吗|么|呢|还是|岂不是|怎么)/u.test(part)
+      );
+    });
+}
+
+export function deterministicSignalsFromTranscript(
   messages: readonly ConversationMessage[],
   dirtyFiles: readonly string[],
 ): Array<{
@@ -33,19 +65,26 @@ function deterministicSignalsFromTranscript(
     readonly content: string;
     readonly evidence: string;
   }> = [];
+  const seen = new Set<string>();
 
-  const constraintPattern =
-    /(?:必须|禁止|不要|严禁|务必|记住|规则|约定|never|must not|always ensure|do not)/iu;
   for (const msg of messages) {
     if (msg.role !== "user") continue;
-    const text = msg.content.trim();
-    if (text.length < 16 || text.length > 600) continue;
-    if (constraintPattern.test(text) && candidates.length < 3) {
-      const compactTitle = text.split(/[\n。!?！？]/u)[0]?.slice(0, 64) || "工作约束信号";
+    const rawText = msg.content.trim();
+    if (rawText.length < 16 || rawText.length > 800) continue;
+
+    // Split voice/multi-sentence dumps so an exploratory question with a trailing
+    // "还是说必须..." or "不要只看..." does not pollute Pending Candidates.
+    const clauses = extractDeclarativeRuleClauses(rawText);
+    for (const clause of clauses) {
+      if (candidates.length >= 3) break;
+      const key = clause.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const compactTitle = clause.slice(0, 64) || "工作约束信号";
       candidates.push({
         kind: "constraint",
         title: compactTitle,
-        content: text,
+        content: clause,
         evidence: `Extracted deterministically from user message ${msg.id}`,
       });
     }
@@ -129,6 +168,7 @@ export function createBbHiddenThreadLlmClient(args: {
   readonly environmentId: string | null;
   readonly providerId?: string | null;
   readonly model?: string | null;
+  readonly reasoningLevel?: string | null;
   readonly timeoutMs?: number;
 }): LlmClient {
   return {
@@ -148,6 +188,7 @@ export function createBbHiddenThreadLlmClient(args: {
           : { type: "project-default" },
         ...(args.providerId ? { providerId: args.providerId } : {}),
         ...(args.model ? { model: args.model } : {}),
+        ...(args.reasoningLevel ? { reasoningLevel: args.reasoningLevel } : {}),
         title: `Evolve Closeout (${params.label ?? "harvest"})`,
         visibility: "hidden",
         parentNotifications: "off",
@@ -201,6 +242,7 @@ export async function runCloseoutCapturePipeline(args: {
   readonly closeoutMode: CloseoutMode;
   readonly extractorProviderId: string | null;
   readonly extractorModel: string | null;
+  readonly extractorReasoningLevel?: string | null;
   readonly forceModel?: boolean;
 }): Promise<{
   readonly capture: CaptureRecordDto;
@@ -217,6 +259,17 @@ export async function runCloseoutCapturePipeline(args: {
   const createdCandidates: CandidateItemDto[] = [];
 
   for (const sig of detSignals) {
+    if (
+      args.store.hasMatchingCandidate({
+        projectKey: args.projectKey,
+        kind: sig.kind,
+        content: sig.content,
+        threadId: args.threadId,
+        dirtySummaryOnly: sig.evidence.startsWith("Worktree dirty snapshot"),
+      })
+    ) {
+      continue;
+    }
     const cand: CandidateItemDto = {
       id: `cand_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
       projectKey: args.projectKey,
@@ -244,7 +297,7 @@ export async function runCloseoutCapturePipeline(args: {
 
   if (
     shouldRunModel &&
-    args.upstream &&
+    args.upstream?.closeout &&
     args.bbProjectId &&
     transcript.messages.length >= 2 &&
     existsSync(args.evolveRoot)
@@ -257,6 +310,7 @@ export async function runCloseoutCapturePipeline(args: {
         environmentId: args.environmentId,
         providerId: args.extractorProviderId,
         model: args.extractorModel,
+        reasoningLevel: args.extractorReasoningLevel ?? null,
       });
 
       const harvest = await args.upstream.closeout.harvestConversation(
@@ -272,13 +326,23 @@ export async function runCloseoutCapturePipeline(args: {
       extractedWithModel = true;
 
       for (const upstreamCand of harvest.candidates) {
+        const mappedKind = mapUpstreamCandidateKind(upstreamCand.candidate_kind);
+        if (
+          args.store.hasMatchingCandidate({
+            projectKey: args.projectKey,
+            kind: mappedKind,
+            content: upstreamCand.content,
+          })
+        ) {
+          continue;
+        }
         const cand: CandidateItemDto = {
           id: `hc_${harvest.id}_${upstreamCand.id}`,
           projectKey: args.projectKey,
           worktreeKey: args.worktreeKey,
           threadId: args.threadId,
           source: "upstream-harvest",
-          kind: mapUpstreamCandidateKind(upstreamCand.candidate_kind),
+          kind: mappedKind,
           title:
             upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
             "Closeout 候选记忆",
@@ -376,6 +440,11 @@ export async function resolveCandidateAction(args: {
   }
 
   if (args.action === "promote_wiki") {
+    if (!args.upstream.kb) {
+      throw new Error(
+        "Upstream KnowledgeStore module is unavailable in the loaded self-evolving-workflow build.",
+      );
+    }
     const wiki = new args.upstream.wiki.Wiki(args.evolveRoot);
     const kbStore = new args.upstream.kb.KnowledgeStore([
       { scope: "project", wiki },

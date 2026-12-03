@@ -1,10 +1,17 @@
-import { useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  experimental_ProviderIcon as ProviderIcon,
+  experimental_useProviders as useProviders,
+  useBbNavigate,
+  useRpc,
+  useSdk,
+} from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
-import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
+import { Pill } from "@bb-ui/pill";
 import {
   Select,
   SelectContent,
@@ -23,18 +30,196 @@ import { Switch } from "@bb-ui/switch";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
 import type { CloseoutMode } from "../../lib/schemas/evolve.ts";
+import { EVOLVE_PANEL_PATH } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ProjectActivationManager } from "./project-activation-manager.tsx";
 
+const DEFAULT_OPTION = "__default__";
+
+type ProviderDirectoryEntry = ReturnType<typeof useProviders>["providers"][number];
+type ExecutionOptionsResponse = Awaited<
+  ReturnType<ReturnType<typeof useSdk>["providers"]["models"]>
+>;
+type ProviderModelEntry = ExecutionOptionsResponse["models"][number];
+
+interface ReasoningOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
+const REASONING_ZH_HINT: Record<string, string> = {
+  none: "关闭思考",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "极限",
+  ultra: "极高",
+  ultracode: "深度编程",
+};
+
+function formatReasoningOptionLabel(id: string, rawLabel?: string | null): string {
+  const base = rawLabel?.trim() || id;
+  const zh = REASONING_ZH_HINT[id.toLowerCase()];
+  if (!zh || base.includes(zh)) return base;
+  return `${base} (${zh})`;
+}
+
 export function EvolveSettingsSection() {
   const rpc = useRpc<EvolveRpcContract>();
+  const sdk = useSdk();
+  const navigate = useBbNavigate();
+  const providerDirectory = useProviders();
   const { data, loading, refresh } = useEvolveDashboard();
 
   const [saving, setSaving] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupResult, setSetupResult] = useState<string | null>(null);
-  const [providerInput, setProviderInput] = useState<string | null>(null);
-  const [modelInput, setModelInput] = useState<string | null>(null);
+  const [catalogByProvider, setCatalogByProvider] = useState<
+    Record<string, ExecutionOptionsResponse>
+  >({});
+  const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
+  const [catalogFetchError, setCatalogFetchError] = useState<string | null>(null);
+
+  const settings = data?.settings;
+  const diagnostics = data?.diagnostics;
+  const projects = data?.projects ?? [];
+
+  const routingProjectId = useMemo(() => {
+    const enabledWithBb = projects.find((p) => p.enabled && p.bbProjectId);
+    if (enabledWithBb?.bbProjectId) return enabledWithBb.bbProjectId;
+    return projects.find((p) => p.bbProjectId)?.bbProjectId ?? null;
+  }, [projects]);
+
+  const routingEnvironmentId = useMemo(() => {
+    const enabledProject = projects.find((p) => p.enabled);
+    const worktreeWithEnv = enabledProject?.worktrees.find((w) => w.environmentId);
+    if (worktreeWithEnv?.environmentId) return worktreeWithEnv.environmentId;
+    for (const p of projects) {
+      const wt = p.worktrees.find((w) => w.environmentId);
+      if (wt?.environmentId) return wt.environmentId;
+    }
+    return null;
+  }, [projects]);
+
+  const sortedProviders = useMemo(() => {
+    return [...providerDirectory.providers].sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [providerDirectory.providers]);
+
+  const selectedProviderId = settings?.extractorProviderId ?? null;
+  const selectedModelId = settings?.extractorModel ?? null;
+
+  const selectedProvider: ProviderDirectoryEntry | null = useMemo(() => {
+    if (!selectedProviderId) return null;
+    return sortedProviders.find((p) => p.id === selectedProviderId) ?? null;
+  }, [sortedProviders, selectedProviderId]);
+
+  const loadModelsForProvider = useCallback(
+    async (providerId: string, forceFresh = false) => {
+      setLoadingProviderId(providerId);
+      setCatalogFetchError(null);
+      try {
+        const routingArgs = routingEnvironmentId
+          ? { environmentId: routingEnvironmentId }
+          : routingProjectId
+            ? { projectId: routingProjectId }
+            : {};
+        const res = await sdk.providers.models({
+          ...routingArgs,
+          providerId,
+          preferCached: !forceFresh,
+        });
+        setCatalogByProvider((prev) => ({
+          ...prev,
+          [providerId]: res,
+        }));
+      } catch (err) {
+        setCatalogFetchError(
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        setLoadingProviderId((curr) => (curr === providerId ? null : curr));
+      }
+    },
+    [routingEnvironmentId, routingProjectId, sdk.providers],
+  );
+
+  useEffect(() => {
+    if (!selectedProviderId) return;
+    if (catalogByProvider[selectedProviderId]) return;
+    void loadModelsForProvider(selectedProviderId);
+  }, [catalogByProvider, loadModelsForProvider, selectedProviderId]);
+
+  const activeCatalog = selectedProviderId
+    ? catalogByProvider[selectedProviderId] ?? null
+    : null;
+
+  const catalogModels: ProviderModelEntry[] = useMemo(() => {
+    if (!activeCatalog) return [];
+    const seen = new Set<string>();
+    const combined: ProviderModelEntry[] = [];
+    for (const m of [...activeCatalog.models, ...activeCatalog.selectedOnlyModels]) {
+      if (seen.has(m.model)) continue;
+      seen.add(m.model);
+      combined.push(m);
+    }
+    return combined;
+  }, [activeCatalog]);
+
+  const defaultProviderModel = useMemo(() => {
+    return catalogModels.find((m) => m.isDefault) ?? catalogModels[0] ?? null;
+  }, [catalogModels]);
+
+  const selectedModel: ProviderModelEntry | null = useMemo(() => {
+    if (!selectedModelId) return null;
+    return (
+      catalogModels.find(
+        (m) => m.model === selectedModelId || m.id === selectedModelId,
+      ) ?? null
+    );
+  }, [catalogModels, selectedModelId]);
+
+  const effectiveModelForReasoning = selectedModel ?? defaultProviderModel;
+
+  const reasoningOptions: ReasoningOption[] = useMemo(() => {
+    if (!selectedProviderId) return [];
+    if (
+      effectiveModelForReasoning &&
+      effectiveModelForReasoning.supportedReasoningEfforts.length > 0
+    ) {
+      return effectiveModelForReasoning.supportedReasoningEfforts.map((eff) => ({
+        id: eff.reasoningEffort,
+        label: formatReasoningOptionLabel(eff.reasoningEffort, eff.label),
+        description: eff.description,
+      }));
+    }
+    if (
+      selectedModel &&
+      selectedModel.reasoningDiscovery === "known" &&
+      selectedModel.supportedReasoningEfforts.length === 0
+    ) {
+      return [];
+    }
+    if (selectedProvider?.reasoningLevels?.length) {
+      return selectedProvider.reasoningLevels.map((lvl) => ({
+        id: lvl.id,
+        label: formatReasoningOptionLabel(lvl.id, lvl.label),
+        description: lvl.description,
+      }));
+    }
+    return [];
+  }, [effectiveModelForReasoning, selectedModel, selectedProvider, selectedProviderId]);
+
+  const defaultReasoningLabel = useMemo(() => {
+    const defId = effectiveModelForReasoning?.defaultReasoningEffort;
+    if (!defId) return null;
+    const found = reasoningOptions.find((opt) => opt.id === defId);
+    return found?.label ?? formatReasoningOptionLabel(defId);
+  }, [effectiveModelForReasoning?.defaultReasoningEffort, reasoningOptions]);
 
   if (loading && !data) {
     return (
@@ -45,8 +230,6 @@ export function EvolveSettingsSection() {
     );
   }
 
-  const settings = data?.settings;
-  const diagnostics = data?.diagnostics;
   if (!settings || !diagnostics) return null;
 
   const patchSettings = async (patch: Record<string, unknown>) => {
@@ -57,6 +240,55 @@ export function EvolveSettingsSection() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleProviderChange = async (value: string) => {
+    const nextProvider = value === DEFAULT_OPTION ? null : value;
+    await patchSettings({
+      extractorProviderId: nextProvider,
+      extractorModel: null,
+      extractorReasoningLevel: null,
+    });
+    if (nextProvider) {
+      void loadModelsForProvider(nextProvider);
+    }
+  };
+
+  const handleModelChange = async (value: string) => {
+    const nextModel = value === DEFAULT_OPTION ? null : value;
+    const nextModelObj = nextModel
+      ? catalogModels.find((m) => m.model === nextModel || m.id === nextModel) ?? null
+      : null;
+
+    let nextReasoning = settings.extractorReasoningLevel;
+    if (nextReasoning && nextModelObj) {
+      if (nextModelObj.supportedReasoningEfforts.length > 0) {
+        const supported = nextModelObj.supportedReasoningEfforts.some(
+          (eff) => eff.reasoningEffort === nextReasoning,
+        );
+        if (!supported) nextReasoning = null;
+      } else if (nextModelObj.reasoningDiscovery === "known") {
+        nextReasoning = null;
+      }
+    }
+
+    await patchSettings({
+      extractorModel: nextModel,
+      extractorReasoningLevel: nextReasoning,
+    });
+  };
+
+  const handleReasoningChange = async (value: string) => {
+    const nextReasoning = value === DEFAULT_OPTION ? null : value;
+    await patchSettings({ extractorReasoningLevel: nextReasoning });
+  };
+
+  const handleResetExtractor = async () => {
+    await patchSettings({
+      extractorProviderId: null,
+      extractorModel: null,
+      extractorReasoningLevel: null,
+    });
   };
 
   const handleSetupRuntime = async () => {
@@ -75,15 +307,55 @@ export function EvolveSettingsSection() {
     }
   };
 
+  const modelCatalogError =
+    catalogFetchError ??
+    (activeCatalog?.modelLoadError
+      ? `${activeCatalog.modelLoadError.code}${activeCatalog.modelLoadError.detail ? `: ${activeCatalog.modelLoadError.detail}` : ""}`
+      : null);
+
+  const hasExtractorOverride = Boolean(
+    settings.extractorProviderId ||
+      settings.extractorModel ||
+      settings.extractorReasoningLevel,
+  );
+
+  const capabilitiesList = diagnostics.upstreamCapabilities
+    ? [
+        { key: "Wiki", ok: diagnostics.upstreamCapabilities.wiki },
+        { key: "Memory", ok: diagnostics.upstreamCapabilities.memory },
+        { key: "KB", ok: diagnostics.upstreamCapabilities.kb },
+        { key: "Closeout", ok: diagnostics.upstreamCapabilities.closeout },
+        {
+          key: "Workflow",
+          ok: diagnostics.upstreamCapabilities.workflowRuntime,
+        },
+        { key: "Lint", ok: diagnostics.upstreamCapabilities.knowledgeLint },
+        {
+          key: "CodeGraph",
+          ok: diagnostics.codegraphAvailable,
+        },
+      ]
+    : [];
+
   return (
     <div className="space-y-6" data-bb-plugin="evolve">
       <SettingsSection
         title="按项目开启与侧栏显示范围"
         description="仅在开启的项目中注入 Evolve 上下文/工具、执行 Closeout 自动捕获并显示在左侧栏；未开启项目保持完全静默。"
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => navigate.toPluginPanel(EVOLVE_PANEL_PATH)}
+          >
+            <Icon name="Workflow" className="mr-1.5 size-3.5" />
+            打开 Evolve 工作台
+          </Button>
+        }
       >
         <ProjectActivationManager
           settings={settings}
-          projects={data?.projects ?? []}
+          projects={projects}
           onUpdated={refresh}
         />
       </SettingsSection>
@@ -99,7 +371,7 @@ export function EvolveSettingsSection() {
                 对话结束捕获 (thread.idle / archived)
               </div>
               <div className="text-xs text-muted-foreground">
-                先做零成本确定性信号捕获，收集变动文件与约束提示
+                先做零成本确定性信号捕获，收集变动文件与明确约束指令（自动过滤纯疑问句与重复候选）
               </div>
             </div>
             <Switch
@@ -168,8 +440,8 @@ export function EvolveSettingsSection() {
             </div>
             <div className="w-full sm:w-48">
               <Slider
-                min={1}
-                max={30}
+                min={3}
+                max={25}
                 step={1}
                 value={[settings.maxInjectedMemories]}
                 onValueChange={(val) =>
@@ -179,52 +451,255 @@ export function EvolveSettingsSection() {
             </div>
           </SettingsRow>
 
-          <SettingsRow className="flex-wrap justify-between gap-3">
-            <div>
-              <div className="font-medium text-foreground">
-                后台提炼指定 Provider / Model (留空使用项目默认)
+          <SettingsRow className="flex-col items-stretch gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-foreground">
+                  后台提炼指定供应商 / 模型 / 思考强度
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  直接读取 BB 已安装的 Agent 供应商与实时模型目录；建议选择轻量快速模型专门归纳 Closeout，留空则跟随当前项目默认配置
+                </div>
               </div>
-              <div className="text-xs text-muted-foreground">
-                例如指定轻量快速模型专门负责 Closeout 文本归纳
+              <div className="flex shrink-0 items-center gap-1.5">
+                {selectedProviderId ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    disabled={loadingProviderId === selectedProviderId}
+                    onClick={() => void loadModelsForProvider(selectedProviderId, true)}
+                  >
+                    <Icon
+                      name={
+                        loadingProviderId === selectedProviderId
+                          ? "Loading"
+                          : "FolderSync"
+                      }
+                      className={
+                        loadingProviderId === selectedProviderId
+                          ? "mr-1 size-3 animate-spin"
+                          : "mr-1 size-3"
+                      }
+                    />
+                    刷新模型
+                  </Button>
+                ) : null}
+                {hasExtractorOverride ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    disabled={saving}
+                    onClick={() => void handleResetExtractor()}
+                  >
+                    恢复默认
+                  </Button>
+                ) : null}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={providerInput ?? settings.extractorProviderId ?? ""}
-                onChange={(e) => setProviderInput(e.target.value)}
-                placeholder="providerId (可选)"
-                className="h-8 min-w-[130px] flex-1 text-xs sm:w-36 sm:flex-none"
-              />
-              <Input
-                value={modelInput ?? settings.extractorModel ?? ""}
-                onChange={(e) => setModelInput(e.target.value)}
-                placeholder="model (可选)"
-                className="h-8 min-w-[150px] flex-1 text-xs sm:w-44 sm:flex-none"
-              />
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={saving}
-                onClick={() =>
-                  void patchSettings({
-                    extractorProviderId:
-                      (providerInput ?? settings.extractorProviderId)?.trim() ||
-                      null,
-                    extractorModel:
-                      (modelInput ?? settings.extractorModel)?.trim() || null,
-                  })
-                }
-              >
-                保存
-              </Button>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {/* 1. Provider Picker */}
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">
+                  供应商 (Provider)
+                </Label>
+                <Select
+                  value={settings.extractorProviderId ?? DEFAULT_OPTION}
+                  disabled={saving}
+                  onValueChange={(val) => void handleProviderChange(val)}
+                >
+                  <SelectTrigger className="h-8 w-full text-xs">
+                    <SelectValue placeholder="跟随 BB 默认供应商" />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="evolve">
+                    <SelectItem value={DEFAULT_OPTION} className="text-xs">
+                      跟随 BB 默认供应商
+                    </SelectItem>
+                    {sortedProviders.map((p) => (
+                      <SelectItem key={p.id} value={p.id} className="text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <ProviderIcon
+                            providerKind="agent"
+                            provider={p}
+                            className="size-3.5 shrink-0"
+                          />
+                          <span>{p.displayName}</span>
+                          {!p.available ? (
+                            <span className="text-[10px] text-muted-foreground">
+                              (未就绪)
+                            </span>
+                          ) : null}
+                        </div>
+                      </SelectItem>
+                    ))}
+                    {settings.extractorProviderId &&
+                    !sortedProviders.some(
+                      (p) => p.id === settings.extractorProviderId,
+                    ) ? (
+                      <SelectItem
+                        value={settings.extractorProviderId}
+                        className="text-xs"
+                      >
+                        {settings.extractorProviderId} (已保存自定义项)
+                      </SelectItem>
+                    ) : null}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* 2. Model Picker */}
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">
+                  模型 (Model)
+                </Label>
+                <Select
+                  value={
+                    settings.extractorProviderId
+                      ? settings.extractorModel ?? DEFAULT_OPTION
+                      : DEFAULT_OPTION
+                  }
+                  disabled={saving || !settings.extractorProviderId}
+                  onValueChange={(val) => void handleModelChange(val)}
+                >
+                  <SelectTrigger className="h-8 w-full text-xs">
+                    <SelectValue
+                      placeholder={
+                        !settings.extractorProviderId
+                          ? "请先选择供应商"
+                          : loadingProviderId === settings.extractorProviderId
+                            ? "加载模型列表中..."
+                            : "跟随供应商默认模型"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="evolve">
+                    <SelectItem value={DEFAULT_OPTION} className="text-xs">
+                      {!settings.extractorProviderId
+                        ? "跟随 BB 项目默认模型"
+                        : defaultProviderModel
+                          ? `跟随供应商默认 (${defaultProviderModel.displayName})`
+                          : "跟随供应商默认模型"}
+                    </SelectItem>
+                    {catalogModels.map((m) => (
+                      <SelectItem key={m.model} value={m.model} className="text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span>{m.displayName}</span>
+                          {m.isDefault ? (
+                            <span className="text-[10px] text-muted-foreground">
+                              (默认)
+                            </span>
+                          ) : null}
+                        </div>
+                      </SelectItem>
+                    ))}
+                    {settings.extractorModel &&
+                    !catalogModels.some(
+                      (m) =>
+                        m.model === settings.extractorModel ||
+                        m.id === settings.extractorModel,
+                    ) ? (
+                      <SelectItem value={settings.extractorModel} className="text-xs">
+                        {settings.extractorModel} (当前配置)
+                      </SelectItem>
+                    ) : null}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* 3. Reasoning Level Picker */}
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">
+                  思考强度 (Reasoning)
+                </Label>
+                <Select
+                  value={
+                    settings.extractorProviderId
+                      ? settings.extractorReasoningLevel ?? DEFAULT_OPTION
+                      : DEFAULT_OPTION
+                  }
+                  disabled={
+                    saving ||
+                    !settings.extractorProviderId ||
+                    (reasoningOptions.length === 0 &&
+                      !settings.extractorReasoningLevel)
+                  }
+                  onValueChange={(val) => void handleReasoningChange(val)}
+                >
+                  <SelectTrigger className="h-8 w-full text-xs">
+                    <SelectValue placeholder="跟随模型默认" />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="evolve">
+                    <SelectItem value={DEFAULT_OPTION} className="text-xs">
+                      {!settings.extractorProviderId
+                        ? "跟随模型默认思考强度"
+                        : defaultReasoningLabel
+                          ? `跟随默认 (${defaultReasoningLabel})`
+                          : reasoningOptions.length === 0
+                            ? "该模型无额外思考强度（默认）"
+                            : "跟随模型默认思考强度"}
+                    </SelectItem>
+                    {reasoningOptions.map((lvl) => (
+                      <SelectItem key={lvl.id} value={lvl.id} className="text-xs">
+                        {lvl.label}
+                      </SelectItem>
+                    ))}
+                    {settings.extractorReasoningLevel &&
+                    !reasoningOptions.some(
+                      (lvl) => lvl.id === settings.extractorReasoningLevel,
+                    ) ? (
+                      <SelectItem
+                        value={settings.extractorReasoningLevel}
+                        className="text-xs"
+                      >
+                        {formatReasoningOptionLabel(settings.extractorReasoningLevel)} (当前配置)
+                      </SelectItem>
+                    ) : null}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {!settings.extractorProviderId
+                  ? "当前生效：跟随 BB 全局 / 当前项目默认供应商、模型与思考强度"
+                  : `当前生效：${selectedProvider?.displayName ?? settings.extractorProviderId} · ${
+                      selectedModel?.displayName ??
+                      settings.extractorModel ??
+                      (defaultProviderModel
+                        ? `默认 (${defaultProviderModel.displayName})`
+                        : "供应商默认模型")
+                    } · 思考强度 ${
+                      settings.extractorReasoningLevel
+                        ? formatReasoningOptionLabel(settings.extractorReasoningLevel)
+                        : defaultReasoningLabel
+                          ? `默认 (${defaultReasoningLabel})`
+                          : "模型默认"
+                    }`}
+              </span>
+              {loadingProviderId === settings.extractorProviderId ? (
+                <span>正在读取实时模型目录...</span>
+              ) : null}
+            </div>
+
+            {modelCatalogError ? (
+              <Alert>
+                <Icon name="AlertTriangle" className="size-4" />
+                <AlertTitle className="text-xs">无法获取该供应商实时模型列表</AlertTitle>
+                <AlertDescription className="text-xs">
+                  {modelCatalogError}（若选“跟随默认”仍可正常按供应商默认模型派生提炼线程）
+                </AlertDescription>
+              </Alert>
+            ) : null}
           </SettingsRow>
         </SettingsRowList>
       </SettingsSection>
 
       <SettingsSection
         title="内置上游内核与原生运行时诊断"
-        description={`上游版本 ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamCommit.slice(0, 10)})`}
+        description={`上游版本 ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamCommit.slice(0, 12)})`}
         action={
           <Button
             size="sm"
@@ -238,8 +713,8 @@ export function EvolveSettingsSection() {
         }
       >
         <SettingsRowList>
-          <SettingsRow className="justify-between">
-            <span>上游内核加载状态 (Memory / Wiki / WorkflowStore)</span>
+          <SettingsRow className="justify-between gap-3">
+            <span>上游内核加载状态 (Export-First 桥接)</span>
             <Badge
               variant="outline"
               className={
@@ -251,6 +726,22 @@ export function EvolveSettingsSection() {
               {diagnostics.upstreamLoaded ? "已加载" : "未就绪"}
             </Badge>
           </SettingsRow>
+          {capabilitiesList.length > 0 ? (
+            <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span className="shrink-0">上游能力探测矩阵</span>
+              <div className="flex flex-wrap justify-end gap-1">
+                {capabilitiesList.map((cap) => (
+                  <Pill
+                    key={cap.key}
+                    variant={cap.ok ? "secondary" : "outline"}
+                    size="sm"
+                  >
+                    {cap.key} {cap.ok ? "✓" : "✕"}
+                  </Pill>
+                ))}
+              </div>
+            </SettingsRow>
+          ) : null}
           <SettingsRow className="justify-between">
             <span>中文分词 (@node-rs/jieba)</span>
             <Badge

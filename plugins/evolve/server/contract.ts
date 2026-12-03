@@ -115,6 +115,15 @@ export const evolveRpcContract = defineRpcContract({
     }),
   },
 
+  clearPendingCandidates: {
+    input: z.object({
+      projectKey: z.string(),
+    }),
+    output: z.object({
+      clearedCount: z.number().int().nonnegative(),
+    }),
+  },
+
   getWikiPage: {
     input: z.object({
       projectKey: z.string(),

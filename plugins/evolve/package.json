@@ -93,6 +93,7 @@
     "typecheck": "tsc --noEmit",
     "typecheck:strict": "tsc --noEmit -p tsconfig.source-strict.json",
     "test": "node --test --experimental-strip-types test/*.test.ts",
+    "sync:upstream": "node scripts/sync-upstream.mjs",
     "clean": "rm -rf dist"
   },
   "repository": {

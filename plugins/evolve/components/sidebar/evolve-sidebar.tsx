@@ -25,6 +25,7 @@ import {
   parseEvolveSubPath,
 } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { EvolveMarkGlyph } from "../ui/evolve-icon.tsx";
 
 const SECTION_ITEMS: readonly {
   readonly id: EvolveSection;
@@ -110,7 +111,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
       >
         <div className="flex items-center justify-between gap-1.5 px-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Icon name="Workflow" className="size-3.5 shrink-0 text-primary" />
+            <EvolveMarkGlyph className="size-3.5 shrink-0 text-primary" />
             <span className="truncate font-semibold text-foreground">
               Evolve 外置库
             </span>

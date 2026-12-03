@@ -43,10 +43,12 @@
 
 ### 2.2 BB 插件独占新增的模块（Thin Bridge + UI Workbench）
 
-1. **`Project & Worktree Identity Resolver`**：基于 BB `Project` / `Environment` + Host Git probe 统一解析 `(projectKey, worktreeKey)`。
-2. **`External Evolve Root Manager`**：管理 `<pluginDataDir>/projects/<projectKey>/` 目录初始化、外置 `skills-repo` Git 提交与工作树索引清理。
-3. **`BB Lifecycle & Agent Bridge`**：用 `bb.agents.configure`、`bb.agents.registerTool`、`bb.cli.register`、`bb.events.on` 替代上游侵入式的 `installSkills` / `configureMemory` / `AGENTS.md` / IDE hooks 注入。
-4. **`Visual Workbench UI`**：使用 `@bb-ui/*` 与 Harbor 基础设施构建左侧 `navPanel`、`experimental_sidebar`、线程右侧 `experimental_tab` 与 `settingsSection`。
+1. **`Export-First & Capability-Probed Upstream Loader`（`bridge/upstream-loader.ts` + `scripts/sync-upstream.mjs`）**：
+   - 优先通过上游 `package.json` 的 `"exports"`（`.`、`./memory`、`./wiki`、`./code`）解析入口并再按能力签名探测可选子模块（`kb`、`closeout`、`workflowRuntime`、`workflowSkills`、`knowledgeLint`）；移除无运行时调用的内部耦合导入，并将能力可用状态透出至 `diagnostics.upstreamCapabilities`，提升上游版本升级兼容度。
+2. **`Project & Worktree Identity Resolver`**：基于 BB `Project` / `Environment` + Host Git probe 统一解析 `(projectKey, worktreeKey)`。
+3. **`External Evolve Root Manager`**：管理 `<pluginDataDir>/projects/<projectKey>/` 目录初始化、外置 `skills-repo` Git 提交与工作树索引清理。
+4. **`BB Lifecycle & Agent Bridge`**：用 `bb.agents.configure`、`bb.agents.registerTool`、`bb.cli.register`、`bb.events.on` 替代上游侵入式的 `installSkills` / `configureMemory` / `AGENTS.md` / IDE hooks 注入。
+5. **`Visual Workbench UI`**：使用 `@bb-ui/*` 与 Harbor 基础设施构建左侧 `navPanel`、`experimental_sidebar`、线程右侧 `experimental_tab` 与 `settingsSection`。
 
 ---
 
@@ -265,20 +267,21 @@ flowchart LR
 
 - **`experimental_threadContextCardRow`**：在线程概览卡片内精简显示 `Evolve: <project> · <N> rules · <M> pending`，点击直接打开对应线程 Tab 或左栏面板；
 - **`commandPaletteAction`**：提供 `Evolve: Quick Recall`、`Evolve: Record Constraint`、`Evolve: Closeout Current Thread` 快捷命令；
-- **`settingsSection`**：全局配置：
-  - Closeout 模式选择（仅轻量确定性捕获 / 达阈值自动后台提炼 / 每次 idle 自动提炼）；
-  - 提炼后台任务使用的默认 Provider / Model 预算；
+- **`settingsSection` & `sidebarFooterAction`**：全局配置：
+  - Closeout 模式选择（仅轻量确定性捕获 / 达阈值自动后台提炼 / 每次 idle 自动提炼），确定性规则过滤纯疑问句且按项目去重（已忽略或已入库内容不再重复触发）；
+  - 通过 `experimental_useProviders()` + `useSdk().providers.models()` 级联下拉直接选择 BB 支持的 **供应商（Provider）/ 模型（Model）/ 思考强度（Reasoning Level）**，并在派发隐藏 Closeout 线程时透传 `reasoningLevel`；
   - `configure()` 注入字符上限设置（始终安全小于 SDK 32,768 字符上限）；
-  - 宿主机 `CodeGraph` 运行时诊断与一键安装/校验状态；
+  - 上游能力探测矩阵与宿主机 `CodeGraph` 运行时诊断（含一键安装与工作台快捷跳转）；
   - 按项目启停配置（`ProjectActivationManager`：`all_except_excluded` / `allowlist`、单项目开关、批量全开/全闭）；
-  - 外置数据总览与导入/导出管理。
+  - 左下角 `sidebarFooterAction` 使用专属 `experimental_icons` 注册图标 `"evolve-mark"`，避免与宿主或 Harbor 的齿轮图标碰撞。
 
 ### 6.5 桌面与移动端响应式渲染及原生 BB 组件规范
 
 - **移动端与桌面端自适应 + 原生 BB 基础组件**：
   - `EvolveWorkbenchPage` 外层采用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，顶部提供 `@bb-ui/select` 项目切换与 `开启项目 (X/Y)` 弹窗，桌面端展示 `<Table>`、移动端（`< md`）自动切换卡片视图消除横向溢出；
-  - 全部文本/代码/确认弹窗复用 `@get-bb/plugin-sdk/app` 的 `Markdown`、`experimental_SourceCode`、`experimental_DetailRow` 与 `@bb-ui/*`（`ConfirmDeleteDialog`、`SettingsSection`、`Switch`、`Alert`、`Button`），禁用手写 `<pre>` 与裸 `<button>`；
-  - 统一使用 BB 宿主 `experimental_Icon` 已内置矢量集，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve。
+  - `MemoryView` 待审队列支持单条编辑审批以及 `ConfirmDeleteDialog` 二次确认的“全部忽略”批量清理；
+  - 全部文本/代码/确认弹窗复用 `@get-bb/plugin-sdk/app` 的 `Markdown`、`experimental_SourceCode`、`experimental_DetailRow`、`experimental_ProviderIcon` 与 `@bb-ui/*`（`ConfirmDeleteDialog`、`SettingsSection`、`Select`、`Switch`、`Alert`、`Button`），禁用手写 `<pre>` 与裸 `<button>`；
+  - 通过 `app.experimental_icons.register({ name: "evolve-mark", component: EvolveMarkGlyph })` 统一宿主机槽位与侧栏图标标识，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve。
 
 ---
 
@@ -309,12 +312,14 @@ plugins/evolve/
 │   ├── workspace-facts.ts        # Git commonDir / remoteUrl / worktree 列表探测
 │   └── codegraph-sandbox.ts      # Symlink-Forest 外部沙盒映射与 CodeGraph 运行时加载/安装
 ├── bridge/
-│   ├── upstream-loader.ts        # 内置 self-evolving-workflow 加载与 native-runtime 叠加探测
+│   ├── upstream-loader.ts        # Export-First 上游加载、可选能力探测与 native-runtime 叠加
 │   ├── external-root.ts          # <evolveRoot> 初始化与私有 Git（wiki/overlays/skills）提交管理
 │   ├── overlay-manager.ts        # Rule Overlays CRUD 与 Bundled/Upstream Skills 枚举
 │   ├── sync-index-cache.ts       # ProjectSyncIndexCache（O(1) 同步上下文快照缓存）
 │   ├── runtime-context.ts        # Context Envelope 拼装 & 字符预算裁剪
-│   └── closeout-pipeline.ts      # 轻量确定性捕获 + 按需模型提炼 + Candidate 审批晋升
+│   └── closeout-pipeline.ts      # 轻量确定性捕获(去重/过滤纯疑问) + 按需模型+Reasoning提炼 + Candidate晋升
+├── scripts/
+│   └── sync-upstream.mjs         # 上游版本兼容自检与增量同步辅助脚本
 ├── server/
 │   ├── db.ts                     # SQLite migrations & repository CRUD（projects/worktrees/candidates/captures/bindings）
 │   ├── contract.ts               # Browser-safe 前后端 RPC 契约
@@ -352,8 +357,10 @@ plugins/evolve/
 │   ├── settings/
 │   │   ├── evolve-settings.tsx
 │   │   └── project-activation-manager.tsx
-│   └── ui/semantic-tones.css
-└── test/                         # 自动化单测与零侵入集成测试（8/8 通过）
+│   └── ui/
+│       ├── evolve-icon.tsx       # 专用 Evolve 矢量标志（evolve-mark，避开通用 Gear 碰撞）
+│       └── semantic-tones.css
+└── test/                         # 自动化单测与零侵入集成测试（通过 npm run check 校验）
     ├── project-activation.test.ts
     ├── project-identity.test.ts
     ├── external-bridge.test.ts

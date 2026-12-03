@@ -361,6 +361,39 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       ).run(status, resolvedAt, id);
     },
 
+    hasMatchingCandidate(args: {
+      readonly projectKey: string;
+      readonly kind: CandidateItemDto["kind"];
+      readonly content: string;
+      readonly threadId?: string | null;
+      readonly dirtySummaryOnly?: boolean;
+    }): boolean {
+      if (args.dirtySummaryOnly && args.threadId) {
+        const dirtyRow = db
+          .prepare(
+            "SELECT 1 FROM evolve_candidates WHERE project_key = ? AND thread_id = ? AND source = 'deterministic' AND kind = 'fact' AND evidence LIKE 'Worktree dirty snapshot%' LIMIT 1",
+          )
+          .get(args.projectKey, args.threadId);
+        if (dirtyRow) return true;
+      }
+      const normalized = args.content.trim();
+      const row = db
+        .prepare(
+          "SELECT 1 FROM evolve_candidates WHERE project_key = ? AND kind = ? AND trim(content) = ? LIMIT 1",
+        )
+        .get(args.projectKey, args.kind, normalized);
+      return Boolean(row);
+    },
+
+    rejectAllPendingCandidates(projectKey: string): number {
+      const result = db
+        .prepare(
+          "UPDATE evolve_candidates SET status = 'rejected', resolved_at = ? WHERE project_key = ? AND status = 'pending'",
+        )
+        .run(Date.now(), projectKey);
+      return Number(result.changes ?? 0);
+    },
+
     listCandidates(args?: {
       readonly projectKey?: string;
       readonly status?: CandidateItemDto["status"] | "all";

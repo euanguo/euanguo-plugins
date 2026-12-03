@@ -189,6 +189,10 @@ export default function register(bb: BbPluginApi): void {
       const candidate = await service.resolveCandidate(input);
       return { candidate };
     },
+    async clearPendingCandidates(input) {
+      const clearedCount = await service.clearPendingCandidates(input.projectKey);
+      return { clearedCount };
+    },
     async getWikiPage(input) {
       const page = await service.getWikiPage(input.projectKey, input.id);
       return { page };

@@ -141,7 +141,11 @@ export function listSkillsFromDirectories(args: {
         parseFrontmatterField(md, "disable-model-invocation") === "true";
 
       let boundCommit = headCommit;
-      if (args.evolveRoot && source === "upstream-bundled") {
+      if (
+        args.evolveRoot &&
+        source === "upstream-bundled" &&
+        args.upstream.workflowSkills
+      ) {
         try {
           const bound = args.upstream.workflowSkills.bindWorkflowSkill(
             args.evolveRoot,

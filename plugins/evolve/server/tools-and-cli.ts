@@ -424,12 +424,15 @@ export function registerEvolveToolsAndCli(
           service.loadSettings(),
         ]);
         const projects = service.syncCache.listProjectSummaries(service.store, settings);
+        const closeoutTarget = settings.extractorProviderId
+          ? `${settings.extractorProviderId}/${settings.extractorModel ?? "default"}@${settings.extractorReasoningLevel ?? "default"}`
+          : "default";
         return {
           exitCode: 0,
           stdout: asJson
             ? JSON.stringify({ diagnostics, settings, projects }, null, 2)
             : [
-                `upstream: ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamLoaded ? "loaded" : "not-loaded"}) | mode: ${settings.activationMode}`,
+                `upstream: ${diagnostics.upstreamName}@${diagnostics.upstreamVersion} (${diagnostics.upstreamLoaded ? "loaded" : "not-loaded"}) | mode: ${settings.activationMode} | closeout: ${closeoutTarget}`,
                 `jieba: ${diagnostics.jiebaAvailable ? "ready" : "missing"} | codegraph: ${diagnostics.codegraphAvailable ? "ready" : "missing"}`,
                 `projects (${projects.length}): ${projects.map((p) => `${p.displayName}[${p.projectKey}]:${p.enabled ? "on" : "off"}`).join(", ") || "(none yet)"}`,
               ].join("\n"),

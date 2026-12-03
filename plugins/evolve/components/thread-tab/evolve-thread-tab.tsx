@@ -43,6 +43,7 @@ import { useEvolveThreadContext } from "../../hooks/use-evolve-data.ts";
 import type { MemoryItemDto } from "../../lib/schemas/evolve.ts";
 import { EVOLVE_PANEL_PATH, formatEvolveSubPath } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { EvolveMarkGlyph } from "../ui/evolve-icon.tsx";
 
 export function EvolveThreadTab({
   threadId,
@@ -155,7 +156,7 @@ export function EvolveThreadTab({
           <CardHeader className="space-y-1 p-3 pb-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
-                <Icon name="Workflow" className="size-3.5 shrink-0 text-primary" />
+                <EvolveMarkGlyph className="size-3.5 shrink-0 text-primary" />
                 <CardTitle className="truncate text-sm">
                   {snap?.projectName ?? "识别当前项目中..."}
                 </CardTitle>

@@ -11,7 +11,7 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 - **Per-project opt-in / opt-out activation**: Configure which BB projects enable Evolve (or exclude unwanted projects via `all_except_excluded` / `allowlist` modes) in Settings, the Workbench scope dialog, sidebar quick switch, or `bb evolve enable|disable` — hiding disabled projects from the sidebar and keeping their agents and Closeout pipelines silent.
 - **Sandboxed CodeGraph**: Host workers index each worktree through an isolated external symlink-forest sandbox under `<hostDataDir>/sandboxes/<projectKey>/<worktreeKey>/` so `.codegraph/` and Git exclude writes stay strictly outside user repositories.
 - **External Private Git Skill & Overlay Versioning**: Project Rule Overlays (`overlays/RULES_OVERLAY.md`) and mirrored `skills/` live inside an isolated private Git repo inside `<evolveRoot>`, allowing upstream `WorkflowStore` / `bindWorkflowSkill` commit pinning cleanly offline.
-- **Graceful `--omit=optional` Runtime Recovery**: Memory, Wiki, Overlays, Sessions, and Closeout run out of the box even when optional native platform addons were skipped; users can install native `@node-rs/jieba` + `@colbymchenry/codegraph` binaries into plugin-private runtime storage with one click or `bb evolve`.
+- **Graceful `--omit=optional` Runtime Recovery & Upgrade-Resilient Bridge**: Resolves upstream `package.json` `exports` first and capability-probes optional modules cleanly; validate future upstream releases with `npm run sync:upstream -- --check`. Memory, Wiki, Overlays, Sessions, and Closeout run out of the box even when optional native platform addons were skipped; users can install native `@node-rs/jieba` + `@colbymchenry/codegraph` binaries into plugin-private runtime storage with one click or `bb evolve setup`.
 
 ## Features & Surfaces
 
@@ -22,6 +22,9 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 - **Thread Right Panel (`experimental_tab`) & Context Row (`experimental_threadContextCardRow`)**:
   - Live *"What Agent Sees"* injection preview (`bb.agents.configure` envelope, budget progress, active Rule Overlays, top constraints).
   - Cross-engine quick recall (`Memory` + `Wiki` + `CodeGraph`) with one-click insert into Composer, quick manual memory capture, and on-demand Closeout extraction.
+- **Settings & Cascading Model Picker (`settingsSection` + dedicated `evolve-mark` footer button)**:
+  - Cascading BB Provider / Model / Reasoning Level dropdowns sourced live from BB's installed provider registry and model catalog (`experimental_useProviders()` + `sdk.providers.models()`), forwarded to Closeout extraction threads.
+  - Per-project opt-in / opt-out management, runtime capability diagnostics, and one-click navigation back to the Evolve Workbench.
 - **Agent Tools (`evolve_*`) & Bundled Skills**:
   - Native tools: `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, `evolve_closeout`.
   - Bundled upstream skills: `ew-orchestrate`, `ew-knowledge`, `ew-odyssey`, `ew-swarm`, `ew-impeccable`, `ew-prototype`, `ew-skill-design`, `workflow-evolve`, plus BB bridge guide `evolve`.
