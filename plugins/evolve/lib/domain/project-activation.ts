@@ -1,7 +1,9 @@
 import type {
+  ActivationReason,
   EvolveSettingsDto,
   ProjectActivationMode,
   ProjectSummary,
+  WorkspaceTopology,
 } from "../schemas/evolve.ts";
 
 export type ProjectActivationSettings = Pick<
@@ -23,6 +25,7 @@ function dedupeKeys(keys: readonly string[]): string[] {
 
 /**
  * Resolves whether Evolve is active for a given canonical `projectKey`.
+ * - Explicit exclusions always win.
  * - `"all_except_excluded"` (default): active unless listed in `disabledProjectKeys`.
  * - `"allowlist"`: active only when explicitly listed in `enabledProjectKeys`.
  */
@@ -33,16 +36,69 @@ export function isProjectEnabled(
   if (!projectKey) {
     return settings.activationMode === "all_except_excluded";
   }
+  if (settings.disabledProjectKeys.includes(projectKey)) {
+    return false;
+  }
   if (settings.activationMode === "allowlist") {
     return settings.enabledProjectKeys.includes(projectKey);
   }
-  return !settings.disabledProjectKeys.includes(projectKey);
+  return true;
+}
+
+/**
+ * Resolves effective activation for both standalone repositories and multi-repo
+ * composite workspaces.
+ *
+ * Precedence:
+ * 1. `explicit-disabled` (`disabledProjectKeys`)
+ * 2. `explicit-enabled` (`enabledProjectKeys`)
+ * 3. `inherited-member` (composite workspaces activate if any active non-muted member is enabled)
+ * 4. `default-mode`
+ */
+export function resolveProjectActivation(
+  projectKey: string | null | undefined,
+  settings: ProjectActivationSettings,
+  options?: {
+    readonly topology?: WorkspaceTopology;
+    readonly memberProjectKeys?: readonly string[];
+  },
+): {
+  readonly enabled: boolean;
+  readonly reason: ActivationReason;
+} {
+  if (!projectKey) {
+    return {
+      enabled: settings.activationMode === "all_except_excluded",
+      reason: "default-mode",
+    };
+  }
+  if (settings.disabledProjectKeys.includes(projectKey)) {
+    return { enabled: false, reason: "explicit-disabled" };
+  }
+  if (settings.enabledProjectKeys.includes(projectKey)) {
+    return { enabled: true, reason: "explicit-enabled" };
+  }
+  if (
+    options?.topology === "composite-workspace" &&
+    options.memberProjectKeys &&
+    options.memberProjectKeys.length > 0
+  ) {
+    const anyMemberEnabled = options.memberProjectKeys.some((memberKey) =>
+      isProjectEnabled(memberKey, settings),
+    );
+    return { enabled: anyMemberEnabled, reason: "inherited-member" };
+  }
+  return {
+    enabled: isProjectEnabled(projectKey, settings),
+    reason: "default-mode",
+  };
 }
 
 export function toggleProjectActivation(
   settings: ProjectActivationSettings,
   projectKey: string,
   enabled: boolean,
+  options?: { readonly isComposite?: boolean },
 ): ProjectActivationSettings {
   const key = projectKey.trim();
   if (!key) return settings;
@@ -52,12 +108,21 @@ export function toggleProjectActivation(
 
   if (enabled) {
     disabledSet.delete(key);
-    if (settings.activationMode === "allowlist" || enabledSet.size > 0) {
+    if (
+      settings.activationMode === "allowlist" ||
+      enabledSet.size > 0 ||
+      options?.isComposite
+    ) {
       enabledSet.add(key);
     }
   } else {
     enabledSet.delete(key);
-    if (settings.activationMode === "all_except_excluded") {
+    // Composite workspaces must also record explicit disable overrides in allowlist
+    // mode so inherited-member activation never silently turns them back on.
+    if (
+      settings.activationMode === "all_except_excluded" ||
+      options?.isComposite
+    ) {
       disabledSet.add(key);
     }
   }
@@ -73,19 +138,25 @@ export function switchActivationMode(
   settings: ProjectActivationSettings,
   nextMode: ProjectActivationMode,
   knownProjectKeys: readonly string[],
+  options?: { readonly compositeProjectKeys?: readonly string[] },
 ): ProjectActivationSettings {
   if (settings.activationMode === nextMode) return settings;
+  const compositeSet = new Set(options?.compositeProjectKeys ?? []);
 
   if (nextMode === "allowlist") {
-    // Preserve all currently active known projects so switching modes never surprises the user.
+    // Preserve all currently active known projects so switching modes never surprises the user,
+    // while retaining explicit composite-workspace exclusions so inherited activation cannot override them.
     const currentlyEnabled =
       settings.enabledProjectKeys.length > 0
         ? dedupeKeys(settings.enabledProjectKeys)
         : knownProjectKeys.filter((k) => isProjectEnabled(k, settings));
+    const preservedDisabled = dedupeKeys(settings.disabledProjectKeys).filter(
+      (k) => compositeSet.has(k),
+    );
     return {
       activationMode: "allowlist",
       enabledProjectKeys: dedupeKeys(currentlyEnabled),
-      disabledProjectKeys: [],
+      disabledProjectKeys: preservedDisabled,
     };
   }
 

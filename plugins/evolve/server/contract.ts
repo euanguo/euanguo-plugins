@@ -15,6 +15,8 @@ import {
   wikiPageDetailSchema,
   wikiPageSummarySchema,
   workflowSessionSchema,
+  workspaceMemberRecordSchema,
+  workspaceMemberRoleSchema,
   worktreeRecordSchema,
 } from "../lib/schemas/evolve.ts";
 import { defineRpcContract } from "../lib/schemas/rpc-contract.ts";
@@ -109,9 +111,31 @@ export const evolveRpcContract = defineRpcContract({
       ]),
       overrideTitle: z.string().optional(),
       overrideContent: z.string().optional(),
+      targetProjectKey: z.string().optional(),
     }),
     output: z.object({
       candidate: candidateItemSchema,
+    }),
+  },
+
+  setWorkspaceMemberRole: {
+    input: z.object({
+      workspaceProjectKey: z.string(),
+      dirName: z.string().min(1),
+      roleOverride: workspaceMemberRoleSchema.nullable(),
+    }),
+    output: z.object({
+      members: z.array(workspaceMemberRecordSchema),
+    }),
+  },
+
+  renameProjectDisplayName: {
+    input: z.object({
+      projectKey: z.string(),
+      customDisplayName: z.string().max(80).nullable(),
+    }),
+    output: z.object({
+      project: projectSummarySchema,
     }),
   },
 
@@ -203,7 +227,7 @@ export const evolveRpcContract = defineRpcContract({
   indexCodegraph: {
     input: z.object({
       projectKey: z.string(),
-      worktreeKey: z.string(),
+      worktreeKey: z.string().optional(),
       mode: z.enum(["sync", "rebuild"]).default("sync"),
     }),
     output: z.object({
@@ -218,7 +242,7 @@ export const evolveRpcContract = defineRpcContract({
   searchCodegraph: {
     input: z.object({
       projectKey: z.string(),
-      worktreeKey: z.string(),
+      worktreeKey: z.string().optional(),
       query: z.string().min(1),
       limit: z.number().int().min(1).max(50).optional(),
     }),

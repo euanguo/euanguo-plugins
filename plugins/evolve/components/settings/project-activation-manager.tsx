@@ -186,23 +186,43 @@ export function ProjectActivationManager({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Icon
-                      name="FolderGit"
+                      name={
+                        proj.topology === "composite-workspace"
+                          ? "Layers"
+                          : "FolderGit"
+                      }
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
                     <span className="truncate font-medium text-foreground">
                       {proj.displayName}
                     </span>
                     <Pill variant="outline" size="sm">
-                      {`${proj.worktrees.length}wt`}
+                      {proj.topology === "composite-workspace"
+                        ? `多仓 · ${proj.members.length} 仓`
+                        : `${proj.worktrees.length}wt`}
                     </Pill>
+                    {proj.enabled &&
+                    proj.activationReason === "inherited-member" ? (
+                      <Badge
+                        variant="outline"
+                        className="evolve-badge-info border-0 px-1.5 py-0 text-[10px]"
+                      >
+                        继承开启
+                      </Badge>
+                    ) : null}
                     {!proj.enabled ? (
                       <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                        已关闭
+                        {proj.activationReason === "explicit-disabled"
+                          ? "手动关闭"
+                          : "已关闭"}
                       </Badge>
                     ) : null}
                   </div>
                   <div className="truncate font-mono text-[10px] text-muted-foreground">
-                    {proj.normalizedRemote ?? proj.projectKey}
+                    {proj.normalizedRemote ??
+                      (proj.topology === "composite-workspace"
+                        ? `${proj.members.map((m) => m.dirName).join(", ") || proj.projectKey}`
+                        : proj.projectKey)}
                   </div>
                 </div>
                 <Switch

@@ -4,9 +4,25 @@
  */
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import type { ObservedWorktreeFact } from "../lib/domain/project-identity.ts";
+import type {
+  ObservedChildRepoFact,
+  ObservedWorktreeFact,
+} from "../lib/domain/project-identity.ts";
 
 const MAX_WORKTREES = 200;
+export const MAX_COMPOSITE_CHILD_REPOS = 12;
+const MAX_CHILD_SCAN_DIRENTS = 128;
+const SKIP_CHILD_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  ".venv",
+  "__pycache__",
+  "target",
+]);
 const GITDIR_LINE = /^\s*gitdir:\s*(.+?)\s*$/u;
 const HEAD_REF = /^ref:\s*refs\/heads\/(.+?)\s*$/u;
 
@@ -166,6 +182,8 @@ function unobservedFact(path_: string): ObservedWorktreeFact {
     commonDir: null,
     remoteUrl: null,
     worktrees: [],
+    childRepos: [],
+    childReposTruncated: false,
   };
 }
 
@@ -229,6 +247,94 @@ async function containingRepository(
   return null;
 }
 
+async function readRepositoryBranch(
+  repoRoot: string,
+  layout: RepositoryLayout,
+): Promise<string | null> {
+  if (!layout.isMainWorktree) {
+    const dotGitText = await readTextIfPresent(path.join(repoRoot, ".git"));
+    const gitDirRel = dotGitText === null ? null : parseGitDirFile(dotGitText);
+    if (gitDirRel !== null) {
+      const resolvedGitDir = path.resolve(repoRoot, gitDirRel);
+      const linkedHead = await readTextIfPresent(
+        path.join(resolvedGitDir, "HEAD"),
+      );
+      if (linkedHead !== null) {
+        return parseHead(linkedHead).branch;
+      }
+    }
+  }
+  const commonHead = await readTextIfPresent(path.join(layout.commonDir, "HEAD"));
+  return commonHead === null ? null : parseHead(commonHead).branch;
+}
+
+async function scanImmediateChildRepos(rootReal: string): Promise<{
+  readonly childRepos: ObservedChildRepoFact[];
+  readonly truncated: boolean;
+}> {
+  const rawDirents = await readdir(rootReal, { withFileTypes: true }).catch(
+    () => [],
+  );
+  if (rawDirents.length === 0) {
+    return { childRepos: [], truncated: false };
+  }
+
+  // Deterministic order: real directories first, then symlinks, sorted by name.
+  const entries = rawDirents
+    .filter(
+      (entry) =>
+        (entry.isDirectory() || entry.isSymbolicLink()) &&
+        !entry.name.startsWith(".") &&
+        !SKIP_CHILD_DIRS.has(entry.name),
+    )
+    .sort(
+      (a, b) =>
+        Number(a.isSymbolicLink()) - Number(b.isSymbolicLink()) ||
+        a.name.localeCompare(b.name),
+    )
+    .slice(0, MAX_CHILD_SCAN_DIRENTS);
+
+  const childRepos: ObservedChildRepoFact[] = [];
+  const seenRealPaths = new Set<string>();
+
+  for (const entry of entries) {
+    const mountKind = entry.isSymbolicLink() ? "symlink" : "dir";
+    const childPath = path.join(rootReal, entry.name);
+    const childReal = await realPathOrNull(childPath);
+    if (childReal === null || !(await isDirectory(childReal))) continue;
+    if (seenRealPaths.has(childReal)) continue;
+
+    // Strict depth-1 repo check only: never ascend above childReal so plain subfolders inside a repo aren't falsely flagged.
+    const childLayout = await repositoryLayout(childReal);
+    if (childLayout === null) continue;
+    seenRealPaths.add(childReal);
+
+    const [configText, branch] = await Promise.all([
+      readTextIfPresent(path.join(childLayout.commonDir, "config")),
+      readRepositoryBranch(childReal, childLayout),
+    ]);
+
+    childRepos.push({
+      dirName: entry.name,
+      path: childPath,
+      realPath: childReal,
+      mountKind,
+      repositoryRoot: childLayout.repositoryRoot,
+      commonDir: childLayout.commonDir,
+      remoteUrl: configText === null ? null : parseRemoteUrl(configText),
+      branch,
+      isMainWorktree: childLayout.isMainWorktree,
+      isLinkedWorktree: childLayout.isLinkedWorktree,
+    });
+
+    if (childRepos.length > MAX_COMPOSITE_CHILD_REPOS) {
+      return { childRepos: [], truncated: true };
+    }
+  }
+
+  return { childRepos, truncated: false };
+}
+
 async function observeOneWorkspaceFact(
   path_: string,
 ): Promise<ObservedWorktreeFact> {
@@ -239,7 +345,14 @@ async function observeOneWorkspaceFact(
   const exactLayout = await repositoryLayout(real);
   const layout = exactLayout ?? (await containingRepository(real));
   if (layout === null) {
-    return { ...unobserved, realPath: real, isDirectory: true };
+    const scanned = await scanImmediateChildRepos(real);
+    return {
+      ...unobserved,
+      realPath: real,
+      isDirectory: true,
+      childRepos: scanned.childRepos,
+      childReposTruncated: scanned.truncated,
+    };
   }
   const config = await readTextIfPresent(path.join(layout.commonDir, "config"));
   return {
@@ -253,6 +366,8 @@ async function observeOneWorkspaceFact(
     commonDir: layout.commonDir,
     remoteUrl: config === null ? null : parseRemoteUrl(config),
     worktrees: await listWorktrees(layout.commonDir, layout.repositoryRoot),
+    childRepos: [],
+    childReposTruncated: false,
   };
 }
 

@@ -227,6 +227,42 @@ function mapUpstreamCandidateKind(
   return "decision";
 }
 
+export function inferSuggestedTargetProjectKey(args: {
+  readonly title: string;
+  readonly content: string;
+  readonly memberDirToProjectKey?: ReadonlyMap<string, string>;
+  readonly dirtyFilesByMember?: ReadonlyMap<string, number>;
+}): string | null {
+  const dirMap = args.memberDirToProjectKey;
+  if (!dirMap || dirMap.size === 0) return null;
+
+  const combined = `${args.title}\n${args.content}`.toLowerCase();
+  const matchedKeys = new Set<string>();
+  for (const [dirName, projectKey] of dirMap.entries()) {
+    const escaped = dirName
+      .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+      .toLowerCase();
+    const pattern = new RegExp(
+      `(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`,
+      "u",
+    );
+    if (pattern.test(combined)) {
+      matchedKeys.add(projectKey);
+    }
+  }
+  if (matchedKeys.size === 1) {
+    return [...matchedKeys][0] ?? null;
+  }
+
+  if (args.dirtyFilesByMember && args.dirtyFilesByMember.size === 1) {
+    const [onlyDir] = [...args.dirtyFilesByMember.keys()];
+    if (onlyDir) {
+      return dirMap.get(onlyDir) ?? null;
+    }
+  }
+  return null;
+}
+
 export async function runCloseoutCapturePipeline(args: {
   readonly bb: BbPluginApi;
   readonly store: ReturnType<typeof createEvolveRepoStore>;
@@ -237,6 +273,8 @@ export async function runCloseoutCapturePipeline(args: {
   readonly environmentId: string | null;
   readonly worktreeKey: string | null;
   readonly worktreeDirtyFiles: readonly string[];
+  readonly memberDirToProjectKey?: ReadonlyMap<string, string>;
+  readonly dirtyFilesByMember?: ReadonlyMap<string, number>;
   readonly threadId: string;
   readonly trigger: CaptureRecordDto["trigger"];
   readonly closeoutMode: CloseoutMode;
@@ -280,6 +318,12 @@ export async function runCloseoutCapturePipeline(args: {
       title: sig.title,
       content: sig.content,
       evidence: sig.evidence,
+      suggestedTargetProjectKey: inferSuggestedTargetProjectKey({
+        title: sig.title,
+        content: sig.content,
+        memberDirToProjectKey: args.memberDirToProjectKey,
+        dirtyFilesByMember: args.dirtyFilesByMember,
+      }),
       status: "pending",
       createdAt: now,
       resolvedAt: null,
@@ -336,6 +380,9 @@ export async function runCloseoutCapturePipeline(args: {
         ) {
           continue;
         }
+        const candTitle =
+          upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
+          "Closeout 候选记忆";
         const cand: CandidateItemDto = {
           id: `hc_${harvest.id}_${upstreamCand.id}`,
           projectKey: args.projectKey,
@@ -343,11 +390,15 @@ export async function runCloseoutCapturePipeline(args: {
           threadId: args.threadId,
           source: "upstream-harvest",
           kind: mappedKind,
-          title:
-            upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
-            "Closeout 候选记忆",
+          title: candTitle,
           content: upstreamCand.content,
           evidence: upstreamCand.sources.join(", ") || null,
+          suggestedTargetProjectKey: inferSuggestedTargetProjectKey({
+            title: candTitle,
+            content: upstreamCand.content,
+            memberDirToProjectKey: args.memberDirToProjectKey,
+            dirtyFilesByMember: args.dirtyFilesByMember,
+          }),
           status: "pending",
           createdAt: Date.now(),
           resolvedAt: null,

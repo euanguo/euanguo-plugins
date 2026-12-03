@@ -6,7 +6,6 @@ import {
   isInternalEvolveThread,
 } from "./bridge/runtime-context.ts";
 import type { UpstreamCoreBundle } from "./bridge/upstream-loader.ts";
-import { isProjectEnabled } from "./lib/domain/project-activation.ts";
 import { computeProjectIdentity } from "./lib/domain/project-identity.ts";
 import {
   EVOLVE_CODEGRAPH_CHANNEL,
@@ -78,7 +77,7 @@ export default function register(bb: BbPluginApi): void {
         environmentPath: ctx.environment.path,
       }).projectKey;
 
-    if (!isProjectEnabled(candidateKey, settings)) {
+    if (!service.isEffectiveProjectEnabled(candidateKey, settings)) {
       if (!match.snapshot) {
         queueMicrotask(() => {
           void service
@@ -100,6 +99,10 @@ export default function register(bb: BbPluginApi): void {
       };
     }
 
+    const federatedMembers =
+      match.snapshot?.topology === "composite-workspace"
+        ? service.getFederatedContextInputs(match.snapshot.projectKey, settings)
+        : [];
     const { instructions } = buildEvolveDynamicInstructions({
       snapshot: match.snapshot,
       projectName: ctx.project.name,
@@ -107,6 +110,7 @@ export default function register(bb: BbPluginApi): void {
       branchName: ctx.environment.branchName ?? match.worktree?.branch ?? null,
       budgetChars: settings.contextBudgetChars,
       maxMemories: settings.maxInjectedMemories,
+      federatedMembers,
     });
 
     // Record lightweight binding asynchronously without blocking configure().
@@ -189,6 +193,14 @@ export default function register(bb: BbPluginApi): void {
       const candidate = await service.resolveCandidate(input);
       return { candidate };
     },
+    async setWorkspaceMemberRole(input) {
+      const members = await service.setWorkspaceMemberRole(input);
+      return { members };
+    },
+    async renameProjectDisplayName(input) {
+      const project = await service.renameProjectDisplayName(input);
+      return { project };
+    },
     async clearPendingCandidates(input) {
       const clearedCount = await service.clearPendingCandidates(input.projectKey);
       return { clearedCount };
@@ -268,9 +280,14 @@ export default function register(bb: BbPluginApi): void {
           ? bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null)
           : Promise.resolve(null),
       ]);
+      const sourceMatch =
+        project?.sources?.find((s) => s.hostId === env?.hostId) ??
+        project?.sources?.find((s) => s.isDefault) ??
+        project?.sources?.[0];
       const cached = service.syncCache.lookupSync({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectSourcePath: sourceMatch?.path ?? null,
         gitRemoteUrl: project?.gitRemoteUrl ?? null,
         environmentPath: env?.path ?? null,
       });
@@ -288,6 +305,7 @@ export default function register(bb: BbPluginApi): void {
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
         bbProjectRemote: project?.gitRemoteUrl ?? null,
+        bbProjectSourcePath: sourceMatch?.path ?? null,
         environmentId: env?.id ?? thread.environmentId,
         environmentPath: env?.path ?? null,
         branchName: env?.name ?? null,
@@ -296,6 +314,7 @@ export default function register(bb: BbPluginApi): void {
       const refreshed = service.syncCache.lookupSync({
         bbProjectId: project?.id ?? thread.projectId,
         bbProjectName: project?.name ?? null,
+        bbProjectSourcePath: sourceMatch?.path ?? null,
         gitRemoteUrl: project?.gitRemoteUrl ?? null,
         environmentPath: env?.path ?? null,
       });

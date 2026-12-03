@@ -14,6 +14,13 @@ import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -23,12 +30,14 @@ import {
 } from "@bb-ui/table";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
+import type { WorkspaceMemberRole } from "../../lib/schemas/evolve.ts";
 import type { EvolveSection } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface OverviewViewProps {
   readonly detail: ProjectDetailData;
   readonly onNavigateSection: (section: EvolveSection) => void;
+  readonly onSelectProject?: (projectKey: string) => void;
   readonly onRefresh: () => void;
 }
 
@@ -44,14 +53,22 @@ function statusBadgeClass(status: string): string {
 export function OverviewView({
   detail,
   onNavigateSection,
+  onSelectProject,
   onRefresh,
 }: OverviewViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { project, worktrees, pendingCandidates, captures } = detail;
+  const isComposite = project.topology === "composite-workspace";
+  const memberNameByKey = new Map(
+    project.members
+      .filter((m) => m.effectiveRole !== "muted" && m.enabled)
+      .map((m) => [m.memberProjectKey, m.dirName]),
+  );
 
   const handleCodegraph = async (
+    targetProjectKey: string,
     worktreeKey: string,
     mode: "sync" | "rebuild",
   ) => {
@@ -59,7 +76,7 @@ export function OverviewView({
     setActionError(null);
     try {
       const res = await rpc.call("indexCodegraph", {
-        projectKey: project.projectKey,
+        projectKey: targetProjectKey,
         worktreeKey,
         mode,
       });
@@ -72,9 +89,28 @@ export function OverviewView({
     }
   };
 
+  const handleMemberRoleChange = async (dirName: string, nextValue: string) => {
+    setBusyKey(`role:${dirName}`);
+    setActionError(null);
+    try {
+      await rpc.call("setWorkspaceMemberRole", {
+        workspaceProjectKey: project.projectKey,
+        dirName,
+        roleOverride:
+          nextValue === "auto" ? null : (nextValue as WorkspaceMemberRole),
+      });
+      onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleCandidate = async (
     candidateId: string,
     action: "approve_memory" | "promote_overlay" | "promote_wiki" | "reject",
+    targetProjectKey?: string | null,
   ) => {
     setBusyKey(candidateId);
     setActionError(null);
@@ -83,6 +119,11 @@ export function OverviewView({
         projectKey: project.projectKey,
         candidateId,
         action,
+        ...(targetProjectKey &&
+        targetProjectKey !== project.projectKey &&
+        memberNameByKey.has(targetProjectKey)
+          ? { targetProjectKey }
+          : {}),
       });
       onRefresh();
     } catch (err) {
@@ -181,7 +222,243 @@ export function OverviewView({
         </Card>
       </div>
 
-      {/* Zero-Intrusion Worktree Matrix */}
+      {/* Federated Members Card for Multi-Repo Composite Workspaces */}
+      {isComposite ? (
+        <Card className="min-w-0">
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <CardTitle className="flex items-center gap-1.5 text-base">
+                  <Icon name="Layers" className="size-4 text-primary" />
+                  联邦成员仓库 ({project.members.length})
+                </CardTitle>
+                <CardDescription className="space-y-1 text-xs">
+                  <div>
+                    按物理拓扑自动发现一级子目录与软链 Git 仓：实体子目录默认为主仓（自动注入长期规则），符号链接默认为参考仓（按需检索不挤占上下文预算）。
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>统一识别键</span>
+                    <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
+                      {project.projectKey}
+                    </code>
+                    <span>（来源：{project.identitySource}）</span>
+                  </div>
+                </CardDescription>
+              </div>
+              <Badge className="evolve-badge-success shrink-0 border-0">
+                <Icon name="Lock" className="mr-1 size-3" />
+                业务目录 0 写入
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {project.members.length === 0 ? (
+              <EmptyState
+                icon="Layers"
+                message="该多仓目录当前未探测到一级成员 Git 仓库。"
+              />
+            ) : (
+              <>
+                <div className="space-y-2 md:hidden">
+                  {project.members.map((m) => (
+                    <div
+                      key={m.dirName}
+                      className="space-y-2 rounded-md border border-border p-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Icon name="FolderGit" className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-mono font-medium">{m.dirName}</span>
+                          <Pill variant="outline" size="sm">
+                            {m.mountKind === "symlink" ? "symlink" : "dir"}
+                          </Pill>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={statusBadgeClass(m.codegraphStatus)}
+                        >
+                          {m.codegraphStatus}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="truncate">
+                          {m.memberDisplayName}
+                          {m.branch ? ` · ${m.branch}` : ""}
+                        </span>
+                        {!m.enabled ? (
+                          <Badge variant="secondary" className="px-1 py-0 text-[10px]">
+                            成员未启用
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Select
+                          value={m.roleOverride ?? "auto"}
+                          disabled={busyKey === `role:${m.dirName}`}
+                          onValueChange={(val) => void handleMemberRoleChange(m.dirName, val)}
+                        >
+                          <SelectTrigger className="h-7 w-40 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent data-bb-plugin="evolve">
+                            <SelectItem value="auto">
+                              自动 ({m.mountKind === "symlink" ? "参考仓" : "主仓"})
+                            </SelectItem>
+                            <SelectItem value="primary">主仓 (auto-inject)</SelectItem>
+                            <SelectItem value="reference">参考仓 (on-demand)</SelectItem>
+                            <SelectItem value="muted">忽略 (muted)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <div className="flex items-center gap-1.5">
+                          {onSelectProject ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => onSelectProject(m.memberProjectKey)}
+                            >
+                              进入子仓
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyKey === m.memberWorktreeKey}
+                            onClick={() =>
+                              void handleCodegraph(
+                                m.memberProjectKey,
+                                m.memberWorktreeKey,
+                                "sync",
+                              )
+                            }
+                          >
+                            建图
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden md:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>挂载子目录</TableHead>
+                        <TableHead>归属子仓 / 分支</TableHead>
+                        <TableHead>联邦角色</TableHead>
+                        <TableHead>CodeGraph</TableHead>
+                        <TableHead className="text-right">操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {project.members.map((m) => (
+                        <TableRow key={m.dirName}>
+                          <TableCell className="whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <Icon name="FolderGit" className="size-3.5 text-muted-foreground" />
+                              <span className="font-mono text-xs font-medium">{m.dirName}</span>
+                              <Pill variant="outline" size="sm">
+                                {m.mountKind === "symlink" ? "symlink" : "dir"}
+                              </Pill>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <span className="font-medium text-foreground">
+                                {m.memberDisplayName}
+                              </span>
+                              {m.branch ? (
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  · {m.branch}
+                                </span>
+                              ) : null}
+                              {!m.enabled ? (
+                                <Badge variant="secondary" className="px-1 py-0 text-[10px]">
+                                  未开启
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Select
+                              value={m.roleOverride ?? "auto"}
+                              disabled={busyKey === `role:${m.dirName}`}
+                              onValueChange={(val) =>
+                                void handleMemberRoleChange(m.dirName, val)
+                              }
+                            >
+                              <SelectTrigger className="h-7 w-40 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent data-bb-plugin="evolve">
+                                <SelectItem value="auto">
+                                  自动 ({m.mountKind === "symlink" ? "参考" : "主仓"})
+                                </SelectItem>
+                                <SelectItem value="primary">主仓 (auto-inject)</SelectItem>
+                                <SelectItem value="reference">参考仓 (on-demand)</SelectItem>
+                                <SelectItem value="muted">忽略 (muted)</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant="outline"
+                              className={statusBadgeClass(m.codegraphStatus)}
+                            >
+                              {m.codegraphStatus}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {onSelectProject ? (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => onSelectProject(m.memberProjectKey)}
+                                >
+                                  查看子仓
+                                  <Icon name="ArrowRight" className="ml-1 size-3" />
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busyKey === m.memberWorktreeKey}
+                                onClick={() =>
+                                  void handleCodegraph(
+                                    m.memberProjectKey,
+                                    m.memberWorktreeKey,
+                                    "sync",
+                                  )
+                                }
+                              >
+                                <Icon
+                                  name={
+                                    busyKey === m.memberWorktreeKey ? "Loading" : "Code"
+                                  }
+                                  className={
+                                    busyKey === m.memberWorktreeKey
+                                      ? "mr-1 size-3 animate-spin"
+                                      : "mr-1 size-3"
+                                  }
+                                />
+                                建图
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Zero-Intrusion Worktree Matrix (single-repo / plain-directory) */}
+      {!isComposite ? (
       <Card className="min-w-0">
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -262,7 +539,9 @@ export function OverviewView({
                         size="sm"
                         variant="outline"
                         disabled={busyKey === wt.worktreeKey}
-                        onClick={() => handleCodegraph(wt.worktreeKey, "sync")}
+                        onClick={() =>
+                          handleCodegraph(project.projectKey, wt.worktreeKey, "sync")
+                        }
                       >
                         <Icon
                           name={busyKey === wt.worktreeKey ? "Loading" : "Code"}
@@ -335,7 +614,9 @@ export function OverviewView({
                             size="sm"
                             variant="outline"
                             disabled={busyKey === wt.worktreeKey}
-                            onClick={() => handleCodegraph(wt.worktreeKey, "sync")}
+                            onClick={() =>
+                              handleCodegraph(project.projectKey, wt.worktreeKey, "sync")
+                            }
                           >
                             <Icon
                               name={
@@ -359,6 +640,7 @@ export function OverviewView({
           )}
         </CardContent>
       </Card>
+      ) : null}
 
       {/* Pending Candidates & Captures Two-Column Row */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -389,10 +671,19 @@ export function OverviewView({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline" className="text-[10px]">
                           {cand.kind}
                         </Badge>
+                        {cand.suggestedTargetProjectKey &&
+                        memberNameByKey.has(cand.suggestedTargetProjectKey) ? (
+                          <Badge
+                            variant="outline"
+                            className="evolve-badge-info border-0 text-[10px]"
+                          >
+                            回流 → {memberNameByKey.get(cand.suggestedTargetProjectKey)}
+                          </Badge>
+                        ) : null}
                         <span className="truncate text-sm font-medium">
                           {cand.title}
                         </span>
@@ -407,7 +698,13 @@ export function OverviewView({
                       size="sm"
                       variant="default"
                       disabled={busyKey === cand.id}
-                      onClick={() => handleCandidate(cand.id, "approve_memory")}
+                      onClick={() =>
+                        handleCandidate(
+                          cand.id,
+                          "approve_memory",
+                          cand.suggestedTargetProjectKey,
+                        )
+                      }
                     >
                       批准入记忆
                     </Button>
@@ -415,7 +712,13 @@ export function OverviewView({
                       size="sm"
                       variant="secondary"
                       disabled={busyKey === cand.id}
-                      onClick={() => handleCandidate(cand.id, "promote_overlay")}
+                      onClick={() =>
+                        handleCandidate(
+                          cand.id,
+                          "promote_overlay",
+                          cand.suggestedTargetProjectKey,
+                        )
+                      }
                     >
                       升格为规则 Overlay
                     </Button>
@@ -423,7 +726,13 @@ export function OverviewView({
                       size="sm"
                       variant="outline"
                       disabled={busyKey === cand.id}
-                      onClick={() => handleCandidate(cand.id, "promote_wiki")}
+                      onClick={() =>
+                        handleCandidate(
+                          cand.id,
+                          "promote_wiki",
+                          cand.suggestedTargetProjectKey,
+                        )
+                      }
                     >
                       写入 Wiki
                     </Button>

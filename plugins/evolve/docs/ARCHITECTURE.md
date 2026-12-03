@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **零侵入业务仓（Zero-Intrusion）** | 禁止向任意业务项目或 Worktree 目录写入/修改/删除任何文件（不创建 `.evolve/`、`.codegraph/`、`wiki/`、`AGENTS.md`、`skills/`、不修改 `.git/info/exclude`、不产生业务仓 Git commit） | 所有上游 `root` 定向至 BB 外置项目库；Runtime Context 通过 BB `configure()` 内存态注入 |
 | **内嵌上游内核（Embed, Don't Rewrite）** | 复用上游 `self-evolving-workflow` 的 `./memory`、`./wiki`、`./orchestrator`、`./code`、`.`、`./http` 与 `skills/` 资产 | 仅围绕“外置路径重定向 + BB 生命周期适配 + CodeGraph 外部沙盒 + BB UI”编写薄桥接层 |
-| **全 Worktree 自动感知与项目级共享** | 业务项目主仓、BB 托管 worktree、Harbor Feature worktree、以及磁盘手工 `git worktree add` 派生目录均被识别为同一 `projectKey` | Host 侧执行 Git `commonDir` + `remoteUrl` 归一化；同一项目所有 Worktree 共享同一外置 `evolveRoot` |
+| **全 Worktree 与多仓拓扑感知** | 主仓、BB/磁盘 Worktree 共享同一 `projectKey`；非 Git 多仓工作区与容器子目录按纯文件系统物理拓扑独立识别并自动联邦成员仓，绝不串台 | Host 侧只读扫描 `.git` 与 `depth=1` 子仓拓扑（最多 12 仓防误伤大目录）；单仓按 `commonDir` + `remoteUrl` 归一，多仓按 `dir:<realPath>` 隔离并关联成员仓 |
 | **Skill 无侵入自进化（Overlay + Bundled）** | 不往业务仓注入 `skills/`；保持上游技能可按 Git commit 钉扎与回放评估 | 插件内置上游 `skills/`；项目专属演进规则与 Skill 补丁落在外置 `<evolveRoot>` 私有 Git 仓中并合成为 Project Rule Overlays |
 | **全套 BB UI + Harbor 工程底座** | 左侧主栏 `navPanel`（带 `experimental_sidebar` 与徽章）+ 线程右侧 `experimental_tab` 一期同步交付 | 引入 `packages/bb-ui` 全套组件（`sync-bb-ui.mjs` 同步），复用 Harbor 浮层协调、实时防抖、语义色调与 RPC 契约机制 |
 
@@ -96,49 +96,36 @@ flowchart TB
 
 ## 4. 四大“桥接（Bridge）”核心机制详述
 
-### 4.1 桥接一：Project & Worktree 统一识别、按项目启停与外置 `evolveRoot` 映射
+### 4.1 桥接一：纯拓扑工作区识别、按项目/继承启停与外置 `evolveRoot` 映射
 
-**解决痛点**：用户在主仓库、BB 新建 Worktree、Harbor Feature Worktree 或终端 `git worktree add` 目录之间切换对话时，传统做法每个目录一份独立上下文或往业务目录写 `.evolve/`。本插件在零修改业务仓的前提下让它们**共享同一个 `projectKey` 与外置 `evolveRoot`**。
+**解决痛点**：在单仓多 Worktree 与多仓组合工作区/容器目录场景下，既要让同一仓库的所有 Worktree 自动共享同一 `projectKey` 与外置库，又要避免不同的非 Git 工作区或容器子目录互相坍缩串台——同时**不耦合任何第三方多仓插件的私有格式**。
 
-1. **三层识别优先级（Host 侧同步/缓存解析，借鉴 Harbor `lib/domain/repo-identity.ts`）**：
-   - `git rev-parse --git-common-dir` 归一化绝对路径（天然把同一仓库的 main checkout 与任意 `git worktree` 折叠到同一个 `commonDir`）；
-   - `git remote get-url origin` 归一化规范远端标识（`github.com/org/repo` 形式），用于跨本地克隆/迁移目录匹配；
-   - 回退到 BB `context.project.id` 或规范化根目录路径哈希（支持纯本地非 Git 项目）。
-   - 同时计算当前工作目录的 `worktreeKey = sha256(realpath(environment.path))`，标记 `isMainWorktree` 与当前分支名。
-2. **外置根目录分发**：
-   - 将解析结果写入 `data.db` 的 `project_registry` 表，并分配确定性的外置根目录：
-     `evolveRoot = path.join(paths.dataDir, "projects", projectKey)`
-   - 上游 `MemoryStore`、`Wiki`、`WorkflowStore`、`KnowledgeStore`、`closeout` 全量接收 `evolveRoot` 作为工程根目录参数。
-   - **效果**：业务项目下连 `.evolve` 文件夹名都不会出现；所有 Worktree 读写的是同一个外置记忆库与 Wiki。
+1. **三类通用物理拓扑（Host 纯文件系统探测 + `project-identity.ts`）**：
+   - **`single-repo`**：自身或祖先目录含 `.git`。按 `git-remote` → `git-common-dir` 归一化生成 `projectKey`，绝不向下扫描子目录（保护 monorepo 与 submodule）。
+   - **`composite-workspace`**：自身及祖先不含 `.git`，且 `depth = 1` 直接子目录/软链包含 `1..12` 个 Git 仓（超过 `MAX_COMPOSITE_CHILD_REPOS = 12` 自动降级为 `plain-directory`，防止打开大根目录上下文爆炸）。工作区本身按 `dir:<realPath>` 独立建库，同时把每个成员子仓注册为标准 `single-repo` 并写入 `evolve_workspace_members`（保留用户手动覆盖的 `role_override`：`primary | reference | muted`；默认实体子目录 `dir` 为 `primary`，软链 `symlink` 为 `reference`）。
+   - **`plain-directory`**：已确认非 Git 且无有效组合子仓的目录，优先按 `dir:<realPath>` 隔离；仅当 Host 离线且非容器子路径时，才慎重使用唯一 `bb-project` 兜底（同时 `syncBbProjects` 自动清理已被独立子目录替代的空 `bb-project` 容器壳）。
+2. **外置根目录与继承式启停**：
+   - 将解析结果写入 `data.db` 的 `evolve_projects`、`evolve_worktrees` 与 `evolve_workspace_members` 表，并分配外置根目录 `<storageRoot>/projects/<projectKey>`。
+   - **继承启停（`resolveProjectActivation`）**：优先级为 `explicit-disabled` > `explicit-enabled` > `inherited-member`（多仓工作区任一非 `muted` 成员仓开启即自动激活） > `default-mode`。
+   - 软链成员仓的 `member_worktree_key` 直接对齐其真实路径 `deterministicHex64(realPath)`，从而零重复复用源仓库已有的 worktree 与 CodeGraph 沙盒。
 
-### 4.2 桥接二：零侵入运行时上下文注入、工具桥接与 Closeout 捕获
+### 4.2 桥接二：两层联邦上下文注入、工具扇出与 Closeout 跨仓回流
 
-**解决痛点**：上游 CLI 通过 `evolve install` 向业务仓写入 `AGENTS.md` / `.claude/hooks.json` / `skills/`，并通过 IDE hook 在每回合拉起提炼。BB 插件全面用 SDK 生命周期能力“无形接管”；同时支持按项目维度显式启停（`activationMode: "all_except_excluded" | "allowlist"` + `isProjectEnabled()`），未开启项目返回 `{ tools: [], skills: [] }` 且跳过 Closeout 与侧栏展示。
+**解决痛点**：上游 CLI 通过 `evolve install` 向业务仓写入 `AGENTS.md` / `.claude/hooks.json` / `skills/`，并通过 IDE hook 在每回合拉起提炼。BB 插件全面用 SDK 生命周期能力“无形接管”；同时支持按项目维度显式启停与多仓联邦注入，未开启工作区返回 `{ tools: [], skills: [] }` 且跳过 Closeout 与侧栏展示。
 
-1. **前置条件 —— 同步缓存驱动 `bb.agents.configure`**：
-   - BB 的 `contributeInstructions(ctx)` 是**同步回调**（严禁异步 I/O，且单次贡献总长度上限为 **32,768 chars**）。
-   - 因此插件维护 `ProjectSyncIndexCache`（内存 `Map<projectKey, SyncSnapshot>`）：每当外置库写入新记忆、Rule Overlay 变更、Topic Session 切换或检测到活跃项目时，立即刷新该项目的同步快照（并持久化摘要到 `data.db`，确保插件重启时 `init` 预热完成）。
-   - `configure(ctx)` 在任意线程启动或发送消息时，根据 `ctx.project.id` 与 `ctx.environment.path` **O(1) 同步拼装 Evolve Context Envelope**（严格控在可配置预算如 ≤ 8,000 chars 内）：
-     - 当前识别出的 `projectKey`、`worktree` 分支名及 `evolveRoot` 只读状态标记；
-     - 已激活的 **Project Rule Overlays**（按优先级排序）；
-     - 当前开放 **Topic Session / Run** 摘要与置顶约束（`constraints` / `pitfalls`）；
-     - 引导 Agent 在需要深挖时主动调用 `evolve_*` 工具或内置 `ew-*` Skill。
-2. **原生 Agent Tools（`bb.agents.registerTool`）与 CLI（`bb.cli.register("evolve", ...)`）**：
-   - 将上游核心能力包装为标准结构化工具，供任意 Provider 调用（全部自动定位当前线程的 `evolveRoot` 与 `worktreeKey`，无需 Agent 猜路径）：
-     - `evolve_recall`：调用上游 `MemoryStore.search` + `Wiki` 搜索本项目记忆与百科；
-     - `evolve_record`：向本项目外置 `MemoryStore` 写入决策/约束/避坑记忆（支持直写或进入待审 Candidate）；
-     - `evolve_wiki`：按主题读取/更新/校验外置 `Wiki`（`purpose.md` / `schema.md` / `entries/*`）；
-     - `evolve_session`：驱动上游 `WorkflowStore` 创建/推进 `Topic Session` 与 `Workflow Run`；
-     - `evolve_code`：通过 CodeGraph 沙盒查询符号定义、引用、Impact 影响面与结构概览；
-     - `evolve_closeout`：手动或按需触发当前线程工作收获提炼。
-   - 同时注册 `bb evolve ...` CLI 命令，直接透传到内置上游逻辑（方便终端与脚本/子线程复用，注意遵守 32 MiB 输出上限与参数校验）。
-3. **无侵入事件捕获 & 按需后台提炼（Closeout）**：
-   - 监听 BB 事件总线：
-     - `thread.created` / `thread.active`：确保对应 `projectKey` 的外置 `evolveRoot` 初始化并预热 `ProjectSyncIndexCache`；记录线程与 Worktree 绑定。
-     - `thread.idle` / `thread.archived`：**两阶段提炼策略**：
-       1. **阶段 A（轻量确定性捕获，默认开启）**：快速扫描本轮是否发生代码改动（基于环境 git status / diff 摘要或工具轨迹指纹）、收集线程元数据并写入 `data.db` 的 `capture_queue`，不消耗额外模型 Token；
-       2. **阶段 B（按需后台模型提炼，可配置）**：当捕获信号达到阈值（如存在实质代码变更/多轮排错，或用户点击“立即提炼”）时，通过后台非阻塞任务/只读隔离线程（`visibility: "hidden"` 或直接驱动上游 `harvestConversation` / `retrospective`）从对话文本中抽取结构化记忆、Wiki 更新提案与 Rule Overlay 候选，写入外置 `Pending Candidates` 队列等待用户在左栏/右侧面板一键审阅（或按项目配置自动入库高置信度事实）。
-     - `experimental_environment.removed`：清理对应 Worktree 的 CodeGraph 外部索引目录，释放磁盘空间。
+1. **同步缓存驱动 `bb.agents.configure`（含两层联邦预算装配）**：
+   - BB 的 `contributeInstructions(ctx)` 是**同步回调**（严禁异步 I/O，且单次贡献总长度上限为 **32,768 chars**），由 `ProjectSyncIndexCache` 提供 O(1) 同步快照；`projectKeyByBbProject` 仅索引纯 `single-repo` 项目，彻底杜绝容器目录冷启动串台。
+   - 对 `composite-workspace` 采用 **70% / 30% 两层预算拆分**：~70% 预算公平分配给已启用的 `primary` 成员仓（带 `[dirName]` 来源标注的 Rule Overlays、Binding Wiki 与高优记忆）；`reference` 仓仅列索引提示不占规则预算；~30% 预算用于工作区自身短期记忆与 Topic Sessions。
+2. **原生 Agent Tools 联邦化（`bb.agents.registerTool`）与 CLI**：
+   - `evolve_recall`、`evolve_record`、`evolve_wiki`、`evolve_code` 均新增向后兼容的可选 `repo` 参数（`"all" | "workspace" | <dirName>`）：
+     - 在多仓工作区中，`evolve_recall` 与 `evolve_code(search)` 默认联邦扇出至工作区 + 全部启用且非 `muted` 成员仓（含 `reference` 仓）并标注 `sourceRepo`；
+     - `evolve_record` / `evolve_wiki(upsert)` 默认写向工作区或指定 `primary` 成员仓（拒绝直写 `reference` / `muted` 仓）；
+     - `evolve_code(index)` 绝不对非 Git 工作区根目录暴力建图，而是路由至各 `primary` 成员仓沙盒；
+     - `evolve_session` 与 `evolve_closeout` 继续驱动外置 Topic Sessions 与按需 Closeout 提炼。
+3. **无侵入事件捕获 & 跨仓 Closeout 晋升（Promote）**：
+   - 多仓工作区触发 `thread.idle` / `thread.archived` 时，并行读取各启用 `primary` 成员仓的 `getWorktreeActivity` 汇总 `<dirName>/...` 脏文件，并在写入 Candidate 时自动推断 `suggested_target_project_key`；
+   - 用户可在待审队列中选择直接沉淀在本工作区，或调用 `resolveCandidate(targetProjectKey)` 一键回流写入目标成员子仓的永久 Memory / Rule Overlay / Wiki；
+   - `experimental_environment.removed` 自动清理对应环境 Worktree 的 CodeGraph 沙盒。
 
 ### 4.3 桥接三：Project Rule Overlays + 外置私有 Git 仓（Skill 自进化闭环）
 
@@ -281,7 +268,8 @@ flowchart LR
   - `EvolveWorkbenchPage` 外层采用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，顶部提供 `@bb-ui/select` 项目切换与 `开启项目 (X/Y)` 弹窗，桌面端展示 `<Table>`、移动端（`< md`）自动切换卡片视图消除横向溢出；
   - `MemoryView` 待审队列支持单条编辑审批以及 `ConfirmDeleteDialog` 二次确认的“全部忽略”批量清理；
   - 全部文本/代码/确认弹窗复用 `@get-bb/plugin-sdk/app` 的 `Markdown`、`experimental_SourceCode`、`experimental_DetailRow`、`experimental_ProviderIcon` 与 `@bb-ui/*`（`ConfirmDeleteDialog`、`SettingsSection`、`Select`、`Switch`、`Alert`、`Button`），禁用手写 `<pre>` 与裸 `<button>`；
-  - 通过 `app.experimental_icons.register({ name: "evolve-mark", component: EvolveMarkGlyph })` 统一宿主机槽位与侧栏图标标识，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve。
+  - 通过 `app.experimental_icons.register({ name: "evolve-mark", component: EvolveMarkGlyph })` 统一宿主机槽位与侧栏图标标识，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve；
+  - 多仓工作区交互支持：侧栏分组展示「多仓工作区」与「代码仓与目录」；设置页展示成员数与「继承开启 / 手动关闭」状态；工作台 `OverviewView` 展示「联邦成员仓库」卡片支持角色切换与进入子仓、支持 `@bb-ui/rename-dialog` 重命名显示名；`MemoryView` 待审队列支持目标子仓 Promote；`CodegraphView` 支持全部成员仓联合搜索与单仓建图；`EvolveThreadTab` 展示联邦注入明细。
 
 ---
 
@@ -363,6 +351,8 @@ plugins/evolve/
 └── test/                         # 自动化单测与零侵入集成测试（通过 npm run check 校验）
     ├── project-activation.test.ts
     ├── project-identity.test.ts
+    ├── workspace-topology.test.ts
+    ├── federated-context.test.ts
     ├── external-bridge.test.ts
     ├── codegraph-sandbox.test.ts
     └── ui-subpath-coalesce.test.ts

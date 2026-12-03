@@ -12,6 +12,28 @@ export type ProjectIdentitySource =
   | "bb-project"
   | "directory";
 
+export type WorkspaceTopology =
+  | "single-repo"
+  | "composite-workspace"
+  | "plain-directory";
+
+export type MemberMountKind = "dir" | "symlink";
+
+export type WorkspaceMemberRole = "primary" | "reference" | "muted";
+
+export interface ObservedChildRepoFact {
+  readonly dirName: string;
+  readonly path: string;
+  readonly realPath: string;
+  readonly mountKind: MemberMountKind;
+  readonly repositoryRoot: string;
+  readonly commonDir: string;
+  readonly remoteUrl: string | null;
+  readonly branch: string | null;
+  readonly isMainWorktree: boolean;
+  readonly isLinkedWorktree: boolean;
+}
+
 export interface ObservedWorktreeFact {
   readonly path: string;
   readonly realPath: string | null;
@@ -29,12 +51,15 @@ export interface ObservedWorktreeFact {
     readonly detached: boolean;
     readonly prunable: boolean;
   }[];
+  readonly childRepos?: readonly ObservedChildRepoFact[];
+  readonly childReposTruncated?: boolean;
 }
 
 export interface ResolvedProjectIdentity {
   readonly projectKey: string;
   readonly displayName: string;
   readonly identitySource: ProjectIdentitySource;
+  readonly topology: WorkspaceTopology;
   readonly canonicalInput: string;
   readonly normalizedRemote: string | null;
   readonly commonDir: string | null;
@@ -42,6 +67,27 @@ export interface ResolvedProjectIdentity {
   readonly worktreePath: string;
   readonly worktreeBranch: string | null;
   readonly isMainWorktree: boolean;
+}
+
+export function defaultMemberRoleForMount(
+  mountKind: MemberMountKind,
+): "primary" | "reference" {
+  return mountKind === "symlink" ? "reference" : "primary";
+}
+
+export function effectiveMemberRole(
+  mountKind: MemberMountKind,
+  roleOverride: WorkspaceMemberRole | null | undefined,
+): WorkspaceMemberRole {
+  return roleOverride ?? defaultMemberRoleForMount(mountKind);
+}
+
+export function isSubpathOf(parentPath: string, childPath: string): boolean {
+  const parent = normalizeFsPath(parentPath);
+  const child = normalizeFsPath(childPath);
+  if (!parent || !child || parent === child) return false;
+  const prefix = parent.endsWith("/") ? parent : `${parent}/`;
+  return child.startsWith(prefix);
 }
 
 /**
@@ -131,9 +177,13 @@ export function computeProjectIdentity(args: {
   readonly bbProjectId?: string | null;
   readonly bbProjectName?: string | null;
   readonly bbProjectRemote?: string | null;
+  readonly bbProjectSourcePath?: string | null;
   readonly environmentPath?: string | null;
   readonly hostFact?: ObservedWorktreeFact | null;
 }): ResolvedProjectIdentity {
+  const rawEnvPath = args.environmentPath
+    ? normalizeFsPath(args.environmentPath)
+    : null;
   const rawWorktreePath =
     args.hostFact?.realPath ??
     args.environmentPath ??
@@ -149,6 +199,25 @@ export function computeProjectIdentity(args: {
   const normalizedCommonDir = args.hostFact?.commonDir
     ? normalizeFsPath(args.hostFact.commonDir)
     : null;
+
+  const confirmedNonGitDir = Boolean(
+    args.hostFact?.isDirectory && !normalizedCommonDir && !normalizedRemote,
+  );
+  const isContainerChild = Boolean(
+    args.bbProjectSourcePath &&
+      rawEnvPath &&
+      isSubpathOf(args.bbProjectSourcePath, rawEnvPath),
+  );
+  const hasCompositeChildren = Boolean(
+    (args.hostFact?.childRepos?.length ?? 0) > 0 &&
+      !args.hostFact?.childReposTruncated,
+  );
+  const topology: WorkspaceTopology =
+    normalizedRemote || normalizedCommonDir
+      ? "single-repo"
+      : hasCompositeChildren
+        ? "composite-workspace"
+        : "plain-directory";
 
   let identitySource: ProjectIdentitySource;
   let canonicalInput: string;
@@ -171,6 +240,13 @@ export function computeProjectIdentity(args: {
           )
         : basenameOfPath(args.hostFact?.repositoryRoot ?? worktreePath);
     displayBase = args.bbProjectName?.trim() || repoParent;
+  } else if ((confirmedNonGitDir || isContainerChild) && rawEnvPath) {
+    identitySource = "directory";
+    canonicalInput = `dir:${worktreePath}`;
+    displayBase =
+      topology === "composite-workspace" || isContainerChild
+        ? basenameOfPath(worktreePath) || args.bbProjectName?.trim() || "workspace"
+        : args.bbProjectName?.trim() || basenameOfPath(worktreePath) || "project";
   } else if (args.bbProjectId?.trim()) {
     identitySource = "bb-project";
     canonicalInput = `bb-project:${args.bbProjectId.trim()}`;
@@ -193,6 +269,8 @@ export function computeProjectIdentity(args: {
           )
         : basenameOfPath(args.hostFact?.repositoryRoot ?? worktreePath);
     slug = deriveSlug(repoParent, "");
+  } else if (identitySource === "directory" && rawEnvPath) {
+    slug = deriveSlug(basenameOfPath(worktreePath), "");
   }
   if (!slug) {
     slug = deriveSlug(displayBase, "");
@@ -204,7 +282,7 @@ export function computeProjectIdentity(args: {
     slug = deriveSlug(basenameOfPath(args.environmentPath), "");
   }
   if (!slug) {
-    slug = "project";
+    slug = topology === "composite-workspace" ? "workspace" : "project";
   }
   const hash = deterministicHex64(canonicalInput).slice(0, 12);
   const projectKey = `${slug}-${hash}`;
@@ -213,6 +291,7 @@ export function computeProjectIdentity(args: {
     projectKey,
     displayName: displayBase,
     identitySource,
+    topology,
     canonicalInput,
     normalizedRemote,
     commonDir: normalizedCommonDir,

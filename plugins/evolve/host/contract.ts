@@ -10,6 +10,19 @@ export const hostWorktreeFactSchema = z.object({
   prunable: z.boolean(),
 });
 
+export const hostChildRepoFactSchema = z.object({
+  dirName: z.string(),
+  path: z.string(),
+  realPath: z.string(),
+  mountKind: z.enum(["dir", "symlink"]),
+  repositoryRoot: z.string(),
+  commonDir: z.string(),
+  remoteUrl: z.string().nullable(),
+  branch: z.string().nullable(),
+  isMainWorktree: z.boolean(),
+  isLinkedWorktree: z.boolean(),
+});
+
 export const hostWorkspaceFactSchema = z.object({
   path: z.string(),
   realPath: z.string().nullable(),
@@ -21,6 +34,8 @@ export const hostWorkspaceFactSchema = z.object({
   commonDir: z.string().nullable(),
   remoteUrl: z.string().nullable(),
   worktrees: z.array(hostWorktreeFactSchema).readonly(),
+  childRepos: z.array(hostChildRepoFactSchema).readonly().default([]),
+  childReposTruncated: z.boolean().default(false),
 });
 
 export const evolveHostSignals = {

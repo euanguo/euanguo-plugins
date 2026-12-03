@@ -2,28 +2,39 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   isProjectEnabled,
+  resolveProjectActivation,
   type ProjectActivationSettings,
 } from "../lib/domain/project-activation.ts";
 import {
   computeProjectIdentity,
+  effectiveMemberRole,
   normalizeFsPath,
   normalizeRemoteUrl,
+  type WorkspaceTopology,
 } from "../lib/domain/project-identity.ts";
 import type {
   MemoryItemDto,
   ProjectSummary,
   RuleOverlayDto,
+  WorkspaceMemberRecord,
   WorkflowSessionDto,
   WorktreeRecord,
 } from "../lib/schemas/evolve.ts";
-import type { createEvolveRepoStore } from "../server/db.ts";
+import type {
+  createEvolveRepoStore,
+  StoredProjectRow,
+  StoredWorkspaceMemberRow,
+} from "../server/db.ts";
 import { readRuleOverlays } from "./overlay-manager.ts";
 import type { UpstreamCoreBundle } from "./upstream-loader.ts";
 
 export interface SyncProjectSnapshot {
   readonly projectKey: string;
   readonly displayName: string;
+  readonly customDisplayName: string | null;
   readonly bbProjectId: string | null;
+  readonly identitySource?: ProjectSummary["identitySource"];
+  readonly topology: WorkspaceTopology;
   readonly normalizedRemote: string | null;
   readonly commonDir: string | null;
   readonly evolveRoot: string;
@@ -43,6 +54,7 @@ export interface SyncProjectSnapshot {
   readonly memoryCount: number;
   readonly wikiCount: number;
   readonly worktrees: readonly WorktreeRecord[];
+  readonly members: readonly WorkspaceMemberRecord[];
   readonly updatedAt: number;
 }
 
@@ -50,25 +62,66 @@ export class ProjectSyncIndexCache {
   private readonly byProjectKey = new Map<string, SyncProjectSnapshot>();
   private readonly projectKeyByEnvPath = new Map<string, string>();
   private readonly projectKeyByBbProject = new Map<string, string>();
+  private readonly containerBbProjectIds = new Set<string>();
   private readonly projectKeyByRemote = new Map<string, string>();
   private readonly projectKeyByCommonDir = new Map<string, string>();
   private readonly worktreeByEnvPath = new Map<string, WorktreeRecord>();
 
   primeFromStore(store: ReturnType<typeof createEvolveRepoStore>): void {
+    const projects = store.listProjects();
+    const projectByKey = new Map(projects.map((p) => [p.project_key, p]));
+    const countByBbProject = new Map<string, number>();
+    for (const proj of projects) {
+      if (!proj.bb_project_id) continue;
+      countByBbProject.set(
+        proj.bb_project_id,
+        (countByBbProject.get(proj.bb_project_id) ?? 0) + 1,
+      );
+      if (
+        proj.identity_source === "directory" ||
+        (proj.workspace_topology ?? "single-repo") !== "single-repo"
+      ) {
+        this.containerBbProjectIds.add(proj.bb_project_id);
+      }
+    }
+    for (const [bbId, count] of countByBbProject.entries()) {
+      if (count > 1) {
+        this.containerBbProjectIds.add(bbId);
+      }
+    }
+
     const snapshots = store.loadAllSyncSnapshots();
     for (const row of snapshots) {
       try {
         const parsed = JSON.parse(row.snapshotJson) as SyncProjectSnapshot;
         if (parsed?.projectKey) {
-          this.setSnapshot(parsed);
+          const projRow = projectByKey.get(parsed.projectKey);
+          this.setSnapshot({
+            ...parsed,
+            displayName: projRow?.custom_display_name || parsed.displayName,
+            customDisplayName:
+              projRow?.custom_display_name ?? parsed.customDisplayName ?? null,
+            identitySource:
+              projRow?.identity_source ?? parsed.identitySource ?? "directory",
+            topology:
+              projRow?.workspace_topology ?? parsed.topology ?? "single-repo",
+            members: parsed.members ?? [],
+          });
         }
       } catch {
         // Ignore corrupt cached JSON row; next project refresh rebuilds it.
       }
     }
     // Also index all known projects & worktrees even before first snapshot save.
-    for (const proj of store.listProjects()) {
-      if (proj.bb_project_id) {
+    for (const proj of projects) {
+      const topology = proj.workspace_topology ?? "single-repo";
+      if (
+        proj.bb_project_id &&
+        topology === "single-repo" &&
+        (proj.identity_source === "git-remote" ||
+          proj.identity_source === "git-common-dir") &&
+        !this.containerBbProjectIds.has(proj.bb_project_id)
+      ) {
         this.projectKeyByBbProject.set(proj.bb_project_id, proj.project_key);
       }
       if (proj.normalized_remote) {
@@ -107,10 +160,34 @@ export class ProjectSyncIndexCache {
     }
   }
 
+  markContainerBbProject(bbProjectId: string | null | undefined): void {
+    if (!bbProjectId) return;
+    this.containerBbProjectIds.add(bbProjectId);
+    this.projectKeyByBbProject.delete(bbProjectId);
+  }
+
   private setSnapshot(snapshot: SyncProjectSnapshot): void {
     this.byProjectKey.set(snapshot.projectKey, snapshot);
+    const isPureSingleGitRepo =
+      snapshot.topology === "single-repo" &&
+      (snapshot.identitySource === "git-remote" ||
+        snapshot.identitySource === "git-common-dir");
+
     if (snapshot.bbProjectId) {
-      this.projectKeyByBbProject.set(snapshot.bbProjectId, snapshot.projectKey);
+      if (
+        snapshot.topology !== "single-repo" ||
+        snapshot.identitySource === "directory"
+      ) {
+        this.markContainerBbProject(snapshot.bbProjectId);
+      } else if (
+        isPureSingleGitRepo &&
+        !this.containerBbProjectIds.has(snapshot.bbProjectId)
+      ) {
+        this.projectKeyByBbProject.set(
+          snapshot.bbProjectId,
+          snapshot.projectKey,
+        );
+      }
     }
     if (snapshot.normalizedRemote) {
       this.projectKeyByRemote.set(snapshot.normalizedRemote, snapshot.projectKey);
@@ -131,6 +208,7 @@ export class ProjectSyncIndexCache {
   lookupSync(args: {
     readonly bbProjectId?: string | null;
     readonly bbProjectName?: string | null;
+    readonly bbProjectSourcePath?: string | null;
     readonly gitRemoteUrl?: string | null;
     readonly environmentPath?: string | null;
   }): {
@@ -151,6 +229,10 @@ export class ProjectSyncIndexCache {
       }
     }
 
+    const isKnownContainer = Boolean(
+      args.bbProjectId && this.containerBbProjectIds.has(args.bbProjectId),
+    );
+
     const remote = normalizeRemoteUrl(args.gitRemoteUrl);
     if (remote) {
       const key = this.projectKeyByRemote.get(remote);
@@ -162,20 +244,24 @@ export class ProjectSyncIndexCache {
       }
     }
 
-    if (args.bbProjectId) {
+    if (args.bbProjectId && !isKnownContainer) {
       const key = this.projectKeyByBbProject.get(args.bbProjectId);
       if (key) {
-        return {
-          snapshot: this.byProjectKey.get(key) ?? null,
-          worktree: null,
-        };
+        const snap = this.byProjectKey.get(key) ?? null;
+        if (!snap || snap.topology === "single-repo") {
+          return {
+            snapshot: snap,
+            worktree: null,
+          };
+        }
       }
     }
 
     const fallback = computeProjectIdentity({
-      bbProjectId: args.bbProjectId ?? null,
+      bbProjectId: isKnownContainer && envPath ? null : (args.bbProjectId ?? null),
       bbProjectName: args.bbProjectName ?? null,
       bbProjectRemote: args.gitRemoteUrl ?? null,
+      bbProjectSourcePath: args.bbProjectSourcePath ?? null,
       environmentPath: args.environmentPath ?? null,
     });
     return {
@@ -188,21 +274,92 @@ export class ProjectSyncIndexCache {
     return this.byProjectKey.get(projectKey) ?? null;
   }
 
+  enrichMembers(
+    memberRows: readonly StoredWorkspaceMemberRow[],
+    projectByKey: ReadonlyMap<string, StoredProjectRow>,
+    worktreeByKey: ReadonlyMap<string, WorktreeRecord>,
+    activationSettings?: ProjectActivationSettings,
+  ): WorkspaceMemberRecord[] {
+    return memberRows.map((m) => {
+      const memberProj = projectByKey.get(m.member_project_key);
+      const memberWt = worktreeByKey.get(m.member_worktree_key);
+      const effectiveRole = effectiveMemberRole(m.mount_kind, m.role_override);
+      return {
+        workspaceProjectKey: m.workspace_project_key,
+        memberProjectKey: m.member_project_key,
+        memberDisplayName:
+          memberProj?.custom_display_name ||
+          memberProj?.display_name ||
+          m.dir_name,
+        dirName: m.dir_name,
+        memberPath: m.member_path,
+        memberWorktreeKey: m.member_worktree_key,
+        mountKind: m.mount_kind,
+        roleOverride: m.role_override,
+        effectiveRole,
+        branch: m.branch,
+        enabled: activationSettings
+          ? isProjectEnabled(m.member_project_key, activationSettings)
+          : true,
+        codegraphStatus: memberWt?.codegraphStatus ?? "unindexed",
+        lastSeenAt: m.last_seen_at,
+      };
+    });
+  }
+
   listProjectSummaries(
     store: ReturnType<typeof createEvolveRepoStore>,
     activationSettings?: ProjectActivationSettings,
   ): ProjectSummary[] {
     const projects = store.listProjects();
+    const projectByKey = new Map(projects.map((p) => [p.project_key, p]));
+    const allWorktrees = store.listWorktrees();
+    const worktreeByKey = new Map(allWorktrees.map((w) => [w.worktreeKey, w]));
+    const worktreesByProject = new Map<string, WorktreeRecord[]>();
+    for (const wt of allWorktrees) {
+      const list = worktreesByProject.get(wt.projectKey) ?? [];
+      list.push(wt);
+      worktreesByProject.set(wt.projectKey, list);
+    }
+    const allMembers = store.listWorkspaceMembers();
+    const membersByWorkspace = new Map<string, StoredWorkspaceMemberRow[]>();
+    for (const m of allMembers) {
+      const list = membersByWorkspace.get(m.workspace_project_key) ?? [];
+      list.push(m);
+      membersByWorkspace.set(m.workspace_project_key, list);
+    }
+
     return projects.map((proj) => {
       const cached = this.byProjectKey.get(proj.project_key);
-      const worktrees = store.listWorktrees(proj.project_key);
+      const worktrees = worktreesByProject.get(proj.project_key) ?? [];
       const pendingCandidateCount = store.countPendingCandidates(proj.project_key);
       const overlays = cached?.overlays ?? readRuleOverlays(proj.evolve_root);
+      const topology = proj.workspace_topology ?? cached?.topology ?? "single-repo";
+      const customDisplayName = proj.custom_display_name ?? null;
+      const displayName = customDisplayName || proj.display_name;
+      const members = this.enrichMembers(
+        membersByWorkspace.get(proj.project_key) ?? [],
+        projectByKey,
+        worktreeByKey,
+        activationSettings,
+      );
+      const nonMutedMemberKeys = members
+        .filter((m) => m.effectiveRole !== "muted")
+        .map((m) => m.memberProjectKey);
+      const activation = activationSettings
+        ? resolveProjectActivation(proj.project_key, activationSettings, {
+            topology,
+            memberProjectKeys: nonMutedMemberKeys,
+          })
+        : { enabled: true, reason: "default-mode" as const };
+
       return {
         projectKey: proj.project_key,
-        displayName: proj.display_name,
+        displayName,
+        customDisplayName,
         bbProjectId: proj.bb_project_id,
         identitySource: proj.identity_source,
+        topology,
         normalizedRemote: proj.normalized_remote,
         commonDir: proj.common_dir,
         evolveRoot: proj.evolve_root,
@@ -213,9 +370,9 @@ export class ProjectSyncIndexCache {
         pendingCandidateCount,
         openSessionCount: cached?.openSessions.length ?? 0,
         worktrees,
-        enabled: activationSettings
-          ? isProjectEnabled(proj.project_key, activationSettings)
-          : true,
+        members,
+        enabled: activation.enabled,
+        activationReason: activation.reason,
         updatedAt: Math.max(proj.updated_at, cached?.updatedAt ?? 0),
       };
     });
@@ -231,6 +388,13 @@ export class ProjectSyncIndexCache {
 
     const overlays = readRuleOverlays(proj.evolve_root);
     const worktrees = args.store.listWorktrees(proj.project_key);
+    const memberRows = args.store.listWorkspaceMembers(proj.project_key);
+    const allProjects = args.store.listProjects();
+    const projectByKey = new Map(allProjects.map((p) => [p.project_key, p]));
+    const worktreeByKey = new Map(
+      args.store.listWorktrees().map((w) => [w.worktreeKey, w]),
+    );
+    const members = this.enrichMembers(memberRows, projectByKey, worktreeByKey);
     const pendingCandidatesCount = args.store.countPendingCandidates(proj.project_key);
 
     let memoryCount = 0;
@@ -308,8 +472,11 @@ export class ProjectSyncIndexCache {
 
     const snapshot: SyncProjectSnapshot = {
       projectKey: proj.project_key,
-      displayName: proj.display_name,
+      displayName: proj.custom_display_name || proj.display_name,
+      customDisplayName: proj.custom_display_name ?? null,
       bbProjectId: proj.bb_project_id,
+      identitySource: proj.identity_source,
+      topology: proj.workspace_topology ?? "single-repo",
       normalizedRemote: proj.normalized_remote,
       commonDir: proj.common_dir,
       evolveRoot: proj.evolve_root,
@@ -321,6 +488,7 @@ export class ProjectSyncIndexCache {
       memoryCount,
       wikiCount,
       worktrees,
+      members,
       updatedAt: Date.now(),
     };
 

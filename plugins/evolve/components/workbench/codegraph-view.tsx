@@ -47,16 +47,23 @@ export function CodegraphView({
 }: CodegraphViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const { project, worktrees } = detail;
+  const isComposite = project.topology === "composite-workspace";
+  const activeMembers = project.members.filter(
+    (m) => m.effectiveRole !== "muted" && m.enabled,
+  );
 
   const [selectedWorktreeKey, setSelectedWorktreeKey] = useState<string>(
     worktrees[0]?.worktreeKey ?? "",
   );
+  const [selectedMemberTarget, setSelectedMemberTarget] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<CodeSymbolHitDto[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<{
     symbol: CodeSymbolHitDto & { content: string };
     neighbors: CodeNeighborDto[];
     direction: "callers" | "callees";
+    projectKey: string;
+    worktreeKey: string;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -68,12 +75,58 @@ export function CodegraphView({
     }
   }, [selectedWorktreeKey, worktrees]);
 
+  useEffect(() => {
+    if (!isComposite || selectedMemberTarget === "all") return;
+    const exists = activeMembers.some(
+      (m) => `${m.memberProjectKey}::${m.memberWorktreeKey}` === selectedMemberTarget,
+    );
+    if (!exists) {
+      setSelectedMemberTarget("all");
+    }
+  }, [activeMembers, isComposite, selectedMemberTarget]);
+
   const activeWorktree =
     worktrees.find((w) => w.worktreeKey === selectedWorktreeKey) ??
     worktrees[0] ??
     null;
 
+  const selectedMember = isComposite
+    ? activeMembers.find(
+        (m) => `${m.memberProjectKey}::${m.memberWorktreeKey}` === selectedMemberTarget,
+      ) ?? null
+    : null;
+
+  const hasCompositeTargets = isComposite && activeMembers.length > 0;
+  const readyMembersCount = activeMembers.filter(
+    (m) => m.codegraphStatus === "ready",
+  ).length;
+
   const handleIndex = async (mode: "sync" | "rebuild") => {
+    if (isComposite) {
+      if (!hasCompositeTargets) return;
+      setBusyAction(mode);
+      setActionError(null);
+      try {
+        const res = selectedMember
+          ? await rpc.call("indexCodegraph", {
+              projectKey: selectedMember.memberProjectKey,
+              worktreeKey: selectedMember.memberWorktreeKey,
+              mode,
+            })
+          : await rpc.call("indexCodegraph", {
+              projectKey: project.projectKey,
+              mode,
+            });
+        if (!res.ok && res.error) setActionError(res.error);
+        onRefresh();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
+
     if (!activeWorktree) return;
     setBusyAction(mode);
     setActionError(null);
@@ -93,6 +146,29 @@ export function CodegraphView({
   };
 
   const handleClean = async () => {
+    if (isComposite) {
+      if (!hasCompositeTargets) return;
+      setBusyAction("clean");
+      setActionError(null);
+      try {
+        const targets = selectedMember ? [selectedMember] : activeMembers;
+        for (const m of targets) {
+          await rpc.call("cleanCodegraph", {
+            projectKey: m.memberProjectKey,
+            worktreeKey: m.memberWorktreeKey,
+          });
+        }
+        setHits([]);
+        setSelectedSymbol(null);
+        onRefresh();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
+
     if (!activeWorktree) return;
     setBusyAction("clean");
     setActionError(null);
@@ -112,7 +188,34 @@ export function CodegraphView({
   };
 
   const handleSearch = async () => {
-    if (!activeWorktree || !query.trim()) return;
+    if (!query.trim()) return;
+    if (isComposite) {
+      if (!hasCompositeTargets) return;
+      setBusyAction("search");
+      setActionError(null);
+      try {
+        const res = selectedMember
+          ? await rpc.call("searchCodegraph", {
+              projectKey: selectedMember.memberProjectKey,
+              worktreeKey: selectedMember.memberWorktreeKey,
+              query: query.trim(),
+              limit: 20,
+            })
+          : await rpc.call("searchCodegraph", {
+              projectKey: project.projectKey,
+              query: query.trim(),
+              limit: 20,
+            });
+        setHits(res.hits);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
+
+    if (!activeWorktree) return;
     setBusyAction("search");
     setActionError(null);
     try {
@@ -133,14 +236,24 @@ export function CodegraphView({
   const handleInspect = async (
     symbolId: string,
     direction: "callers" | "callees",
+    overrideTarget?: { projectKey: string; worktreeKey: string },
   ) => {
-    if (!activeWorktree) return;
+    const targetProjectKey =
+      overrideTarget?.projectKey ??
+      selectedMember?.memberProjectKey ??
+      project.projectKey;
+    const targetWorktreeKey =
+      overrideTarget?.worktreeKey ??
+      selectedMember?.memberWorktreeKey ??
+      activeWorktree?.worktreeKey;
+    if (!targetWorktreeKey) return;
+
     setBusyAction(`inspect:${symbolId}`);
     setActionError(null);
     try {
       const res = await rpc.call("inspectCodeSymbol", {
-        projectKey: project.projectKey,
-        worktreeKey: activeWorktree.worktreeKey,
+        projectKey: targetProjectKey,
+        worktreeKey: targetWorktreeKey,
         symbolId,
         direction,
       });
@@ -148,6 +261,8 @@ export function CodegraphView({
         symbol: res.symbol,
         neighbors: res.neighbors,
         direction,
+        projectKey: targetProjectKey,
+        worktreeKey: targetWorktreeKey,
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -175,14 +290,33 @@ export function CodegraphView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base">
-                Worktree 外部沙盒 CodeGraph 控制台
+                {isComposite
+                  ? "多仓联邦 CodeGraph 控制台"
+                  : "Worktree 外部沙盒 CodeGraph 控制台"}
               </CardTitle>
               <CardDescription className="text-xs">
-                索引与 <code className="font-mono">.codegraph/</code> 数据库隔离运行在 BB Host 沙盒目录中，绝不修改业务工作树与{" "}
-                <code className="font-mono">.git/info/exclude</code>
+                {isComposite
+                  ? "按成员子仓各自复用对应的外部 symlink 沙盒建图与跨仓检索，绝不对非 Git 工作区根目录混杂建图。"
+                  : (
+                    <>
+                      索引与 <code className="font-mono">.codegraph/</code> 数据库隔离运行在 BB Host 沙盒目录中，绝不修改业务工作树与{" "}
+                      <code className="font-mono">.git/info/exclude</code>
+                    </>
+                  )}
               </CardDescription>
             </div>
-            {activeWorktree ? (
+            {isComposite ? (
+              <Badge
+                variant="outline"
+                className={
+                  readyMembersCount > 0
+                    ? "evolve-badge-success border-0"
+                    : "evolve-badge-info border-0"
+                }
+              >
+                {readyMembersCount}/{activeMembers.length} 成员仓已就绪
+              </Badge>
+            ) : activeWorktree ? (
               <Badge
                 variant="outline"
                 className={
@@ -198,33 +332,66 @@ export function CodegraphView({
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Select
-              value={activeWorktree?.worktreeKey ?? ""}
-              onValueChange={setSelectedWorktreeKey}
-            >
-              <SelectTrigger className="w-full sm:w-72">
-                <SelectValue placeholder="选择 Worktree..." />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="evolve">
-                {worktrees.map((wt) => (
-                  <SelectItem key={wt.worktreeKey} value={wt.worktreeKey}>
-                    {wt.branch ?? "HEAD"} · {wt.path}
+            {isComposite ? (
+              <Select
+                value={selectedMemberTarget}
+                onValueChange={setSelectedMemberTarget}
+              >
+                <SelectTrigger className="w-full sm:w-80">
+                  <SelectValue placeholder="选择成员仓..." />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="evolve">
+                  <SelectItem value="all">
+                    全部成员仓联合 ({activeMembers.length} 仓)
                   </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                  {activeMembers.map((m) => (
+                    <SelectItem
+                      key={`${m.memberProjectKey}::${m.memberWorktreeKey}`}
+                      value={`${m.memberProjectKey}::${m.memberWorktreeKey}`}
+                    >
+                      [{m.dirName}] {m.memberDisplayName}
+                      {m.branch ? ` · ${m.branch}` : ""} ({m.codegraphStatus})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Select
+                value={activeWorktree?.worktreeKey ?? ""}
+                onValueChange={setSelectedWorktreeKey}
+              >
+                <SelectTrigger className="w-full sm:w-72">
+                  <SelectValue placeholder="选择 Worktree..." />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="evolve">
+                  {worktrees.map((wt) => (
+                    <SelectItem key={wt.worktreeKey} value={wt.worktreeKey}>
+                      {wt.branch ?? "HEAD"} · {wt.path}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
 
             <Button
               size="sm"
-              disabled={!activeWorktree || !codegraphAvailable || busyAction !== null}
+              disabled={
+                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                !codegraphAvailable ||
+                busyAction !== null
+              }
               onClick={() => handleIndex("sync")}
             >
-              增量同步索引
+              {isComposite && !selectedMember ? "同步全部主仓索引" : "增量同步索引"}
             </Button>
             <Button
               size="sm"
               variant="secondary"
-              disabled={!activeWorktree || !codegraphAvailable || busyAction !== null}
+              disabled={
+                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                !codegraphAvailable ||
+                busyAction !== null
+              }
               onClick={() => handleIndex("rebuild")}
             >
               全量重建
@@ -232,18 +399,28 @@ export function CodegraphView({
             <Button
               size="sm"
               variant="outline"
-              disabled={!activeWorktree || busyAction !== null}
+              disabled={
+                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                busyAction !== null
+              }
               onClick={handleClean}
             >
               清理外部沙盒
             </Button>
           </div>
 
-          {activeWorktree ? (
+          {!isComposite && activeWorktree ? (
             <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
               <span>当前工作树:</span>
               <TruncateStart className="max-w-md font-mono">
                 {activeWorktree.path}
+              </TruncateStart>
+            </div>
+          ) : selectedMember ? (
+            <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span>成员仓路径 ({selectedMember.effectiveRole}):</span>
+              <TruncateStart className="max-w-md font-mono">
+                {selectedMember.memberPath}
               </TruncateStart>
             </div>
           ) : null}
@@ -269,7 +446,11 @@ export function CodegraphView({
             />
             <Button
               variant="secondary"
-              disabled={!activeWorktree || !codegraphAvailable || !query.trim()}
+              disabled={
+                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                !codegraphAvailable ||
+                !query.trim()
+              }
               onClick={handleSearch}
             >
               <Icon name="Search" className="mr-1 size-3.5" />
@@ -287,16 +468,23 @@ export function CodegraphView({
               ) : (
                 hits.map((hit) => (
                   <div
-                    key={hit.id}
+                    key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
                     className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-mono font-semibold text-foreground">
                         {hit.name}
                       </span>
-                      <Pill variant="outline" size="sm">
-                        {hit.kind}
-                      </Pill>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {hit.sourceRepo ? (
+                          <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                            {hit.sourceRepo}
+                          </Badge>
+                        ) : null}
+                        <Pill variant="outline" size="sm">
+                          {hit.kind}
+                        </Pill>
+                      </div>
                     </div>
                     <div className="truncate font-mono text-[11px] text-muted-foreground">
                       {hit.filePath}:{hit.startLine}
@@ -305,14 +493,36 @@ export function CodegraphView({
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => handleInspect(hit.id, "callers")}
+                        onClick={() =>
+                          handleInspect(
+                            hit.id,
+                            "callers",
+                            hit.sourceProjectKey && hit.sourceWorktreeKey
+                              ? {
+                                  projectKey: hit.sourceProjectKey,
+                                  worktreeKey: hit.sourceWorktreeKey,
+                                }
+                              : undefined,
+                          )
+                        }
                       >
                         Callers
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => handleInspect(hit.id, "callees")}
+                        onClick={() =>
+                          handleInspect(
+                            hit.id,
+                            "callees",
+                            hit.sourceProjectKey && hit.sourceWorktreeKey
+                              ? {
+                                  projectKey: hit.sourceProjectKey,
+                                  worktreeKey: hit.sourceWorktreeKey,
+                                }
+                              : undefined,
+                          )
+                        }
                       >
                         Callees
                       </Button>
@@ -356,7 +566,10 @@ export function CodegraphView({
                             key={`${n.id}-${n.edgeKind}`}
                             variant="outline"
                             onClick={() =>
-                              handleInspect(n.id, selectedSymbol.direction)
+                              handleInspect(n.id, selectedSymbol.direction, {
+                                projectKey: selectedSymbol.projectKey,
+                                worktreeKey: selectedSymbol.worktreeKey,
+                              })
                             }
                             className="h-auto w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-xs font-normal"
                           >

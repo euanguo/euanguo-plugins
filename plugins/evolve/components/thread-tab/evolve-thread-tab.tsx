@@ -174,7 +174,9 @@ export function EvolveThreadTab({
               <CardDescription className="space-y-1 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1">
                   <Pill variant="outline" size="sm">
-                    {snap.worktreeBranch ?? "HEAD"}
+                    {snap.topology === "composite-workspace"
+                      ? `多仓 · ${snap.federatedMembers.length} 仓`
+                      : snap.worktreeBranch ?? "HEAD"}
                   </Pill>
                   {snap.codegraphStatus ? (
                     <Pill variant="secondary" size="sm">
@@ -290,6 +292,28 @@ export function EvolveThreadTab({
                     {`${snap.injectedSkills.length} Skills`}
                   </Pill>
                 </div>
+
+                {snap.topology === "composite-workspace" &&
+                snap.federatedMembers.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {snap.federatedMembers.map((m) => (
+                      <Pill
+                        key={m.memberProjectKey}
+                        variant={
+                          m.effectiveRole === "primary" ? "secondary" : "outline"
+                        }
+                        size="sm"
+                      >
+                        {m.dirName} ·{" "}
+                        {!m.enabled
+                          ? "未启用"
+                          : m.effectiveRole === "primary"
+                            ? `主 (${m.injectedOverlayCount} 规则)`
+                            : "参考"}
+                      </Pill>
+                    ))}
+                  </div>
+                ) : null}
 
                 <Collapsible
                   open={instructionsOpen}

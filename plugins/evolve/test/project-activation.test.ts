@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_PROJECT_ACTIVATION_SETTINGS,
   isProjectEnabled,
+  resolveProjectActivation,
   setBulkProjectsActivation,
   switchActivationMode,
   toggleProjectActivation,
@@ -44,5 +45,59 @@ describe("project-activation", () => {
     const bulkOn = setBulkProjectsActivation(bulkOff, [k1, k2, k3], true);
     assert.equal(isProjectEnabled(k1, bulkOn), true);
     assert.equal(isProjectEnabled(k2, bulkOn), true);
+  });
+
+  it("supports inherited composite-workspace activation while respecting explicit disable overrides", () => {
+    const memberA = "acme-web-111111111111";
+    const memberB = "acme-api-222222222222";
+    const ws = "task-checkout-aaaaaaaaaaaa";
+
+    // Allowlist mode with memberA enabled -> composite workspace inherits enabled: true
+    let settings = toggleProjectActivation(
+      {
+        activationMode: "allowlist",
+        enabledProjectKeys: [],
+        disabledProjectKeys: [],
+      },
+      memberA,
+      true,
+    );
+    assert.deepEqual(
+      resolveProjectActivation(ws, settings, {
+        topology: "composite-workspace",
+        memberProjectKeys: [memberA, memberB],
+      }),
+      { enabled: true, reason: "inherited-member" },
+    );
+
+    // Explicit disable on composite workspace overrides member inheritance even in allowlist mode
+    settings = toggleProjectActivation(settings, ws, false, { isComposite: true });
+    assert.deepEqual(
+      resolveProjectActivation(ws, settings, {
+        topology: "composite-workspace",
+        memberProjectKeys: [memberA, memberB],
+      }),
+      { enabled: false, reason: "explicit-disabled" },
+    );
+
+    // Re-enabling explicitly clears disabled override
+    settings = toggleProjectActivation(settings, ws, true, { isComposite: true });
+    assert.deepEqual(
+      resolveProjectActivation(ws, settings, {
+        topology: "composite-workspace",
+        memberProjectKeys: [memberA, memberB],
+      }),
+      { enabled: true, reason: "explicit-enabled" },
+    );
+
+    // When no member is enabled and workspace isn't explicitly enabled, inheritance resolves false
+    assert.deepEqual(
+      resolveProjectActivation(
+        "other-ws-bbbbbbbbbbbb",
+        toggleProjectActivation(settings, memberA, false),
+        { topology: "composite-workspace", memberProjectKeys: [memberA, memberB] },
+      ),
+      { enabled: false, reason: "inherited-member" },
+    );
   });
 });

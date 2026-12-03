@@ -19,6 +19,10 @@ import { Switch } from "@bb-ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-ui/tooltip";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
+import type {
+  ProjectSummary,
+  WorkspaceMemberRole,
+} from "../../lib/schemas/evolve.ts";
 import {
   EVOLVE_PANEL_PATH,
   type EvolveSection,
@@ -27,6 +31,12 @@ import {
 } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { EvolveMarkGlyph } from "../ui/evolve-icon.tsx";
+
+function roleShortLabel(role: WorkspaceMemberRole): string {
+  if (role === "primary") return "主";
+  if (role === "reference") return "参";
+  return "隐";
+}
 
 const SECTION_ITEMS: readonly {
   readonly id: EvolveSection;
@@ -75,9 +85,24 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
           (w) =>
             w.path.toLowerCase().includes(q) ||
             (w.branch ?? "").toLowerCase().includes(q),
+        ) ||
+        p.members.some(
+          (m) =>
+            m.dirName.toLowerCase().includes(q) ||
+            m.memberDisplayName.toLowerCase().includes(q) ||
+            (m.branch ?? "").toLowerCase().includes(q),
         ),
     );
   }, [filter, visibleBase]);
+
+  const compositeProjects = useMemo(
+    () => filtered.filter((p) => p.topology === "composite-workspace"),
+    [filtered],
+  );
+  const standaloneProjects = useMemo(
+    () => filtered.filter((p) => p.topology !== "composite-workspace"),
+    [filtered],
+  );
 
   const handleToggleProject = async (projectKey: string, enabled: boolean) => {
     setTogglingKey(projectKey);
@@ -109,6 +134,169 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
     navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
       subPath: formatEvolveSubPath(projectKey, section),
     });
+  };
+
+  const renderProjectCard = (proj: ProjectSummary) => {
+    const isSelected = proj.projectKey === activeProjectKey;
+    const isComposite = proj.topology === "composite-workspace";
+    return (
+      <Collapsible
+        key={proj.projectKey}
+        open={isSelected}
+        onOpenChange={(open) => {
+          if (open) navigateTo(proj.projectKey, route.section);
+        }}
+      >
+        <div
+          className={
+            isSelected
+              ? "rounded-md border border-border bg-accent/40 p-1"
+              : "rounded-md p-1 hover:bg-accent/25"
+          }
+        >
+          <CollapsibleTrigger asChild>
+            <Button
+              variant="ghost"
+              onClick={() => navigateTo(proj.projectKey, route.section)}
+              className="h-auto w-full justify-between gap-1.5 px-1.5 py-1 text-left font-normal"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Icon
+                  name={isSelected ? "ChevronDown" : "ChevronRight"}
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                {isComposite ? (
+                  <Icon
+                    name="Layers"
+                    className="size-3 shrink-0 text-primary"
+                  />
+                ) : null}
+                <span
+                  className={
+                    proj.enabled
+                      ? "truncate font-medium text-foreground"
+                      : "truncate font-medium text-muted-foreground line-through"
+                  }
+                >
+                  {proj.displayName}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {!proj.enabled ? (
+                  <Badge
+                    variant="secondary"
+                    className="px-1 py-0 text-[10px]"
+                  >
+                    关
+                  </Badge>
+                ) : proj.pendingCandidateCount > 0 ? (
+                  <Badge
+                    variant="outline"
+                    className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                  >
+                    {proj.pendingCandidateCount}
+                  </Badge>
+                ) : null}
+                <Pill variant="outline" size="sm">
+                  {isComposite
+                    ? `${proj.members.length}仓`
+                    : `${proj.worktrees.length}wt`}
+                </Pill>
+              </div>
+            </Button>
+          </CollapsibleTrigger>
+
+          <CollapsibleContent className="mt-1 space-y-0.5 pl-2">
+            {SECTION_ITEMS.map((sec) => {
+              const secActive = isSelected && route.section === sec.id;
+              return (
+                <Button
+                  key={sec.id}
+                  variant={secActive ? "secondary" : "ghost"}
+                  onClick={() => navigateTo(proj.projectKey, sec.id)}
+                  className="h-auto w-full justify-between px-2 py-1 text-left text-xs font-normal"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Icon name={sec.icon} className="size-3 shrink-0" />
+                    <span className="truncate">{sec.label}</span>
+                  </span>
+                  {sec.id === "memory" && proj.pendingCandidateCount > 0 ? (
+                    <span className="evolve-text-warning text-[10px] font-semibold">
+                      {proj.pendingCandidateCount}
+                    </span>
+                  ) : null}
+                  {sec.id === "wiki" && proj.wikiCount > 0 ? (
+                    <span className="text-[10px] text-muted-foreground">
+                      {proj.wikiCount}
+                    </span>
+                  ) : null}
+                </Button>
+              );
+            })}
+
+            {isComposite && proj.members.length > 0 ? (
+              <div className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5 pl-1">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  挂载成员仓 ({proj.members.length})
+                </div>
+                {proj.members.slice(0, 6).map((m) => (
+                  <div
+                    key={m.dirName}
+                    className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground"
+                    title={`${m.memberDisplayName} (${m.memberPath})`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <Icon name="FolderGit" className="size-3 shrink-0" />
+                      <span className="truncate font-mono text-[10px] text-foreground/90">
+                        {m.dirName}
+                      </span>
+                    </div>
+                    <Pill variant="outline" size="sm">
+                      {roleShortLabel(m.effectiveRole)}
+                    </Pill>
+                  </div>
+                ))}
+              </div>
+            ) : !isComposite && proj.worktrees.length > 0 ? (
+              <div className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5 pl-1">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  感知 Worktrees ({proj.worktrees.length})
+                </div>
+                {proj.worktrees.slice(0, 5).map((wt) => (
+                  <div
+                    key={wt.worktreeKey}
+                    className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground"
+                    title={wt.path}
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <Icon name="GitBranch" className="size-3 shrink-0" />
+                      <span className="truncate font-mono text-[10px] text-foreground/90">
+                        {wt.branch ?? "HEAD"}
+                      </span>
+                    </div>
+                    <TruncateStart className="max-w-[90px] text-[10px] opacity-75">
+                      {wt.path}
+                    </TruncateStart>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="mt-1.5 flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px] text-muted-foreground">
+              <span>在本项目启用</span>
+              <Switch
+                checked={proj.enabled}
+                disabled={togglingKey === proj.projectKey}
+                aria-label={`在本项目启用 ${proj.displayName}`}
+                onCheckedChange={(checked) =>
+                  void handleToggleProject(proj.projectKey, checked)
+                }
+              />
+            </div>
+          </CollapsibleContent>
+        </div>
+      </Collapsible>
+    );
   };
 
   return (
@@ -183,137 +371,25 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                   ? "所有项目当前均已关闭 Evolve；可点击下方“显示未开启”勾选开启。"
                   : "未找到匹配项目。打开任意项目对话或点击上方同步。"}
               </EmptyStatePanel>
-            ) : (
-              filtered.map((proj) => {
-                const isSelected = proj.projectKey === activeProjectKey;
-                return (
-                  <Collapsible
-                    key={proj.projectKey}
-                    open={isSelected}
-                    onOpenChange={(open) => {
-                      if (open) navigateTo(proj.projectKey, route.section);
-                    }}
-                  >
-                    <div
-                      className={
-                        isSelected
-                          ? "rounded-md border border-border bg-accent/40 p-1"
-                          : "rounded-md p-1 hover:bg-accent/25"
-                      }
-                    >
-                      <CollapsibleTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          onClick={() => navigateTo(proj.projectKey, route.section)}
-                          className="h-auto w-full justify-between gap-1.5 px-1.5 py-1 text-left font-normal"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              name={isSelected ? "ChevronDown" : "ChevronRight"}
-                              className="size-3 shrink-0 text-muted-foreground"
-                            />
-                            <span
-                              className={
-                                proj.enabled
-                                  ? "truncate font-medium text-foreground"
-                                  : "truncate font-medium text-muted-foreground line-through"
-                              }
-                            >
-                              {proj.displayName}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            {!proj.enabled ? (
-                              <Badge
-                                variant="secondary"
-                                className="px-1 py-0 text-[10px]"
-                              >
-                                关
-                              </Badge>
-                            ) : proj.pendingCandidateCount > 0 ? (
-                              <Badge
-                                variant="outline"
-                                className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
-                              >
-                                {proj.pendingCandidateCount}
-                              </Badge>
-                            ) : null}
-                            <Pill variant="outline" size="sm">
-                              {`${proj.worktrees.length}wt`}
-                            </Pill>
-                          </div>
-                        </Button>
-                      </CollapsibleTrigger>
-
-                      <CollapsibleContent className="mt-1 space-y-0.5 pl-2">
-                        {SECTION_ITEMS.map((sec) => {
-                          const secActive = isSelected && route.section === sec.id;
-                          return (
-                            <Button
-                              key={sec.id}
-                              variant={secActive ? "secondary" : "ghost"}
-                              onClick={() => navigateTo(proj.projectKey, sec.id)}
-                              className="h-auto w-full justify-between px-2 py-1 text-left text-xs font-normal"
-                            >
-                              <span className="flex items-center gap-1.5 truncate">
-                                <Icon name={sec.icon} className="size-3 shrink-0" />
-                                <span className="truncate">{sec.label}</span>
-                              </span>
-                              {sec.id === "memory" && proj.pendingCandidateCount > 0 ? (
-                                <span className="evolve-text-warning text-[10px] font-semibold">
-                                  {proj.pendingCandidateCount}
-                                </span>
-                              ) : null}
-                              {sec.id === "wiki" && proj.wikiCount > 0 ? (
-                                <span className="text-[10px] text-muted-foreground">
-                                  {proj.wikiCount}
-                                </span>
-                              ) : null}
-                            </Button>
-                          );
-                        })}
-
-                        {proj.worktrees.length > 0 ? (
-                          <div className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5 pl-1">
-                            <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                              感知 Worktrees ({proj.worktrees.length})
-                            </div>
-                            {proj.worktrees.slice(0, 5).map((wt) => (
-                              <div
-                                key={wt.worktreeKey}
-                                className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground"
-                                title={wt.path}
-                              >
-                                <div className="flex min-w-0 items-center gap-1">
-                                  <Icon name="GitBranch" className="size-3 shrink-0" />
-                                  <span className="truncate font-mono text-[10px] text-foreground/90">
-                                    {wt.branch ?? "HEAD"}
-                                  </span>
-                                </div>
-                                <TruncateStart className="max-w-[90px] text-[10px] opacity-75">
-                                  {wt.path}
-                                </TruncateStart>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        <div className="mt-1.5 flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px] text-muted-foreground">
-                          <span>在本项目启用</span>
-                          <Switch
-                            checked={proj.enabled}
-                            disabled={togglingKey === proj.projectKey}
-                            aria-label={`在本项目启用 ${proj.displayName}`}
-                            onCheckedChange={(checked) =>
-                              void handleToggleProject(proj.projectKey, checked)
-                            }
-                          />
-                        </div>
-                      </CollapsibleContent>
+            ) : compositeProjects.length > 0 ? (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <div className="px-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    多仓工作区 ({compositeProjects.length})
+                  </div>
+                  {compositeProjects.map(renderProjectCard)}
+                </div>
+                {standaloneProjects.length > 0 ? (
+                  <div className="space-y-1 border-t border-border/60 pt-1.5">
+                    <div className="px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                      代码仓与目录 ({standaloneProjects.length})
                     </div>
-                  </Collapsible>
-                );
-              })
+                    {standaloneProjects.map(renderProjectCard)}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              filtered.map(renderProjectCard)
             )}
           </div>
         </ScrollArea>

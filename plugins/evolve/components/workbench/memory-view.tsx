@@ -63,10 +63,45 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const [editingCandidate, setEditingCandidate] = useState<CandidateItemDto | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
+  const [targetByCandidateId, setTargetByCandidateId] = useState<
+    Record<string, string>
+  >({});
   const [clearAllOpen, setClearAllOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const promotionTargets =
+    project.topology === "composite-workspace"
+      ? [
+          {
+            projectKey: project.projectKey,
+            label: `当前工作区 (${project.displayName})`,
+          },
+          ...project.members
+            .filter((m) => m.effectiveRole !== "muted" && m.enabled)
+            .map((m) => ({
+              projectKey: m.memberProjectKey,
+              label: `回流至 [${m.dirName}] (${m.memberDisplayName})`,
+            })),
+        ]
+      : [];
+
+  const resolveDefaultTargetKey = (cand: CandidateItemDto): string => {
+    const manual = targetByCandidateId[cand.id];
+    if (manual && promotionTargets.some((t) => t.projectKey === manual)) {
+      return manual;
+    }
+    if (
+      cand.suggestedTargetProjectKey &&
+      promotionTargets.some(
+        (t) => t.projectKey === cand.suggestedTargetProjectKey,
+      )
+    ) {
+      return cand.suggestedTargetProjectKey;
+    }
+    return project.projectKey;
+  };
 
   const runSearch = async (text: string, type = kindFilter) => {
     setBusyId("search");
@@ -92,6 +127,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
     action: "approve_memory" | "promote_overlay" | "promote_wiki" | "reject",
     overrideTitle?: string,
     overrideContent?: string,
+    targetProjectKey?: string,
   ) => {
     setBusyId(candidateId);
     setActionError(null);
@@ -102,6 +138,9 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
         action,
         ...(overrideTitle ? { overrideTitle } : {}),
         ...(overrideContent ? { overrideContent } : {}),
+        ...(targetProjectKey && targetProjectKey !== project.projectKey
+          ? { targetProjectKey }
+          : {}),
       });
       setEditingCandidate(null);
       onRefresh();
@@ -256,11 +295,44 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                     依据: {cand.evidence}
                   </p>
                 ) : null}
+                {promotionTargets.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                    <span className="text-muted-foreground">沉淀目标:</span>
+                    <Select
+                      value={resolveDefaultTargetKey(cand)}
+                      onValueChange={(val) =>
+                        setTargetByCandidateId((prev) => ({
+                          ...prev,
+                          [cand.id]: val,
+                        }))
+                      }
+                    >
+                      <SelectTrigger className="h-7 w-64 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent data-bb-plugin="evolve">
+                        {promotionTargets.map((t) => (
+                          <SelectItem key={t.projectKey} value={t.projectKey} className="text-xs">
+                            {t.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   <Button
                     size="sm"
                     disabled={busyId === cand.id}
-                    onClick={() => handleResolveCandidate(cand.id, "approve_memory")}
+                    onClick={() =>
+                      handleResolveCandidate(
+                        cand.id,
+                        "approve_memory",
+                        undefined,
+                        undefined,
+                        resolveDefaultTargetKey(cand),
+                      )
+                    }
                   >
                     批准入记忆
                   </Button>
@@ -268,7 +340,15 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                     size="sm"
                     variant="secondary"
                     disabled={busyId === cand.id}
-                    onClick={() => handleResolveCandidate(cand.id, "promote_overlay")}
+                    onClick={() =>
+                      handleResolveCandidate(
+                        cand.id,
+                        "promote_overlay",
+                        undefined,
+                        undefined,
+                        resolveDefaultTargetKey(cand),
+                      )
+                    }
                   >
                     升格 Rule Overlay
                   </Button>
@@ -276,7 +356,15 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                     size="sm"
                     variant="outline"
                     disabled={busyId === cand.id}
-                    onClick={() => handleResolveCandidate(cand.id, "promote_wiki")}
+                    onClick={() =>
+                      handleResolveCandidate(
+                        cand.id,
+                        "promote_wiki",
+                        undefined,
+                        undefined,
+                        resolveDefaultTargetKey(cand),
+                      )
+                    }
                   >
                     沉淀到 Wiki
                   </Button>
@@ -504,6 +592,31 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                 onChange={(e) => setEditContent(e.target.value)}
               />
             </div>
+            {editingCandidate && promotionTargets.length > 1 ? (
+              <div className="space-y-1.5">
+                <Label>写入目标仓库 / 工作区</Label>
+                <Select
+                  value={resolveDefaultTargetKey(editingCandidate)}
+                  onValueChange={(val) =>
+                    setTargetByCandidateId((prev) => ({
+                      ...prev,
+                      [editingCandidate.id]: val,
+                    }))
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="evolve">
+                    {promotionTargets.map((t) => (
+                      <SelectItem key={t.projectKey} value={t.projectKey}>
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
           </div>
           <DialogFooter className="flex-wrap gap-2">
             <Button
@@ -523,6 +636,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                       "promote_overlay",
                       editTitle,
                       editContent,
+                      resolveDefaultTargetKey(editingCandidate),
                     )
                   }
                 >
@@ -537,6 +651,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                       "promote_wiki",
                       editTitle,
                       editContent,
+                      resolveDefaultTargetKey(editingCandidate),
                     )
                   }
                 >
@@ -550,6 +665,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
                       "approve_memory",
                       editTitle,
                       editContent,
+                      resolveDefaultTargetKey(editingCandidate),
                     )
                   }
                 >

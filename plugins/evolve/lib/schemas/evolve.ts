@@ -7,6 +7,31 @@ export const projectIdentitySourceSchema = z.enum([
   "directory",
 ]);
 
+export const workspaceTopologySchema = z.enum([
+  "single-repo",
+  "composite-workspace",
+  "plain-directory",
+]);
+export type WorkspaceTopology = z.infer<typeof workspaceTopologySchema>;
+
+export const memberMountKindSchema = z.enum(["dir", "symlink"]);
+export type MemberMountKind = z.infer<typeof memberMountKindSchema>;
+
+export const workspaceMemberRoleSchema = z.enum([
+  "primary",
+  "reference",
+  "muted",
+]);
+export type WorkspaceMemberRole = z.infer<typeof workspaceMemberRoleSchema>;
+
+export const activationReasonSchema = z.enum([
+  "explicit-enabled",
+  "explicit-disabled",
+  "inherited-member",
+  "default-mode",
+]);
+export type ActivationReason = z.infer<typeof activationReasonSchema>;
+
 export const worktreeRecordSchema = z.object({
   worktreeKey: z.string(),
   projectKey: z.string(),
@@ -25,11 +50,30 @@ export const worktreeRecordSchema = z.object({
 });
 export type WorktreeRecord = z.infer<typeof worktreeRecordSchema>;
 
+export const workspaceMemberRecordSchema = z.object({
+  workspaceProjectKey: z.string(),
+  memberProjectKey: z.string(),
+  memberDisplayName: z.string(),
+  dirName: z.string(),
+  memberPath: z.string(),
+  memberWorktreeKey: z.string(),
+  mountKind: memberMountKindSchema,
+  roleOverride: workspaceMemberRoleSchema.nullable(),
+  effectiveRole: workspaceMemberRoleSchema,
+  branch: z.string().nullable(),
+  enabled: z.boolean(),
+  codegraphStatus: worktreeRecordSchema.shape.codegraphStatus.default("unindexed"),
+  lastSeenAt: z.number(),
+});
+export type WorkspaceMemberRecord = z.infer<typeof workspaceMemberRecordSchema>;
+
 export const projectSummarySchema = z.object({
   projectKey: z.string(),
   displayName: z.string(),
+  customDisplayName: z.string().nullable().default(null),
   bbProjectId: z.string().nullable(),
   identitySource: projectIdentitySourceSchema,
+  topology: workspaceTopologySchema.default("single-repo"),
   normalizedRemote: z.string().nullable(),
   commonDir: z.string().nullable(),
   evolveRoot: z.string(),
@@ -40,7 +84,9 @@ export const projectSummarySchema = z.object({
   pendingCandidateCount: z.number().int().nonnegative(),
   openSessionCount: z.number().int().nonnegative(),
   worktrees: z.array(worktreeRecordSchema),
+  members: z.array(workspaceMemberRecordSchema).default([]),
   enabled: z.boolean().default(true),
+  activationReason: activationReasonSchema.default("default-mode"),
   updatedAt: z.number(),
 });
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
@@ -91,6 +137,7 @@ export const candidateItemSchema = z.object({
   title: z.string(),
   content: z.string(),
   evidence: z.string().nullable(),
+  suggestedTargetProjectKey: z.string().nullable().default(null),
   status: candidateStatusSchema,
   createdAt: z.number(),
   resolvedAt: z.number().nullable(),
@@ -170,6 +217,9 @@ export const codeSymbolHitSchema = z.object({
   endLine: z.number().int(),
   score: z.number(),
   signature: z.string().nullable(),
+  sourceRepo: z.string().optional(),
+  sourceProjectKey: z.string().optional(),
+  sourceWorktreeKey: z.string().optional(),
 });
 export type CodeSymbolHitDto = z.infer<typeof codeSymbolHitSchema>;
 
@@ -252,11 +302,23 @@ export const evolveSettingsSchema = z.object({
 });
 export type EvolveSettingsDto = z.infer<typeof evolveSettingsSchema>;
 
+export const federatedMemberSummarySchema = z.object({
+  dirName: z.string(),
+  memberProjectKey: z.string(),
+  memberDisplayName: z.string(),
+  effectiveRole: workspaceMemberRoleSchema,
+  enabled: z.boolean(),
+  injectedOverlayCount: z.number().int().nonnegative(),
+});
+export type FederatedMemberSummaryDto = z.infer<typeof federatedMemberSummarySchema>;
+
 export const threadContextSnapshotSchema = z.object({
   threadId: z.string(),
   projectKey: z.string().nullable(),
   projectName: z.string().nullable(),
   projectEnabled: z.boolean().default(true),
+  topology: workspaceTopologySchema.default("single-repo"),
+  federatedMembers: z.array(federatedMemberSummarySchema).default([]),
   worktreeKey: z.string().nullable(),
   worktreePath: z.string().nullable(),
   worktreeBranch: z.string().nullable(),

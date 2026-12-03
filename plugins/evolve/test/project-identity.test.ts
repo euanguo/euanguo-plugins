@@ -151,5 +151,79 @@ describe("project-identity", () => {
       },
     });
     assert.equal(misfiled.projectKey, withRemote.projectKey);
+    assert.equal(misfiled.topology, "single-repo");
+  });
+
+  it("isolates confirmed non-Git container child directories by realPath instead of collapsing into bbProjectId", () => {
+    const dirA = computeProjectIdentity({
+      bbProjectId: "proj_container",
+      bbProjectName: "Workspaces",
+      bbProjectSourcePath: "/work/workspaces",
+      environmentPath: "/work/workspaces/checkout-v2",
+      hostFact: {
+        path: "/work/workspaces/checkout-v2",
+        realPath: "/work/workspaces/checkout-v2",
+        isDirectory: true,
+        isMainWorktree: false,
+        isLinkedWorktree: false,
+        isNestedRepository: false,
+        repositoryRoot: null,
+        commonDir: null,
+        remoteUrl: null,
+        worktrees: [],
+        childRepos: [
+          {
+            dirName: "acme-web",
+            path: "/work/workspaces/checkout-v2/acme-web",
+            realPath: "/work/workspaces/checkout-v2/acme-web",
+            mountKind: "dir",
+            repositoryRoot: "/work/workspaces/checkout-v2/acme-web",
+            commonDir: "/repos/acme-web/.git",
+            remoteUrl: "https://github.com/example-org/acme-web.git",
+            branch: "feat/checkout",
+            isMainWorktree: false,
+            isLinkedWorktree: true,
+          },
+        ],
+        childReposTruncated: false,
+      },
+    });
+    const dirB = computeProjectIdentity({
+      bbProjectId: "proj_container",
+      bbProjectName: "Workspaces",
+      bbProjectSourcePath: "/work/workspaces",
+      environmentPath: "/work/workspaces/billing-refactor",
+      hostFact: {
+        path: "/work/workspaces/billing-refactor",
+        realPath: "/work/workspaces/billing-refactor",
+        isDirectory: true,
+        isMainWorktree: false,
+        isLinkedWorktree: false,
+        isNestedRepository: false,
+        repositoryRoot: null,
+        commonDir: null,
+        remoteUrl: null,
+        worktrees: [],
+        childRepos: [],
+        childReposTruncated: false,
+      },
+    });
+    assert.notEqual(dirA.projectKey, dirB.projectKey);
+    assert.equal(dirA.identitySource, "directory");
+    assert.equal(dirA.topology, "composite-workspace");
+    assert.equal(dirA.displayName, "checkout-v2");
+    assert.equal(dirB.identitySource, "directory");
+    assert.equal(dirB.topology, "plain-directory");
+    assert.equal(dirB.displayName, "billing-refactor");
+
+    // Even when host is offline (hostFact: null), bbProjectSourcePath hierarchy prevents container collapse
+    const offlineChild = computeProjectIdentity({
+      bbProjectId: "proj_container",
+      bbProjectName: "Workspaces",
+      bbProjectSourcePath: "/work/workspaces",
+      environmentPath: "/work/workspaces/checkout-v2",
+      hostFact: null,
+    });
+    assert.equal(offlineChild.projectKey, dirA.projectKey);
   });
 });

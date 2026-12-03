@@ -11,11 +11,14 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@bb-ui/dialog";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
+import { Input } from "@bb-ui/input";
+import { RenameDialog, useNameValidation } from "@bb-ui/rename-dialog";
 import {
   Select,
   SelectContent,
@@ -67,7 +70,14 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [syncing, setSyncing] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [enablingCurrent, setEnablingCurrent] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const renameValidation = useNameValidation({
+    emptyMessage: "显示名称不能为空",
+    maxLength: { limit: 80, message: "显示名称最多 80 个字符" },
+  });
 
   const diagnostics = dashboard.data?.diagnostics;
   const settings = dashboard.data?.settings;
@@ -137,6 +147,40 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
     }
   };
 
+  const handleOpenRename = () => {
+    const current = detailState.data?.project;
+    if (!current) return;
+    renameValidation.clearMessage();
+    setRenameDraft(current.displayName);
+    setRenameOpen(true);
+  };
+
+  const handleSubmitRename = async (customDisplayName: string | null) => {
+    const current = detailState.data?.project;
+    if (!current) return;
+    let nextValue: string | null = customDisplayName;
+    if (customDisplayName !== null) {
+      const valid = renameValidation.validate(customDisplayName);
+      if (!valid) return;
+      nextValue = valid;
+    }
+    setRenaming(true);
+    setActionError(null);
+    try {
+      await rpc.call("renameProjectDisplayName", {
+        projectKey: current.projectKey,
+        customDisplayName: nextValue,
+      });
+      setRenameOpen(false);
+      dashboard.refresh();
+      detailState.refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenaming(false);
+    }
+  };
+
   return (
     <div
       className="h-full min-h-0 w-full overflow-y-auto overflow-x-hidden"
@@ -150,6 +194,23 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               <h1 className="truncate text-lg font-semibold text-foreground">
                 {detailState.data?.project.displayName ?? "Evolve 无侵入知识与工作流引擎"}
               </h1>
+              {detailState.data?.project ? (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="size-6 shrink-0"
+                  aria-label="重命名显示名称"
+                  onClick={handleOpenRename}
+                >
+                  <Icon name="Edit" className="size-3.5 text-muted-foreground" />
+                </Button>
+              ) : null}
+              {detailState.data?.project.topology === "composite-workspace" ? (
+                <Badge variant="outline" className="evolve-badge-info border-0">
+                  <Icon name="Layers" className="mr-1 size-3" />
+                  多仓联邦 ({detailState.data.project.members.length} 仓)
+                </Badge>
+              ) : null}
               <Badge className="evolve-badge-success border-0">
                 <Icon name="Lock" className="mr-1 size-3" />
                 零侵入外置库
@@ -179,7 +240,11 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 <SelectContent data-bb-plugin="evolve">
                   {switcherProjects.map((p) => (
                     <SelectItem key={p.projectKey} value={p.projectKey} className="text-xs">
-                      {p.displayName} ({p.worktrees.length}wt{p.enabled ? "" : " · 已关闭"})
+                      {p.displayName} (
+                      {p.topology === "composite-workspace"
+                        ? `${p.members.length} 仓`
+                        : `${p.worktrees.length}wt`}
+                      {p.enabled ? "" : " · 已关闭"})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -354,6 +419,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               key={detailState.data.project.projectKey}
               detail={detailState.data}
               onNavigateSection={setSection}
+              onSelectProject={setProject}
               onRefresh={detailState.refresh}
             />
           </TabsContent>
@@ -424,6 +490,77 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={(open) => {
+          if (!renaming) setRenameOpen(open);
+        }}
+        shellClassName="max-w-sm"
+      >
+        {(inputRef) => (
+          <div className="space-y-3" data-bb-plugin="evolve">
+            <DialogHeader>
+              <DialogTitle>重命名显示名称</DialogTitle>
+              <DialogDescription>
+                仅修改 Evolve 外置显示名称，不会改动磁盘目录或仓库文件。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Input
+                ref={inputRef}
+                value={renameDraft}
+                onChange={(e) => {
+                  setRenameDraft(e.target.value);
+                  renameValidation.clearMessage();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    void handleSubmitRename(renameDraft);
+                  }
+                }}
+                placeholder="输入工作区或项目显示名..."
+              />
+              {renameValidation.validationMessage ? (
+                <p className="text-xs text-destructive">
+                  {renameValidation.validationMessage}
+                </p>
+              ) : null}
+            </div>
+            <DialogFooter className="gap-2 sm:justify-between">
+              {detailState.data?.project.customDisplayName ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={renaming}
+                  onClick={() => void handleSubmitRename(null)}
+                >
+                  恢复默认名
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={renaming}
+                  onClick={() => setRenameOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={renaming || !renameDraft.trim()}
+                  onClick={() => void handleSubmitRename(renameDraft)}
+                >
+                  {renaming ? "保存中..." : "保存"}
+                </Button>
+              </div>
+            </DialogFooter>
+          </div>
+        )}
+      </RenameDialog>
     </div>
   );
 }

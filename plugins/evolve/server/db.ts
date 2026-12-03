@@ -1,5 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type {
+  MemberMountKind,
+  WorkspaceMemberRole,
+  WorkspaceTopology,
+} from "../lib/domain/project-identity.ts";
+import type {
   CandidateItemDto,
   CaptureRecordDto,
   ProjectSummary,
@@ -77,17 +82,46 @@ export const EVOLVE_MIGRATIONS = [
      snapshot_json TEXT NOT NULL,
      updated_at    INTEGER NOT NULL
    )`,
+  `ALTER TABLE evolve_projects ADD COLUMN workspace_topology TEXT NOT NULL DEFAULT 'single-repo'`,
+  `ALTER TABLE evolve_projects ADD COLUMN custom_display_name TEXT`,
+  `CREATE TABLE IF NOT EXISTS evolve_workspace_members (
+     workspace_project_key TEXT NOT NULL,
+     member_project_key    TEXT NOT NULL,
+     dir_name              TEXT NOT NULL,
+     member_path           TEXT NOT NULL,
+     member_worktree_key   TEXT NOT NULL,
+     mount_kind            TEXT NOT NULL,
+     role_override         TEXT,
+     branch                TEXT,
+     last_seen_at          INTEGER NOT NULL,
+     PRIMARY KEY (workspace_project_key, dir_name)
+   )`,
+  `ALTER TABLE evolve_candidates ADD COLUMN suggested_target_project_key TEXT`,
 ];
 
 export interface StoredProjectRow {
   readonly project_key: string;
   readonly display_name: string;
+  readonly custom_display_name?: string | null;
   readonly bb_project_id: string | null;
   readonly identity_source: ProjectSummary["identitySource"];
+  readonly workspace_topology?: WorkspaceTopology;
   readonly normalized_remote: string | null;
   readonly common_dir: string | null;
   readonly evolve_root: string;
   readonly updated_at: number;
+}
+
+export interface StoredWorkspaceMemberRow {
+  readonly workspace_project_key: string;
+  readonly member_project_key: string;
+  readonly dir_name: string;
+  readonly member_path: string;
+  readonly member_worktree_key: string;
+  readonly mount_kind: MemberMountKind;
+  readonly role_override: WorkspaceMemberRole | null;
+  readonly branch: string | null;
+  readonly last_seen_at: number;
 }
 
 export interface StoredWorktreeRow {
@@ -114,6 +148,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       readonly displayName: string;
       readonly bbProjectId: string | null;
       readonly identitySource: ProjectSummary["identitySource"];
+      readonly topology?: WorkspaceTopology;
       readonly normalizedRemote: string | null;
       readonly commonDir: string | null;
       readonly evolveRoot: string;
@@ -122,12 +157,13 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       db.prepare(
         `INSERT INTO evolve_projects (
            project_key, display_name, bb_project_id, identity_source,
-           normalized_remote, common_dir, evolve_root, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           workspace_topology, normalized_remote, common_dir, evolve_root, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_key) DO UPDATE SET
            display_name = excluded.display_name,
            bb_project_id = COALESCE(excluded.bb_project_id, evolve_projects.bb_project_id),
            identity_source = excluded.identity_source,
+           workspace_topology = excluded.workspace_topology,
            normalized_remote = COALESCE(excluded.normalized_remote, evolve_projects.normalized_remote),
            common_dir = COALESCE(excluded.common_dir, evolve_projects.common_dir),
            evolve_root = excluded.evolve_root,
@@ -137,11 +173,21 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         input.displayName,
         input.bbProjectId,
         input.identitySource,
+        input.topology ?? "single-repo",
         input.normalizedRemote,
         input.commonDir,
         input.evolveRoot,
         input.updatedAt ?? Date.now(),
       );
+    },
+
+    setCustomDisplayName(
+      projectKey: string,
+      customDisplayName: string | null,
+    ): void {
+      db.prepare(
+        "UPDATE evolve_projects SET custom_display_name = ?, updated_at = ? WHERE project_key = ?",
+      ).run(customDisplayName, Date.now(), projectKey);
     },
 
     listProjects(): StoredProjectRow[] {
@@ -168,13 +214,120 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       );
     },
 
+    countProjectsByBbProjectId(bbProjectId: string): number {
+      const row = db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM evolve_projects WHERE bb_project_id = ?",
+        )
+        .get(bbProjectId) as { count: number } | undefined;
+      return Number(row?.count ?? 0);
+    },
+
     deleteProject(projectKey: string): void {
+      db.prepare("DELETE FROM evolve_workspace_members WHERE workspace_project_key = ? OR member_project_key = ?").run(
+        projectKey,
+        projectKey,
+      );
+      db.prepare("DELETE FROM evolve_worktrees WHERE project_key = ?").run(
+        projectKey,
+      );
       db.prepare("DELETE FROM evolve_sync_snapshots WHERE project_key = ?").run(
         projectKey,
       );
       db.prepare("DELETE FROM evolve_projects WHERE project_key = ?").run(
         projectKey,
       );
+    },
+
+    reconcileWorkspaceMembers(
+      workspaceProjectKey: string,
+      members: readonly {
+        readonly memberProjectKey: string;
+        readonly dirName: string;
+        readonly memberPath: string;
+        readonly memberWorktreeKey: string;
+        readonly mountKind: MemberMountKind;
+        readonly branch: string | null;
+        readonly lastSeenAt?: number;
+      }[],
+    ): void {
+      const seenAt = Date.now();
+      const upsertStmt = db.prepare(
+        `INSERT INTO evolve_workspace_members (
+           workspace_project_key, member_project_key, dir_name, member_path,
+           member_worktree_key, mount_kind, role_override, branch, last_seen_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(workspace_project_key, dir_name) DO UPDATE SET
+           member_project_key = excluded.member_project_key,
+           member_path = excluded.member_path,
+           member_worktree_key = excluded.member_worktree_key,
+           mount_kind = excluded.mount_kind,
+           branch = excluded.branch,
+           last_seen_at = excluded.last_seen_at`,
+      );
+      for (const m of members) {
+        upsertStmt.run(
+          workspaceProjectKey,
+          m.memberProjectKey,
+          m.dirName,
+          m.memberPath,
+          m.memberWorktreeKey,
+          m.mountKind,
+          m.branch,
+          m.lastSeenAt ?? seenAt,
+        );
+      }
+
+      if (members.length === 0) {
+        db.prepare(
+          "DELETE FROM evolve_workspace_members WHERE workspace_project_key = ?",
+        ).run(workspaceProjectKey);
+        return;
+      }
+
+      const activeDirs = new Set(members.map((m) => m.dirName));
+      const existing = db
+        .prepare(
+          "SELECT dir_name FROM evolve_workspace_members WHERE workspace_project_key = ?",
+        )
+        .all(workspaceProjectKey) as Array<{ dir_name: string }>;
+      const delStmt = db.prepare(
+        "DELETE FROM evolve_workspace_members WHERE workspace_project_key = ? AND dir_name = ?",
+      );
+      for (const row of existing) {
+        if (!activeDirs.has(row.dir_name)) {
+          delStmt.run(workspaceProjectKey, row.dir_name);
+        }
+      }
+    },
+
+    listWorkspaceMembers(workspaceProjectKey?: string): StoredWorkspaceMemberRow[] {
+      return (
+        workspaceProjectKey
+          ? db
+              .prepare(
+                "SELECT * FROM evolve_workspace_members WHERE workspace_project_key = ? ORDER BY dir_name ASC",
+              )
+              .all(workspaceProjectKey)
+          : db
+              .prepare(
+                "SELECT * FROM evolve_workspace_members ORDER BY workspace_project_key ASC, dir_name ASC",
+              )
+              .all()
+      ) as StoredWorkspaceMemberRow[];
+    },
+
+    setWorkspaceMemberRole(
+      workspaceProjectKey: string,
+      dirName: string,
+      roleOverride: WorkspaceMemberRole | null,
+    ): boolean {
+      const result = db
+        .prepare(
+          "UPDATE evolve_workspace_members SET role_override = ? WHERE workspace_project_key = ? AND dir_name = ?",
+        )
+        .run(roleOverride, workspaceProjectKey, dirName);
+      return Number(result.changes ?? 0) > 0;
     },
 
     upsertWorktree(input: {
@@ -267,6 +420,29 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       }));
     },
 
+    findWorktreeByKey(worktreeKey: string): WorktreeRecord | null {
+      const row = db
+        .prepare("SELECT * FROM evolve_worktrees WHERE worktree_key = ? LIMIT 1")
+        .get(worktreeKey) as StoredWorktreeRow | undefined;
+      if (!row) return null;
+      return {
+        worktreeKey: row.worktree_key,
+        projectKey: row.project_key,
+        hostId: row.host_id,
+        environmentId: row.environment_id,
+        path: row.path,
+        branch: row.branch,
+        isMainWorktree: row.is_main === 1,
+        lastSeenAt: row.last_seen_at,
+        codegraphStatus: row.codegraph_status,
+        codegraphNodeCount: row.codegraph_node_count,
+        codegraphEdgeCount: row.codegraph_edge_count,
+        codegraphFileCount: row.codegraph_file_count,
+        codegraphUpdatedAt: row.codegraph_updated_at,
+        codegraphError: row.codegraph_error,
+      };
+    },
+
     findWorktreeByEnvironmentId(environmentId: string): WorktreeRecord | null {
       const row = db
         .prepare("SELECT * FROM evolve_worktrees WHERE environment_id = ? LIMIT 1")
@@ -294,11 +470,15 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       db.prepare("DELETE FROM evolve_worktrees WHERE worktree_key = ?").run(worktreeKey);
     },
 
-    insertCandidate(item: CandidateItemDto): void {
+    insertCandidate(
+      item: Omit<CandidateItemDto, "suggestedTargetProjectKey"> & {
+        readonly suggestedTargetProjectKey?: string | null;
+      },
+    ): void {
       db.prepare(
         `INSERT INTO evolve_candidates (
-           id, project_key, worktree_key, thread_id, source, kind, title, content, evidence, status, created_at, resolved_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, project_key, worktree_key, thread_id, source, kind, title, content, evidence, suggested_target_project_key, status, created_at, resolved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         item.id,
         item.projectKey,
@@ -309,6 +489,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         item.title,
         item.content,
         item.evidence,
+        item.suggestedTargetProjectKey ?? null,
         item.status,
         item.createdAt,
         item.resolvedAt,
@@ -329,6 +510,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
             title: string;
             content: string;
             evidence: string | null;
+            suggested_target_project_key?: string | null;
             status: CandidateItemDto["status"];
             created_at: number;
             resolved_at: number | null;
@@ -345,6 +527,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         title: row.title,
         content: row.content,
         evidence: row.evidence,
+        suggestedTargetProjectKey: row.suggested_target_project_key ?? null,
         status: row.status,
         createdAt: row.created_at,
         resolvedAt: row.resolved_at,
@@ -427,6 +610,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         title: string;
         content: string;
         evidence: string | null;
+        suggested_target_project_key?: string | null;
         status: CandidateItemDto["status"];
         created_at: number;
         resolved_at: number | null;
@@ -442,6 +626,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         title: row.title,
         content: row.content,
         evidence: row.evidence,
+        suggestedTargetProjectKey: row.suggested_target_project_key ?? null,
         status: row.status,
         createdAt: row.created_at,
         resolvedAt: row.resolved_at,
