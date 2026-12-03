@@ -274,6 +274,7 @@ export const CONCIERGE_MIGRATIONS: string[] = [
   `ALTER TABLE approval_requests ADD COLUMN interaction_id TEXT;
   ALTER TABLE human_tasks ADD COLUMN worker_task_id TEXT;
   ALTER TABLE source_cursors ADD COLUMN last_modified TEXT;`,
+  `UPDATE agents SET preferred_chat_mode = 'native' WHERE preferred_chat_mode = 'im';`,
 ];
 
 const txDepth = new WeakMap<object, number>();

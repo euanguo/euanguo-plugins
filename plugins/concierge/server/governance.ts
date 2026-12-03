@@ -115,8 +115,57 @@ export function createGovernanceService(args: {
       return { action: "proceed" };
     }
 
-    // Never block direct manual user messages or in-turn steering
+    // Never block direct manual user messages or in-turn steering; keep root agent status/timeline in sync
     if (ctx.attempt === "join-turn" || ctx.initiator === "user") {
+      if (ctx.initiator === "user") {
+        const rootAgent = store.findAgentByRootThreadId(ctx.thread.id);
+        if (rootAgent) {
+          const rawText =
+            typeof ctx.input?.text === "string"
+              ? ctx.input.text.trim()
+              : Array.isArray(ctx.input?.blocks)
+                ? ctx.input.blocks
+                    .map((block) =>
+                      block &&
+                      typeof block === "object" &&
+                      "text" in block &&
+                      typeof block.text === "string"
+                        ? block.text
+                        : "",
+                    )
+                    .join("\n")
+                    .trim()
+                : "";
+          const isInternalBackendNotice =
+            rawText.startsWith("[Concierge ") ||
+            rawText.startsWith("[Delegated Briefing:");
+          const settings = store.getGlobalSettings();
+          let changed = false;
+          if (
+            !isInternalBackendNotice &&
+            (ctx.queuedMessages?.length ?? 0) === 0 &&
+            rawText.length > 0 &&
+            !store.hasRecentUserEntry(rootAgent.id, rawText, 5_000)
+          ) {
+            store.appendChatEntry({
+              agentId: rootAgent.id,
+              kind: "user",
+              senderLabel: settings.ownerName.trim() || "You",
+              body: rawText,
+              linkedThreadId: ctx.thread.id,
+              incrementUnread: false,
+            });
+            changed = true;
+          }
+          if (rootAgent.activity !== "working") {
+            store.updateAgent(rootAgent.id, { activity: "working" });
+            changed = true;
+          }
+          if (changed) {
+            service.publishChat();
+          }
+        }
+      }
       return { action: "proceed" };
     }
 

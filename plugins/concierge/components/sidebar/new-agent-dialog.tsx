@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
   Dialog,
@@ -19,13 +19,21 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
-import { useProvidersCatalog } from "../../hooks/use-concierge-data.ts";
+import {
+  useConciergeWorkspace,
+  useProvidersCatalog,
+} from "../../hooks/use-concierge-data.ts";
 import { SOUL_TEMPLATES } from "../../lib/domain/soul-templates.ts";
 import type {
   AgentSectionDto,
   AutonomyLevel,
 } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
+import {
+  type ConciergeModelSelection,
+  ConciergeModelSelector,
+  formatModelFallbackSummary,
+} from "../ui/concierge-model-selector.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
 import { Z_DIALOG } from "../ui/overlay-layers.ts";
 
@@ -44,9 +52,12 @@ export function NewAgentDialog({
 }) {
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
+  const { data: workspace } = useConciergeWorkspace();
   const { providers } = useProvidersCatalog();
 
-  const [templateId, setTemplateId] = useState(SOUL_TEMPLATES[0]?.id ?? "chief-concierge");
+  const [templateId, setTemplateId] = useState(
+    SOUL_TEMPLATES[0]?.id ?? "chief-concierge",
+  );
   const tpl =
     SOUL_TEMPLATES.find((item) => item.id === templateId) ?? SOUL_TEMPLATES[0];
 
@@ -59,8 +70,13 @@ export function NewAgentDialog({
   const [sectionId, setSectionId] = useState<string>(
     sections[0]?.id ?? AUTO_VALUE,
   );
-  const [providerId, setProviderId] = useState<string>(AUTO_VALUE);
-  const [model, setModel] = useState<string>(AUTO_VALUE);
+  const [modelSelection, setModelSelection] = useState<ConciergeModelSelection>(
+    {
+      providerId: null,
+      model: null,
+      reasoning: null,
+    },
+  );
   const [instructions, setInstructions] = useState(
     tpl?.instructions[locale] ?? "",
   );
@@ -79,9 +95,6 @@ export function NewAgentDialog({
     setInstructions(selected.instructions[locale]);
   }, [templateId, locale, open]);
 
-  const activeProvider = providers.find((p) => p.id === providerId);
-  const modelOptions = activeProvider?.models ?? [];
-
   async function handleCreate() {
     if (!name.trim() || !instructions.trim()) return;
     setBusy(true);
@@ -94,9 +107,10 @@ export function NewAgentDialog({
         avatarColor: tpl?.avatarColor ?? "#4f6d7a",
         sectionId: sectionId === AUTO_VALUE ? null : sectionId,
         autonomyLevel: autonomy,
-        frontDeskProvider: providerId === AUTO_VALUE ? null : providerId,
-        frontDeskModel:
-          providerId === AUTO_VALUE || model === AUTO_VALUE ? null : model,
+        frontDeskProvider: modelSelection.providerId,
+        frontDeskModel: modelSelection.model,
+        frontDeskReasoning: modelSelection.reasoning,
+        preferredChatMode: "native",
         instructions: instructions.trim(),
         templateId,
       });
@@ -104,6 +118,10 @@ export function NewAgentDialog({
       onCreated(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to create assistant",
+      });
     } finally {
       setBusy(false);
     }
@@ -115,7 +133,7 @@ export function NewAgentDialog({
         data-bb-plugin="concierge"
         className={`${Z_DIALOG} max-w-lg`}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle>{t("newAgent")}</DialogTitle>
           <DialogDescription>
             {locale === "zh"
@@ -124,8 +142,8 @@ export function NewAgentDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-2">
-          <div className="grid grid-cols-2 gap-3">
+        <div className="max-h-[62dvh] space-y-3 overflow-y-auto py-2 pr-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>{locale === "zh" ? "模板" : "Template"}</Label>
               <Select value={templateId} onValueChange={setTemplateId}>
@@ -168,6 +186,7 @@ export function NewAgentDialog({
               <Input
                 value={emoji}
                 maxLength={8}
+                className="text-center text-base"
                 onChange={(e) => setEmoji(e.target.value)}
               />
             </div>
@@ -181,16 +200,16 @@ export function NewAgentDialog({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label>{locale === "zh" ? "职责定位" : "Role"}</Label>
-            <Input
-              value={roleTitle}
-              maxLength={120}
-              onChange={(e) => setRoleTitle(e.target.value)}
-            />
-          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>{locale === "zh" ? "职责定位" : "Role"}</Label>
+              <Input
+                value={roleTitle}
+                maxLength={120}
+                onChange={(e) => setRoleTitle(e.target.value)}
+              />
+            </div>
 
-          <div className="grid grid-cols-3 gap-2">
             <div className="space-y-1.5">
               <Label>{locale === "zh" ? "自主等级" : "Autonomy"}</Label>
               <Select
@@ -208,54 +227,23 @@ export function NewAgentDialog({
                 </SelectContent>
               </Select>
             </div>
+          </div>
 
-            <div className="space-y-1.5">
-              <Label>Provider</Label>
-              <Select
-                value={providerId}
-                onValueChange={(v) => {
-                  setProviderId(v);
-                  setModel(AUTO_VALUE);
-                }}
-              >
-                <SelectTrigger data-bb-plugin="concierge">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="concierge">
-                  <SelectItem value={AUTO_VALUE}>
-                    {locale === "zh" ? "跟随全局默认" : "Global Default"}
-                  </SelectItem>
-                  {providers.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.displayName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>{locale === "zh" ? "模型" : "Model"}</Label>
-              <Select
-                value={model}
-                onValueChange={setModel}
-                disabled={providerId === AUTO_VALUE || modelOptions.length === 0}
-              >
-                <SelectTrigger data-bb-plugin="concierge">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="concierge">
-                  <SelectItem value={AUTO_VALUE}>
-                    {locale === "zh" ? "默认模型" : "Default Model"}
-                  </SelectItem>
-                  {modelOptions.map((m) => (
-                    <SelectItem key={m.id} value={m.model}>
-                      {m.displayName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="space-y-1.5">
+            <Label>{t("frontDeskModelLabel")}</Label>
+            <ConciergeModelSelector
+              value={modelSelection}
+              providers={providers}
+              costGuardedProviders={workspace?.settings.costGuardedProviders}
+              autoLabel={locale === "zh" ? "跟随全局默认" : "Global Default"}
+              fallbackSummary={formatModelFallbackSummary(
+                workspace?.settings.defaultFrontDeskProvider,
+                workspace?.settings.defaultFrontDeskModel,
+              )}
+              fullWidth
+              align="start"
+              onChange={setModelSelection}
+            />
           </div>
 
           <div className="space-y-1.5">
@@ -274,7 +262,7 @@ export function NewAgentDialog({
           ) : null}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="border-t border-border/60 pt-3">
           <Button
             type="button"
             variant="outline"

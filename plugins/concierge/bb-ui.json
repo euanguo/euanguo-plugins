@@ -10,6 +10,7 @@
     "button",
     "card",
     "checkbox",
+    "coarse-pointer-sizing",
     "collapsible",
     "confirm-delete-dialog",
     "context-menu",
@@ -19,6 +20,7 @@
     "dropdown-menu",
     "empty-state",
     "hover-card",
+    "hover-reveal",
     "icon",
     "inline-rename",
     "input",
@@ -31,6 +33,7 @@
     "progress",
     "radio-group",
     "rename-dialog",
+    "responsive-overlay",
     "scroll-area",
     "select",
     "separator",
@@ -46,7 +49,9 @@
     "toggle-group",
     "tooltip",
     "truncate-start",
+    "use-compact-viewport",
     "use-dialog-state",
+    "use-pointer-coarse",
     "use-scroll-overflow-state"
   ]
 }

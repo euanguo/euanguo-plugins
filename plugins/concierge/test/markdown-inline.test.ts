@@ -5,6 +5,7 @@ import {
   parseMarkdownBlocks,
   stripMarkdownForPreview,
 } from "../lib/domain/markdown-inline.ts";
+import { formatUnifiedPatch } from "../lib/domain/soul-interview.ts";
 
 test("parseMarkdownBlocks separates headings, lists, paragraphs, and code fences", () => {
   const blocks = parseMarkdownBlocks(
@@ -61,4 +62,13 @@ test("stripMarkdownForPreview cleans raw markdown tokens for sidebar snippets", 
     '**1.** `wtk_07ebefef` done:\n```json\n{"ok":true}\n```\nSee [report](https://example.com)',
   );
   assert.equal(preview, "1. wtk_07ebefef done: See report");
+});
+
+test("formatUnifiedPatch builds valid unified diff headers and hunks", () => {
+  const patch = formatUnifiedPatch("Line A\nOld Rule", "Line A\nNew Rule", "soul.md");
+  assert.ok(patch.includes("--- a/soul.md"));
+  assert.ok(patch.includes("+++ b/soul.md"));
+  assert.ok(patch.includes("@@ -1,2 +1,2 @@"));
+  assert.ok(patch.includes("-Old Rule"));
+  assert.ok(patch.includes("+New Rule"));
 });

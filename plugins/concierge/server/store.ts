@@ -288,7 +288,7 @@ export function createConciergeStore(db: SqlDatabase) {
       workerModel: (row.worker_model as string | null) ?? null,
       workerReasoning: (row.worker_reasoning as string | null) ?? null,
       rootThreadId: (row.root_thread_id as string | null) ?? null,
-      preferredChatMode: (row.preferred_chat_mode as ChatViewMode) ?? "im",
+      preferredChatMode: (row.preferred_chat_mode as ChatViewMode) ?? "native",
       activity: (row.activity as AgentActivity) ?? "idle",
       unreadCount: Number(row.unread_count ?? 0),
       pendingApprovals,
@@ -1007,6 +1007,7 @@ export function createConciergeStore(db: SqlDatabase) {
     workerProvider?: string | null;
     workerModel?: string | null;
     workerReasoning?: string | null;
+    preferredChatMode?: ChatViewMode;
     instructions: string;
     templateId?: string;
   }): AgentSummaryDto {
@@ -1025,9 +1026,9 @@ export function createConciergeStore(db: SqlDatabase) {
         `INSERT INTO agents (
           id, slug, name, role_title, avatar_color, avatar_emoji, section_id,
           autonomy_level, front_desk_provider, front_desk_model, front_desk_reasoning,
-          worker_provider, worker_model, worker_reasoning,
+          worker_provider, worker_model, worker_reasoning, preferred_chat_mode,
           last_activity_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         slug,
@@ -1043,6 +1044,7 @@ export function createConciergeStore(db: SqlDatabase) {
         input.workerProvider ?? null,
         input.workerModel ?? null,
         input.workerReasoning ?? null,
+        input.preferredChatMode ?? "native",
         now,
         now,
         now,
@@ -1209,6 +1211,28 @@ export function createConciergeStore(db: SqlDatabase) {
         createdAt: now,
       };
     });
+  }
+
+  function hasRecentUserEntry(
+    agentId: string,
+    text: string,
+    withinMs = 5_000,
+  ): boolean {
+    const normalized = text.trim();
+    if (!normalized) return false;
+    const row = db
+      .prepare(
+        `SELECT body, created_at FROM chat_entries
+         WHERE agent_id = ? AND kind = 'user'
+         ORDER BY seq DESC
+         LIMIT 1`,
+      )
+      .get(agentId) as { body: string; created_at: number } | undefined;
+    if (!row) return false;
+    return (
+      row.body.trim() === normalized &&
+      Date.now() - Number(row.created_at) <= withinMs
+    );
   }
 
   function markAgentRead(agentId: string): void {
@@ -2161,7 +2185,7 @@ export function createConciergeStore(db: SqlDatabase) {
           agentId: chief.id,
           kind: "system_notice",
           senderLabel: "Concierge",
-          body: "幕僚台已就绪。支持任意 BB Provider（含 pi / Claude Code / Codex / Antigravity），并可随时切换原生线程视图。",
+          body: "幕僚台已就绪（默认原生线程视图）。支持全量已配置 BB Provider，并可随时切换原生线程与对话流。",
           incrementUnread: false,
         });
       }
@@ -2191,6 +2215,7 @@ export function createConciergeStore(db: SqlDatabase) {
     deleteMemoryBlock,
     listChatEntries,
     appendChatEntry,
+    hasRecentUserEntry,
     markAgentRead,
     listWorkerTasks,
     getWorkerTask,

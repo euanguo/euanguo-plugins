@@ -44,3 +44,18 @@
   width: 100% !important;
   min-width: 0 !important;
 }
+
+/* Hide thin utility scrollbars on compact horizontal chip/tab rails */
+.concierge-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.concierge-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-area bottom spacing utility for mobile PWA / Safari */
+.concierge-pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

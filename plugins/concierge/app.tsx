@@ -1,11 +1,18 @@
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import {
+  type PluginNavPanelProps,
+  definePluginApp,
+} from "@get-bb/plugin-sdk/app";
 import "./components/ui/semantic-tones.css";
 import { ConciergeSettingsSection } from "./components/settings/concierge-settings.tsx";
 import { ConciergeSidebar } from "./components/sidebar/concierge-sidebar.tsx";
 import { ConciergeMarkGlyph } from "./components/ui/concierge-icon.tsx";
+import { registerConciergeIcons } from "./components/ui/concierge-icons.tsx";
 import { ConciergeWorkbenchPage } from "./components/workbench/concierge-workbench-page.tsx";
 import { useConciergeWorkspace } from "./hooks/use-concierge-data.ts";
-import { CONCIERGE_PANEL_PATH } from "./lib/ui/subpath.ts";
+import {
+  CONCIERGE_PANEL_PATH,
+  parseConciergeSubPath,
+} from "./lib/ui/subpath.ts";
 
 const CONCIERGE_ICON_NAME = "concierge-mark";
 
@@ -31,11 +38,34 @@ function useConciergeBadge() {
   return null;
 }
 
+function useConciergePageTitle({ subPath }: PluginNavPanelProps) {
+  const { data } = useConciergeWorkspace();
+  const route = parseConciergeSubPath(subPath);
+  if (route.view === "briefings") {
+    return { title: "Briefings", windowTitle: "Briefings — Concierge" };
+  }
+  if (route.view === "routines") {
+    return { title: "Routines", windowTitle: "Routines — Concierge" };
+  }
+  if (route.view === "agent") {
+    const agent = (data?.agents ?? []).find((a) => a.id === route.agentId);
+    if (agent) {
+      return {
+        title: `${agent.avatarEmoji}\u00A0\u00A0${agent.name}`,
+        windowTitle: `${agent.name} — Concierge`,
+      };
+    }
+    return { title: "Assistant", windowTitle: "Assistant — Concierge" };
+  }
+  return { title: "Today", windowTitle: "Concierge" };
+}
+
 export default definePluginApp((app) => {
   app.experimental_icons.register({
     name: CONCIERGE_ICON_NAME,
     component: ConciergeMarkGlyph,
   });
+  registerConciergeIcons(app);
 
   app.slots.navPanel({
     id: "concierge",
@@ -44,12 +74,12 @@ export default definePluginApp((app) => {
     path: CONCIERGE_PANEL_PATH,
     component: ConciergeWorkbenchPage,
     experimental_sidebar: ConciergeSidebar,
+    experimental_usePageTitle: useConciergePageTitle,
     experimental_useBadge: useConciergeBadge,
   });
 
   app.slots.settingsSection({
     id: "settings",
-    title: "Concierge",
     component: ConciergeSettingsSection,
   });
 

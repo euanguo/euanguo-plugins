@@ -5,7 +5,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { ThreadChat, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  ThreadChat,
+  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
+  UrlLink,
+  experimental_VoiceInputTextarea as VoiceInputTextarea,
+  experimental_copyToClipboard,
+  experimental_showErrorToast,
+  experimental_useThread,
+  useBbNavigate,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Avatar, AvatarFallback } from "@bb-ui/avatar";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -15,6 +26,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@bb-ui/collapsible";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import {
   Dialog,
   DialogContent,
@@ -27,12 +39,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@bb-ui/dropdown-menu";
-import { EmptyState, EmptyStatePanel } from "@bb-ui/empty-state";
+import { EmptyState } from "@bb-ui/empty-state";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import { MessageTime, formatShortMessageTime } from "@bb-ui/message-time";
+import { Pill } from "@bb-ui/pill";
+import { RenameDialog } from "@bb-ui/rename-dialog";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import {
   Select,
@@ -41,21 +58,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@bb-ui/sheet";
+import { Skeleton } from "@bb-ui/skeleton";
 import { Textarea } from "@bb-ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import {
   useConciergeAgentDetail,
+  useConciergeWorkspace,
   useProvidersCatalog,
 } from "../../hooks/use-concierge-data.ts";
 import type {
   AgentDetailDto,
+  AgentSummaryDto,
   ChatEntryDto,
   ChatViewMode,
 } from "../../lib/schemas/concierge.ts";
@@ -70,12 +83,20 @@ import {
   exchangeStatusBadgeClass,
   workerStatusMeta,
 } from "../ui/concierge-badges.ts";
-import { ConciergeMarkdown } from "../ui/concierge-markdown.tsx";
+import {
+  type ConciergeModelSelection,
+  ConciergeModelSelector,
+  ConciergeProviderIcon,
+} from "../ui/concierge-model-selector.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
+import { MobileAgentsDrawer } from "../ui/mobile-nav-bar.tsx";
 import { Z_DIALOG, Z_MENU } from "../ui/overlay-layers.ts";
+import { ResponsiveInspector } from "../ui/responsive-inspector.tsx";
 
-const AUTO_VALUE = "__auto__";
 type WorkerKindOption = "general" | "code" | "research" | "writing" | "judge";
+
+const VOICE_TEXTAREA_CLASS =
+  "flex min-h-[52px] w-full resize-none rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:text-sm";
 
 function parseJsonPayload<T>(raw: string | null): T | null {
   if (!raw) return null;
@@ -86,36 +107,121 @@ function parseJsonPayload<T>(raw: string | null): T | null {
   }
 }
 
+function AgentHeaderStatus({
+  agent,
+  compact = false,
+}: {
+  agent: AgentSummaryDto;
+  compact?: boolean;
+}) {
+  const { t } = useConciergeLocale();
+  const liveThread = experimental_useThread(agent.rootThreadId ?? "");
+  const isNativeWorking =
+    liveThread.status === "ready" &&
+    (liveThread.thread.status === "active" ||
+      liveThread.thread.status === "starting" ||
+      liveThread.thread.status === "stopping");
+  const isNativeError =
+    liveThread.status === "ready" && liveThread.thread.status === "error";
+
+  if (agent.activity === "waiting" || agent.pendingApprovals > 0) {
+    if (compact) {
+      return (
+        <span className="shrink-0" title={t("statusWaiting")}>
+          <ThreadStatusGlyph indicator="waiting-for-input" size="compact" />
+        </span>
+      );
+    }
+    return (
+      <Badge className="concierge-badge-warning gap-1 text-[11px]">
+        <ThreadStatusGlyph indicator="waiting-for-input" size="compact" />
+        <span>{t("statusWaiting")}</span>
+      </Badge>
+    );
+  }
+  if (!agent.paused && (isNativeWorking || agent.activity === "working")) {
+    if (compact) {
+      return (
+        <span className="shrink-0" title={t("statusWorking")}>
+          <ThreadStatusGlyph indicator="runtime" size="compact" />
+        </span>
+      );
+    }
+    return (
+      <Badge className="concierge-badge-info gap-1 text-[11px]">
+        <ThreadStatusGlyph indicator="runtime" size="compact" />
+        <span>{t("statusWorking")}</span>
+      </Badge>
+    );
+  }
+  if (isNativeError || agent.activity === "error") {
+    if (compact) {
+      return (
+        <span className="shrink-0" title={t("statusError")}>
+          <ThreadStatusGlyph indicator="unread-error" size="compact" />
+        </span>
+      );
+    }
+    return (
+      <Badge className="concierge-badge-danger gap-1 text-[11px]">
+        <ThreadStatusGlyph indicator="unread-error" size="compact" />
+        <span>{t("statusError")}</span>
+      </Badge>
+    );
+  }
+  return null;
+}
+
 export function AgentChatView({
   agentId,
+  agents = [],
+  onSelectAgent,
+  onOpenNewAgent,
   onAgentDeleted,
 }: {
   agentId: string;
+  agents?: readonly AgentSummaryDto[];
+  onSelectAgent?: (agentId: string) => void;
+  onOpenNewAgent?: () => void;
   onAgentDeleted: () => void;
 }) {
   const { data, loading, refresh } = useConciergeAgentDetail(agentId);
+  const { data: workspace } = useConciergeWorkspace();
   const { providers } = useProvidersCatalog();
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
+  const isCompact = useIsCompactViewport();
   const { locale, t } = useConciergeLocale();
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [attentionOpen, setAttentionOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [inspectThread, setInspectThread] = useState<{
     threadId: string;
     title: string;
   } | null>(null);
 
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+
   const [delegateOpen, setDelegateOpen] = useState(false);
   const [workerTitle, setWorkerTitle] = useState("");
   const [workerKind, setWorkerKind] = useState<WorkerKindOption>("general");
-  const [workerProviderId, setWorkerProviderId] = useState<string>(AUTO_VALUE);
-  const [workerModel, setWorkerModel] = useState<string>(AUTO_VALUE);
+  const [workerSelection, setWorkerSelection] =
+    useState<ConciergeModelSelection>({
+      providerId: null,
+      model: null,
+      reasoning: null,
+    });
   const [workerPrompt, setWorkerPrompt] = useState("");
   const [workerSubmitting, setWorkerSubmitting] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const agent = data?.agent;
@@ -144,16 +250,41 @@ export function AgentChatView({
     [data?.workerTasks],
   );
 
-  const selectedDelegateProvider = providers.find(
-    (p) => p.id === workerProviderId,
+  const pendingApprovals = useMemo(
+    () => (data?.approvals ?? []).filter((a) => a.status === "pending"),
+    [data?.approvals],
   );
 
-  async function handleSend() {
-    const text = draft.trim();
-    if (!text || !agent || sending) return;
+  const openHumanTasks = useMemo(
+    () =>
+      (data?.humanTasks ?? []).filter(
+        (h) => h.status === "pending" || h.status === "returned",
+      ),
+    [data?.humanTasks],
+  );
+
+  const attentionCount =
+    pendingApprovals.length + openHumanTasks.length + activeWorkers.length;
+
+  async function handleCopyText(id: string, value: string) {
+    const ok = await experimental_copyToClipboard({ text: value });
+    if (ok) {
+      setCopiedId(id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 1500);
+    }
+  }
+
+  async function handleSend(overrideText?: string) {
+    const raw = overrideText ?? draft;
+    const text = raw.trim();
+    if (!text || !agent || sending || voiceActive) return;
     setSending(true);
     setSendError(null);
-    setDraft("");
+    if (overrideText === undefined) {
+      setDraft("");
+    }
     try {
       const res = await rpc.call("sendChatMessage", {
         agentId: agent.id,
@@ -164,8 +295,15 @@ export function AgentChatView({
       }
       refresh();
     } catch (err) {
-      setDraft(text);
-      setSendError(err instanceof Error ? err.message : String(err));
+      if (overrideText === undefined) {
+        setDraft(text);
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      setSendError(message);
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to send message",
+      });
     } finally {
       setSending(false);
     }
@@ -180,11 +318,38 @@ export function AgentChatView({
 
   async function switchMode(mode: string) {
     if (!agent || (mode !== "im" && mode !== "native")) return;
-    await rpc.call("switchChatMode", {
-      agentId: agent.id,
-      mode: mode as ChatViewMode,
-    });
-    refresh();
+    try {
+      await rpc.call("switchChatMode", {
+        agentId: agent.id,
+        mode: mode as ChatViewMode,
+      });
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to switch chat mode",
+      });
+    }
+  }
+
+  async function handleRenameSubmit() {
+    if (!agent || !renameValue.trim() || renameBusy) return;
+    setRenameBusy(true);
+    try {
+      await rpc.call("updateAgent", {
+        agentId: agent.id,
+        name: renameValue.trim(),
+      });
+      setRenameOpen(false);
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to rename assistant",
+      });
+    } finally {
+      setRenameBusy(false);
+    }
   }
 
   async function handleStartWorker() {
@@ -197,18 +362,22 @@ export function AgentChatView({
         title: workerTitle.trim(),
         prompt: workerPrompt.trim(),
         kind: workerKind,
-        providerId: workerProviderId === AUTO_VALUE ? null : workerProviderId,
-        model:
-          workerProviderId === AUTO_VALUE || workerModel === AUTO_VALUE
-            ? null
-            : workerModel,
+        providerId: workerSelection.providerId,
+        model: workerSelection.model,
+        reasoning: workerSelection.reasoning,
       });
       setWorkerTitle("");
       setWorkerPrompt("");
+      setWorkerSelection({ providerId: null, model: null, reasoning: null });
       setDelegateOpen(false);
       refresh();
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setSendError(message);
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to start background worker",
+      });
     } finally {
       setWorkerSubmitting(false);
     }
@@ -222,6 +391,10 @@ export function AgentChatView({
       refresh();
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to roll context",
+      });
     }
   }
 
@@ -238,6 +411,11 @@ export function AgentChatView({
         choice,
       });
       refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to record decision",
+      });
     } finally {
       setActionBusyId(null);
     }
@@ -252,6 +430,11 @@ export function AgentChatView({
         status: "done",
       });
       refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to update task",
+      });
     } finally {
       setActionBusyId(null);
     }
@@ -262,23 +445,43 @@ export function AgentChatView({
     try {
       await rpc.call("stopWorkerTask", { taskId });
       refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to stop worker",
+      });
     } finally {
       setActionBusyId(null);
     }
   }
 
   function renderEntryCard(entry: ChatEntryDto, detail: AgentDetailDto) {
-    const time = new Date(entry.createdAt).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    const now = new Date();
+    const timeLabel = formatShortMessageTime(entry.createdAt, now);
 
     if (entry.kind === "user") {
+      if (entry.body.startsWith("[Concierge worker finished:")) {
+        return null;
+      }
+      if (
+        entry.body.startsWith("[Concierge ") ||
+        entry.body.startsWith("[Delegated Briefing:")
+      ) {
+        return (
+          <div key={entry.id} className="flex justify-center">
+            <div className="max-w-2xl rounded-xl border border-border bg-muted/40 px-3.5 py-1.5 text-center text-xs leading-relaxed text-muted-foreground">
+              {entry.body}
+            </div>
+          </div>
+        );
+      }
       return (
         <div key={entry.id} className="flex justify-end">
-          <div className="max-w-[82%] rounded-2xl bg-foreground px-4 py-2.5 text-sm leading-relaxed text-background shadow-xs">
+          <div className="max-w-[92%] rounded-2xl bg-foreground px-3.5 py-2.5 text-sm leading-relaxed text-background shadow-xs sm:max-w-[82%] sm:px-4">
             <p className="whitespace-pre-wrap break-words">{entry.body}</p>
-            <p className="mt-1 text-right text-[10px] opacity-60">{time}</p>
+            <div className="mt-1 text-right text-[10px] opacity-60">
+              <MessageTime timestamp={entry.createdAt} label={timeLabel} />
+            </div>
           </div>
         </div>
       );
@@ -305,28 +508,36 @@ export function AgentChatView({
       const statusMeta = workerStatusMeta(payload?.status ?? "done");
       return (
         <div key={entry.id} className="flex justify-start">
-          <Card className="w-full max-w-[90%] border-border/80 shadow-xs">
-            <CardContent className="space-y-2 px-4 py-3">
+          <Card className="w-full max-w-[96%] border-border/80 shadow-xs sm:max-w-[90%]">
+            <CardContent className="space-y-2 px-3.5 py-3 sm:px-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <Badge className={statusMeta.badgeClass}>
                     {t(statusMeta.labelKey)}
                   </Badge>
-                  <span className="text-xs font-semibold">
+                  <span className="truncate text-xs font-semibold">
                     {payload?.title ?? entry.senderLabel}
                   </span>
                   {payload?.providerId ? (
-                    <Badge variant="outline" className="text-[10px]">
-                      {payload.providerId}
-                      {payload.model ? `/${payload.model}` : ""}
-                    </Badge>
+                    <Pill variant="outline" size="sm" className="gap-1">
+                      <ConciergeProviderIcon
+                        providerId={payload.providerId}
+                        className="size-3 shrink-0"
+                      />
+                      <span>
+                        {payload.providerId}
+                        {payload.model ? `/${payload.model}` : ""}
+                      </span>
+                    </Pill>
                   ) : null}
                 </div>
-                <span className="text-[10px] text-muted-foreground/70">
-                  {time}
-                </span>
+                <MessageTime
+                  timestamp={entry.createdAt}
+                  label={timeLabel}
+                  className="text-[10px] text-muted-foreground/70"
+                />
               </div>
-              <ConciergeMarkdown text={entry.body} />
+              <Markdown content={entry.body} className="text-sm" />
               {entry.linkedThreadId ? (
                 (() => {
                   const linkedTid = entry.linkedThreadId;
@@ -336,7 +547,7 @@ export function AgentChatView({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 gap-1.5 text-xs"
+                        className="h-8 gap-1.5 text-xs"
                         onClick={() =>
                           setInspectThread({
                             threadId: linkedTid,
@@ -363,8 +574,8 @@ export function AgentChatView({
       const statusMeta = approvalStatusMeta(apr?.status ?? "pending");
       return (
         <div key={entry.id} className="flex justify-start">
-          <Card className="w-full max-w-[90%] border-border/80 shadow-xs">
-            <CardContent className="space-y-2 px-4 py-3">
+          <Card className="w-full max-w-[96%] border-border/80 shadow-xs sm:max-w-[90%]">
+            <CardContent className="space-y-2 px-3.5 py-3 sm:px-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Badge className={statusMeta.badgeClass}>
@@ -376,9 +587,11 @@ export function AgentChatView({
                     {apr?.title ?? entry.body}
                   </span>
                 </div>
-                <span className="text-[10px] text-muted-foreground/70">
-                  {time}
-                </span>
+                <MessageTime
+                  timestamp={entry.createdAt}
+                  label={timeLabel}
+                  className="text-[10px] text-muted-foreground/70"
+                />
               </div>
               {apr ? (
                 <>
@@ -387,12 +600,12 @@ export function AgentChatView({
                     {apr.riskSummary}
                   </p>
                   {apr.status === "pending" ? (
-                    <div className="flex justify-end gap-2 pt-1">
+                    <div className="grid grid-cols-2 gap-2 pt-1 sm:flex sm:justify-end">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         disabled={actionBusyId === apr.id}
                         onClick={() =>
                           void handleInlineApproval(
@@ -407,7 +620,7 @@ export function AgentChatView({
                       <Button
                         type="button"
                         size="sm"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         disabled={actionBusyId === apr.id}
                         onClick={() =>
                           void handleInlineApproval(
@@ -436,8 +649,8 @@ export function AgentChatView({
       const task = detail.humanTasks.find((h) => h.id === payload?.taskId);
       return (
         <div key={entry.id} className="flex justify-start">
-          <Card className="w-full max-w-[90%] border-border/80 shadow-xs">
-            <CardContent className="space-y-2 px-4 py-3">
+          <Card className="w-full max-w-[96%] border-border/80 shadow-xs sm:max-w-[90%]">
+            <CardContent className="space-y-2 px-3.5 py-3 sm:px-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline">
@@ -452,21 +665,33 @@ export function AgentChatView({
                     {task?.title ?? entry.body}
                   </span>
                 </div>
-                <span className="text-[10px] text-muted-foreground/70">
-                  {time}
-                </span>
+                <MessageTime
+                  timestamp={entry.createdAt}
+                  label={timeLabel}
+                  className="text-[10px] text-muted-foreground/70"
+                />
               </div>
               {task?.stepsMarkdown ? (
-                <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                  {task.stepsMarkdown}
-                </p>
+                <Markdown
+                  content={task.stepsMarkdown}
+                  className="text-xs text-muted-foreground"
+                />
+              ) : null}
+              {task?.actionUrl ? (
+                <UrlLink
+                  href={task.actionUrl}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
+                >
+                  <Icon name="ExternalLink" className="size-3" />
+                  {t("actionOpenUrl")}
+                </UrlLink>
               ) : null}
               <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 text-xs"
+                  className="h-8 text-xs"
                   onClick={() =>
                     navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
                       subPath: formatConciergeSubPath({ view: "today" }),
@@ -480,7 +705,7 @@ export function AgentChatView({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 text-xs"
+                    className="h-8 text-xs"
                     disabled={actionBusyId === task.id}
                     onClick={() =>
                       void handleInlineHumanTaskDone(task.id, task.revision)
@@ -501,7 +726,7 @@ export function AgentChatView({
       const ex = detail.exchanges.find((item) => item.id === payload?.exchangeId);
       return (
         <div key={entry.id} className="flex justify-start">
-          <Collapsible className="w-full max-w-[90%] rounded-xl border border-border/80 bg-card shadow-xs">
+          <Collapsible className="w-full max-w-[96%] rounded-xl border border-border/80 bg-card shadow-xs sm:max-w-[90%]">
             <CollapsibleTrigger asChild>
               <Button
                 type="button"
@@ -518,9 +743,9 @@ export function AgentChatView({
                       : entry.senderLabel}
                   </span>
                   {ex ? (
-                    <Badge variant="outline" className="text-[10px]">
+                    <Pill variant="outline" size="sm">
                       {t("exchangeDepth")} {ex.depth}
-                    </Badge>
+                    </Pill>
                   ) : null}
                   {ex?.tainted ? (
                     <Badge className="concierge-badge-warning text-[10px]">
@@ -535,10 +760,7 @@ export function AgentChatView({
               <p className="text-muted-foreground">{ex?.question ?? entry.body}</p>
               {ex?.answer ? (
                 <div className="rounded-md bg-muted/40 p-2 text-foreground">
-                  <ConciergeMarkdown
-                    text={ex.answer}
-                    className="space-y-1 text-xs leading-relaxed"
-                  />
+                  <Markdown content={ex.answer} className="text-xs" />
                 </div>
               ) : null}
             </CollapsibleContent>
@@ -553,26 +775,32 @@ export function AgentChatView({
       );
       return (
         <div key={entry.id} className="flex justify-start">
-          <Card className="w-full max-w-[90%] border-border/80 shadow-xs">
-            <CardContent className="space-y-2 px-4 py-3">
+          <Card className="w-full max-w-[96%] border-border/80 shadow-xs sm:max-w-[90%]">
+            <CardContent className="space-y-2 px-3.5 py-3 sm:px-4">
               <div className="flex items-center justify-between gap-2">
                 <Badge className="concierge-badge-info">{entry.senderLabel}</Badge>
-                <span className="text-[10px] text-muted-foreground/70">
-                  {time}
-                </span>
+                <MessageTime
+                  timestamp={entry.createdAt}
+                  label={timeLabel}
+                  className="text-[10px] text-muted-foreground/70"
+                />
               </div>
-              <ConciergeMarkdown text={entry.body} />
+              <Markdown content={entry.body} className="text-sm" />
               {payload?.draftReply ? (
                 <div className="flex justify-end">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 text-xs"
+                    className="h-8 gap-1.5 text-xs"
                     onClick={() =>
-                      void navigator.clipboard?.writeText(payload.draftReply ?? "")
+                      void handleCopyText(entry.id, payload.draftReply ?? "")
                     }
                   >
+                    <Icon
+                      name={copiedId === entry.id ? "Check" : "Copy"}
+                      className="size-3.5"
+                    />
                     {t("copyDraft")}
                   </Button>
                 </div>
@@ -585,15 +813,19 @@ export function AgentChatView({
 
     return (
       <div key={entry.id} className="flex justify-start">
-        <Card className="max-w-[88%] border-border/80 shadow-xs">
-          <CardContent className="space-y-1.5 px-4 py-3">
+        <Card className="max-w-[94%] border-border/80 shadow-xs sm:max-w-[88%]">
+          <CardContent className="space-y-1.5 px-3.5 py-3 sm:px-4">
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-medium text-muted-foreground">
                 {entry.senderLabel}
               </span>
-              <span className="text-[10px] text-muted-foreground/70">{time}</span>
+              <MessageTime
+                timestamp={entry.createdAt}
+                label={timeLabel}
+                className="text-[10px] text-muted-foreground/70"
+              />
             </div>
-            <ConciergeMarkdown text={entry.body} />
+            <Markdown content={entry.body} className="text-sm" />
           </CardContent>
         </Card>
       </div>
@@ -602,9 +834,12 @@ export function AgentChatView({
 
   if (loading && !data) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Loading…
-      </div>
+      <DelayedLoading>
+        <div className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6 sm:py-8">
+          <Skeleton className="h-10 w-64" />
+          <Skeleton className="h-44 w-full" />
+        </div>
+      </DelayedLoading>
     );
   }
 
@@ -617,217 +852,534 @@ export function AgentChatView({
   }
 
   const mode = agent.preferredChatMode;
+  const frontDeskProviderId =
+    agent.frontDeskProvider ?? workspace?.settings.defaultFrontDeskProvider ?? null;
+  const frontDeskModelName =
+    agent.frontDeskModel ?? workspace?.settings.defaultFrontDeskModel ?? null;
+
+  const starterPrompts = [
+    t("starterBrief"),
+    t("starterPlan"),
+    t("starterSources"),
+  ];
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar className="size-8 text-sm">
-            <AvatarFallback
-              style={{ backgroundColor: agent.avatarColor }}
-              className="text-white"
+    <div className="flex h-full min-h-0 flex-col">
+      {isCompact ? (
+        <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-9 shrink-0"
+              aria-label={t("backToToday")}
+              onClick={() =>
+                navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+                  subPath: formatConciergeSubPath({ view: "today" }),
+                })
+              }
             >
-              {agent.avatarEmoji}
-            </AvatarFallback>
-          </Avatar>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-sm font-semibold">{agent.name}</h1>
-              <Badge variant="outline" className="text-[11px]">
-                {agent.autonomyLevel}
-              </Badge>
-              {agent.activity === "working" ? (
-                <Badge className="concierge-badge-info text-[11px]">
-                  {t("statusWorking")}
-                </Badge>
-              ) : agent.activity === "waiting" ? (
-                <Badge className="concierge-badge-warning text-[11px]">
-                  {t("statusWaiting")}
-                </Badge>
-              ) : agent.activity === "error" ? (
-                <Badge className="concierge-badge-danger text-[11px]">
-                  {t("statusError")}
-                </Badge>
-              ) : null}
-            </div>
-            <p className="truncate text-xs text-muted-foreground">
-              {agent.roleTitle}
-            </p>
+              <Icon name="ChevronLeft" className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-10 min-w-0 flex-1 justify-start gap-2 px-1.5 text-left font-normal"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Avatar className="size-7 shrink-0 text-xs">
+                <AvatarFallback
+                  style={{ backgroundColor: agent.avatarColor }}
+                  className="text-white"
+                >
+                  {agent.avatarEmoji}
+                </AvatarFallback>
+              </Avatar>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold">
+                    {agent.name}
+                  </span>
+                  <Pill variant="outline" size="sm">
+                    {agent.autonomyLevel}
+                  </Pill>
+                </div>
+              </div>
+              <AgentHeaderStatus agent={agent} compact />
+            </Button>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <ToggleGroup
-            type="single"
-            value={mode}
-            onValueChange={(v) => void switchMode(v)}
-            className="rounded-lg border border-border bg-muted/30 p-0.5"
-          >
-            <ToggleGroupItem value="im" className="h-7 px-2.5 text-xs">
-              {t("modeIm")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="native" className="h-7 px-2.5 text-xs">
-              {t("modeNative")}
-            </ToggleGroupItem>
-          </ToggleGroup>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 gap-1 px-2.5 text-xs"
+              onClick={() =>
+                void switchMode(mode === "native" ? "im" : "native")
+              }
+            >
+              <Icon
+                name={mode === "native" ? "MessagesSquare" : "Terminal"}
+                className="size-3.5"
+              />
+              <span>{mode === "native" ? t("modeIm") : t("modeNative")}</span>
+            </Button>
 
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-9"
+                  aria-label={
+                    locale === "zh" ? "助理更多操作" : "Assistant actions"
+                  }
+                >
+                  <Icon name="MoreHorizontal" className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                data-bb-plugin="concierge"
+                align="end"
+                className={Z_MENU}
+              >
+                <DropdownMenuItem onSelect={() => setDrawerOpen(true)}>
+                  <Icon name="PanelRight" className="mr-2 size-4" />
+                  {t("openDrawer")}
+                </DropdownMenuItem>
+                {agents.length > 1 ? (
+                  <DropdownMenuItem onSelect={() => setSwitcherOpen(true)}>
+                    <Icon name="Users" className="mr-2 size-4" />
+                    {t("switchAssistant")}
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuItem onSelect={() => setDelegateOpen(true)}>
+                  <Icon name="GitBranch" className="mr-2 size-4" />
+                  {t("delegateWorker")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setRenameValue(agent.name);
+                    setRenameOpen(true);
+                  }}
+                >
+                  <Icon name="Pencil" className="mr-2 size-4" />
+                  {t("rename")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void handleRollContext()}>
+                  <Icon name="RefreshCw" className="mr-2 size-4" />
+                  {t("rollContext")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
+      ) : (
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar className="size-8 shrink-0 text-sm">
+              <AvatarFallback
+                style={{ backgroundColor: agent.avatarColor }}
+                className="text-white"
+              >
+                {agent.avatarEmoji}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-semibold">{agent.name}</h1>
+                <Pill variant="outline" size="sm">
+                  {agent.autonomyLevel}
+                </Pill>
+                <AgentHeaderStatus agent={agent} />
+              </div>
+              <p className="truncate text-xs text-muted-foreground">
+                {agent.roleTitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ToggleGroup
+              type="single"
+              value={mode}
+              onValueChange={(v) => void switchMode(v)}
+              className="rounded-lg border border-border bg-muted/30 p-0.5"
+            >
+              <ToggleGroupItem value="native" className="h-7 px-2.5 text-xs">
+                {t("modeNative")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="im" className="h-7 px-2.5 text-xs">
+                {t("modeIm")}
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Icon name="PanelRight" className="size-3.5" />
+              {t("openDrawer")}
+            </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-8"
+                  aria-label={
+                    locale === "zh" ? "助理更多操作" : "Assistant actions"
+                  }
+                >
+                  <Icon name="MoreHorizontal" className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                data-bb-plugin="concierge"
+                align="end"
+                className={Z_MENU}
+              >
+                <DropdownMenuItem onSelect={() => setDelegateOpen(true)}>
+                  <Icon name="GitBranch" className="mr-2 size-3.5" />
+                  {t("delegateWorker")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setRenameValue(agent.name);
+                    setRenameOpen(true);
+                  }}
+                >
+                  <Icon name="Pencil" className="mr-2 size-3.5" />
+                  {t("rename")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void handleRollContext()}>
+                  <Icon name="RefreshCw" className="mr-2 size-3.5" />
+                  {t("rollContext")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
+      )}
+
+      {/* Unified Attention & Active Workers strip: keeps Native Thread mode 100% aware of approvals, tasks & workers */}
+      {attentionCount > 0 ? (
+        isCompact ? (
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="h-8 gap-1.5 text-xs"
-            onClick={() => setDrawerOpen(true)}
+            variant="ghost"
+            className="flex h-10 w-full shrink-0 items-center justify-between gap-2 rounded-none border-b border-amber-500/30 bg-amber-500/10 px-3 text-left text-xs font-medium hover:bg-amber-500/15"
+            onClick={() => setAttentionOpen(true)}
           >
-            <Icon name="PanelRight" className="size-3.5" />
-            {t("openDrawer")}
+            <div className="flex min-w-0 items-center gap-2">
+              <Icon
+                name="Bell"
+                className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              />
+              <span className="truncate">
+                {[
+                  pendingApprovals.length > 0
+                    ? `${pendingApprovals.length} ${t("metricApprovals")}`
+                    : null,
+                  activeWorkers.length > 0
+                    ? `${activeWorkers.length} ${t("tabWorkers")}`
+                    : null,
+                  openHumanTasks.length > 0
+                    ? `${openHumanTasks.length} ${t("metricHumanTasks")}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </div>
+            <Icon name="ChevronRight" className="size-3.5 shrink-0 opacity-70" />
           </Button>
+        ) : (
+          <div className="shrink-0 border-b border-border/60 bg-muted/20 px-5 py-2">
+            <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {pendingApprovals.slice(0, 2).map((apr) => (
+                  <div
+                    key={apr.id}
+                    className="flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-background px-2.5 py-0.5 text-xs"
+                  >
+                    <Badge className="concierge-badge-warning px-1.5 py-0 text-[10px]">
+                      {apr.autonomyLevel}
+                    </Badge>
+                    <span className="max-w-36 truncate font-medium">
+                      {apr.title}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-[11px]"
+                      disabled={actionBusyId === apr.id}
+                      onClick={() =>
+                        void handleInlineApproval(
+                          apr.id,
+                          apr.revision,
+                          "approved",
+                        )
+                      }
+                    >
+                      {t("approve")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                      disabled={actionBusyId === apr.id}
+                      onClick={() =>
+                        void handleInlineApproval(apr.id, apr.revision, "denied")
+                      }
+                    >
+                      {t("deny")}
+                    </Button>
+                  </div>
+                ))}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
+                {activeWorkers.map((w) => {
+                  const meta = workerStatusMeta(w.status);
+                  return (
+                    <div
+                      key={w.id}
+                      className="flex items-center gap-2 rounded-full border border-border bg-background py-0.5 pl-2.5 pr-1 text-xs"
+                    >
+                      <Badge className={`${meta.badgeClass} px-1.5 py-0 text-[10px]`}>
+                        {t(meta.labelKey)}
+                      </Badge>
+                      <span className="max-w-36 truncate font-medium">
+                        {w.title}
+                      </span>
+                      {w.threadId ? (
+                        (() => {
+                          const workerTid = w.threadId;
+                          return (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 border-border/70 px-2 text-[11px]"
+                              onClick={() =>
+                                setInspectThread({
+                                  threadId: workerTid,
+                                  title: w.title,
+                                })
+                              }
+                            >
+                              {t("inspectThread")}
+                            </Button>
+                          );
+                        })()
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        aria-label={`${t("stopWorker")} ${w.title}`}
+                        disabled={actionBusyId === w.id}
+                        onClick={() => void handleStopWorker(w.id)}
+                      >
+                        <Icon name="X" className="size-3" />
+                      </Button>
+                    </div>
+                  );
+                })}
+
+                {openHumanTasks.slice(0, 1).map((task) => (
+                  <Button
+                    key={task.id}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
+                    onClick={() => setAttentionOpen(true)}
+                  >
+                    <Badge className="concierge-badge-danger px-1 py-0 text-[10px]">
+                      {openHumanTasks.length}
+                    </Badge>
+                    <span className="max-w-40 truncate">{task.title}</span>
+                  </Button>
+                ))}
+              </div>
+
               <Button
                 type="button"
-                variant="outline"
-                size="icon"
-                className="size-8"
-                aria-label={t("delegateWorker")}
+                variant="ghost"
+                size="sm"
+                className="h-7 shrink-0 px-2 text-xs text-muted-foreground"
+                onClick={() => setAttentionOpen(true)}
               >
-                <Icon name="MoreHorizontal" className="size-4" />
+                {t("mobileAttentionSummary")} ({attentionCount})
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              data-bb-plugin="concierge"
-              align="end"
-              className={Z_MENU}
-            >
-              <DropdownMenuItem onSelect={() => setDelegateOpen(true)}>
-                <Icon name="GitBranch" className="mr-2 size-3.5" />
-                {t("delegateWorker")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void handleRollContext()}>
-                <Icon name="RefreshCw" className="mr-2 size-3.5" />
-                {t("rollContext")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </header>
-
-      {mode === "im" && activeWorkers.length > 0 ? (
-        <div className="shrink-0 border-b border-border/60 bg-muted/20 px-5 py-2">
-          <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">
-              {t("activeWorkersLabel")}:
-            </span>
-            {activeWorkers.map((w) => {
-              const meta = workerStatusMeta(w.status);
-              return (
-                <div
-                  key={w.id}
-                  className="flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-xs"
-                >
-                  <Badge className={`${meta.badgeClass} px-1.5 py-0 text-[10px]`}>
-                    {t(meta.labelKey)}
-                  </Badge>
-                  <span className="max-w-44 truncate font-medium">{w.title}</span>
-                  {w.threadId ? (
-                    (() => {
-                      const workerTid = w.threadId;
-                      return (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-5 px-1.5 text-[11px]"
-                          onClick={() =>
-                            setInspectThread({ threadId: workerTid, title: w.title })
-                          }
-                        >
-                          {t("inspectThread")}
-                        </Button>
-                      );
-                    })()
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-5"
-                    aria-label={`${t("stopWorker")} ${w.title}`}
-                    disabled={actionBusyId === w.id}
-                    onClick={() => void handleStopWorker(w.id)}
-                  >
-                    <Icon name="X" className="size-3" />
-                  </Button>
-                </div>
-              );
-            })}
+            </div>
           </div>
-        </div>
+        )
       ) : null}
 
       {mode === "native" ? (
-        <div className="min-h-0 flex-1">
-          {agent.rootThreadId ? (
+        agent.rootThreadId ? (
+          <div className="min-h-0 flex-1 overflow-hidden">
             <ThreadChat
               threadId={agent.rootThreadId}
               variant="full"
               layout="contained"
+              permissionPolicy="inherit"
             />
-          ) : (
-            <div className="mx-auto max-w-xl p-8">
-              <EmptyStatePanel className="space-y-2 py-10">
-                <p className="text-sm font-medium text-foreground">
-                  {t("nativeEmptyTitle")}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {t("nativeEmptyDetail")}
-                </p>
-                <div className="pt-2">
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="mx-auto flex max-w-2xl flex-col items-center space-y-5 px-4 py-8 text-center sm:px-6 sm:py-14">
+                <Avatar className="size-14 text-2xl shadow-xs">
+                  <AvatarFallback
+                    style={{ backgroundColor: agent.avatarColor }}
+                    className="text-white"
+                  >
+                    {agent.avatarEmoji}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <h2 className="text-lg font-semibold tracking-tight sm:text-xl">
+                      {agent.name}
+                    </h2>
+                    <Pill variant="outline">{agent.autonomyLevel}</Pill>
+                    {frontDeskProviderId ? (
+                      <Pill variant="secondary" className="gap-1.5">
+                        <ConciergeProviderIcon
+                          providerId={frontDeskProviderId}
+                          className="size-3.5 shrink-0"
+                        />
+                        <span>
+                          {frontDeskProviderId}
+                          {frontDeskModelName ? ` · ${frontDeskModelName}` : ""}
+                        </span>
+                      </Pill>
+                    ) : null}
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    {agent.roleTitle}
+                  </p>
+                  <p className="mx-auto max-w-md pt-1 text-xs leading-relaxed text-muted-foreground/85">
+                    {t("coldStartSubtitle")}
+                  </p>
+                </div>
+
+                <div className="flex w-full max-w-xl flex-wrap justify-center gap-2 pt-1">
+                  {starterPrompts.map((promptText) => (
+                    <Button
+                      key={promptText}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={sending || voiceActive}
+                      className="h-auto min-h-9 max-w-full whitespace-normal px-3 py-1.5 text-left text-xs font-normal leading-snug"
+                      onClick={() => void handleSend(promptText)}
+                    >
+                      {promptText}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </ScrollArea>
+
+            <div className="concierge-pb-safe shrink-0 border-t border-border bg-background/95 px-3 pt-2.5 sm:px-5 sm:py-3">
+              <div className="mx-auto max-w-3xl space-y-1.5">
+                {sendError ? (
+                  <p className="text-xs text-destructive-text" role="alert">
+                    {sendError}
+                  </p>
+                ) : null}
+                {voiceActive ? (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {t("voiceRecordingHint")}
+                  </p>
+                ) : null}
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <VoiceInputTextarea
+                      rows={2}
+                      value={draft}
+                      placeholder={t("composerPlaceholder")}
+                      onValueChange={setDraft}
+                      onVoiceInputActiveChange={setVoiceActive}
+                      onKeyDown={handleKeyDown}
+                      className={VOICE_TEXTAREA_CLASS}
+                    />
+                  </div>
                   <Button
                     type="button"
-                    size="sm"
-                    onClick={() => void switchMode("im")}
+                    disabled={sending || voiceActive || !draft.trim()}
+                    onClick={() => void handleSend()}
+                    className="h-[52px] shrink-0 px-3.5 sm:px-4"
                   >
-                    {t("modeIm")}
+                    <Icon name="Send" className="size-4" />
+                    <span className="hidden sm:inline">
+                      {sending ? t("sending") : t("send")}
+                    </span>
                   </Button>
                 </div>
-              </EmptyStatePanel>
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )
       ) : (
         <>
           <ScrollArea className="min-h-0 flex-1">
-            <div className="mx-auto max-w-3xl space-y-4 px-5 py-6">
+            <div className="mx-auto max-w-3xl space-y-4 px-3 py-4 sm:px-5 sm:py-6">
               {data.chatEntries.map((entry) => renderEntryCard(entry, data))}
               <div ref={endRef} />
             </div>
           </ScrollArea>
 
-          <div className="shrink-0 border-t border-border bg-background/80 px-5 py-3">
-            <div className="mx-auto max-w-3xl space-y-2">
+          <div className="concierge-pb-safe shrink-0 border-t border-border bg-background/95 px-3 pt-2.5 sm:px-5 sm:py-3">
+            <div className="mx-auto max-w-3xl space-y-1.5">
               {sendError ? (
                 <p className="text-xs text-destructive-text" role="alert">
                   {sendError}
                 </p>
               ) : null}
+              {voiceActive ? (
+                <p className="text-xs text-muted-foreground" role="status">
+                  {t("voiceRecordingHint")}
+                </p>
+              ) : null}
               <div className="flex items-end gap-2">
-                <Textarea
-                  rows={2}
-                  value={draft}
-                  placeholder={t("composerPlaceholder")}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  className="min-h-[52px] resize-none"
-                />
+                <div className="min-w-0 flex-1">
+                  <VoiceInputTextarea
+                    rows={2}
+                    value={draft}
+                    placeholder={t("composerPlaceholder")}
+                    onValueChange={setDraft}
+                    onVoiceInputActiveChange={setVoiceActive}
+                    onKeyDown={handleKeyDown}
+                    className={VOICE_TEXTAREA_CLASS}
+                  />
+                </div>
                 <Button
                   type="button"
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || voiceActive || !draft.trim()}
                   onClick={() => void handleSend()}
-                  className="h-10 shrink-0 px-4"
+                  className="h-[52px] shrink-0 px-3.5 sm:px-4"
                 >
                   <Icon name="Send" className="size-4" />
-                  {sending ? t("sending") : t("send")}
+                  <span className="hidden sm:inline">
+                    {sending ? t("sending") : t("send")}
+                  </span>
                 </Button>
               </div>
             </div>
@@ -846,6 +1398,224 @@ export function AgentChatView({
         }
       />
 
+      <ResponsiveInspector
+        open={attentionOpen}
+        onOpenChange={setAttentionOpen}
+        height="auto"
+        title={t("mobileAttentionSummary")}
+        description={`${agent.name} · ${attentionCount}`}
+      >
+        <ScrollArea className="min-h-0 flex-1 pr-1">
+          <div className="space-y-4 pb-4">
+            {pendingApprovals.length > 0 ? (
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">
+                  {t("approvalsTitle")}
+                </Label>
+                {pendingApprovals.map((apr) => (
+                  <Card key={apr.id}>
+                    <CardContent className="space-y-2 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold">{apr.title}</span>
+                        <Badge className="concierge-badge-warning">
+                          {apr.autonomyLevel}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-foreground">{apr.actionSummary}</p>
+                      <p className="text-xs text-muted-foreground">{apr.riskSummary}</p>
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-9"
+                          disabled={actionBusyId === apr.id}
+                          onClick={() =>
+                            void handleInlineApproval(
+                              apr.id,
+                              apr.revision,
+                              "denied",
+                            )
+                          }
+                        >
+                          {t("deny")}
+                        </Button>
+                        <Button
+                          type="button"
+                          className="h-9"
+                          disabled={actionBusyId === apr.id}
+                          onClick={() =>
+                            void handleInlineApproval(
+                              apr.id,
+                              apr.revision,
+                              "approved",
+                            )
+                          }
+                        >
+                          {t("approve")}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            ) : null}
+
+            {activeWorkers.length > 0 ? (
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">
+                  {t("activeWorkersLabel")}
+                </Label>
+                {activeWorkers.map((w) => {
+                  const meta = workerStatusMeta(w.status);
+                  return (
+                    <Card key={w.id}>
+                      <CardContent className="space-y-2 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="truncate text-sm font-medium">
+                            {w.title}
+                          </span>
+                          <Badge className={meta.badgeClass}>
+                            {t(meta.labelKey)}
+                          </Badge>
+                        </div>
+                        {w.providerId ? (
+                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <ConciergeProviderIcon
+                              providerId={w.providerId}
+                              className="size-3.5 shrink-0"
+                            />
+                            <span>
+                              {w.providerId}
+                              {w.model ? `/${w.model}` : ""}
+                            </span>
+                          </div>
+                        ) : null}
+                        <div className="flex flex-wrap gap-2">
+                          {w.threadId ? (
+                            (() => {
+                              const workerTid = w.threadId;
+                              return (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-9 flex-1"
+                                  onClick={() => {
+                                    setAttentionOpen(false);
+                                    setInspectThread({
+                                      threadId: workerTid,
+                                      title: w.title,
+                                    });
+                                  }}
+                                >
+                                  {t("inspectThread")}
+                                </Button>
+                              );
+                            })()
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-9"
+                            disabled={actionBusyId === w.id}
+                            onClick={() => void handleStopWorker(w.id)}
+                          >
+                            {t("stopWorker")}
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {openHumanTasks.length > 0 ? (
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">
+                  {t("humanTasksTitle")}
+                </Label>
+                {openHumanTasks.map((task) => (
+                  <Card key={task.id}>
+                    <CardContent className="space-y-2 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{task.title}</span>
+                        {task.blocking ? (
+                          <Badge className="concierge-badge-danger">
+                            {t("blockingBadge")}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      {task.actionUrl ? (
+                        <UrlLink
+                          href={task.actionUrl}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
+                        >
+                          <Icon name="ExternalLink" className="size-3" />
+                          {t("actionOpenUrl")}
+                        </UrlLink>
+                      ) : null}
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-9"
+                          onClick={() => {
+                            setAttentionOpen(false);
+                            navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+                              subPath: formatConciergeSubPath({ view: "today" }),
+                            });
+                          }}
+                        >
+                          {t("openToday")}
+                        </Button>
+                        <Button
+                          type="button"
+                          className="h-9"
+                          disabled={actionBusyId === task.id}
+                          onClick={() =>
+                            void handleInlineHumanTaskDone(task.id, task.revision)
+                          }
+                        >
+                          {t("markDone")}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </ScrollArea>
+      </ResponsiveInspector>
+
+      <MobileAgentsDrawer
+        open={switcherOpen}
+        onOpenChange={setSwitcherOpen}
+        agents={agents}
+        activeAgentId={agent.id}
+        onSelectAgent={(nextId) => {
+          if (onSelectAgent) {
+            onSelectAgent(nextId);
+          } else {
+            navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+              subPath: formatConciergeSubPath({ view: "agent", agentId: nextId }),
+            });
+          }
+        }}
+        onCreateAgent={() => {
+          setSwitcherOpen(false);
+          if (onOpenNewAgent) {
+            onOpenNewAgent();
+          } else {
+            navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
+              subPath: formatConciergeSubPath({ view: "today" }),
+            });
+          }
+        }}
+      />
+
       <Dialog open={delegateOpen} onOpenChange={setDelegateOpen}>
         <DialogContent
           data-bb-plugin="concierge"
@@ -859,13 +1629,17 @@ export function AgentChatView({
                 : "Spawn a hidden background worker using any BB provider and model."}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3 py-2">
-            <div className="grid grid-cols-2 gap-3">
+          <div className="max-h-[62dvh] space-y-3 overflow-y-auto py-2 pr-1">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>{t("delegateWorkerTitle")}</Label>
                 <Input
                   value={workerTitle}
-                  placeholder={locale === "zh" ? "例如：梳理周报要点" : "e.g. Synthesize briefing"}
+                  placeholder={
+                    locale === "zh"
+                      ? "例如：梳理周报要点"
+                      : "e.g. Synthesize briefing"
+                  }
                   onChange={(e) => setWorkerTitle(e.target.value)}
                 />
               </div>
@@ -889,52 +1663,16 @@ export function AgentChatView({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>Provider</Label>
-                <Select
-                  value={workerProviderId}
-                  onValueChange={(v) => {
-                    setWorkerProviderId(v);
-                    setWorkerModel(AUTO_VALUE);
-                  }}
-                >
-                  <SelectTrigger data-bb-plugin="concierge">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="concierge">
-                    <SelectItem value={AUTO_VALUE}>Default Router</SelectItem>
-                    {providers.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Model</Label>
-                <Select
-                  value={workerModel}
-                  disabled={
-                    workerProviderId === AUTO_VALUE ||
-                    (selectedDelegateProvider?.models.length ?? 0) === 0
-                  }
-                  onValueChange={setWorkerModel}
-                >
-                  <SelectTrigger data-bb-plugin="concierge">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="concierge">
-                    <SelectItem value={AUTO_VALUE}>Default Model</SelectItem>
-                    {(selectedDelegateProvider?.models ?? []).map((m) => (
-                      <SelectItem key={m.id} value={m.model}>
-                        {m.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+            <div className="space-y-1.5">
+              <Label>{t("workerModelLabel")}</Label>
+              <ConciergeModelSelector
+                value={workerSelection}
+                providers={providers}
+                costGuardedProviders={workspace?.settings.costGuardedProviders}
+                autoLabel={t("modelModeAuto")}
+                onChange={setWorkerSelection}
+                align="start"
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -967,38 +1705,75 @@ export function AgentChatView({
         </DialogContent>
       </Dialog>
 
-      <Sheet
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        shellClassName="max-w-sm"
+      >
+        {(inputRef) => (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t("renameAgentTitle")}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-1.5 py-2">
+              <Label>{t("renameFieldLabel")}</Label>
+              <Input
+                ref={inputRef}
+                value={renameValue}
+                maxLength={60}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleRenameSubmit();
+                  }
+                }}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renameBusy}
+                onClick={() => setRenameOpen(false)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                type="button"
+                disabled={renameBusy || !renameValue.trim()}
+                onClick={() => void handleRenameSubmit()}
+              >
+                {renameBusy ? t("saving") : t("save")}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </RenameDialog>
+
+      <ResponsiveInspector
         open={Boolean(inspectThread)}
         onOpenChange={(o) => {
           if (!o) setInspectThread(null);
         }}
+        size="lg"
+        title={inspectThread?.title ?? t("inspectThread")}
+        description={
+          locale === "zh"
+            ? "后台隐藏 Worker 原生线程视图（不进入开发侧边栏）"
+            : "Hidden background worker thread (isolated from developer sidebar)"
+        }
       >
-        <SheetContent
-          side="right"
-          data-bb-plugin="concierge"
-          className="flex w-full flex-col sm:max-w-2xl"
-        >
-          <SheetHeader className="shrink-0">
-            <SheetTitle className="truncate">
-              {inspectThread?.title ?? t("inspectThread")}
-            </SheetTitle>
-            <SheetDescription>
-              {locale === "zh"
-                ? "后台隐藏 Worker 原生线程视图（不进入开发侧边栏）"
-                : "Hidden background worker thread (isolated from developer sidebar)"}
-            </SheetDescription>
-          </SheetHeader>
-          <div className="mt-3 min-h-0 flex-1 overflow-hidden rounded-lg border border-border">
-            {inspectThread ? (
-              <ThreadChat
-                threadId={inspectThread.threadId}
-                variant="full"
-                layout="contained"
-              />
-            ) : null}
-          </div>
-        </SheetContent>
-      </Sheet>
+        <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border">
+          {inspectThread ? (
+            <ThreadChat
+              threadId={inspectThread.threadId}
+              variant="full"
+              layout="contained"
+            />
+          ) : null}
+        </div>
+      </ResponsiveInspector>
     </div>
   );
 }

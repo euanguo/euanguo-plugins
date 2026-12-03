@@ -196,3 +196,35 @@ export function computeLineDiff(before: string, after: string): DiffLine[] {
   }
   return out;
 }
+
+/**
+ * Format two Soul versions into a unified single-file patch consumable by BB's `experimental_Diff`.
+ */
+export function formatUnifiedPatch(
+  before: string,
+  after: string,
+  filePath = "soul.md",
+): string {
+  const diffLines = computeLineDiff(before, after);
+  let beforeCount = 0;
+  let afterCount = 0;
+  const body = diffLines.map((entry) => {
+    if (entry.kind === "removed") {
+      beforeCount += 1;
+      return `-${entry.line}`;
+    }
+    if (entry.kind === "added") {
+      afterCount += 1;
+      return `+${entry.line}`;
+    }
+    beforeCount += 1;
+    afterCount += 1;
+    return ` ${entry.line}`;
+  });
+  return [
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
+    `@@ -1,${Math.max(1, beforeCount)} +1,${Math.max(1, afterCount)} @@`,
+    ...body,
+  ].join("\n");
+}

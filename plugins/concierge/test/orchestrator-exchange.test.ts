@@ -30,6 +30,7 @@ function createHarness() {
   const threadStatuses = new Map<string, "active" | "idle" | "error">();
 
   let configureFn: ((ctx: Record<string, unknown>) => unknown) | null = null;
+  let dispatchHookFn: ((ctx: Record<string, unknown>) => unknown) | null = null;
   const tools = new Map<string, RegisteredToolRecord>();
   const eventHandlers = new Map<string, Array<(payload: unknown) => void>>();
   let rpcHandlers: Record<string, (...args: unknown[]) => unknown> = {};
@@ -73,7 +74,9 @@ function createHarness() {
       },
     },
     experimental_hooks: {
-      on: () => {},
+      on: (_name: string, fn: (ctx: Record<string, unknown>) => unknown) => {
+        dispatchHookFn = fn;
+      },
       recheck: async () => {},
     },
     background: {
@@ -217,6 +220,8 @@ function createHarness() {
     },
     configure: (ctx: Record<string, unknown>) =>
       configureFn?.(ctx) as PluginAgentConfiguration,
+    runDispatchHook: (ctx: Record<string, unknown>) =>
+      dispatchHookFn?.(ctx) as { action: string } | undefined,
     rpc: rpcHandlers,
     get cli() {
       return cliDef;
@@ -497,6 +502,72 @@ test("orchestrator caps 3 concurrent workers, drains 4th from queue, supports pi
     assert.equal(cliOut.exitCode, 0);
     const parsedWorkers = JSON.parse(cliOut.stdout) as unknown[];
     assert.ok(parsedWorkers.length >= 4);
+  } finally {
+    h.db.close();
+  }
+});
+
+test("native ThreadChat user dispatch syncs sidebar activity/history and deduplicates sendChatMessage", async () => {
+  const h = createHarness();
+  try {
+    const overview = h.rpc.getWorkspace({}) as { agents: Array<{ id: string }> };
+    const chief = overview.agents[0];
+    assert.ok(chief);
+
+    // 1. Initial sendChatMessage appends user entry + spawns root thread
+    const first = (await h.rpc.sendChatMessage({
+      agentId: chief.id,
+      text: "Hello from cold start",
+    })) as { rootThreadId: string | null };
+    assert.ok(first.rootThreadId);
+
+    // Simulated matching message.dispatch from spawn must deduplicate
+    const dupDecision = h.runDispatchHook({
+      thread: { id: first.rootThreadId },
+      originPluginId: "concierge",
+      attempt: "start-turn",
+      initiator: "user",
+      queuedMessages: [],
+      input: { blocks: [{ type: "text", text: "Hello from cold start" }], text: "Hello from cold start" },
+    });
+    assert.equal(dupDecision?.action, "proceed");
+
+    await h.emitIdle(first.rootThreadId, "Ready to help.");
+    const beforeCount = (
+      h.rpc.getAgentDetail({ agentId: chief.id }) as {
+        chatEntries: Array<{ kind: string; body: string }>;
+      }
+    ).chatEntries.filter((e) => e.kind === "user").length;
+    assert.equal(beforeCount, 1);
+
+    // 2. Direct prompt sent via Native ThreadChat composer appends synced user entry + marks working
+    const nativeDecision = h.runDispatchHook({
+      thread: { id: first.rootThreadId },
+      originPluginId: "concierge",
+      attempt: "start-turn",
+      initiator: "user",
+      queuedMessages: [],
+      input: {
+        blocks: [{ type: "text", text: "Follow-up directly in ThreadChat" }],
+        text: "Follow-up directly in ThreadChat",
+      },
+    });
+    assert.equal(nativeDecision?.action, "proceed");
+
+    const afterNative = h.rpc.getAgentDetail({ agentId: chief.id }) as {
+      agent: { activity: string; lastMessagePreview: string | null };
+      chatEntries: Array<{ kind: string; body: string }>;
+    };
+    assert.equal(afterNative.agent.activity, "working");
+    assert.equal(
+      afterNative.chatEntries.filter((e) => e.kind === "user").length,
+      2,
+    );
+    assert.ok(
+      afterNative.agent.lastMessagePreview?.includes(
+        "Follow-up directly in ThreadChat",
+      ),
+    );
   } finally {
     h.db.close();
   }

@@ -304,3 +304,51 @@ flowchart TB
 3. **Wave 1C — 治理、人设与人机闭环**：落地 Today 指挥中心、L0–L3 自主权与二模审批层、Human Tasks（阻塞待办 + 自动续跑 + 本地环境变量 / OS Keychain 凭证就绪检测）、AI 访谈式人设引导 / LCS Diff / 版本历史 / 32 块精选记忆（零跨插件耦合）。
 4. **Wave 1D — 一期个人数据源与简报引擎**：落地 `preflight` 沙盒自检、RSS/Atom、日历、只读/草稿邮件、Notion/本地 Vault、MCP/CLI 适配器与 Now/Next/Later 简报流，预留二期 `Ingress / Outbox` 接口。
 5. **Wave 1E — 端到端验证、UI 审查与安全脱敏**：补齐单元/集成测试、`bb plugin build` 构建验证、`sync-bb-ui.mjs --check` 与 `check-sanitization.mjs` 全量门禁。
+
+
+---
+
+## 七、Part 2：市面 Personal Agent Web 桌面端与移动端交互架构调研 & BB 原生 UI 适配矩阵
+
+> 修订日期：2026-12-03（v2 体验与原生组件对齐升级）  
+> 核心决策：**默认聊天视图切换为 BB 原生线程视图（`preferredChatMode: "native"`）**；保留 IM 卡片流作为高频摘要次级态；基于市面主流 Personal Agent 产品范式全面重构桌面端与移动端 UX，并在**能用尽用、不适合不用**原则下最大化复用 BB Host 原生组件与 `@bb-ui/*` 响应式原语。
+
+### 7.1 市面主流 Personal Agent Web 桌面端范式横评
+
+| 代表产品 | 核心桌面端形态 | 对 Concierge 桌面端重构的关键启发 |
+| :--- | :--- | :--- |
+| **ChatGPT Web / Claude.ai** | 可折叠左侧情景侧栏（带置顶、右键/长按重命名、对话状态点）+ 中央居中单栏阅读测度 + 右侧按需 Artifacts/Canvas 抽屉 | 聊天必须**直奔主题**（默认进入原汁原味的流式线程视口）；重命名/置顶/归档应支持侧栏右键与快速下拉；冷启动空态用 1 组轻量 Starter Prompts + 语音输入直达首轮对话 |
+| **Manus / Devin / OpenAI Operator** | **Thread-First + 实时后台执行监控**（折叠计划/步骤胶囊、右侧可检视沙盒/Worker 线程、关键外发动作即时中断确认） | 即使切换到 BB 原生 `<ThreadChat />`，顶部仍须保留**轻量注意力条**展示正在运行的隐藏 Worker 与待拍板审批，支持一键右侧抽屉实时检视后台 Worker 线程与停止控制 |
+| **Lindy / Perplexity Assistant** | 指挥台（Today/Tasks）与对话分离但互通；外链可直接跳转处理；草稿与审批结果可审计对比 | Today 与 Agent 聊天共享实时审批与 Human Tasks 状态；人设调整提供可读 **Unified Diff** 与一键回滚，杜绝黑盒修改 |
+
+### 7.2 移动端（375px–430px 触控屏）Web & PWA 交互工程规范
+
+v1 版本在桌面端表现稳健，但在真机移动端存在“右侧 512px 抽屉与手势冲突”、“侧栏操作按钮仅 hover 显形致触屏失灵”、“固定宽度表单控件（`w-72`/`grid-cols-3`）横向撑破视口”以及“冷启动空态死胡同”四类问题。结合 2025–2026 移动端 Agent UX 实践，v2 按以下规范重构：
+
+1. **双场景底部架构（非聊天页 Bottom Bar + 聊天页沉浸全屏）**：
+   - 在 `Today` / `Briefings` / `Routines` 页面底部固定拇指热区 **Mobile Bottom Nav Bar**（`min-h-[48px]` + `env(safe-area-inset-bottom)` 留白），收纳 `Today`、`助理切换（底部抽屉）`、`简报`、`巡检` 4 个高频入口；
+   - 一旦进入具体 **助理聊天页（`route.view === "agent"`）**，自动隐藏底部 Nav Bar，将 100% 底部拇指空间让位于 `<ThreadChat />` 或冷启动输入区，避免软键盘弹起时被双层底栏挤压。
+2. **Vaul Bottom Sheet 替代右侧滑出抽屉**：
+   - 移动端彻底放弃 `side="right"` 全高抽屉（避免与 iOS Safari / Android 边缘右滑返回手势冲突，且顶部 tabs 离单手拇指太远），统一封装 `ResponsiveInspector`：桌面（`>=768px`）使用 `@bb-ui/sheet` 右抽屉，紧凑视口（`<=767px`）自动降级为 `@bb-ui/drawer`（Vaul 底部抽屉，含拖拽把手、固定 Header 与 `min-h-0 flex-1` 内部滚动）。
+3. **<=52px 单行紧凑聊天顶栏 + 折叠注意力胶囊**：
+   - 移动端聊天顶栏压缩为单行：返回 Today 按钮（36px 触控热区） + 可点击的身份胶囊（点按直达人设与记忆底抽屉） + 一键模式切换与 `...` 操作菜单；
+   - 原生线程视图下的待审批/活跃 Worker/阻塞待办在移动端折叠为**高对比单行注意力条**，点按后从底部弹出审批/Worker 专属动作抽屉，实现单手一键 Approve / Deny / Stop。
+4. **触控可发现性与防误触**：
+   - 所有依赖悬停显示的行内按钮必须应用 `@bb-ui/hover-reveal`（`[@media(hover:none)]:opacity-100`）与 `COARSE_POINTER_*` 尺寸类，确保触屏设备上直接可见且命中面积足够；
+   - 所有危险删除操作（助理、数据源、定时巡检）统一走 `@bb-ui/confirm-delete-dialog`，杜绝单点误删；
+   - 弹窗严格遵循“固定 Header / `max-h-[62dvh]` 滚动 Body / 固定 Footer”并在窄屏全部折叠为单列布局。
+
+### 7.3 BB 原生 SDK (`@get-bb/plugin-sdk/app`) & `@bb-ui/*` 适配决策矩阵（能用尽用，不适合不用）
+
+| 能力领域 | BB 原生 SDK / `@bb-ui/*` 能力 | Concierge v2 决策 | 取舍与工程理由 |
+| :--- | :--- | :---: | :--- |
+| **默认主聊天视图 & Worker 检视** | `ThreadChat` (`@get-bb/plugin-sdk/app`) | **全面采用（升为默认）** | 原生提供流式工具时间线、`genui`、`canvas`、斜杠指令、附件与语音发送框；IM 对话流保留为一键切换的次级视图 |
+| **Markdown 渲染** | `Markdown` (`@get-bb/plugin-sdk/app`) | **全面替代自研** | 废弃自写 `ConciergeMarkdown` 组件，改用 BB 原生 `Markdown` 获得代码高亮、文件链接与一致排版（仅保留纯文本 `stripMarkdownForPreview` 用于侧栏摘要） |
+| **语音输入文本框** | `experimental_VoiceInputTextarea` | **采用** | 直接接入 BB 宿主麦克风权限、实时录音条与转写服务，替代冷启动与 IM 流里的纯静态 `<Textarea>`，大幅提升移动端单手输入效率 |
+| **Provider / 模型选择器** | `experimental_ProviderModelPicker` + `experimental_ProviderIcon` | **混合封装采用** | `ConciergeModelSelector` 保留「自动 / 跟随默认」切换以支持多角色路由，一旦切换为「指定模型」即挂载 BB 原生可搜索 Provider/Model/Reasoning 选择器与真实 Provider 图标 |
+| **人设版本 Diff** | `experimental_Diff` (`@get-bb/plugin-sdk/app`) | **全面替代自研** | 将 LCS 行对比输出标准化 unified diff 传给 `experimental_Diff`，自动享有一致高亮、行号与 BB 代码主题 |
+| **外链 / 剪贴板 / 错误提示 / 标题同步** | `UrlLink`、`experimental_copyToClipboard`、`experimental_showErrorToast`、`navPanel.experimental_usePageTitle` | **全面采用** | 彻底替换裸 `<a>` 和 `navigator.clipboard?.writeText(...)`，解决移动端与跨源环境下复制失效，并让 BB 共享标题栏实时显示当前助理名 |
+| **线程实时状态图标** | `experimental_useThread` + `experimental_ThreadStatusGlyph` | **辅助增强采用** | 当助理已有 `rootThreadId` 时挂载 BB 线程状态图标，其余无线程/暂停/待审批态保留清晰的语义圆点与徽章 |
+| **响应式与触控原语** | `useIsCompactViewport`、`usePointerCoarse`、`coarse-pointer-sizing`、`hover-reveal`、`Drawer` + `Sheet`、`OverflowFade`、`MessageTime`、`ActionMenuItem`、`ContextMenu`、`RenameDialog`、`ConfirmDeleteDialog`、`DelayedLoading`、`SettingsSection`、`Pill` | **全面采用** | 直接复用 BB 官方响应式断点（`767px`）、Vaul 软键盘避让底抽屉、粗指针触控高度、右键+下拉复用菜单、防闪烁 Loading 与设置表单布局 |
+| **原生新线程大卡片框** | `experimental_NewThreadComposer` | **明确不采用** | 会把开发向的 `Project` / `Worktree` / `Branch` / `Permission` 选择器暴露到私人助理冷启动界面，破坏 Personal Agent 隐藏根线程隔离心智；改用 Concierge 专属轻冷启动页 + `experimental_VoiceInputTextarea` |
+| **原生线程菜单** | `experimental_ThreadActionsMenu` | **明确不采用** | Concierge 侧栏对象是“个人助理（Soul/暂停/自主等级/删除记忆）”而非普通 Git 开发线程，使用 `@bb-ui/action-menu-items` + `ContextMenu`/`DropdownMenu` 语义更精准 |

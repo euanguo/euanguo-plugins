@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -12,7 +12,6 @@ import {
 } from "@bb-ui/dialog";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
-import { ScrollArea } from "@bb-ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -79,6 +78,11 @@ export function SoulInterviewDialog({
         instructions: res.instructions,
         suggestedMemories: res.suggestedMemories,
       });
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to generate Soul preview",
+      });
     } finally {
       setBusy(false);
     }
@@ -102,6 +106,11 @@ export function SoulInterviewDialog({
       setPreview(null);
       onOpenChange(false);
       onApplied();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to apply Soul revision",
+      });
     } finally {
       setBusy(false);
     }
@@ -113,15 +122,14 @@ export function SoulInterviewDialog({
         data-bb-plugin="concierge"
         className={`${Z_DIALOG} max-w-xl`}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle>
             {t("soulInterviewTitle")} · {agentName}
           </DialogTitle>
           <DialogDescription>{t("soulInterviewDesc")}</DialogDescription>
         </DialogHeader>
 
-        <ScrollArea className="max-h-[65vh] pr-3">
-          <div className="space-y-3 py-2">
+        <div className="max-h-[62dvh] space-y-3 overflow-y-auto py-2 pr-1">
             <div className="space-y-1.5">
               <Label>{t("soulInterviewFocus")}</Label>
               <Textarea
@@ -210,9 +218,8 @@ export function SoulInterviewDialog({
               </div>
             ) : null}
           </div>
-        </ScrollArea>
 
-        <DialogFooter className="gap-2">
+        <DialogFooter className="shrink-0 gap-2">
           <Button
             type="button"
             variant="ghost"

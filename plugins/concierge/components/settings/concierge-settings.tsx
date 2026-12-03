@@ -1,4 +1,5 @@
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { Input } from "@bb-ui/input";
 import {
   Select,
@@ -13,6 +14,7 @@ import {
   SettingsRowList,
   SettingsSection,
 } from "@bb-ui/settings-section";
+import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import {
   useConciergeWorkspace,
@@ -20,12 +22,11 @@ import {
 } from "../../hooks/use-concierge-data.ts";
 import type { LocaleSetting } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
+import { ConciergeModelSelector } from "../ui/concierge-model-selector.tsx";
 import {
   ConciergeLocaleProvider,
   useConciergeLocale,
 } from "../ui/locale-context.tsx";
-
-const AUTO_VALUE = "__auto__";
 
 function formatMinuteOfDay(minute: number): string {
   const clamped = Math.max(0, Math.min(1439, Math.round(minute)));
@@ -52,16 +53,14 @@ function SettingsBody() {
   const settings = data?.settings;
   if (!settings) {
     return (
-      <div className="text-xs text-muted-foreground">Loading settings…</div>
+      <DelayedLoading>
+        <div className="space-y-3">
+          <Skeleton className="h-6 w-40" />
+          <Skeleton className="h-32 w-full" />
+        </div>
+      </DelayedLoading>
     );
   }
-
-  const fdProvider = providers.find(
-    (p) => p.id === settings.defaultFrontDeskProvider,
-  );
-  const wkProvider = providers.find(
-    (p) => p.id === settings.defaultWorkerProvider,
-  );
 
   return (
     <SettingsSection title={t("settingsTitle")} description={t("settingsDesc")}>
@@ -75,7 +74,10 @@ function SettingsBody() {
                 .then(refresh)
             }
           >
-            <SelectTrigger data-bb-plugin="concierge" className="w-48">
+            <SelectTrigger
+              data-bb-plugin="concierge"
+              className="w-full text-foreground sm:w-48"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent data-bb-plugin="concierge">
@@ -87,116 +89,54 @@ function SettingsBody() {
         </SettingsDetailRow>
 
         <SettingsDetailRow label={t("frontDeskModelLabel")}>
-          <div className="flex flex-wrap gap-2">
-            <Select
-              value={settings.defaultFrontDeskProvider ?? AUTO_VALUE}
-              onValueChange={(v) =>
-                void rpc
-                  .call("updateSettings", {
-                    defaultFrontDeskProvider: v === AUTO_VALUE ? null : v,
-                    defaultFrontDeskModel: null,
-                  })
-                  .then(refresh)
-              }
-            >
-              <SelectTrigger data-bb-plugin="concierge" className="w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="concierge">
-                <SelectItem value={AUTO_VALUE}>
-                  {locale === "zh" ? "自动选择可用" : "Auto"}
-                </SelectItem>
-                {providers.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.displayName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={settings.defaultFrontDeskModel ?? AUTO_VALUE}
-              disabled={!fdProvider || fdProvider.models.length === 0}
-              onValueChange={(v) =>
-                void rpc
-                  .call("updateSettings", {
-                    defaultFrontDeskModel: v === AUTO_VALUE ? null : v,
-                  })
-                  .then(refresh)
-              }
-            >
-              <SelectTrigger data-bb-plugin="concierge" className="w-72 [&>span]:truncate">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="concierge">
-                <SelectItem value={AUTO_VALUE}>Default Model</SelectItem>
-                {(fdProvider?.models ?? []).map((m) => (
-                  <SelectItem key={m.id} value={m.model}>
-                    {m.displayName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <ConciergeModelSelector
+            value={{
+              providerId: settings.defaultFrontDeskProvider,
+              model: settings.defaultFrontDeskModel,
+              reasoning: settings.defaultFrontDeskReasoning,
+            }}
+            providers={providers}
+            costGuardedProviders={settings.costGuardedProviders}
+            autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}
+            align="end"
+            onChange={(next) =>
+              void rpc
+                .call("updateSettings", {
+                  defaultFrontDeskProvider: next.providerId,
+                  defaultFrontDeskModel: next.model,
+                  defaultFrontDeskReasoning: next.reasoning,
+                })
+                .then(refresh)
+            }
+          />
         </SettingsDetailRow>
 
         <SettingsDetailRow label={t("workerModelLabel")}>
-          <div className="flex flex-wrap gap-2">
-            <Select
-              value={settings.defaultWorkerProvider ?? AUTO_VALUE}
-              onValueChange={(v) =>
-                void rpc
-                  .call("updateSettings", {
-                    defaultWorkerProvider: v === AUTO_VALUE ? null : v,
-                    defaultWorkerModel: null,
-                  })
-                  .then(refresh)
-              }
-            >
-              <SelectTrigger data-bb-plugin="concierge" className="w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="concierge">
-                <SelectItem value={AUTO_VALUE}>
-                  {locale === "zh" ? "自动选择可用" : "Auto"}
-                </SelectItem>
-                {providers.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.displayName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={settings.defaultWorkerModel ?? AUTO_VALUE}
-              disabled={!wkProvider || wkProvider.models.length === 0}
-              onValueChange={(v) =>
-                void rpc
-                  .call("updateSettings", {
-                    defaultWorkerModel: v === AUTO_VALUE ? null : v,
-                  })
-                  .then(refresh)
-              }
-            >
-              <SelectTrigger data-bb-plugin="concierge" className="w-72 [&>span]:truncate">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="concierge">
-                <SelectItem value={AUTO_VALUE}>Default Model</SelectItem>
-                {(wkProvider?.models ?? []).map((m) => (
-                  <SelectItem key={m.id} value={m.model}>
-                    {m.displayName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <ConciergeModelSelector
+            value={{
+              providerId: settings.defaultWorkerProvider,
+              model: settings.defaultWorkerModel,
+              reasoning: settings.defaultWorkerReasoning,
+            }}
+            providers={providers}
+            costGuardedProviders={settings.costGuardedProviders}
+            autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}
+            align="end"
+            onChange={(next) =>
+              void rpc
+                .call("updateSettings", {
+                  defaultWorkerProvider: next.providerId,
+                  defaultWorkerModel: next.model,
+                  defaultWorkerReasoning: next.reasoning,
+                })
+                .then(refresh)
+            }
+          />
         </SettingsDetailRow>
 
         <SettingsDetailRow label={locale === "zh" ? "你的称呼" : "Owner Name"}>
           <Input
-            className="w-48"
+            className="w-full sm:w-48"
             defaultValue={settings.ownerName}
             placeholder={locale === "zh" ? "可选" : "Optional"}
             onBlur={(e) =>
@@ -208,7 +148,7 @@ function SettingsBody() {
         </SettingsDetailRow>
 
         <SettingsRow className="flex-wrap justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="font-medium">{t("quietHoursLabel")}</p>
             <p className="text-xs text-muted-foreground">
               {locale === "zh"
@@ -216,7 +156,7 @@ function SettingsBody() {
                 : "Suppress autonomous L2/L3 runs during this window"}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               type="time"
               aria-label={locale === "zh" ? "安静时段开始" : "Quiet start time"}
@@ -264,7 +204,7 @@ function SettingsBody() {
             type="number"
             min={1}
             max={500}
-            className="w-28"
+            className="w-full text-foreground sm:w-28"
             defaultValue={String(settings.dailyAutonomyBudget)}
             onBlur={(e) => {
               const num = Number(e.target.value);

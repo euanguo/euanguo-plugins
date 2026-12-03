@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Markdown,
+  experimental_copyToClipboard,
+  experimental_showErrorToast,
+  useBbNavigate,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -9,6 +15,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@bb-ui/card";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@bb-ui/confirm-delete-dialog";
 import {
   Dialog,
   DialogContent,
@@ -20,6 +30,9 @@ import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import { MessageTime, formatDayMessageTime } from "@bb-ui/message-time";
+import { OverflowFade } from "@bb-ui/overflow-fade";
+import { Pill } from "@bb-ui/pill";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import {
   Select,
@@ -33,6 +46,7 @@ import { useConciergeBriefings } from "../../hooks/use-concierge-data.ts";
 import type {
   AgentSummaryDto,
   BriefingHorizon,
+  DataSourceDto,
   DataSourceKind,
 } from "../../lib/schemas/concierge.ts";
 import {
@@ -87,6 +101,39 @@ export function BriefingsView({
   const [busy, setBusy] = useState(false);
   const [busySourceId, setBusySourceId] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<DataSourceDto | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const tabScrollRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+
+  const updateTabOverflow = useCallback(() => {
+    const el = tabScrollRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollWidth - el.scrollLeft - el.clientWidth > 2;
+    setTabOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  useEffect(() => {
+    updateTabOverflow();
+    window.addEventListener("resize", updateTabOverflow, { passive: true });
+    return () => window.removeEventListener("resize", updateTabOverflow);
+  }, [updateTabOverflow]);
+
+  async function handleCopyDraft(itemId: string, text: string) {
+    const ok = await experimental_copyToClipboard({ text });
+    if (ok) {
+      setCopiedId(itemId);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === itemId ? null : prev));
+      }, 1500);
+    }
+  }
 
   async function handleSaveSource() {
     if (!sourceName.trim() || !sourceTarget.trim()) return;
@@ -107,6 +154,10 @@ export function BriefingsView({
       refresh();
     } catch (err) {
       setSyncNotice(err instanceof Error ? err.message : String(err));
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to save data source",
+      });
     } finally {
       setBusy(false);
     }
@@ -123,6 +174,11 @@ export function BriefingsView({
           : `Synced ${res.syncedSources} source(s), updated ${res.syncedItems} item(s).`,
       );
       refresh();
+    } catch (err) {
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to sync data sources",
+      });
     } finally {
       setBusySourceId(null);
     }
@@ -147,6 +203,23 @@ export function BriefingsView({
     }
   }
 
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      await rpc.call("deleteDataSource", { sourceId: deleteTarget.id });
+      setDeleteTarget(null);
+      refresh();
+    } catch (err) {
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Failed to remove data source",
+      });
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function handleDelegate(itemId: string, preferredAgentId: string | null) {
     const targetAgent = preferredAgentId ?? agents[0]?.id;
     if (!targetAgent) return;
@@ -159,19 +232,22 @@ export function BriefingsView({
     });
   }
 
+  const now = new Date();
+
   return (
     <ScrollArea className="h-full">
-      <div className="mx-auto max-w-3xl space-y-6 px-6 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-xl font-semibold tracking-tight">
+      <div className="mx-auto max-w-3xl space-y-5 px-3.5 py-4 sm:space-y-6 sm:px-6 sm:py-8">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
             {t("briefingsAllTitle")}
           </h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {sources.length > 0 ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                className="h-9 sm:h-8"
                 disabled={busySourceId === "__all__"}
                 onClick={() => void handleSyncAll()}
               >
@@ -182,6 +258,7 @@ export function BriefingsView({
             <Button
               type="button"
               size="sm"
+              className="h-9 sm:h-8"
               onClick={() => setSourceModalOpen(true)}
             >
               <Icon name="Plus" className="size-3.5" />
@@ -225,15 +302,37 @@ export function BriefingsView({
         ) : null}
 
         <Tabs value={horizonFilter} onValueChange={setHorizonFilter}>
-          <TabsList>
-            <TabsTrigger value="all">
-              {locale === "zh" ? "全部" : "All"}
-            </TabsTrigger>
-            <TabsTrigger value="now">{t("horizonNow")}</TabsTrigger>
-            <TabsTrigger value="next">{t("horizonNext")}</TabsTrigger>
-            <TabsTrigger value="later">{t("horizonLater")}</TabsTrigger>
-            <TabsTrigger value="nice_to_know">{t("horizonNice")}</TabsTrigger>
-          </TabsList>
+          <div className="relative min-w-0">
+            <div
+              ref={tabScrollRef}
+              onScroll={updateTabOverflow}
+              className="concierge-no-scrollbar overflow-x-auto"
+            >
+              <TabsList className="w-max min-w-full justify-start">
+                <TabsTrigger value="all" className="shrink-0">
+                  {locale === "zh" ? "全部" : "All"}
+                </TabsTrigger>
+                <TabsTrigger value="now" className="shrink-0">
+                  {t("horizonNow")}
+                </TabsTrigger>
+                <TabsTrigger value="next" className="shrink-0">
+                  {t("horizonNext")}
+                </TabsTrigger>
+                <TabsTrigger value="later" className="shrink-0">
+                  {t("horizonLater")}
+                </TabsTrigger>
+                <TabsTrigger value="nice_to_know" className="shrink-0">
+                  {t("horizonNice")}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            {tabOverflow.left ? (
+              <OverflowFade placement="left" size="default" />
+            ) : null}
+            {tabOverflow.right ? (
+              <OverflowFade placement="right" size="default" />
+            ) : null}
+          </div>
         </Tabs>
 
         {items.length === 0 ? (
@@ -243,20 +342,20 @@ export function BriefingsView({
             {items.map((item) => (
               <Card key={item.id}>
                 <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
                     <CardTitle className="text-sm">{item.title}</CardTitle>
-                    <Badge variant="outline">
+                    <Pill variant="outline" size="sm" className="w-fit shrink-0">
                       {formatSourceKindLabel(item.sourceKind, locale)} ·{" "}
                       {formatHorizonLabel(item.horizon, locale)}
-                    </Badge>
+                    </Pill>
                   </div>
                   <CardDescription>{item.summary}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
                   {item.draftReply ? (
-                    <p className="whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs text-muted-foreground">
-                      {item.draftReply}
-                    </p>
+                    <div className="rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs text-muted-foreground">
+                      <Markdown content={item.draftReply} className="text-xs" />
+                    </div>
                   ) : null}
                   <div className="flex flex-wrap gap-2">
                     {agents.length > 0 ? (
@@ -264,7 +363,7 @@ export function BriefingsView({
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() => void handleDelegate(item.id, item.agentId)}
                       >
                         {t("delegateAgent")}
@@ -274,12 +373,16 @@ export function BriefingsView({
                       <Button
                         type="button"
                         size="sm"
-                        variant="ghost"
-                        className="h-7 text-xs"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-xs"
                         onClick={() =>
-                          void navigator.clipboard?.writeText(item.draftReply ?? "")
+                          void handleCopyDraft(item.id, item.draftReply ?? "")
                         }
                       >
+                        <Icon
+                          name={copiedId === item.id ? "Check" : "Copy"}
+                          className="size-3.5"
+                        />
                         {t("copyDraft")}
                       </Button>
                     ) : null}
@@ -287,7 +390,7 @@ export function BriefingsView({
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="h-7 text-xs"
+                      className="h-8 text-xs"
                       onClick={() =>
                         void rpc
                           .call("updateBriefingStatus", {
@@ -302,8 +405,8 @@ export function BriefingsView({
                     <Button
                       type="button"
                       size="sm"
-                      variant="ghost"
-                      className="h-7 text-xs"
+                      variant="outline"
+                      className="h-8 text-xs"
                       onClick={() =>
                         void rpc
                           .call("updateBriefingStatus", {
@@ -333,7 +436,7 @@ export function BriefingsView({
             <div className="space-y-2">
               {sources.map((src) => (
                 <Card key={src.id}>
-                  <CardContent className="flex items-center justify-between gap-3 p-3.5">
+                  <CardContent className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium">
@@ -364,7 +467,10 @@ export function BriefingsView({
                       {src.lastSyncAt ? (
                         <p className="text-[11px] text-muted-foreground/80">
                           {t("sourceLastSync")}:{" "}
-                          {new Date(src.lastSyncAt).toLocaleString()}
+                          <MessageTime
+                            timestamp={src.lastSyncAt}
+                            label={formatDayMessageTime(src.lastSyncAt, now)}
+                          />
                         </p>
                       ) : null}
                       {src.lastError ? (
@@ -373,12 +479,12 @@ export function BriefingsView({
                         </p>
                       ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-7 px-2 text-xs"
+                        className="h-8 px-2.5 text-xs"
                         disabled={busySourceId === src.id}
                         onClick={() => {
                           setBusySourceId(src.id);
@@ -394,7 +500,7 @@ export function BriefingsView({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 px-2 text-xs"
+                        className="h-8 px-2.5 text-xs"
                         disabled={busySourceId === src.id}
                         onClick={() => void handleSyncOne(src.id)}
                       >
@@ -406,13 +512,9 @@ export function BriefingsView({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="size-8"
+                        className="ml-auto size-8 sm:ml-0"
                         aria-label={`Remove ${src.name}`}
-                        onClick={() =>
-                          void rpc
-                            .call("deleteDataSource", { sourceId: src.id })
-                            .then(refresh)
-                        }
+                        onClick={() => setDeleteTarget(src)}
                       >
                         <Icon name="Trash2" className="size-3.5" />
                       </Button>
@@ -424,15 +526,31 @@ export function BriefingsView({
           )}
         </section>
 
+        <ConfirmDeleteDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null);
+          }}
+        >
+          <ConfirmDeleteDialogContent
+            title={t("deleteAgent").includes("助理") ? "移除数据源" : "Remove data source"}
+            description={`${deleteTarget?.name ?? ""}: ${t("deleteSourceConfirmBody")}`}
+            confirmLabel={locale === "zh" ? "移除" : "Remove"}
+            pending={deleteBusy}
+            onConfirm={() => void handleConfirmDelete()}
+            onCancel={() => setDeleteTarget(null)}
+          />
+        </ConfirmDeleteDialog>
+
         <Dialog open={sourceModalOpen} onOpenChange={setSourceModalOpen}>
           <DialogContent
             data-bb-plugin="concierge"
             className={`${Z_DIALOG} max-w-md`}
           >
-            <DialogHeader>
+            <DialogHeader className="shrink-0">
               <DialogTitle>{t("addSource")}</DialogTitle>
             </DialogHeader>
-            <div className="space-y-3 py-2">
+            <div className="max-h-[62dvh] space-y-3 overflow-y-auto py-2 pr-1">
               <div className="space-y-1.5">
                 <Label>{locale === "zh" ? "名称" : "Name"}</Label>
                 <Input
@@ -461,7 +579,9 @@ export function BriefingsView({
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>{locale === "zh" ? "目标地址 / 路径 / 命令" : "URL / Path / Command"}</Label>
+                <Label>
+                  {locale === "zh" ? "目标地址 / 路径 / 命令" : "URL / Path / Command"}
+                </Label>
                 <Input
                   value={sourceTarget}
                   placeholder={targetPlaceholder(sourceKind)}
@@ -489,7 +609,7 @@ export function BriefingsView({
                 </div>
               ) : null}
             </div>
-            <DialogFooter>
+            <DialogFooter className="shrink-0">
               <Button
                 type="button"
                 variant="outline"

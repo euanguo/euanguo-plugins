@@ -81,6 +81,7 @@ export const conciergeRpcContract = defineRpcContract({
       workerProvider: z.string().nullable().optional(),
       workerModel: z.string().nullable().optional(),
       workerReasoning: z.string().nullable().optional(),
+      preferredChatMode: chatViewModeSchema.optional(),
       instructions: z.string().min(1).max(16000),
       templateId: z.string().optional(),
     }),

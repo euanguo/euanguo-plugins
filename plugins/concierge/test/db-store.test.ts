@@ -23,6 +23,13 @@ test("seed creates default sections and Concierge agent with v1 soul", () => {
     assert.equal(overview.agents.length, 1);
     const chief = overview.agents[0];
     assert.ok(chief);
+    assert.equal(chief.preferredChatMode, "native");
+    const custom = store.createAgent({
+      name: "Second Assistant",
+      roleTitle: "Researcher",
+      instructions: "Help with research",
+    });
+    assert.equal(custom.preferredChatMode, "native");
     const detail = store.getAgentDetail(chief.id);
     assert.equal(detail.activeSoul?.version, 1);
     assert.equal(detail.memoryBlocks.length, 1);
@@ -154,6 +161,33 @@ test("approvals enforce optimistic revision and log decisions; briefings dedupli
     const allBriefings = store.listBriefingItems();
     assert.equal(allBriefings.length, 1);
     assert.equal(allBriefings[0]?.title, "Updated title");
+  } finally {
+    raw.close();
+  }
+});
+
+test("migration index 3 upgrades legacy 'im' preferred_chat_mode rows to 'native'", () => {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec("PRAGMA foreign_keys = ON");
+  try {
+    for (const sql of CONCIERGE_MIGRATIONS.slice(0, 3)) {
+      raw.exec(sql);
+    }
+    const now = Date.now();
+    raw
+      .prepare(
+        `INSERT INTO agents (
+          id, slug, name, role_title, preferred_chat_mode, last_activity_at, created_at, updated_at
+        ) VALUES ('agt_legacy', 'legacy', 'Legacy', 'Assistant', 'im', ?, ?, ?)`,
+      )
+      .run(now, now, now);
+    const upgradeSql = CONCIERGE_MIGRATIONS[3];
+    assert.ok(upgradeSql);
+    raw.exec(upgradeSql);
+
+    const store = createConciergeStore(raw as unknown as SqlDatabase);
+    const migrated = store.getAgentSummary("agt_legacy");
+    assert.equal(migrated?.preferredChatMode, "native");
   } finally {
     raw.close();
   }

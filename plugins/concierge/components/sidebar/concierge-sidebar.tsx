@@ -1,25 +1,48 @@
 import { useMemo, useState } from "react";
 import {
   type PluginNavPanelProps,
+  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
+  experimental_showErrorToast,
+  experimental_useThread,
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import {
+  ActionMenuItem,
+  ActionMenuSeparator,
+  type ActionMenuSurface,
+} from "@bb-ui/action-menu-items";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Avatar, AvatarFallback } from "@bb-ui/avatar";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_ROW_ACTION_SIZE_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
 } from "@bb-ui/confirm-delete-dialog";
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@bb-ui/context-menu";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
+import {
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@bb-ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@bb-ui/dropdown-menu";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
+import { HOVER_REVEAL_NO_HOVER_VISIBLE_CLASS } from "@bb-ui/hover-reveal";
 import { Icon } from "@bb-ui/icon";
+import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
+import { RenameDialog } from "@bb-ui/rename-dialog";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
@@ -53,14 +76,70 @@ function activityDotClass(agent: AgentSummaryDto): string {
   }
 }
 
+function AgentAvatarStatus({ agent }: { agent: AgentSummaryDto }) {
+  const liveThread = experimental_useThread(agent.rootThreadId ?? "");
+  const isNativeWorking =
+    liveThread.status === "ready" &&
+    (liveThread.thread.status === "active" ||
+      liveThread.thread.status === "starting" ||
+      liveThread.thread.status === "stopping");
+  const isNativeError =
+    liveThread.status === "ready" && liveThread.thread.status === "error";
+
+  const showNativeGlyph =
+    !agent.paused &&
+    agent.rootThreadId &&
+    (isNativeWorking ||
+      isNativeError ||
+      agent.activity === "working" ||
+      agent.activity === "waiting" ||
+      agent.pendingApprovals > 0 ||
+      agent.activity === "error");
+
+  const indicator =
+    agent.activity === "waiting" || agent.pendingApprovals > 0
+      ? "waiting-for-input"
+      : isNativeError || agent.activity === "error"
+        ? "unread-error"
+        : isNativeWorking || agent.activity === "working"
+          ? "runtime"
+          : null;
+
+  return (
+    <div className="relative shrink-0">
+      <Avatar className="size-7 text-xs">
+        <AvatarFallback
+          style={{ backgroundColor: agent.avatarColor }}
+          className="text-white"
+        >
+          {agent.avatarEmoji}
+        </AvatarFallback>
+      </Avatar>
+      {showNativeGlyph && indicator ? (
+        <span className="absolute -bottom-1 -right-1 flex size-3.5 items-center justify-center rounded-full bg-background ring-1 ring-border">
+          <ThreadStatusGlyph indicator={indicator} size="compact" />
+        </span>
+      ) : (
+        <span
+          className={`absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background ${activityDotClass(agent)}`}
+        />
+      )}
+    </div>
+  );
+}
+
 function SidebarContent({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useConciergeWorkspace();
   const rpc = useRpc<ConciergeRpcContract>();
   const navigate = useBbNavigate();
+  const isCompact = useIsCompactViewport();
   const route = parseConciergeSubPath(subPath);
   const { t } = useConciergeLocale();
 
   const [newOpen, setNewOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<AgentSummaryDto | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AgentSummaryDto | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -81,8 +160,37 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
 
   async function togglePauseAll() {
     if (!data) return;
-    await rpc.call("setEmergencyPause", { paused: !data.settings.globalPaused });
-    refresh();
+    try {
+      await rpc.call("setEmergencyPause", {
+        paused: !data.settings.globalPaused,
+      });
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to update pause state",
+      });
+    }
+  }
+
+  async function handleRenameSubmit() {
+    if (!renameTarget || !renameValue.trim() || renameBusy) return;
+    setRenameBusy(true);
+    try {
+      await rpc.call("updateAgent", {
+        agentId: renameTarget.id,
+        name: renameValue.trim(),
+      });
+      setRenameTarget(null);
+      refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to rename assistant",
+      });
+    } finally {
+      setRenameBusy(false);
+    }
   }
 
   async function handleDeleteConfirm() {
@@ -95,6 +203,11 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
       }
       setDeleteTarget(null);
       refresh();
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Failed to delete assistant",
+      });
     } finally {
       setDeleteBusy(false);
     }
@@ -102,14 +215,16 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
 
   if (loading && !data) {
     return (
-      <div className="space-y-3 p-3">
-        <Skeleton className="h-8 w-full" />
-        <Skeleton className="h-8 w-full" />
-        <Skeleton className="h-8 w-full" />
-        <Separator />
-        <Skeleton className="h-11 w-full" />
-        <Skeleton className="h-11 w-full" />
-      </div>
+      <DelayedLoading>
+        <div className="space-y-3 p-3">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Separator />
+          <Skeleton className="h-11 w-full" />
+          <Skeleton className="h-11 w-full" />
+        </div>
+      </DelayedLoading>
     );
   }
 
@@ -117,123 +232,174 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
     (a) => !a.sectionId || !sections.some((s) => s.id === a.sectionId),
   );
 
+  const renderAgentMenuItems = (
+    agent: AgentSummaryDto,
+    surface: ActionMenuSurface,
+  ) => (
+    <>
+      <ActionMenuItem
+        surface={surface}
+        icon="Pencil"
+        onSelect={() => {
+          setRenameTarget(agent);
+          setRenameValue(agent.name);
+        }}
+      >
+        {t("rename")}
+      </ActionMenuItem>
+      <ActionMenuItem
+        surface={surface}
+        icon="Pin"
+        onSelect={() =>
+          void rpc
+            .call("updateAgent", {
+              agentId: agent.id,
+              pinned: !agent.pinned,
+            })
+            .then(refresh)
+            .catch((error) =>
+              experimental_showErrorToast({
+                error,
+                fallbackMessage: "Failed to update pin state",
+              }),
+            )
+        }
+      >
+        {agent.pinned ? t("unpin") : t("pin")}
+      </ActionMenuItem>
+      <ActionMenuItem
+        surface={surface}
+        icon={agent.paused ? "Play" : "Pause"}
+        onSelect={() =>
+          void rpc
+            .call("updateAgent", {
+              agentId: agent.id,
+              paused: !agent.paused,
+            })
+            .then(refresh)
+            .catch((error) =>
+              experimental_showErrorToast({
+                error,
+                fallbackMessage: "Failed to update pause state",
+              }),
+            )
+        }
+      >
+        {agent.paused ? t("resume") : t("pause")}
+      </ActionMenuItem>
+      <ActionMenuItem
+        surface={surface}
+        icon="Archive"
+        onSelect={() =>
+          void rpc
+            .call("updateAgent", {
+              agentId: agent.id,
+              archived: true,
+            })
+            .then(refresh)
+            .catch((error) =>
+              experimental_showErrorToast({
+                error,
+                fallbackMessage: "Failed to archive assistant",
+              }),
+            )
+        }
+      >
+        {t("archive")}
+      </ActionMenuItem>
+      <ActionMenuSeparator surface={surface} />
+      <ActionMenuItem
+        surface={surface}
+        icon="Trash2"
+        variant="destructive"
+        onSelect={() => setDeleteTarget(agent)}
+      >
+        {t("deleteAgent")}
+      </ActionMenuItem>
+    </>
+  );
+
   const renderAgentRow = (agent: AgentSummaryDto) => {
     const selected = route.view === "agent" && route.agentId === agent.id;
     const badgeCount = agent.pendingApprovals + agent.pendingHumanTasks;
 
     return (
-      <div key={agent.id} className="group flex min-w-0 items-center gap-1">
-        <Button
-          type="button"
-          variant={selected ? "secondary" : "ghost"}
-          className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden px-2.5 py-1.5 text-left font-normal"
-          onClick={() => navTo({ view: "agent", agentId: agent.id })}
-        >
-          <div className="relative shrink-0">
-            <Avatar className="size-7 text-xs">
-              <AvatarFallback
-                style={{ backgroundColor: agent.avatarColor }}
-                className="text-white"
-              >
-                {agent.avatarEmoji}
-              </AvatarFallback>
-            </Avatar>
-            <span
-              className={`absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background ${activityDotClass(agent)}`}
-            />
-          </div>
-          <div className="w-0 min-w-0 flex-1 overflow-hidden">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-[13px] font-medium leading-tight">
-                {agent.name}
-              </span>
-              {agent.pinned ? (
-                <Icon
-                  name="Pin"
-                  className="size-3 shrink-0 text-muted-foreground"
-                />
-              ) : null}
-            </div>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {stripMarkdownForPreview(
-                agent.lastMessagePreview || agent.roleTitle,
-              )}
-            </p>
-          </div>
-          {badgeCount > 0 ? (
-            <Badge className="concierge-badge-warning h-5 shrink-0 px-1.5 text-[10px]">
-              {badgeCount}
-            </Badge>
-          ) : agent.unreadCount > 0 ? (
-            <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[10px]">
-              {agent.unreadCount}
-            </Badge>
-          ) : null}
-        </Button>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+      <ContextMenu key={agent.id}>
+        <ContextMenuTrigger asChild>
+          <div
+            className={`group flex min-w-0 items-center gap-1 rounded-md transition-colors ${
+              selected ? "bg-secondary text-secondary-foreground" : ""
+            }`}
+          >
             <Button
               type="button"
               variant="ghost"
-              size="icon"
-              className="w-0 shrink-0 overflow-hidden p-0 opacity-0 transition-all group-hover:w-7 group-focus-within:w-7 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:w-7 data-[state=open]:opacity-100"
-              aria-label={`Actions for ${agent.name}`}
+              className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden px-2.5 py-1.5 text-left font-normal hover:bg-transparent"
+              onClick={() => navTo({ view: "agent", agentId: agent.id })}
             >
-              <Icon name="MoreHorizontal" className="size-3.5" />
+              <AgentAvatarStatus agent={agent} />
+              <div className="w-0 min-w-0 flex-1 overflow-hidden">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[13px] font-medium leading-tight">
+                    {agent.name}
+                  </span>
+                  {agent.pinned ? (
+                    <Icon
+                      name="Pin"
+                      className="size-3 shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                </div>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {stripMarkdownForPreview(
+                    agent.lastMessagePreview || agent.roleTitle,
+                  )}
+                </p>
+              </div>
+              {badgeCount > 0 ? (
+                <Badge className="concierge-badge-warning h-5 shrink-0 px-1.5 text-[10px]">
+                  {badgeCount}
+                </Badge>
+              ) : agent.unreadCount > 0 ? (
+                <Badge
+                  variant="secondary"
+                  className="h-5 shrink-0 px-1.5 text-[10px]"
+                >
+                  {agent.unreadCount}
+                </Badge>
+              ) : null}
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            data-bb-plugin="concierge"
-            className={Z_MENU}
-          >
-            <DropdownMenuItem
-              onClick={() =>
-                void rpc
-                  .call("updateAgent", {
-                    agentId: agent.id,
-                    pinned: !agent.pinned,
-                  })
-                  .then(refresh)
-              }
-            >
-              {agent.pinned ? t("unpin") : t("pin")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() =>
-                void rpc
-                  .call("updateAgent", {
-                    agentId: agent.id,
-                    paused: !agent.paused,
-                  })
-                  .then(refresh)
-              }
-            >
-              {agent.paused ? t("resume") : t("pause")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() =>
-                void rpc
-                  .call("updateAgent", {
-                    agentId: agent.id,
-                    archived: true,
-                  })
-                  .then(refresh)
-              }
-            >
-              {t("archive")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onClick={() => setDeleteTarget(agent)}
-            >
-              {t("deleteAgent")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={`${COARSE_POINTER_ROW_ACTION_SIZE_CLASS} ${HOVER_REVEAL_NO_HOVER_VISIBLE_CLASS} shrink-0 overflow-hidden p-0 transition-all ${
+                    isCompact
+                      ? "opacity-100"
+                      : "w-0 opacity-0 group-hover:w-7 group-focus-within:w-7 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:w-7 data-[state=open]:opacity-100 [@media(hover:none)]:w-9 [@media(hover:none)]:opacity-100"
+                  }`}
+                  aria-label={`Actions for ${agent.name}`}
+                >
+                  <Icon name="MoreHorizontal" className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                data-bb-plugin="concierge"
+                className={Z_MENU}
+              >
+                {renderAgentMenuItems(agent, "dropdown")}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent data-bb-plugin="concierge" className={Z_MENU}>
+          {renderAgentMenuItems(agent, "context")}
+        </ContextMenuContent>
+      </ContextMenu>
     );
   };
 
@@ -252,7 +418,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-6 px-2 text-[11px]"
+                className="h-7 px-2 text-[11px]"
                 onClick={() => void togglePauseAll()}
               >
                 {t("resumeAll")}
@@ -318,7 +484,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           type="button"
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-2 text-xs"
+          className="h-8 gap-1 px-2 text-xs"
           onClick={() => setNewOpen(true)}
         >
           <Icon name="Plus" className="size-3.5" />
@@ -355,6 +521,54 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           navTo({ view: "agent", agentId });
         }}
       />
+
+      <RenameDialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+        shellClassName="max-w-sm"
+      >
+        {(inputRef) => (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t("renameAgentTitle")}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-1.5 py-2">
+              <Label>{t("renameFieldLabel")}</Label>
+              <Input
+                ref={inputRef}
+                value={renameValue}
+                maxLength={60}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleRenameSubmit();
+                  }
+                }}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renameBusy}
+                onClick={() => setRenameTarget(null)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                type="button"
+                disabled={renameBusy || !renameValue.trim()}
+                onClick={() => void handleRenameSubmit()}
+              >
+                {renameBusy ? t("saving") : t("save")}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </RenameDialog>
 
       <ConfirmDeleteDialog
         open={deleteTarget !== null}
