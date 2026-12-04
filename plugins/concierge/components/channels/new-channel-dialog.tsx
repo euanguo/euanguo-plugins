@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
 import {
@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
+import { useAsyncAction } from "../../hooks/index.ts";
 import { resolveAgentAvatarConfig } from "../../lib/domain/avatar.ts";
 import type { AgentSummaryDto } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
@@ -45,7 +46,7 @@ export function NewChannelDialog({
   const [topic, setTopic] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [leadId, setLeadId] = useState<string>("");
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useAsyncAction();
 
   const defaultMemberIdsKey = liveAgents
     .slice(0, 2)
@@ -78,25 +79,23 @@ export function NewChannelDialog({
   }
 
   async function handleCreate() {
-    if (!name.trim() || selectedIds.length === 0 || busy) return;
-    setBusy(true);
-    try {
-      const created = await rpc.call("createChannel", {
-        name: name.trim(),
-        topic: topic.trim(),
-        leadAgentId: leadId || selectedIds[0] || null,
-        memberAgentIds: selectedIds,
-      });
-      onOpenChange(false);
-      onCreated(created.id);
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    if (!name.trim() || selectedIds.length === 0) return;
+    await run(
+      () =>
+        rpc.call("createChannel", {
+          name: name.trim(),
+          topic: topic.trim(),
+          leadAgentId: leadId || selectedIds[0] || null,
+          memberAgentIds: selectedIds,
+        }),
+      {
         fallbackMessage: "Failed to create channel",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: (created) => {
+          onOpenChange(false);
+          onCreated(created.id);
+        },
+      },
+    );
   }
 
   const chosenAgents = liveAgents.filter((a) => selectedIds.includes(a.id));
@@ -105,7 +104,7 @@ export function NewChannelDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-bb-plugin="concierge"
-        className={`${Z_DIALOG} max-w-lg`}
+        className={`${Z_DIALOG} concierge-control-surface max-w-lg`}
       >
         <DialogHeader>
           <DialogTitle>{t("channelCreateTitle")}</DialogTitle>

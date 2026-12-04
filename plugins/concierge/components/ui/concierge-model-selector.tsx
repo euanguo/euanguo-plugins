@@ -8,7 +8,7 @@ import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { Skeleton } from "@bb-ui/skeleton";
-import { Switch } from "@bb-ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import { cn } from "../../bb-ui/lib/utils.ts";
 import {
   MODEL_PRESET_SPECS,
@@ -27,7 +27,7 @@ export interface ConciergeModelSelection {
 }
 
 /**
- * Formats a concise "provider · model" summary for fallback badges.
+ * Formats a concise "provider · model" summary for fallback metadata.
  */
 export function formatModelFallbackSummary(
   providerId: string | null | undefined,
@@ -35,6 +35,103 @@ export function formatModelFallbackSummary(
 ): string | undefined {
   if (!providerId) return undefined;
   return model ? `${providerId} · ${model}` : providerId;
+}
+
+const MODEL_TOKEN_CASE: Record<string, string> = {
+  deepseek: "DeepSeek",
+  claude: "Claude",
+  gpt: "GPT",
+  glm: "GLM",
+  gemini: "Gemini",
+  qwen: "Qwen",
+  flash: "Flash",
+  free: "Free",
+  opus: "Opus",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+  lite: "Lite",
+  pro: "Pro",
+  max: "Max",
+  mini: "Mini",
+  nano: "Nano",
+  coder: "Coder",
+  preview: "Preview",
+};
+
+function humanizeModelSlug(rawModel: string): string {
+  const stripped = rawModel
+    .replace(/^(?:[^/]+\/)*(?:group|tokenshop|auto)\//iu, "")
+    .replace(/\[1m\]/giu, "")
+    .trim();
+  if (!stripped) return rawModel;
+  return stripped
+    .split("-")
+    .filter(Boolean)
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (MODEL_TOKEN_CASE[lower]) return MODEL_TOKEN_CASE[lower];
+      if (/^v\d/iu.test(part)) return `V${part.slice(1)}`;
+      return part;
+    })
+    .join(" ");
+}
+
+function normalizeCatalogDisplayName(raw: string | undefined): string | undefined {
+  const head = raw?.split("·")[0]?.trim();
+  if (!head) return undefined;
+  // Normalize slug-shaped display names from provider catalogs (no whitespace, hyphen-delimited)
+  if (!/\s/u.test(head) && head.includes("-")) {
+    return humanizeModelSlug(head);
+  }
+  return head;
+}
+
+/**
+ * Strips verbose routing prefixes and resolves friendly display labels from
+ * the provider catalog so headers/capsules never show `provider · auto/...`.
+ */
+export function formatConciseModelName(
+  providers: readonly ProviderCatalogItemDto[],
+  providerId: string | null | undefined,
+  model: string | null | undefined,
+  fallbackLabel = "Auto",
+): string {
+  const matchedProvider = providerId
+    ? providers.find((p) => p.id === providerId)
+    : undefined;
+  if (model) {
+    const matchedModel = matchedProvider?.models.find(
+      (m) => m.model === model,
+    );
+    const friendly = normalizeCatalogDisplayName(matchedModel?.displayName);
+    if (friendly) return friendly;
+    const humanized = humanizeModelSlug(model);
+    if (humanized) return humanized;
+  }
+  const defaultModel =
+    matchedProvider?.models.find((m) => m.isDefault) ??
+    matchedProvider?.models[0];
+  const defaultFriendly = normalizeCatalogDisplayName(defaultModel?.displayName);
+  if (defaultFriendly) return defaultFriendly;
+  if (defaultModel?.model) {
+    const humanized = humanizeModelSlug(defaultModel.model);
+    if (humanized) return humanized;
+  }
+  return fallbackLabel;
+}
+
+function parseFallbackParts(summary: string | undefined): {
+  providerId: string | null;
+  model: string | null;
+} {
+  if (!summary) return { providerId: null, model: null };
+  const idx = summary.indexOf("·");
+  if (idx === -1) {
+    return { providerId: summary.trim() || null, model: null };
+  }
+  const providerId = summary.slice(0, idx).trim() || null;
+  const model = summary.slice(idx + 1).trim() || null;
+  return { providerId, model };
 }
 
 /**
@@ -87,19 +184,11 @@ function formatPresetModelDisplay(
   target: ConciergeModelSelection | null,
 ): string {
   if (!target?.model) return "—";
-  const matchedProvider = providers.find((p) => p.id === target.providerId);
-  const matchedModel = matchedProvider?.models.find(
-    (m) => m.model === target.model,
-  );
-  const friendly = matchedModel?.displayName?.split("·")[0]?.trim();
-  if (friendly) {
-    return friendly;
-  }
-  return (
-    target.model
-      .replace(/^(?:[^/]+\/)*(?:group|tokenshop|auto)\//iu, "")
-      .replace(/\[1m\]/giu, "")
-      .trim() || target.model
+  return formatConciseModelName(
+    providers,
+    target.providerId,
+    target.model,
+    target.model,
   );
 }
 
@@ -114,6 +203,8 @@ export function ConciergeModelSelector({
   costGuardedProviders = ["antigravity-cli"],
   autoLabel,
   fallbackSummary,
+  fallbackProviderId,
+  fallbackModel,
   onChange,
   disabled = false,
   align = "end",
@@ -127,6 +218,8 @@ export function ConciergeModelSelector({
   costGuardedProviders?: readonly string[];
   autoLabel?: string;
   fallbackSummary?: string;
+  fallbackProviderId?: string | null;
+  fallbackModel?: string | null;
   onChange: (next: ConciergeModelSelection) => void;
   disabled?: boolean;
   align?: "start" | "center" | "end";
@@ -142,6 +235,18 @@ export function ConciergeModelSelector({
   >;
 }) {
   const { locale, t } = useConciergeLocale();
+  const parsedFallback = parseFallbackParts(fallbackSummary);
+  const resolvedFallbackProvider =
+    fallbackProviderId ?? parsedFallback.providerId;
+  const resolvedFallbackModel = fallbackModel ?? parsedFallback.model;
+  const friendlyFallbackLabel = resolvedFallbackProvider
+    ? formatConciseModelName(
+        providers,
+        resolvedFallbackProvider,
+        resolvedFallbackModel,
+        resolvedFallbackProvider,
+      )
+    : null;
   const isCustom = Boolean(value.providerId);
   const matchedProvider = value.providerId
     ? providers.find((p) => p.id === value.providerId)
@@ -225,36 +330,51 @@ export function ConciergeModelSelector({
 
       <div
         className={cn(
-          "flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5",
-          fullWidth ? "w-full" : "sm:justify-start",
+          "concierge-control-surface space-y-2 rounded-lg border border-border/80 bg-muted/25 px-3 py-2.5",
+          fullWidth ? "w-full" : "sm:min-w-[240px]",
         )}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-          <span className="shrink-0 text-muted-foreground">
-            {isCustom ? t("modelModeCustom") : autoLabel ?? t("modelModeAuto")}
-          </span>
-          {!isCustom && fallbackSummary ? (
-            <Pill variant="secondary" size="sm" className="max-w-full break-all">
-              {fallbackSummary}
-            </Pill>
-          ) : null}
-        </div>
-        <Switch
-          checked={isCustom}
-          disabled={disabled || (!isCustom && providers.length === 0)}
-          aria-label={isCustom ? t("modelModeCustom") : t("modelModeAuto")}
-          onCheckedChange={(checked) => {
-            if (!checked) {
+        <ToggleGroup
+          type="single"
+          value={isCustom ? "custom" : "auto"}
+          disabled={disabled}
+          onValueChange={(nextMode) => {
+            if (nextMode === "auto") {
               onChange({ providerId: null, model: null, reasoning: null });
               return;
             }
-            const next = pickInitialCustomSelection(
-              providers,
-              costGuardedProviders,
-            );
-            if (next) onChange(next);
+            if (nextMode === "custom" && !isCustom) {
+              const next = pickInitialCustomSelection(
+                providers,
+                costGuardedProviders,
+              );
+              if (next) onChange(next);
+            }
           }}
-        />
+          className="concierge-segmented grid w-full grid-cols-2 rounded-lg border border-border bg-muted/30 p-0.5"
+        >
+          <ToggleGroupItem value="auto" className="h-8 px-2 text-xs">
+            {autoLabel ?? t("modelModeAuto")}
+          </ToggleGroupItem>
+          <ToggleGroupItem
+            value="custom"
+            disabled={disabled || (!isCustom && providers.length === 0)}
+            className="h-8 px-2 text-xs"
+          >
+            {t("modelModeCustom")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+        {!isCustom && friendlyFallbackLabel ? (
+          <div className="flex min-w-0 items-center gap-1.5 px-0.5 text-xs text-muted-foreground">
+            {resolvedFallbackProvider ? (
+              <ConciergeProviderIcon
+                providerId={resolvedFallbackProvider}
+                className="size-3.5 shrink-0"
+              />
+            ) : null}
+            <span className="min-w-0 truncate">{friendlyFallbackLabel}</span>
+          </div>
+        ) : null}
       </div>
 
       {isCustom ? (
@@ -266,7 +386,7 @@ export function ConciergeModelSelector({
               align={align}
               disabled={disabled}
               className={cn(
-                "w-full justify-between rounded-md border border-border/70 bg-background/60",
+                "w-full justify-between rounded-md border border-input bg-background/75 text-foreground",
                 fullWidth ? "" : "sm:w-auto",
               )}
               onChange={(picked) =>
@@ -281,12 +401,14 @@ export function ConciergeModelSelector({
         ) : (
           <div className="flex items-center gap-2">
             {value.providerId ? (
-              <Pill variant="outline" className="gap-1.5">
-                <ConciergeProviderIcon
-                  providerId={value.providerId}
-                  className="size-3.5 shrink-0"
-                />
-                <span>{value.providerId}</span>
+              <Pill variant="outline">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <ConciergeProviderIcon
+                    providerId={value.providerId}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span className="truncate">{value.providerId}</span>
+                </span>
               </Pill>
             ) : (
               <Skeleton className="h-8 w-40" />

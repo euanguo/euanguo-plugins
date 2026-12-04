@@ -1,12 +1,12 @@
 import { useState } from "react";
 import {
   experimental_Diff as NativeDiff,
-  experimental_showErrorToast,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
+import { useAsyncAction } from "../../hooks/index.ts";
 import { formatUnifiedPatch } from "../../lib/domain/soul-interview.ts";
 import type { LessonProposalDto } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
@@ -24,7 +24,7 @@ export function LessonProposalCard({
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const [showDiff, setShowDiff] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useAsyncAction();
 
   const afterText =
     proposal.targetKind === "soul_append"
@@ -32,33 +32,23 @@ export function LessonProposalCard({
       : proposal.proposedContent.trim();
 
   async function handleAccept() {
-    setBusy(true);
-    try {
-      await rpc.call("acceptLessonProposal", { proposalId: proposal.id });
-      onUpdated();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await run(
+      () => rpc.call("acceptLessonProposal", { proposalId: proposal.id }),
+      {
         fallbackMessage: "Failed to accept lesson proposal",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: onUpdated,
+      },
+    );
   }
 
   async function handleDismiss() {
-    setBusy(true);
-    try {
-      await rpc.call("dismissLessonProposal", { proposalId: proposal.id });
-      onUpdated();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await run(
+      () => rpc.call("dismissLessonProposal", { proposalId: proposal.id }),
+      {
         fallbackMessage: "Failed to dismiss lesson proposal",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: onUpdated,
+      },
+    );
   }
 
   return (

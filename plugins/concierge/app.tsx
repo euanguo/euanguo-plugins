@@ -9,6 +9,7 @@ import { ConciergeMarkGlyph } from "./components/ui/concierge-icon.tsx";
 import { registerConciergeIcons } from "./components/ui/concierge-icons.tsx";
 import { ConciergeWorkbenchPage } from "./components/workbench/concierge-workbench-page.tsx";
 import { useConciergeWorkspace } from "./hooks/use-concierge-data.ts";
+import { createTranslator, resolveLocale } from "./lib/domain/i18n.ts";
 import {
   CONCIERGE_PANEL_PATH,
   parseConciergeSubPath,
@@ -43,17 +44,21 @@ function useConciergeBadge() {
 function useConciergePageTitle({ subPath }: PluginNavPanelProps) {
   const { data } = useConciergeWorkspace();
   const route = parseConciergeSubPath(subPath);
-  if (route.view === "tasks") {
-    return { title: "Tasks", windowTitle: "Tasks Inbox — Concierge" };
-  }
-  if (route.view === "briefings") {
-    return { title: "Briefings", windowTitle: "Briefings — Concierge" };
+  const navLang = typeof navigator !== "undefined" ? navigator.language : "zh";
+  const locale = resolveLocale(data?.settings.locale ?? "auto", navLang);
+  const t = createTranslator(locale);
+
+  if (route.view === "inbox") {
+    const title = t("navInbox");
+    return { title, windowTitle: `${title} — Concierge` };
   }
   if (route.view === "routines") {
-    return { title: "Routines", windowTitle: "Routines — Concierge" };
+    const title = t("navRoutines");
+    return { title, windowTitle: `${title} — Concierge` };
   }
-  if (route.view === "usage") {
-    return { title: "Usage", windowTitle: "Usage & Budget — Concierge" };
+  if (route.view === "console") {
+    const title = t("navConsole");
+    return { title, windowTitle: `${title} — Concierge` };
   }
   if (route.view === "channel") {
     const ch = (data?.channels ?? []).find((c) => c.id === route.channelId);
@@ -63,7 +68,8 @@ function useConciergePageTitle({ subPath }: PluginNavPanelProps) {
         windowTitle: `#${ch.name} — Concierge`,
       };
     }
-    return { title: "Channel", windowTitle: "Channel — Concierge" };
+    const fallbackTitle = t("channelsHeading");
+    return { title: fallbackTitle, windowTitle: `${fallbackTitle} — Concierge` };
   }
   if (route.view === "agent") {
     const agent = (data?.agents ?? []).find((a) => a.id === route.agentId);
@@ -73,9 +79,11 @@ function useConciergePageTitle({ subPath }: PluginNavPanelProps) {
         windowTitle: `${agent.name} — Concierge`,
       };
     }
-    return { title: "Assistant", windowTitle: "Assistant — Concierge" };
+    const fallbackTitle = t("agentsHeading");
+    return { title: fallbackTitle, windowTitle: `${fallbackTitle} — Concierge` };
   }
-  return { title: "Today", windowTitle: "Concierge" };
+  const chatsTitle = t("navChats");
+  return { title: chatsTitle, windowTitle: `${chatsTitle} — Concierge` };
 }
 
 export default definePluginApp((app) => {
@@ -103,7 +111,7 @@ export default definePluginApp((app) => {
 
   app.commands.register({
     id: "open-concierge",
-    title: "Concierge: Open Today Command Desk",
+    title: "Concierge: Open Workspace",
     run: ({ navigate }) => {
       navigate.toPluginPanel(CONCIERGE_PANEL_PATH);
     },

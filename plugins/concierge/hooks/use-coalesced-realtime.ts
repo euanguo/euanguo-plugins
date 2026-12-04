@@ -1,31 +1,37 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
 import {
   coalesceDecision,
   REALTIME_COALESCE_MS,
 } from "../lib/ui/realtime-coalesce.ts";
 
-export function useCoalescedRealtime(
-  channel: string,
-  refresh: () => void,
+/**
+ * Leading-and-trailing coalescing wrapper around a trigger callback,
+ * with automatic timer cleanup on unmount.
+ */
+export function useCoalescedCallback(
+  callback: () => void,
   windowMs = REALTIME_COALESCE_MS,
-): void {
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
+): () => void {
+  const callbackRef = useRef(callback);
+  callbackRef.current = callback;
   const lastRunAtRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
-  useRealtime(channel, () => {
+  return useCallback(() => {
+    if (!mountedRef.current) return;
     const now = Date.now();
     const decision = coalesceDecision({
       now,
@@ -39,13 +45,23 @@ export function useCoalescedRealtime(
         timerRef.current = null;
       }
       lastRunAtRef.current = now;
-      refreshRef.current();
+      callbackRef.current();
     } else if (decision.kind === "schedule") {
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
+        if (!mountedRef.current) return;
         lastRunAtRef.current = Date.now();
-        refreshRef.current();
+        callbackRef.current();
       }, decision.delayMs);
     }
-  });
+  }, [windowMs]);
+}
+
+export function useCoalescedRealtime(
+  channel: string,
+  refresh: () => void,
+  windowMs = REALTIME_COALESCE_MS,
+): void {
+  const trigger = useCoalescedCallback(refresh, windowMs);
+  useRealtime(channel, trigger);
 }

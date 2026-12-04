@@ -39,7 +39,7 @@ export const AVATAR_PALETTE: readonly PaletteSwatch[] = [
   { hex: "#ec4899", nameZh: "珊瑚粉", nameEn: "Rose" },
   { hex: "#14b8a6", nameZh: "海雾青", nameEn: "Teal" },
   { hex: "#f97316", nameZh: "暖橘", nameEn: "Tangerine" },
-  { hex: "#64748b", nameZh: "石板灰", nameEn: "Slate" },
+  { hex: "#94a3b8", nameZh: "石板银", nameEn: "Slate" },
 ];
 
 export const DICEBEAR_BG_PALETTE: readonly string[] = [
@@ -238,14 +238,14 @@ const TEMPLATE_DEFAULT_BOT: Record<
   string,
   { shape: string; color: string; material: AvatarBotMaterial }
 > = {
-  "chief-concierge": { shape: "star", color: "#3b82f6", material: "glass" },
+  "chief-concierge": { shape: "star", color: "#3b82f6", material: "flat" },
   "deep-researcher": {
     shape: "magnifier",
     color: "#10b981",
-    material: "glass",
+    material: "flat",
   },
-  "life-steward": { shape: "cat", color: "#f59e0b", material: "fluffy" },
-  "tech-advisor": { shape: "rocket", color: "#6366f1", material: "glass" },
+  "life-steward": { shape: "cat", color: "#f59e0b", material: "flat" },
+  "tech-advisor": { shape: "rocket", color: "#6366f1", material: "flat" },
 };
 
 export function fnv1a32(input: string): number {
@@ -310,7 +310,7 @@ export function defaultBotAvatarForTemplate(templateId?: string): AvatarConfigDt
   if (preset) {
     return { kind: "bot", ...preset };
   }
-  return { kind: "bot", shape: "star", color: "#3b82f6", material: "glass" };
+  return { kind: "bot", shape: "star", color: "#3b82f6", material: "flat" };
 }
 
 export function resolveAgentAvatarConfig(agent: {
@@ -321,18 +321,25 @@ export function resolveAgentAvatarConfig(agent: {
   avatarColor?: string;
 }): AvatarConfigDto {
   if (agent.avatarConfig) {
+    if (
+      agent.avatarConfig.kind === "bot" &&
+      (agent.avatarConfig.color.toLowerCase() === "#4f6d7a" ||
+        agent.avatarConfig.color.toLowerCase() === "#64748b")
+    ) {
+      return { ...agent.avatarConfig, color: "#94a3b8" };
+    }
     return agent.avatarConfig;
   }
   const key = agent.id || agent.slug || agent.name || "concierge";
   const h = fnv1a32(key);
   const shape = BOT_SHAPES[h % BOT_SHAPES.length]?.id ?? "star";
-  const color = normalizeHexColor(
+  const rawColor = normalizeHexColor(
     agent.avatarColor,
     AVATAR_PALETTE[(h >>> 4) % AVATAR_PALETTE.length]?.hex ?? "#3b82f6",
   );
-  const materials: readonly AvatarBotMaterial[] = ["glass", "fluffy", "flat"];
-  const material = materials[(h >>> 8) % materials.length] ?? "glass";
-  return { kind: "bot", shape, color, material };
+  const color =
+    rawColor === "#4f6d7a" || rawColor === "#64748b" ? "#94a3b8" : rawColor;
+  return { kind: "bot", shape, color, material: "flat" };
 }
 
 export function mapAgentRuntimeToBotState(input: {
@@ -385,9 +392,7 @@ export function buildRandomAvatarConfig(
   }
   const shape = BOT_SHAPES[h % BOT_SHAPES.length]?.id ?? "star";
   const color = AVATAR_PALETTE[(h >>> 6) % AVATAR_PALETTE.length]?.hex ?? "#3b82f6";
-  const materials: readonly AvatarBotMaterial[] = ["glass", "fluffy", "flat"];
-  const material = materials[(h >>> 10) % materials.length] ?? "glass";
-  return { kind: "bot", shape, color, material };
+  return { kind: "bot", shape, color, material: "flat" };
 }
 
 type DicebearParsedStyle = DicebearStyle<unknown>;

@@ -374,6 +374,31 @@ function CheckGlyph({ className }: { className?: string }) {
   );
 }
 
+function InboxGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+    </LucideFrame>
+  );
+}
+
+function SlidersHorizontalGlyph({ className }: { className?: string }) {
+  return (
+    <LucideFrame className={className}>
+      <line x1="21" x2="14" y1="4" y2="4" />
+      <line x1="10" x2="3" y1="4" y2="4" />
+      <line x1="21" x2="12" y1="12" y2="12" />
+      <line x1="8" x2="3" y1="12" y2="12" />
+      <line x1="21" x2="16" y1="20" y2="20" />
+      <line x1="12" x2="3" y1="20" y2="20" />
+      <line x1="14" x2="14" y1="2" y2="6" />
+      <line x1="8" x2="8" y1="10" y2="14" />
+      <line x1="16" x2="16" y1="18" y2="22" />
+    </LucideFrame>
+  );
+}
+
 const CONCIERGE_SUPPLEMENTAL_ICONS = [
   { name: "Sun", component: SunGlyph },
   { name: "Newspaper", component: NewspaperGlyph },
@@ -407,6 +432,8 @@ const CONCIERGE_SUPPLEMENTAL_ICONS = [
   { name: "Share2", component: Share2Glyph },
   { name: "BellOff", component: BellOffGlyph },
   { name: "Check", component: CheckGlyph },
+  { name: "Inbox", component: InboxGlyph },
+  { name: "SlidersHorizontal", component: SlidersHorizontalGlyph },
 ] as const;
 
 /**

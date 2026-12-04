@@ -1,7 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-
 const STORAGE_PREFIX = "concierge.cache.v4_1.";
-const DRAFT_PREFIX = "concierge.draft.v4.";
 const DETAIL_INDEX_KEY = `${STORAGE_PREFIX}__detail_lru`;
 const MAX_DETAIL_ENTRIES = 8;
 const MAX_STORAGE_BYTES = 110_000;
@@ -9,13 +6,6 @@ const MAX_STORAGE_BYTES = 110_000;
 export interface CacheEntry<T> {
   readonly data: T;
   readonly updatedAt: number;
-}
-
-interface CacheState<T> {
-  key: string | null;
-  entry: CacheEntry<T> | null;
-  error: Error | null;
-  isRefreshing: boolean;
 }
 
 const memoryStore = new Map<string, CacheEntry<unknown>>();
@@ -266,217 +256,12 @@ export function subscribeConciergeCache(
   };
 }
 
-export interface UseConciergeSwrResult<T> {
-  readonly data: T | null;
-  readonly loading: boolean;
-  readonly isRefreshing: boolean;
-  readonly error: Error | null;
-  readonly refresh: () => Promise<void>;
-}
-
 /**
- * Stale-While-Revalidate hook backed by warm in-memory + localStorage snapshots.
- * Previously loaded data remains mounted across route switches and realtime
- * invalidations so mobile/remote navigation never flashes skeletons unnecessarily.
+ * Clears in-memory SWR caches, LRU index, and subscriber tables for unit tests.
  */
-export function useConciergeSwr<T>(
-  cacheKey: string | null,
-  fetcher: (() => Promise<T>) | null,
-  options?: {
-    readonly staleTimeMs?: number;
-    readonly enabled?: boolean;
-  },
-): UseConciergeSwrResult<T> {
-  const enabled = options?.enabled ?? true;
-  const staleTimeMs = options?.staleTimeMs ?? 20_000;
-  const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
-
-  const activeKeyRef = useRef(cacheKey);
-  activeKeyRef.current = cacheKey;
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const [state, setState] = useState<CacheState<T>>(() => ({
-    key: cacheKey,
-    entry: enabled && cacheKey ? getConciergeCached<T>(cacheKey) : null,
-    error: null,
-    isRefreshing: false,
-  }));
-
-  useEffect(() => {
-    if (!enabled || !cacheKey) {
-      setState({ key: cacheKey, entry: null, error: null, isRefreshing: false });
-      return;
-    }
-    const warm = getConciergeCached<T>(cacheKey);
-    setState((prev) => ({
-      key: cacheKey,
-      entry: warm ?? (prev.key === cacheKey ? prev.entry : null),
-      error: null,
-      isRefreshing: prev.key === cacheKey ? prev.isRefreshing : false,
-    }));
-  }, [cacheKey, enabled]);
-
-  useEffect(() => {
-    if (!enabled || !cacheKey) return;
-    return subscribeConciergeCache(cacheKey, () => {
-      if (!mountedRef.current || activeKeyRef.current !== cacheKey) return;
-      const updated = getConciergeCached<T>(cacheKey);
-      if (updated) {
-        setState((prev) => ({
-          key: cacheKey,
-          entry: updated,
-          error: null,
-          isRefreshing: prev.key === cacheKey ? prev.isRefreshing : false,
-        }));
-      }
-    });
-  }, [cacheKey, enabled]);
-
-  const revalidate = useCallback(
-    async (force = false) => {
-      const fn = fetcherRef.current;
-      if (!enabled || !cacheKey || !fn) return;
-      const existing = getConciergeCached<T>(cacheKey);
-      if (!force && existing && Date.now() - existing.updatedAt < staleTimeMs) {
-        if (!mountedRef.current || activeKeyRef.current !== cacheKey) return;
-        setState((prev) =>
-          prev.key === cacheKey && prev.entry === existing && !prev.isRefreshing
-            ? prev
-            : { key: cacheKey, entry: existing, error: null, isRefreshing: false },
-        );
-        return;
-      }
-
-      setState((prev) => ({
-        key: cacheKey,
-        entry: (prev.key === cacheKey ? prev.entry : null) ?? existing,
-        error: prev.key === cacheKey ? prev.error : null,
-        isRefreshing: true,
-      }));
-
-      try {
-        await fetchConciergeCached(cacheKey, fn, { force, staleTimeMs });
-        if (!mountedRef.current || activeKeyRef.current !== cacheKey) return;
-        const latest = getConciergeCached<T>(cacheKey);
-        setState({
-          key: cacheKey,
-          entry: latest,
-          error: null,
-          isRefreshing: false,
-        });
-      } catch (err) {
-        if (!mountedRef.current || activeKeyRef.current !== cacheKey) return;
-        const normalized = err instanceof Error ? err : new Error(String(err));
-        setState((prev) => ({
-          key: cacheKey,
-          entry:
-            (prev.key === cacheKey ? prev.entry : null) ??
-            getConciergeCached<T>(cacheKey),
-          error: normalized,
-          isRefreshing: false,
-        }));
-      }
-    },
-    [cacheKey, enabled, staleTimeMs],
-  );
-
-  useEffect(() => {
-    if (!enabled || !cacheKey) return;
-    void revalidate(false);
-  }, [cacheKey, enabled, revalidate]);
-
-  const refresh = useCallback(async () => {
-    await revalidate(true);
-  }, [revalidate]);
-
-  const activeEntry =
-    state.key === cacheKey
-      ? state.entry
-      : enabled && cacheKey
-        ? getConciergeCached<T>(cacheKey)
-        : null;
-  const activeError = state.key === cacheKey ? state.error : null;
-  const activeRefreshing = state.key === cacheKey ? state.isRefreshing : false;
-
-  const data = activeEntry?.data ?? null;
-  const loading = enabled && Boolean(cacheKey) && data === null && !activeError;
-
-  return {
-    data,
-    loading,
-    isRefreshing: activeRefreshing,
-    error: activeError,
-    refresh,
-  };
-}
-
-function readDraft(key: string): string {
-  const storage = getStorage();
-  if (!storage) return "";
-  try {
-    return storage.getItem(`${DRAFT_PREFIX}${key}`) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeDraft(key: string, value: string): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    if (!value) {
-      storage.removeItem(`${DRAFT_PREFIX}${key}`);
-    } else {
-      storage.setItem(`${DRAFT_PREFIX}${key}`, value);
-    }
-  } catch {
-    // ignore storage limits
-  }
-}
-
-/**
- * Persists composer draft text across mobile route switches and tab reloads.
- */
-export function usePersistedDraft(draftKey: string | null): readonly [
-  string,
-  (next: string | ((prev: string) => string)) => void,
-  () => void,
-] {
-  const [value, setValueState] = useState<string>(() =>
-    draftKey ? readDraft(draftKey) : "",
-  );
-
-  useEffect(() => {
-    setValueState(draftKey ? readDraft(draftKey) : "");
-  }, [draftKey]);
-
-  const setValue = useCallback(
-    (next: string | ((prev: string) => string)) => {
-      setValueState((prev) => {
-        const resolved = typeof next === "function" ? next(prev) : next;
-        if (draftKey) {
-          writeDraft(draftKey, resolved);
-        }
-        return resolved;
-      });
-    },
-    [draftKey],
-  );
-
-  const clear = useCallback(() => {
-    setValueState("");
-    if (draftKey) {
-      writeDraft(draftKey, "");
-    }
-  }, [draftKey]);
-
-  return [value, setValue, clear] as const;
+export function resetConciergeCacheForTests(): void {
+  memoryStore.clear();
+  detailLruKeys.length = 0;
+  inFlightRequests.clear();
+  keyListeners.clear();
 }

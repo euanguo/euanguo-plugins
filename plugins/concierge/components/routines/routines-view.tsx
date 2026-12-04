@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
@@ -31,7 +31,12 @@ import {
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
-import { useConciergeRoutines } from "../../hooks/use-concierge-data.ts";
+import {
+  useAsyncAction,
+  useConciergeNavigate,
+  useConciergeRoutines,
+  useKeyedAsyncAction,
+} from "../../hooks/index.ts";
 import { resolveAgentAvatarConfig } from "../../lib/domain/avatar.ts";
 import { formatLocalDayKey } from "../../lib/domain/schedule-calendar.ts";
 import type {
@@ -39,22 +44,28 @@ import type {
   RoutineDto,
   RoutineScheduleKind,
 } from "../../lib/schemas/concierge.ts";
+import type { RoutinesTab } from "../../lib/ui/subpath.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { ConciergeAvatar } from "../ui/concierge-avatar.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
 import { Z_DIALOG } from "../ui/overlay-layers.ts";
 import { ScheduleCalendar } from "./schedule-calendar.tsx";
+import { SourcesPanel } from "./sources-panel.tsx";
 
 export function RoutinesView({
   agents,
+  tab = "schedules",
 }: {
   agents: readonly AgentSummaryDto[];
+  tab?: RoutinesTab;
 }) {
   const { routines, refresh } = useConciergeRoutines();
   const rpc = useRpc<ConciergeRpcContract>();
+  const nav = useConciergeNavigate();
   const { locale, t } = useConciergeLocale();
 
   const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
+  const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
   const [title, setTitle] = useState("");
@@ -64,11 +75,13 @@ export function RoutinesView({
   const [onceTime, setOnceTime] = useState("09:00");
   const [prompt, setPrompt] = useState("");
   const [quietWhenOk, setQuietWhenOk] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RoutineDto | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const saveAction = useAsyncAction();
+  const deleteAction = useAsyncAction();
+  const toggleAction = useAsyncAction();
+  const runAction = useKeyedAsyncAction<string>();
 
   const agentMap = new Map(agents.map((a) => [a.id, a]));
 
@@ -91,123 +104,168 @@ export function RoutinesView({
     if (!targetAgent || !title.trim() || !prompt.trim()) return;
     if (scheduleKind === "cron" && !cron.trim()) return;
 
-    setBusy(true);
-    try {
-      const onceMs = scheduleKind === "once" ? computeOnceEpochMs() : null;
-      await rpc.call("saveRoutine", {
-        agentId: targetAgent,
-        title: title.trim(),
-        scheduleKind,
-        cron:
-          scheduleKind === "once"
-            ? `${onceDate} ${onceTime}`
-            : cron.trim(),
-        runOnceAt: onceMs,
-        prompt: prompt.trim(),
-        quietWhenOk,
-        enabled: true,
-      });
-      setTitle("");
-      setPrompt("");
-      setQuietWhenOk(false);
-      setOpen(false);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    const onceMs = scheduleKind === "once" ? computeOnceEpochMs() : null;
+    await saveAction.run(
+      () =>
+        rpc.call("saveRoutine", {
+          agentId: targetAgent,
+          title: title.trim(),
+          scheduleKind,
+          cron:
+            scheduleKind === "once"
+              ? `${onceDate} ${onceTime}`
+              : cron.trim(),
+          runOnceAt: onceMs,
+          prompt: prompt.trim(),
+          quietWhenOk,
+          enabled: true,
+        }),
+      {
         fallbackMessage: "Failed to save routine",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: () => {
+          setTitle("");
+          setPrompt("");
+          setQuietWhenOk(false);
+          setOpen(false);
+          refresh();
+        },
+      },
+    );
   }
 
   async function handleRunNow(routineId: string) {
-    setBusyRoutineId(routineId);
     setNotice(null);
-    try {
-      const res = await rpc.call("runRoutineNow", { routineId });
-      if (!res.executed && res.reason) {
-        setNotice(res.reason);
-      }
-      refresh();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyRoutineId(null);
-    }
+    await runAction.run(
+      routineId,
+      () => rpc.call("runRoutineNow", { routineId }),
+      {
+        silentToast: true,
+        onSuccess: (res) => {
+          if (!res.executed && res.reason) {
+            setNotice(res.reason);
+          }
+          refresh();
+        },
+        onError: (_err, msg) => {
+          setNotice(msg);
+        },
+      },
+    );
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
-    setDeleteBusy(true);
-    try {
-      await rpc.call("deleteRoutine", { routineId: deleteTarget.id });
-      setDeleteTarget(null);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    const target = deleteTarget;
+    await deleteAction.run(
+      () => rpc.call("deleteRoutine", { routineId: target.id }),
+      {
         fallbackMessage: "Failed to delete routine",
-      });
-    } finally {
-      setDeleteBusy(false);
-    }
+        onSuccess: () => {
+          setDeleteTarget(null);
+          refresh();
+        },
+      },
+    );
   }
 
   const now = new Date();
 
   return (
     <ScrollArea className="h-full">
-      <div className="mx-auto max-w-3xl space-y-5 px-3.5 py-4 sm:space-y-6 sm:px-6 sm:py-8">
+      <div className="concierge-control-surface mx-auto max-w-3xl space-y-5 px-3.5 py-4 sm:space-y-6 sm:px-6 sm:py-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-            {t("routinesTitle")}
-          </h1>
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+              {t("routinesTitle")}
+            </h1>
+            <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
+              {locale === "zh"
+                ? "按 Cron 或指定日期自动巡检，空闲无事静默不打扰。"
+                : "Automate recurring or one-shot sweeps with quiet-when-ok suppression."}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ToggleGroup
-              type="single"
-              value={viewMode}
-              onValueChange={(v) => {
-                if (v === "list" || v === "calendar") setViewMode(v);
-              }}
-              className="rounded-lg border border-border bg-muted/20 p-0.5"
-            >
-              <ToggleGroupItem value="list" className="h-8 px-2.5 text-xs">
-                {t("routineViewList")}
-              </ToggleGroupItem>
-              <ToggleGroupItem
-                value="calendar"
-                className="h-8 gap-1 px-2.5 text-xs"
+            {tab === "schedules" ? (
+              <>
+                <ToggleGroup
+                  type="single"
+                  value={viewMode}
+                  onValueChange={(v) => {
+                    if (v === "list" || v === "calendar") setViewMode(v);
+                  }}
+                  className="concierge-segmented rounded-lg border border-border bg-muted/20 p-0.5"
+                >
+                  <ToggleGroupItem value="list" className="h-8 px-2.5 text-xs">
+                    {t("routineViewList")}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem
+                    value="calendar"
+                    className="h-8 gap-1 px-2.5 text-xs"
+                  >
+                    <Icon name="Calendar" className="size-3.5" />
+                    {t("routineViewCalendar")}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 sm:h-8"
+                  disabled={agents.length === 0}
+                  onClick={() => {
+                    if (!agentId && agents[0]) setAgentId(agents[0].id);
+                    setScheduleKind("cron");
+                    setOpen(true);
+                  }}
+                >
+                  <Icon name="Plus" className="size-3.5" />
+                  {t("newRoutine")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                className="h-9 sm:h-8"
+                onClick={() => setSourceModalOpen(true)}
               >
-                <Icon name="Calendar" className="size-3.5" />
-                {t("routineViewCalendar")}
-              </ToggleGroupItem>
-            </ToggleGroup>
-            <Button
-              type="button"
-              size="sm"
-              className="h-9 sm:h-8"
-              disabled={agents.length === 0}
-              onClick={() => {
-                if (!agentId && agents[0]) setAgentId(agents[0].id);
-                setScheduleKind("cron");
-                setOpen(true);
-              }}
-            >
-              <Icon name="Plus" className="size-3.5" />
-              {t("newRoutine")}
-            </Button>
+                <Icon name="Plus" className="size-3.5" />
+                {t("addSource")}
+              </Button>
+            )}
           </div>
         </div>
 
-        {notice ? (
+        <ToggleGroup
+          type="single"
+          value={tab}
+          onValueChange={(v) => {
+            if (v === "schedules" || v === "sources") {
+              nav.toRoutines(v);
+            }
+          }}
+          className="concierge-segmented grid w-full grid-cols-2 rounded-lg border border-border bg-muted/20 p-0.5 sm:inline-flex sm:w-auto"
+        >
+          <ToggleGroupItem value="schedules" className="h-8 px-3.5 text-xs">
+            {t("routinesTabSchedules")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="sources" className="h-8 px-3.5 text-xs">
+            {t("routinesTabSources")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        {notice && tab === "schedules" ? (
           <p className="text-xs text-muted-foreground" role="status">
             {notice}
           </p>
         ) : null}
 
-        {viewMode === "calendar" ? (
+        {tab === "sources" ? (
+          <SourcesPanel
+            agents={agents}
+            modalOpen={sourceModalOpen}
+            onModalOpenChange={setSourceModalOpen}
+          />
+        ) : viewMode === "calendar" ? (
           <ScheduleCalendar
             routines={routines}
             onRunRoutineNow={(id) => void handleRunNow(id)}
@@ -219,7 +277,37 @@ export function RoutinesView({
             }}
           />
         ) : routines.length === 0 ? (
-          <EmptyStatePanel>{t("noRoutines")}</EmptyStatePanel>
+          <EmptyStatePanel className="py-10 sm:py-12">
+            <div className="flex flex-col items-center gap-2.5 text-center">
+              <Icon
+                name="Calendar"
+                className="size-8 text-muted-foreground/60"
+              />
+              <p className="text-sm font-medium text-foreground">
+                {t("noRoutines")}
+              </p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                {locale === "zh"
+                  ? "设置定时巡检与提醒，或切换日历按日期排程。"
+                  : "Set up recurring sweeps or switch to calendar view to schedule on a specific day."}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-1 h-8 gap-1.5 text-xs"
+                disabled={agents.length === 0}
+                onClick={() => {
+                  if (!agentId && agents[0]) setAgentId(agents[0].id);
+                  setScheduleKind("cron");
+                  setOpen(true);
+                }}
+              >
+                <Icon name="Plus" className="size-3.5" />
+                {t("newRoutine")}
+              </Button>
+            </div>
+          </EmptyStatePanel>
         ) : (
           <div className="space-y-3">
             {routines.map((rtn) => {
@@ -244,9 +332,11 @@ export function RoutinesView({
                         {rtn.scheduleKind === "once" ? `📅 ${rtn.cron}` : rtn.cron}
                       </Pill>
                       {rtn.quietWhenOk ? (
-                        <Pill variant="outline" size="sm" className="gap-1">
-                          <Icon name="BellOff" className="size-3" />
-                          {t("routineQuietBadge")}
+                        <Pill variant="outline" size="sm">
+                          <span className="inline-flex items-center gap-1">
+                            <Icon name="BellOff" className="size-3 shrink-0" />
+                            <span>{t("routineQuietBadge")}</span>
+                          </span>
                         </Pill>
                       ) : null}
                       <Badge
@@ -301,7 +391,7 @@ export function RoutinesView({
                       variant="outline"
                       size="sm"
                       className="h-8 text-xs"
-                      disabled={busyRoutineId === rtn.id}
+                      disabled={runAction.isBusy(rtn.id)}
                       onClick={() => void handleRunNow(rtn.id)}
                     >
                       {t("runRoutineNow")}
@@ -310,9 +400,17 @@ export function RoutinesView({
                       <Switch
                         checked={rtn.enabled}
                         onCheckedChange={(enabled) =>
-                          void rpc
-                            .call("toggleRoutine", { routineId: rtn.id, enabled })
-                            .then(refresh)
+                          void toggleAction.run(
+                            () =>
+                              rpc.call("toggleRoutine", {
+                                routineId: rtn.id,
+                                enabled,
+                              }),
+                            {
+                              fallbackMessage: "Failed to update routine",
+                              onSuccess: refresh,
+                            },
+                          )
                         }
                       />
                       <Button
@@ -321,7 +419,7 @@ export function RoutinesView({
                         size="icon"
                         className="size-8"
                         aria-label={`${t("deleteRoutine")} ${rtn.title}`}
-                        disabled={busyRoutineId === rtn.id}
+                        disabled={runAction.isBusy(rtn.id)}
                         onClick={() => setDeleteTarget(rtn)}
                       >
                         <Icon name="Trash2" className="size-3.5" />
@@ -345,7 +443,7 @@ export function RoutinesView({
             title={t("deleteRoutine")}
             description={`${deleteTarget?.title ?? ""}: ${t("deleteRoutineConfirmBody")}`}
             confirmLabel={t("deleteRoutine")}
-            pending={deleteBusy}
+            pending={deleteAction.busy}
             onConfirm={() => void handleConfirmDelete()}
             onCancel={() => setDeleteTarget(null)}
           />
@@ -354,7 +452,7 @@ export function RoutinesView({
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent
             data-bb-plugin="concierge"
-            className={`${Z_DIALOG} max-w-md`}
+            className={`${Z_DIALOG} concierge-control-surface max-w-md`}
           >
             <DialogHeader className="shrink-0">
               <DialogTitle>{t("newRoutine")}</DialogTitle>
@@ -394,7 +492,7 @@ export function RoutinesView({
                   onValueChange={(v) => {
                     if (v === "cron" || v === "once") setScheduleKind(v);
                   }}
-                  className="grid w-full grid-cols-2 rounded-lg border border-border bg-muted/20 p-0.5"
+                  className="concierge-segmented grid w-full grid-cols-2 rounded-lg border border-border bg-muted/20 p-0.5"
                 >
                   <ToggleGroupItem value="cron" className="h-8 text-xs">
                     {t("routineModeCron")}
@@ -466,7 +564,7 @@ export function RoutinesView({
               <Button
                 type="button"
                 disabled={
-                  busy ||
+                  saveAction.busy ||
                   !title.trim() ||
                   (scheduleKind === "cron" && !cron.trim()) ||
                   !prompt.trim()

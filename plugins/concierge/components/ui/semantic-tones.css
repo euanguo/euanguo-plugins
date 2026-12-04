@@ -1,4 +1,25 @@
 /* Theme-aware semantic tokens & overlay portal stacking for bb-plugin-concierge */
+.concierge-control-surface {
+  --input: light-dark(rgb(26 28 31 / 0.16), rgb(255 255 255 / 0.18));
+}
+
+.concierge-control-surface [data-slot="select-trigger"],
+.concierge-control-surface button[role="combobox"],
+.concierge-control-surface input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.concierge-control-surface textarea {
+  border-color: var(--input);
+  background-color: light-dark(rgb(255 255 255 / 0.88), rgb(255 255 255 / 0.04));
+}
+
+.concierge-segmented [data-state="on"] {
+  background-color: light-dark(#ffffff, rgb(255 255 255 / 0.14));
+  color: var(--foreground);
+  box-shadow: light-dark(
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 1px 2px rgb(0 0 0 / 0.35)
+  );
+}
+
 .concierge-badge-success {
   background-color: light-dark(rgb(21 128 61 / 0.12), rgb(52 211 153 / 0.16));
   color: light-dark(#15803d, #34d399);
@@ -58,6 +79,34 @@
 /* Safe-area bottom spacing utility for mobile PWA / Safari */
 .concierge-pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Force opaque surface on mobile bottom drawers (overrides translucent theme dialog blur) */
+[data-bb-plugin="concierge"].concierge-solid-sheet[role="dialog"],
+.concierge-solid-sheet[data-bb-plugin="concierge"][role="dialog"] {
+  background-color: var(--background) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Unify Tabs active pill styling with .concierge-segmented across Dark & Light */
+[data-bb-plugin="concierge"] [role="tablist"] [role="tab"][data-state="active"] {
+  background-color: light-dark(#ffffff, rgb(255 255 255 / 0.14));
+  color: var(--foreground);
+  box-shadow: light-dark(
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 1px 2px rgb(0 0 0 / 0.35)
+  );
+}
+
+/* Clear ON-state accent track & high-contrast thumb for Concierge Switches */
+[data-bb-plugin="concierge"] [role="switch"][data-state="checked"] {
+  background-color: var(--primary) !important;
+  border-color: transparent !important;
+}
+
+[data-bb-plugin="concierge"] [role="switch"][data-state="checked"] > span {
+  background-color: #ffffff !important;
 }
 
 @keyframes concierge-top-shimmer {

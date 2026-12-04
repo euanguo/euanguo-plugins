@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
+import { useAsyncAction } from "../../hooks/index.ts";
 import { detectSensitiveContent } from "../../lib/domain/sensitive-filter.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { useConciergeLocale } from "./locale-context.tsx";
@@ -54,7 +55,7 @@ export function CreateLessonDialog({
   const [title, setTitle] = useState(initialTitle);
   const [rationale, setRationale] = useState(initialRationale);
   const [content, setContent] = useState(initialContent);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useAsyncAction();
 
   useEffect(() => {
     if (!open) return;
@@ -68,40 +69,38 @@ export function CreateLessonDialog({
     detectSensitiveContent(`${title}\n${rationale}\n${content}`).length > 0;
 
   async function handleSubmit() {
-    if (!title.trim() || !content.trim() || hasSensitive || busy) return;
-    setBusy(true);
-    try {
-      await rpc.call("createLessonProposal", {
-        agentId,
-        targetKind,
-        title: title.trim(),
-        rationale:
-          rationale.trim() ||
-          (locale === "zh"
-            ? `由用户针对 ${agentName} 的工作纠偏沉淀`
-            : `Submitted from owner correction for ${agentName}`),
-        proposedContent: content.trim(),
-      });
-      setTitle("");
-      setRationale("");
-      setContent("");
-      onOpenChange(false);
-      onCreated();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    if (!title.trim() || !content.trim() || hasSensitive) return;
+    await run(
+      () =>
+        rpc.call("createLessonProposal", {
+          agentId,
+          targetKind,
+          title: title.trim(),
+          rationale:
+            rationale.trim() ||
+            (locale === "zh"
+              ? `由用户针对 ${agentName} 的工作纠偏沉淀`
+              : `Submitted from owner correction for ${agentName}`),
+          proposedContent: content.trim(),
+        }),
+      {
         fallbackMessage: "Failed to draft lesson proposal",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: () => {
+          setTitle("");
+          setRationale("");
+          setContent("");
+          onOpenChange(false);
+          onCreated();
+        },
+      },
+    );
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-bb-plugin="concierge"
-        className={`${Z_DIALOG} max-w-lg`}
+        className={`${Z_DIALOG} concierge-control-surface max-w-lg`}
       >
         <DialogHeader>
           <DialogTitle>

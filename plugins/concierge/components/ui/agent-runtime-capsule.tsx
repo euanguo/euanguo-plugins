@@ -1,23 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
 import { ScrollArea } from "@bb-ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@bb-ui/select";
 import { Separator } from "@bb-ui/separator";
 import {
+  useAsyncAction,
   useConciergeUsage,
   useProvidersCatalog,
-} from "../../hooks/use-concierge-data.ts";
+  useSwitchAgentHost,
+} from "../../hooks/index.ts";
 import { isHostOnline } from "../../lib/domain/machines.ts";
 import type {
   AgentSummaryDto,
@@ -29,6 +24,7 @@ import type { ConciergeRpcContract } from "../../server/contract.ts";
 import {
   ConciergeModelSelector,
   ConciergeProviderIcon,
+  formatConciseModelName,
   formatModelFallbackSummary,
 } from "./concierge-model-selector.tsx";
 import { useConciergeLocale } from "./locale-context.tsx";
@@ -36,45 +32,54 @@ import { ResponsiveInspector } from "./responsive-inspector.tsx";
 
 const AUTO_HOST_VALUE = "__auto__";
 
-function formatCompactModelLabel(raw: string): string {
-  const withoutProvider = raw.includes("·")
-    ? raw.split("·").slice(1).join("·").trim()
-    : raw;
-  const cleaned = withoutProvider
-    .replace(/^(?:[^/]+\/)*(?:group|tokenshop|auto)\//iu, "")
-    .replace(/\[1m\]/giu, "")
-    .trim();
-  return cleaned || withoutProvider || raw;
-}
-
 export function AgentRuntimeCapsule({
   agent,
   hosts,
   providers,
   settings,
   onUpdated,
+  onOpenFullConfig,
   compact = false,
+  wideCompact = false,
+  ultraCompact = false,
 }: {
   agent: AgentSummaryDto;
   hosts: readonly HostSummaryDto[];
   providers: readonly ProviderCatalogItemDto[];
   settings?: ConciergeSettingsDto;
   onUpdated: () => void;
+  onOpenFullConfig?: () => void;
   compact?: boolean;
+  wideCompact?: boolean;
+  ultraCompact?: boolean;
 }) {
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const { data: usage } = useConciergeUsage(7);
 
   const [open, setOpen] = useState(false);
+  const jumpTimerRef = useRef<number | null>(null);
   const [selectedHostValue, setSelectedHostValue] = useState<string>(
     agent.hostId ?? AUTO_HOST_VALUE,
   );
-  const [hostBusy, setHostBusy] = useState(false);
+  const { switchingHost: hostBusy, switchHost } = useSwitchAgentHost(
+    agent.id,
+    onUpdated,
+  );
+  const modelAction = useAsyncAction();
 
   useEffect(() => {
     setSelectedHostValue(agent.hostId ?? AUTO_HOST_VALUE);
   }, [agent.hostId]);
+
+  useEffect(
+    () => () => {
+      if (jumpTimerRef.current !== null) {
+        window.clearTimeout(jumpTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const targetHostId =
     selectedHostValue === AUTO_HOST_VALUE ? null : selectedHostValue;
@@ -91,15 +96,21 @@ export function AgentRuntimeCapsule({
 
   const activeProviderId =
     agent.frontDeskProvider ?? settings?.defaultFrontDeskProvider ?? null;
-  const activeModelSummary =
-    agent.frontDeskModel ||
-    formatModelFallbackSummary(
-      settings?.defaultFrontDeskProvider,
-      settings?.defaultFrontDeskModel,
-    ) ||
-    (locale === "zh" ? "自动模型" : "Auto");
+  const effectiveModel =
+    agent.frontDeskModel ?? settings?.defaultFrontDeskModel ?? null;
+  const conciseModelName = formatConciseModelName(
+    activeProviders,
+    activeProviderId,
+    effectiveModel,
+    locale === "zh" ? "自动" : "Auto",
+  );
 
   const machineLabel = pinnedHost?.name ?? agent.hostName ?? t("machineAuto");
+  const compactDesktopMachineLabel = agent.hostId
+    ? machineLabel
+    : locale === "zh"
+      ? "自动"
+      : "Auto";
   const quotaBadge = useMemo(() => {
     const limits = usage?.providerLimits ?? [];
     if (limits.length === 0) return null;
@@ -116,23 +127,10 @@ export function AgentRuntimeCapsule({
   const hostChanged = (agent.hostId ?? null) !== targetHostId;
 
   async function handleSwitchHost(nextHostId: string | null) {
-    setHostBusy(true);
-    try {
-      await rpc.call("switchAgentHost", {
-        agentId: agent.id,
-        hostId: nextHostId,
-        carrySummary: true,
-      });
-      onUpdated();
-      setOpen(false);
-    } catch (err) {
-      experimental_showErrorToast({
-        error: err,
-        fallbackMessage: "Failed to switch assistant machine",
-      });
-    } finally {
-      setHostBusy(false);
-    }
+    await switchHost(nextHostId, {
+      carrySummary: true,
+      onSuccess: () => setOpen(false),
+    });
   }
 
   return (
@@ -141,8 +139,14 @@ export function AgentRuntimeCapsule({
         type="button"
         variant="outline"
         size="sm"
-        className={`h-8 gap-1 px-2 text-xs font-normal ${
-          compact ? "max-w-[96px] shrink-0" : "max-w-full sm:gap-1.5 sm:px-2.5"
+        className={`gap-1.5 text-xs font-normal ${
+          ultraCompact
+            ? "h-9 max-w-[110px] shrink-0 gap-1 px-2"
+            : wideCompact
+              ? "h-9 max-w-[208px] shrink-0 px-2.5"
+              : compact
+                ? "h-9 max-w-[168px] shrink-0 px-2"
+                : "h-8 max-w-[290px] px-2.5"
         } ${
           isPinnedOffline
             ? "border-amber-500/60 bg-amber-500/5 text-amber-700 dark:text-amber-300"
@@ -157,44 +161,34 @@ export function AgentRuntimeCapsule({
               ? "bg-amber-500"
               : agent.hostId
                 ? "bg-emerald-500"
-                : "bg-muted-foreground/50"
+                : "bg-sky-500"
           }`}
         />
-        <span
-          className={
-            compact
-              ? "hidden max-w-[76px] truncate sm:inline"
-              : "max-w-[96px] truncate"
-          }
-        >
-          {machineLabel}
-        </span>
-        <span className="hidden text-muted-foreground sm:inline">·</span>
-        <span className="flex min-w-0 items-center gap-1">
+        {!compact ? (
+          <>
+            <span className="max-w-[76px] shrink-0 truncate text-muted-foreground">
+              {compactDesktopMachineLabel}
+            </span>
+            <span className="text-muted-foreground/60">·</span>
+          </>
+        ) : null}
+        <span className="flex min-w-0 items-center gap-1.5">
           {activeProviderId ? (
             <ConciergeProviderIcon
               providerId={activeProviderId}
               className="size-3.5 shrink-0"
             />
           ) : (
-            <Icon name="Cpu" className="size-3 shrink-0 text-muted-foreground" />
+            <Icon name="Cpu" className="size-3.5 shrink-0 text-muted-foreground" />
           )}
-          <span
-            className={
-              compact
-                ? "max-w-[58px] truncate font-medium"
-                : "max-w-[96px] truncate font-medium sm:max-w-[140px]"
-            }
-          >
-            {compact
-              ? formatCompactModelLabel(activeModelSummary)
-              : activeModelSummary}
+          <span className="min-w-0 truncate font-medium">
+            {conciseModelName}
           </span>
         </span>
-        {quotaBadge ? (
+        {!compact && quotaBadge ? (
           <Badge
             variant="secondary"
-            className="hidden h-4 px-1 text-[10px] font-medium md:inline-flex"
+            className="hidden h-4 px-1 text-[10px] font-medium xl:inline-flex"
           >
             {quotaBadge}
           </Badge>
@@ -222,54 +216,87 @@ export function AgentRuntimeCapsule({
         }
         description={
           locale === "zh"
-            ? "固定执行机器并在切换时自动延续人设、记忆与近期对话摘要"
-            : "Pin execution machine and configure front-desk routing presets"
+            ? "固定执行机器、切换模型预设，换机时自动延续人设与记忆"
+            : "Pin execution machine, switch model presets, or migrate context cleanly"
         }
       >
-        <ScrollArea className="min-h-0 flex-1 pr-1">
-          <div className="space-y-4 pb-3 pt-1">
-            <div className="space-y-2 rounded-lg border border-border p-3">
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="concierge-control-surface space-y-4 px-1.5 pb-4 pt-1">
+            <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
               <div className="flex items-center justify-between gap-2">
                 <Label className="text-xs font-semibold">
                   {t("machineLabel")}
                 </Label>
-                <Pill variant="outline" size="sm">
-                  {agent.hostId ? t("machinePinned") : t("machineAuto")}
-                </Pill>
+                {agent.hostId ? (
+                  <Pill variant="outline" size="sm">
+                    {isPinnedOffline
+                      ? locale === "zh"
+                        ? "已固定 · 离线"
+                        : "Pinned · Offline"
+                      : t("machinePinned")}
+                  </Pill>
+                ) : null}
               </div>
 
-              <Select
-                value={selectedHostValue}
-                onValueChange={setSelectedHostValue}
-                disabled={hostBusy}
-              >
-                <SelectTrigger data-bb-plugin="concierge" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="concierge">
-                  <SelectItem value={AUTO_HOST_VALUE}>
-                    {t("machineAuto")}
-                  </SelectItem>
-                  {hosts.map((host) => {
-                    const online = isHostOnline(host);
-                    return (
-                      <SelectItem key={host.id} value={host.id}>
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={`inline-block size-2 rounded-full ${
-                              online ? "bg-emerald-500" : "bg-amber-500"
-                            }`}
-                          />
-                          <span>{host.name}</span>
-                          <span className="text-xs text-muted-foreground">
-                            ({online ? host.routeLabel : "offline"})
-                          </span>
+              <div className="space-y-1.5">
+                <Button
+                  type="button"
+                  variant={
+                    selectedHostValue === AUTO_HOST_VALUE
+                      ? "secondary"
+                      : "outline"
+                  }
+                  disabled={hostBusy}
+                  className={`h-9 w-full justify-between px-2.5 text-xs ${
+                    selectedHostValue === AUTO_HOST_VALUE
+                      ? "border-primary/60"
+                      : ""
+                  }`}
+                  onClick={() => setSelectedHostValue(AUTO_HOST_VALUE)}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="size-2 rounded-full bg-sky-500" />
+                    <span>{t("machineAuto")}</span>
+                  </span>
+                  {selectedHostValue === AUTO_HOST_VALUE ? (
+                    <Icon name="Check" className="size-3.5 text-primary" />
+                  ) : null}
+                </Button>
+                {hosts.map((host) => {
+                  const online = isHostOnline(host);
+                  const selected = selectedHostValue === host.id;
+                  return (
+                    <Button
+                      key={host.id}
+                      type="button"
+                      variant={selected ? "secondary" : "outline"}
+                      disabled={hostBusy}
+                      className={`h-9 w-full justify-between px-2.5 text-xs ${
+                        selected ? "border-primary/60" : ""
+                      }`}
+                      onClick={() => setSelectedHostValue(host.id)}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`size-2 shrink-0 rounded-full ${
+                            online ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
+                        />
+                        <span className="truncate">{host.name}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                          ({online ? host.routeLabel : "offline"})
                         </span>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectContent>
-              </Select>
+                      </span>
+                      {selected ? (
+                        <Icon
+                          name="Check"
+                          className="size-3.5 shrink-0 text-primary"
+                        />
+                      ) : null}
+                    </Button>
+                  );
+                })}
+              </div>
 
               {hostChanged ? (
                 <div className="space-y-2 rounded-md border border-border/70 bg-muted/30 p-2.5">
@@ -294,7 +321,7 @@ export function AgentRuntimeCapsule({
 
             <Separator />
 
-            <div className="space-y-2 rounded-lg border border-border p-3">
+            <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
               <Label className="text-xs font-semibold">
                 {t("frontDeskModelLabel")}
               </Label>
@@ -314,6 +341,8 @@ export function AgentRuntimeCapsule({
                 autoLabel={
                   locale === "zh" ? "跟随全局默认" : "Global Default"
                 }
+                fallbackProviderId={settings?.defaultFrontDeskProvider}
+                fallbackModel={settings?.defaultFrontDeskModel}
                 fallbackSummary={formatModelFallbackSummary(
                   settings?.defaultFrontDeskProvider,
                   settings?.defaultFrontDeskModel,
@@ -321,20 +350,19 @@ export function AgentRuntimeCapsule({
                 fullWidth
                 align="start"
                 onChange={(next) =>
-                  void rpc
-                    .call("updateAgent", {
-                      agentId: agent.id,
-                      frontDeskProvider: next.providerId,
-                      frontDeskModel: next.model,
-                      frontDeskReasoning: next.reasoning,
-                    })
-                    .then(onUpdated)
-                    .catch((err) =>
-                      experimental_showErrorToast({
-                        error: err,
-                        fallbackMessage: "Failed to update front-desk model",
+                  void modelAction.run(
+                    () =>
+                      rpc.call("updateAgent", {
+                        agentId: agent.id,
+                        frontDeskProvider: next.providerId,
+                        frontDeskModel: next.model,
+                        frontDeskReasoning: next.reasoning,
                       }),
-                    )
+                    {
+                      fallbackMessage: "Failed to update front-desk model",
+                      onSuccess: onUpdated,
+                    },
+                  )
                 }
               />
             </div>
@@ -396,6 +424,32 @@ export function AgentRuntimeCapsule({
                   ))}
                 </div>
               </div>
+            ) : null}
+
+            {onOpenFullConfig ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full justify-between text-xs"
+                onClick={() => {
+                  setOpen(false);
+                  if (compact || wideCompact) {
+                    if (jumpTimerRef.current !== null) {
+                      window.clearTimeout(jumpTimerRef.current);
+                    }
+                    jumpTimerRef.current = window.setTimeout(() => {
+                      jumpTimerRef.current = null;
+                      onOpenFullConfig();
+                    }, 240);
+                  } else {
+                    onOpenFullConfig();
+                  }
+                }}
+              >
+                <span>{t("openFullConfig")}</span>
+                <Icon name="ChevronRight" className="size-3.5 opacity-70" />
+              </Button>
             ) : null}
           </div>
         </ScrollArea>

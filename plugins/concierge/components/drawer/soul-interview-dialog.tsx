@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
+import { useAsyncAction } from "../../hooks/index.ts";
 import type { SoulCommunicationStyle } from "../../lib/domain/soul-interview.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
@@ -56,71 +57,67 @@ export function SoulInterviewDialog({
       pinned: boolean;
     }>;
   } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useAsyncAction();
 
   async function handleGeneratePreview() {
     if (!roleFocus.trim()) return;
-    setBusy(true);
-    try {
-      const res = await rpc.call("runSoulInterview", {
-        agentId,
-        answers: {
-          roleFocus: roleFocus.trim(),
-          communicationStyle: style,
-          boundaries: boundaries.trim(),
-          cadence: cadence.trim(),
-          extraPreferences: extra.trim() || undefined,
-        },
-        applyImmediately: false,
-      });
-      setPreview({
-        title: res.title,
-        instructions: res.instructions,
-        suggestedMemories: res.suggestedMemories,
-      });
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await run(
+      () =>
+        rpc.call("runSoulInterview", {
+          agentId,
+          answers: {
+            roleFocus: roleFocus.trim(),
+            communicationStyle: style,
+            boundaries: boundaries.trim(),
+            cadence: cadence.trim(),
+            extraPreferences: extra.trim() || undefined,
+          },
+          applyImmediately: false,
+        }),
+      {
         fallbackMessage: "Failed to generate Soul preview",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: (res) => {
+          setPreview({
+            title: res.title,
+            instructions: res.instructions,
+            suggestedMemories: res.suggestedMemories,
+          });
+        },
+      },
+    );
   }
 
   async function handleApply() {
     if (!roleFocus.trim()) return;
-    setBusy(true);
-    try {
-      await rpc.call("runSoulInterview", {
-        agentId,
-        answers: {
-          roleFocus: roleFocus.trim(),
-          communicationStyle: style,
-          boundaries: boundaries.trim(),
-          cadence: cadence.trim(),
-          extraPreferences: extra.trim() || undefined,
-        },
-        applyImmediately: true,
-      });
-      setPreview(null);
-      onOpenChange(false);
-      onApplied();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await run(
+      () =>
+        rpc.call("runSoulInterview", {
+          agentId,
+          answers: {
+            roleFocus: roleFocus.trim(),
+            communicationStyle: style,
+            boundaries: boundaries.trim(),
+            cadence: cadence.trim(),
+            extraPreferences: extra.trim() || undefined,
+          },
+          applyImmediately: true,
+        }),
+      {
         fallbackMessage: "Failed to apply Soul revision",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: () => {
+          setPreview(null);
+          onOpenChange(false);
+          onApplied();
+        },
+      },
+    );
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-bb-plugin="concierge"
-        className={`${Z_DIALOG} max-w-xl`}
+        className={`${Z_DIALOG} concierge-control-surface max-w-xl`}
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>

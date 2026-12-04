@@ -88,7 +88,7 @@ export function AvatarPicker({
   const botShape = value.kind === "bot" ? value.shape : "star";
   const botColor = value.kind === "bot" ? value.color : "#3b82f6";
   const botMaterial: AvatarBotMaterial =
-    value.kind === "bot" ? value.material : "glass";
+    value.kind === "bot" ? value.material : "flat";
 
   const dbStyle: AvatarDicebearStyle =
     value.kind === "dicebear" ? value.style : "notionists";
@@ -110,9 +110,9 @@ export function AvatarPicker({
   }
 
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="concierge-control-surface space-y-3 rounded-lg border border-border bg-muted/20 p-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
           <ConciergeAvatar
             config={value}
             size="lg"
@@ -120,8 +120,8 @@ export function AvatarPicker({
             state={previewState}
             mood={previewState === "waiting" ? "neutral" : "happy"}
           />
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-medium">{t("avatarStudioTitle")}</span>
               <Pill variant="outline" size="sm">
                 {value.kind === "bot"
@@ -138,18 +138,18 @@ export function AvatarPicker({
                 onValueChange={(v) => {
                   if (v) setPreviewState(v as AvatarState);
                 }}
-                className="justify-start gap-1"
+                className="concierge-segmented inline-flex w-fit flex-wrap justify-start gap-0.5 rounded-md border border-border bg-background/60 p-0.5"
               >
-                <ToggleGroupItem value="idle" className="h-6 px-2 text-[11px]">
+                <ToggleGroupItem value="idle" className="h-8 px-2.5 text-xs">
                   {locale === "zh" ? "空闲" : "Idle"}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="thinking" className="h-6 px-2 text-[11px]">
+                <ToggleGroupItem value="thinking" className="h-8 px-2.5 text-xs">
                   {locale === "zh" ? "思考" : "Think"}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="working" className="h-6 px-2 text-[11px]">
+                <ToggleGroupItem value="working" className="h-8 px-2.5 text-xs">
                   {locale === "zh" ? "工作" : "Work"}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="waiting" className="h-6 px-2 text-[11px]">
+                <ToggleGroupItem value="waiting" className="h-8 px-2.5 text-xs">
                   {locale === "zh" ? "待批" : "Wait"}
                 </ToggleGroupItem>
               </ToggleGroup>
@@ -167,7 +167,7 @@ export function AvatarPicker({
           type="button"
           variant="outline"
           size="sm"
-          className="h-8 gap-1.5 text-xs"
+          className="h-8 w-full gap-1.5 text-xs sm:w-auto"
           onClick={() => {
             const targetKind = tab === "dicebear" ? "dicebear" : "bot";
             onChange(buildRandomAvatarConfig(targetKind));
@@ -261,9 +261,9 @@ export function AvatarPicker({
                     type="button"
                     variant="outline"
                     size="icon"
-                    className={`size-7 rounded-full p-0 ${
-                      active ? "ring-2 ring-primary ring-offset-1" : ""
-                    }`}
+                  className={`size-8 rounded-full p-0 ${
+                    active ? "ring-2 ring-primary ring-offset-1" : ""
+                  }`}
                     aria-label={locale === "zh" ? swatch.nameZh : swatch.nameEn}
                     onClick={() =>
                       onChange({
@@ -295,15 +295,15 @@ export function AvatarPicker({
                   material: nextMat as AvatarBotMaterial,
                 });
               }}
-              className="rounded-md border border-border bg-background p-0.5"
+              className="concierge-segmented rounded-md border border-border bg-muted/30 p-0.5"
             >
-              <ToggleGroupItem value="flat" className="h-7 px-2 text-xs">
+              <ToggleGroupItem value="flat" className="h-8 px-2.5 text-xs">
                 {t("avatarMaterialFlat")}
               </ToggleGroupItem>
-              <ToggleGroupItem value="glass" className="h-7 px-2 text-xs">
+              <ToggleGroupItem value="glass" className="h-8 px-2.5 text-xs">
                 {t("avatarMaterialGlass")}
               </ToggleGroupItem>
-              <ToggleGroupItem value="fluffy" className="h-7 px-2 text-xs">
+              <ToggleGroupItem value="fluffy" className="h-8 px-2.5 text-xs">
                 {t("avatarMaterialFluffy")}
               </ToggleGroupItem>
             </ToggleGroup>
@@ -333,7 +333,7 @@ export function AvatarPicker({
             ))}
           </div>
 
-          <div className="grid grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
             {(
               DICEBEAR_STYLES_META.find((s) => s.id === dbStyle)?.sampleSeeds ??
               []
@@ -393,7 +393,7 @@ export function AvatarPicker({
                   type="button"
                   variant="outline"
                   size="icon"
-                  className={`size-6 rounded-full p-0 ${
+                  className={`size-7 rounded-full p-0 ${
                     dbBg === hex ? "ring-2 ring-primary" : ""
                   }`}
                   aria-label={`Background ${hex}`}

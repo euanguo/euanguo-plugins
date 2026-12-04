@@ -24,17 +24,21 @@ import { useConciergeLocale } from "./locale-context.tsx";
 export function MobileNavBar({
   route,
   counts,
+  unreadChatsCount = 0,
+  consoleAlert = false,
   onNavigate,
-  onOpenAgentsDrawer,
 }: {
   route: ConciergeRoute;
   counts: TodaySnapshotDto["counts"] | undefined;
+  unreadChatsCount?: number;
+  consoleAlert?: boolean;
   onNavigate: (target: ConciergeRoute) => void;
-  onOpenAgentsDrawer: () => void;
 }) {
   const { t } = useConciergeLocale();
-  const tasksAttention = counts?.tasksNeedsYouCount ?? 0;
+  const needsYouCount = counts?.tasksNeedsYouCount ?? 0;
   const nowBriefings = counts?.nowBriefings ?? 0;
+  const inboxBadgeCount = needsYouCount > 0 ? needsYouCount : nowBriefings;
+  const inboxIsUrgent = needsYouCount > 0;
 
   return (
     <nav
@@ -45,77 +49,98 @@ export function MobileNavBar({
         type="button"
         variant="ghost"
         className={`relative h-12 flex-col gap-0.5 rounded-none px-1 text-[11px] font-medium ${
-          route.view === "today" ? "text-foreground" : "text-muted-foreground"
+          route.view === "chats" ? "text-foreground" : "text-muted-foreground"
         }`}
-        onClick={() => onNavigate({ view: "today" })}
+        onClick={() => onNavigate({ view: "chats" })}
       >
-        <Icon
-          name="Sun"
-          className={`size-4 ${route.view === "today" ? "text-amber-500" : ""}`}
-        />
-        <span className="truncate">{t("mobileNavToday")}</span>
+        <span className="relative inline-flex items-center justify-center">
+          <Icon
+            name="MessageSquare"
+            className={`size-4 ${route.view === "chats" ? "text-primary" : ""}`}
+          />
+          {unreadChatsCount > 0 ? (
+            <Badge
+              variant="secondary"
+              className="absolute -right-3 -top-1.5 h-4 min-w-4 px-1 text-[10px] leading-none"
+            >
+              {unreadChatsCount}
+            </Badge>
+          ) : null}
+        </span>
+        <span className="truncate">{t("navChats")}</span>
       </Button>
 
       <Button
         type="button"
         variant="ghost"
         className={`relative h-12 flex-col gap-0.5 rounded-none px-1 text-[11px] font-medium ${
-          route.view === "tasks" ? "text-foreground" : "text-muted-foreground"
+          route.view === "inbox" ? "text-foreground" : "text-muted-foreground"
         }`}
-        onClick={() => onNavigate({ view: "tasks" })}
+        onClick={() => onNavigate({ view: "inbox", tab: "needs_you" })}
       >
-        <Icon
-          name="ListChecks"
-          className={`size-4 ${route.view === "tasks" ? "text-emerald-500" : ""}`}
-        />
-        <span className="truncate">{t("mobileNavTasks")}</span>
-        {tasksAttention > 0 ? (
-          <Badge className="concierge-badge-warning absolute right-3 top-1.5 h-4 min-w-4 px-1 text-[10px] leading-none">
-            {tasksAttention}
-          </Badge>
-        ) : null}
-      </Button>
-
-      <Button
-        type="button"
-        variant="ghost"
-        className={`h-12 flex-col gap-0.5 rounded-none px-1 text-[11px] font-medium ${
-          route.view === "agent" || route.view === "channel"
-            ? "text-foreground"
-            : "text-muted-foreground"
-        }`}
-        onClick={onOpenAgentsDrawer}
-      >
-        <Icon name="MessageSquare" className="size-4" />
-        <span className="truncate">{t("mobileNavAssistants")}</span>
+        <span className="relative inline-flex items-center justify-center">
+          <Icon
+            name="Inbox"
+            className={`size-4 ${route.view === "inbox" ? "text-amber-500" : ""}`}
+          />
+          {inboxBadgeCount > 0 ? (
+            <Badge
+              className={`absolute -right-3 -top-1.5 h-4 min-w-4 px-1 text-[10px] leading-none ${
+                inboxIsUrgent
+                  ? "concierge-badge-warning"
+                  : "concierge-badge-info"
+              }`}
+            >
+              {inboxBadgeCount}
+            </Badge>
+          ) : null}
+        </span>
+        <span className="truncate">{t("navInbox")}</span>
       </Button>
 
       <Button
         type="button"
         variant="ghost"
         className={`relative h-12 flex-col gap-0.5 rounded-none px-1 text-[11px] font-medium ${
-          route.view === "briefings"
+          route.view === "routines"
             ? "text-foreground"
             : "text-muted-foreground"
         }`}
-        onClick={() => onNavigate({ view: "briefings" })}
+        onClick={() => onNavigate({ view: "routines", tab: "schedules" })}
       >
         <Icon
-          name="Newspaper"
-          className={`size-4 ${route.view === "briefings" ? "text-sky-500" : ""}`}
+          name="Clock"
+          className={`size-4 ${route.view === "routines" ? "text-sky-500" : ""}`}
         />
-        <span className="truncate">{t("mobileNavBriefings")}</span>
-        {nowBriefings > 0 ? (
-          <Badge className="concierge-badge-info absolute right-3 top-1.5 h-4 min-w-4 px-1 text-[10px] leading-none">
-            {nowBriefings}
-          </Badge>
-        ) : null}
+        <span className="truncate">{t("navRoutines")}</span>
+      </Button>
+
+      <Button
+        type="button"
+        variant="ghost"
+        className={`relative h-12 flex-col gap-0.5 rounded-none px-1 text-[11px] font-medium ${
+          route.view === "console"
+            ? "text-foreground"
+            : "text-muted-foreground"
+        }`}
+        onClick={() => onNavigate({ view: "console" })}
+      >
+        <span className="relative inline-flex items-center justify-center">
+          <Icon
+            name="BarChart3"
+            className={`size-4 ${route.view === "console" ? "text-emerald-500" : ""}`}
+          />
+          {consoleAlert ? (
+            <span className="absolute -right-1.5 -top-0.5 size-2 rounded-full bg-amber-500" />
+          ) : null}
+        </span>
+        <span className="truncate">{t("navConsole")}</span>
       </Button>
     </nav>
   );
 }
 
-export function MobileAgentsDrawer({
+export function QuickSwitchDrawer({
   open,
   onOpenChange,
   agents,
@@ -124,7 +149,6 @@ export function MobileAgentsDrawer({
   activeChannelId,
   onSelectAgent,
   onSelectChannel,
-  onNavigate,
   onCreateAgent,
   onCreateChannel,
 }: {
@@ -136,7 +160,6 @@ export function MobileAgentsDrawer({
   activeChannelId?: string | null;
   onSelectAgent: (agentId: string) => void;
   onSelectChannel?: (channelId: string) => void;
-  onNavigate?: (target: ConciergeRoute) => void;
   onCreateAgent: () => void;
   onCreateChannel?: () => void;
 }) {
@@ -147,64 +170,45 @@ export function MobileAgentsDrawer({
     <Drawer open={open} onOpenChange={onOpenChange}>
       <DrawerContent
         data-bb-plugin="concierge"
-        className="concierge-pb-safe h-auto max-h-[84dvh] px-4 pt-1"
+        className="concierge-solid-sheet concierge-pb-safe h-auto max-h-[82dvh] px-4 pt-1"
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 pb-3 pt-1">
-          <div>
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 pb-3 pt-1">
+          <div className="min-w-0 flex-1 space-y-0.5">
             <DrawerTitle className="text-base font-semibold">
-              {t("agentsHeading")}
+              {t("switchAssistant")}
             </DrawerTitle>
             <DrawerDescription className="text-xs text-muted-foreground">
               {locale === "zh"
-                ? "选择助理、协同频道，或进入巡检日历与用量统计"
-                : "Choose an assistant, #channel, schedule calendar, or usage stats"}
+                ? "切换当前对话的助理或协同频道"
+                : "Jump directly to another assistant or #channel"}
             </DrawerDescription>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-9 gap-1.5"
-            onClick={() => {
-              onOpenChange(false);
-              onCreateAgent();
-            }}
-          >
-            <Icon name="Plus" className="size-3.5" />
-            {t("newAgent")}
-          </Button>
-        </div>
-
-        {onNavigate ? (
-          <div className="grid shrink-0 grid-cols-2 gap-2 pt-2.5">
+          <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
-              variant="outline"
               size="sm"
-              className="h-9 justify-start gap-2 text-xs"
+              variant="outline"
+              className="h-9 gap-1.5"
               onClick={() => {
                 onOpenChange(false);
-                onNavigate({ view: "routines" });
+                onCreateAgent();
               }}
             >
-              <Icon name="Calendar" className="size-3.5 text-muted-foreground" />
-              {t("navRoutines")}
+              <Icon name="Plus" className="size-3.5" />
+              {t("newAgent")}
             </Button>
             <Button
               type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 justify-start gap-2 text-xs"
-              onClick={() => {
-                onOpenChange(false);
-                onNavigate({ view: "usage" });
-              }}
+              variant="ghost"
+              size="icon"
+              className="size-9 rounded-full"
+              aria-label="Close"
+              onClick={() => onOpenChange(false)}
             >
-              <Icon name="BarChart3" className="size-3.5 text-muted-foreground" />
-              {t("navUsage")}
+              <Icon name="X" className="size-4" />
             </Button>
           </div>
-        ) : null}
+        </div>
 
         <ScrollArea className="mt-2 min-h-0 flex-1">
           <div className="space-y-1.5 pb-4">
@@ -253,9 +257,14 @@ export function MobileAgentsDrawer({
                       ) : null}
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
-                      {stripMarkdownForPreview(
-                        agent.lastMessagePreview || agent.roleTitle,
-                      )}
+                      {(() => {
+                        const cleaned = stripMarkdownForPreview(
+                          agent.lastMessagePreview || "",
+                        )
+                          .replace(/https?:\/\/\S+/giu, "")
+                          .trim();
+                        return cleaned || agent.roleTitle;
+                      })()}
                     </p>
                   </div>
                   {urgent > 0 ? (
@@ -297,6 +306,13 @@ export function MobileAgentsDrawer({
                     </Button>
                   ) : null}
                 </div>
+                {channels.length === 0 ? (
+                  <p className="px-2 py-2 text-xs text-muted-foreground">
+                    {locale === "zh"
+                      ? "暂无协同频道，点击「新建频道」发起群组协作"
+                      : "No #channels yet — click New Channel to collaborate"}
+                  </p>
+                ) : null}
                 {channels.map((ch) => (
                   <Button
                     key={ch.id}

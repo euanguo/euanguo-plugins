@@ -68,6 +68,7 @@ export function ConciergeAvatar({
 
   const shouldRunLiveBot =
     config.kind === "bot" && live && !reducedMotion && px >= 24 && !canvasFailed;
+  const allowShaderMaterial = px >= 48;
 
   const staticUri = useMemo(
     () =>
@@ -126,7 +127,10 @@ export function ConciergeAvatar({
       const instance = mountAvatar(el, {
         definition: def,
         color: botColor,
-        material: resolveBotMaterial(botMaterial),
+        // WebGL glass/fluffy shaders smudge at small UI sizes (<48px); use crisp animated 2D canvas there
+        material: allowShaderMaterial
+          ? resolveBotMaterial(botMaterial)
+          : undefined,
         state: initial.state,
         mood: initial.mood,
         reducedMotion: false,
@@ -145,7 +149,14 @@ export function ConciergeAvatar({
       setCanvasFailed(true);
       return;
     }
-  }, [shouldRunLiveBot, inView, botShape, botColor, botMaterial]);
+  }, [
+    shouldRunLiveBot,
+    inView,
+    botShape,
+    botColor,
+    botMaterial,
+    allowShaderMaterial,
+  ]);
 
   useEffect(() => {
     if (!mountedRef.current || !shouldRunLiveBot || !inView) return;
@@ -172,18 +183,37 @@ export function ConciergeAvatar({
     );
   }
 
+  const botPadPx = px <= 24 ? 2 : px <= 38 ? 3 : 4;
+  const botSurfaceStyle =
+    config.kind === "bot"
+      ? {
+          width: px,
+          height: px,
+          padding: botPadPx,
+          background:
+            botMaterial === "glass" && allowShaderMaterial
+              ? `radial-gradient(circle at 30% 25%, color-mix(in srgb, ${botColor} 78%, #1e293b), color-mix(in srgb, ${botColor} 58%, #090d16))`
+              : `color-mix(in srgb, ${botColor} 16%, var(--card))`,
+          borderColor:
+            botMaterial === "glass" && allowShaderMaterial
+              ? `color-mix(in srgb, ${botColor} 60%, var(--border))`
+              : `color-mix(in srgb, ${botColor} 28%, var(--border))`,
+        }
+      : { width: px, height: px };
+
   return (
     <div
-      style={{ width: px, height: px }}
+      style={botSurfaceStyle}
       className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden ${
-        config.kind === "bot" ? "rounded-lg" : "rounded-full border border-border/60 bg-muted/30"
+        config.kind === "bot"
+          ? "rounded-lg border"
+          : "rounded-full border border-border/60 bg-muted/30"
       } ${className}`}
     >
       {shouldRunLiveBot && inView ? (
         <div
           ref={hostRef}
-          style={{ width: px, height: px }}
-          className="size-full [&>canvas]:size-full"
+          className="size-full [&>canvas]:block [&>canvas]:size-full"
           aria-hidden="true"
         />
       ) : staticUri ? (

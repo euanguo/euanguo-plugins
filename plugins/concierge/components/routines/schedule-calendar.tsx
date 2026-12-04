@@ -143,13 +143,17 @@ export function ScheduleCalendar({
                   key={cell.dayKey}
                   type="button"
                   variant={isSelected ? "secondary" : "ghost"}
-                  className={`flex flex-col items-stretch justify-start border p-1 text-left font-normal ${
+                  className={`flex flex-col border p-1 font-normal ${
                     isSelected
                       ? "border-primary/50"
                       : "border-border/40 hover:border-border"
-                  } ${isCompact ? "h-12 items-center" : "h-[78px]"} ${
-                    cell.inCurrentMonth ? "" : "opacity-40"
-                  } ${isToday ? "ring-1 ring-primary" : ""}`}
+                  } ${
+                    isCompact
+                      ? "h-12 items-center justify-center gap-1 text-center"
+                      : "h-[78px] items-stretch justify-start text-left"
+                  } ${cell.inCurrentMonth ? "" : "opacity-40"} ${
+                    isToday ? "ring-1 ring-primary" : ""
+                  }`}
                   onClick={() => {
                     setSelectedDayKey(cell.dayKey);
                     if (!isCompact && isFutureOrToday && items.length === 0) {
@@ -157,7 +161,13 @@ export function ScheduleCalendar({
                     }
                   }}
                 >
-                  <div className="flex w-full items-center justify-between">
+                  <div
+                    className={`flex items-center ${
+                      isCompact
+                        ? "justify-center"
+                        : "w-full justify-between"
+                    }`}
+                  >
                     <span
                       className={`text-xs tabular-nums ${
                         isToday ? "font-bold text-primary" : "font-medium"
@@ -174,7 +184,7 @@ export function ScheduleCalendar({
 
                   {isCompact ? (
                     items.length > 0 ? (
-                      <div className="mt-1 flex items-center gap-0.5">
+                      <div className="flex items-center justify-center gap-0.5">
                         {items.slice(0, 3).map((item) => (
                           <span
                             key={`${item.routine.id}-${item.timestamp}`}

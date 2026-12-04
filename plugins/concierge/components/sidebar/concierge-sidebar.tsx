@@ -1,8 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   type PluginNavPanelProps,
-  experimental_showErrorToast,
-  useBbNavigate,
+  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import {
@@ -44,16 +43,14 @@ import { ScrollArea } from "@bb-ui/scroll-area";
 import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
 import {
+  useAsyncAction,
+  useConciergeNavigate,
   useConciergePrefetch,
   useConciergeWorkspace,
-} from "../../hooks/use-concierge-data.ts";
+} from "../../hooks/index.ts";
 import { stripMarkdownForPreview } from "../../lib/domain/markdown-inline.ts";
 import type { AgentSummaryDto } from "../../lib/schemas/concierge.ts";
-import {
-  CONCIERGE_PANEL_PATH,
-  formatConciergeSubPath,
-  parseConciergeSubPath,
-} from "../../lib/ui/subpath.ts";
+import { parseConciergeSubPath } from "../../lib/ui/subpath.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { ChannelCover } from "../channels/channel-view.tsx";
 import { NewChannelDialog } from "../channels/new-channel-dialog.tsx";
@@ -69,7 +66,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useConciergeWorkspace();
   const prefetch = useConciergePrefetch();
   const rpc = useRpc<ConciergeRpcContract>();
-  const navigate = useBbNavigate();
+  const nav = useConciergeNavigate();
   const isCompact = useIsCompactViewport();
   const route = parseConciergeSubPath(subPath);
   const { locale, t } = useConciergeLocale();
@@ -78,15 +75,11 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AgentSummaryDto | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AgentSummaryDto | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const navTo = (target: Parameters<typeof formatConciergeSubPath>[0]) => {
-    navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
-      subPath: formatConciergeSubPath(target),
-    });
-  };
+  const renameAction = useAsyncAction();
+  const deleteAction = useAsyncAction();
+  const quickAction = useAsyncAction();
 
   const liveAgents = useMemo(
     () => (data?.agents ?? []).filter((a) => !a.archived),
@@ -95,63 +88,67 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
   const channels = data?.channels ?? [];
   const sections = data?.sections ?? [];
   const counts = data?.todayCounts;
-  const todayAttention =
-    (counts?.pendingApprovals ?? 0) + (counts?.blockingHumanTasks ?? 0);
-  const tasksAttention = counts?.tasksNeedsYouCount ?? 0;
+  const inboxAttention = counts?.tasksNeedsYouCount ?? 0;
+  const nowBriefings = counts?.nowBriefings ?? 0;
+  const inboxBadgeCount = inboxAttention > 0 ? inboxAttention : nowBriefings;
+  const inboxIsUrgent = inboxAttention > 0;
+  const consoleAlert =
+    Boolean(data?.settings.globalPaused) ||
+    liveAgents.some((a) => Boolean(a.hostId) && a.hostOnline === false);
 
   async function togglePauseAll() {
     if (!data) return;
-    try {
-      await rpc.call("setEmergencyPause", {
-        paused: !data.settings.globalPaused,
-      });
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await quickAction.run(
+      () =>
+        rpc.call("setEmergencyPause", {
+          paused: !data.settings.globalPaused,
+        }),
+      {
         fallbackMessage: "Failed to update pause state",
-      });
-    }
+        onSuccess: refresh,
+      },
+    );
   }
 
   async function handleRenameSubmit() {
-    if (!renameTarget || !renameValue.trim() || renameBusy) return;
-    setRenameBusy(true);
-    try {
-      await rpc.call("updateAgent", {
-        agentId: renameTarget.id,
-        name: renameValue.trim(),
-      });
-      setRenameTarget(null);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    if (!renameTarget || !renameValue.trim()) return;
+    const target = renameTarget;
+    await renameAction.run(
+      () =>
+        rpc.call("updateAgent", {
+          agentId: target.id,
+          name: renameValue.trim(),
+        }),
+      {
         fallbackMessage: "Failed to rename assistant",
-      });
-    } finally {
-      setRenameBusy(false);
-    }
+        onSuccess: () => {
+          setRenameTarget(null);
+          refresh();
+        },
+      },
+    );
   }
 
   async function handleDeleteConfirm() {
     if (!deleteTarget) return;
-    setDeleteBusy(true);
-    try {
-      await rpc.call("deleteAgent", { agentId: deleteTarget.id });
-      if (route.view === "agent" && route.agentId === deleteTarget.id) {
-        navTo({ view: "today" });
-      }
-      setDeleteTarget(null);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    const target = deleteTarget;
+    await deleteAction.run(
+      () => rpc.call("deleteAgent", { agentId: target.id }),
+      {
         fallbackMessage: "Failed to delete assistant",
-      });
-    } finally {
-      setDeleteBusy(false);
-    }
+        onSuccess: () => {
+          if (route.view === "agent" && route.agentId === target.id) {
+            if (isCompact) {
+              nav.toChats();
+            } else {
+              nav.toInbox("needs_you");
+            }
+          }
+          setDeleteTarget(null);
+          refresh();
+        },
+      },
+    );
   }
 
   if (loading && !data) {
@@ -192,18 +189,14 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         surface={surface}
         icon="Pin"
         onSelect={() =>
-          void rpc
-            .call("updateAgent", {
-              agentId: agent.id,
-              pinned: !agent.pinned,
-            })
-            .then(refresh)
-            .catch((error) =>
-              experimental_showErrorToast({
-                error,
-                fallbackMessage: "Failed to update pin state",
+          void quickAction.run(
+            () =>
+              rpc.call("updateAgent", {
+                agentId: agent.id,
+                pinned: !agent.pinned,
               }),
-            )
+            { fallbackMessage: "Failed to update pin state", onSuccess: refresh },
+          )
         }
       >
         {agent.pinned ? t("unpin") : t("pin")}
@@ -212,18 +205,17 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         surface={surface}
         icon={agent.paused ? "Play" : "Pause"}
         onSelect={() =>
-          void rpc
-            .call("updateAgent", {
-              agentId: agent.id,
-              paused: !agent.paused,
-            })
-            .then(refresh)
-            .catch((error) =>
-              experimental_showErrorToast({
-                error,
-                fallbackMessage: "Failed to update pause state",
+          void quickAction.run(
+            () =>
+              rpc.call("updateAgent", {
+                agentId: agent.id,
+                paused: !agent.paused,
               }),
-            )
+            {
+              fallbackMessage: "Failed to update pause state",
+              onSuccess: refresh,
+            },
+          )
         }
       >
         {agent.paused ? t("resume") : t("pause")}
@@ -232,18 +224,17 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         surface={surface}
         icon="Archive"
         onSelect={() =>
-          void rpc
-            .call("updateAgent", {
-              agentId: agent.id,
-              archived: true,
-            })
-            .then(refresh)
-            .catch((error) =>
-              experimental_showErrorToast({
-                error,
-                fallbackMessage: "Failed to archive assistant",
+          void quickAction.run(
+            () =>
+              rpc.call("updateAgent", {
+                agentId: agent.id,
+                archived: true,
               }),
-            )
+            {
+              fallbackMessage: "Failed to archive assistant",
+              onSuccess: refresh,
+            },
+          )
         }
       >
         {t("archive")}
@@ -263,6 +254,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
   const renderAgentRow = (agent: AgentSummaryDto) => {
     const selected = route.view === "agent" && route.agentId === agent.id;
     const badgeCount = agent.pendingApprovals + agent.pendingHumanTasks;
+    const isWorking = !agent.paused && agent.activity === "working";
 
     return (
       <ContextMenu key={agent.id}>
@@ -278,7 +270,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
               className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden px-2.5 py-1.5 text-left font-normal hover:bg-transparent"
               onMouseEnter={() => prefetch.agentDetail(agent.id)}
               onFocus={() => prefetch.agentDetail(agent.id)}
-              onClick={() => navTo({ view: "agent", agentId: agent.id })}
+              onClick={() => nav.toAgent(agent.id)}
             >
               <AgentLiveAvatar agent={agent} size="sm" live />
               <div className="w-0 min-w-0 flex-1 overflow-hidden">
@@ -286,6 +278,9 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                   <span className="truncate text-[13px] font-medium leading-tight">
                     {agent.name}
                   </span>
+                  {isWorking ? (
+                    <ThreadStatusGlyph indicator="runtime" size="compact" />
+                  ) : null}
                   {agent.hostId ? (
                     <span
                       title={agent.hostName ?? agent.hostId}
@@ -304,9 +299,14 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                   ) : null}
                 </div>
                 <p className="truncate text-[11px] text-muted-foreground">
-                  {stripMarkdownForPreview(
-                    agent.lastMessagePreview || agent.roleTitle,
-                  )}
+                  {(() => {
+                    const cleaned = stripMarkdownForPreview(
+                      agent.lastMessagePreview || "",
+                    )
+                      .replace(/https?:\/\/\S+/giu, "")
+                      .trim();
+                    return cleaned || agent.roleTitle;
+                  })()}
                 </p>
               </div>
               {badgeCount > 0 ? (
@@ -382,59 +382,49 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
       ) : null}
 
       <div className="space-y-1 p-2.5">
-        <Button
-          type="button"
-          variant={route.view === "today" ? "secondary" : "ghost"}
-          className="w-full justify-between px-2.5 font-normal"
-          onMouseEnter={() => prefetch.today()}
-          onFocus={() => prefetch.today()}
-          onClick={() => navTo({ view: "today" })}
-        >
-          <span className="flex items-center gap-2 text-[13px] font-medium">
-            <Icon name="Sun" className="size-4 text-amber-500" />
-            {t("navToday")}
-          </span>
-          {todayAttention > 0 ? (
-            <Badge className="concierge-badge-warning h-5 px-1.5 text-[10px]">
-              {todayAttention}
-            </Badge>
-          ) : null}
-        </Button>
+        {isCompact ? (
+          <Button
+            type="button"
+            variant={route.view === "chats" ? "secondary" : "ghost"}
+            className="w-full justify-between px-2.5 font-normal"
+            onClick={() => nav.toChats()}
+          >
+            <span className="flex items-center gap-2 text-[13px] font-medium">
+              <Icon name="MessageSquare" className="size-4 text-primary" />
+              {t("navChats")}
+            </span>
+          </Button>
+        ) : null}
 
         <Button
           type="button"
-          variant={route.view === "tasks" ? "secondary" : "ghost"}
+          variant={route.view === "inbox" ? "secondary" : "ghost"}
           className="w-full justify-between px-2.5 font-normal"
-          onMouseEnter={() => prefetch.tasksInbox()}
-          onFocus={() => prefetch.tasksInbox()}
-          onClick={() => navTo({ view: "tasks" })}
+          onMouseEnter={() => {
+            prefetch.today();
+            prefetch.tasksInbox();
+            prefetch.briefings();
+          }}
+          onFocus={() => {
+            prefetch.today();
+            prefetch.tasksInbox();
+            prefetch.briefings();
+          }}
+          onClick={() => nav.toInbox("needs_you")}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
-            <Icon name="ListChecks" className="size-4 text-emerald-500" />
-            {t("navTasks")}
+            <Icon name="Inbox" className="size-4 text-amber-500" />
+            {t("navInbox")}
           </span>
-          {tasksAttention > 0 ? (
-            <Badge className="concierge-badge-warning h-5 px-1.5 text-[10px]">
-              {tasksAttention}
-            </Badge>
-          ) : null}
-        </Button>
-
-        <Button
-          type="button"
-          variant={route.view === "briefings" ? "secondary" : "ghost"}
-          className="w-full justify-between px-2.5 font-normal"
-          onMouseEnter={() => prefetch.briefings()}
-          onFocus={() => prefetch.briefings()}
-          onClick={() => navTo({ view: "briefings" })}
-        >
-          <span className="flex items-center gap-2 text-[13px] font-medium">
-            <Icon name="Newspaper" className="size-4 text-sky-500" />
-            {t("navBriefings")}
-          </span>
-          {(counts?.nowBriefings ?? 0) > 0 ? (
-            <Badge className="concierge-badge-info h-5 px-1.5 text-[10px]">
-              {counts?.nowBriefings}
+          {inboxBadgeCount > 0 ? (
+            <Badge
+              className={`h-5 px-1.5 text-[10px] ${
+                inboxIsUrgent
+                  ? "concierge-badge-warning"
+                  : "concierge-badge-info"
+              }`}
+            >
+              {inboxBadgeCount}
             </Badge>
           ) : null}
         </Button>
@@ -445,22 +435,33 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           className="w-full justify-start gap-2 px-2.5 text-[13px] font-medium"
           onMouseEnter={() => prefetch.routines()}
           onFocus={() => prefetch.routines()}
-          onClick={() => navTo({ view: "routines" })}
+          onClick={() => nav.toRoutines("schedules")}
         >
-          <Icon name="Clock" className="size-4 text-muted-foreground" />
+          <Icon name="Clock" className="size-4 text-sky-500" />
           {t("navRoutines")}
         </Button>
 
         <Button
           type="button"
-          variant={route.view === "usage" ? "secondary" : "ghost"}
-          className="w-full justify-start gap-2 px-2.5 text-[13px] font-medium"
-          onMouseEnter={() => prefetch.usage(7)}
-          onFocus={() => prefetch.usage(7)}
-          onClick={() => navTo({ view: "usage" })}
+          variant={route.view === "console" ? "secondary" : "ghost"}
+          className="w-full justify-between px-2.5 font-normal"
+          onMouseEnter={() => {
+            prefetch.usage(7);
+            prefetch.hosts();
+          }}
+          onFocus={() => {
+            prefetch.usage(7);
+            prefetch.hosts();
+          }}
+          onClick={() => nav.toConsole()}
         >
-          <Icon name="BarChart3" className="size-4 text-muted-foreground" />
-          {t("navUsage")}
+          <span className="flex items-center gap-2 text-[13px] font-medium">
+            <Icon name="BarChart3" className="size-4 text-emerald-500" />
+            {t("navConsole")}
+          </span>
+          {consoleAlert ? (
+            <span className="size-2 rounded-full bg-amber-500" />
+          ) : null}
         </Button>
       </div>
 
@@ -538,7 +539,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
                       className="h-auto min-h-9 w-full justify-start gap-2 px-2 py-1.5 text-left font-normal"
                       onMouseEnter={() => prefetch.channelDetail(ch.id)}
                       onFocus={() => prefetch.channelDetail(ch.id)}
-                      onClick={() => navTo({ view: "channel", channelId: ch.id })}
+                      onClick={() => nav.toChannel(ch.id)}
                     >
                       <ChannelCover seed={ch.coverSeed} size={22} />
                       <div className="w-0 min-w-0 flex-1">
@@ -568,11 +569,11 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         sections={sections}
         onCreated={(agentId) => {
           refresh();
-          navTo({ view: "agent", agentId });
+          nav.toAgent(agentId);
         }}
         onChannelCreated={(channelId) => {
           refresh();
-          navTo({ view: "channel", channelId });
+          nav.toChannel(channelId);
         }}
       />
 
@@ -582,7 +583,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
         agents={liveAgents}
         onCreated={(channelId) => {
           refresh();
-          navTo({ view: "channel", channelId });
+          nav.toChannel(channelId);
         }}
       />
 
@@ -617,17 +618,17 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
               <Button
                 type="button"
                 variant="outline"
-                disabled={renameBusy}
+                disabled={renameAction.busy}
                 onClick={() => setRenameTarget(null)}
               >
                 {t("cancel")}
               </Button>
               <Button
                 type="button"
-                disabled={renameBusy || !renameValue.trim()}
+                disabled={renameAction.busy || !renameValue.trim()}
                 onClick={() => void handleRenameSubmit()}
               >
-                {renameBusy ? t("saving") : t("save")}
+                {renameAction.busy ? t("saving") : t("save")}
               </Button>
             </DialogFooter>
           </>
@@ -644,7 +645,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           title={t("deleteConfirmTitle")}
           description={`${deleteTarget?.name ?? ""}: ${t("deleteConfirmBody")}`}
           confirmLabel={t("deleteAgent")}
-          pending={deleteBusy}
+          pending={deleteAction.busy}
           onConfirm={() => void handleDeleteConfirm()}
           onCancel={() => setDeleteTarget(null)}
         />

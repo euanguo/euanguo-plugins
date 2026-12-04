@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { experimental_showErrorToast, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
 import {
@@ -25,9 +25,12 @@ import { Switch } from "@bb-ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
 import {
+  useAsyncAction,
   useConciergeWorkspace,
+  useEffectiveHosts,
+  useKeyedAsyncAction,
   useProvidersCatalog,
-} from "../../hooks/use-concierge-data.ts";
+} from "../../hooks/index.ts";
 import { defaultBotAvatarForTemplate } from "../../lib/domain/avatar.ts";
 import { isHostOnline } from "../../lib/domain/machines.ts";
 import { SOUL_TEMPLATES } from "../../lib/domain/soul-templates.ts";
@@ -79,6 +82,7 @@ export function NewAgentDialog({
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
   const { data: workspace } = useConciergeWorkspace();
+  const hosts = useEffectiveHosts(workspace?.hosts);
   const [hostId, setHostId] = useState<string>(AUTO_VALUE);
   const { providers: scopedProviders } = useProvidersCatalog(
     hostId === AUTO_VALUE ? null : hostId,
@@ -88,7 +92,6 @@ export function NewAgentDialog({
 
   // Quick Hire state
   const [quickPrompt, setQuickPrompt] = useState("");
-  const [drafting, setDrafting] = useState(false);
   const [blueprint, setBlueprint] = useState<AgentBlueprintDto | null>(null);
   const [quickAvatar, setQuickAvatar] = useState<AvatarConfigDto>(() =>
     defaultBotAvatarForTemplate("chief-concierge"),
@@ -103,7 +106,6 @@ export function NewAgentDialog({
   // Ready-Made Teams state
   const [teamPacks, setTeamPacks] = useState<TeamPackDto[]>([]);
   const [createTeamChannel, setCreateTeamChannel] = useState(true);
-  const [hiringPackId, setHiringPackId] = useState<string | null>(null);
 
   // Custom Setup state
   const [templateId, setTemplateId] = useState(
@@ -134,12 +136,34 @@ export function NewAgentDialog({
   const [instructions, setInstructions] = useState(
     tpl?.instructions[locale] ?? "",
   );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
+  const {
+    busy: drafting,
+    error: draftError,
+    clearError: clearDraftError,
+    run: runDraft,
+  } = useAsyncAction();
+  const {
+    busy: submitting,
+    error: submitError,
+    clearError: clearSubmitError,
+    run: runSubmit,
+  } = useAsyncAction();
+  const {
+    busyKey: hiringPackId,
+    anyBusy: hiringAnyPack,
+    error: packError,
+    clearError: clearPackError,
+    run: runPack,
+  } = useKeyedAsyncAction<string>();
+  const busy = submitting || hiringAnyPack;
+  const error = submitError ?? packError ?? draftError;
 
   useEffect(() => {
     if (!open) return;
-    setError(null);
+    clearDraftError();
+    clearSubmitError();
+    clearPackError();
     setBlueprint(null);
     setQuickPrompt("");
     setQuickAvatarOpen(false);
@@ -158,135 +182,137 @@ export function NewAgentDialog({
       .call("listTeamPacks", {})
       .then((res) => setTeamPacks(res.packs))
       .catch(() => {});
-  }, [templateId, locale, open, rpc, workspace?.settings.defaultHostId]);
+  }, [
+    templateId,
+    locale,
+    open,
+    rpc,
+    workspace?.settings.defaultHostId,
+    clearDraftError,
+    clearSubmitError,
+    clearPackError,
+  ]);
 
   async function handleGenerateDraft(seedPrompt?: string) {
     const promptToUse = (seedPrompt ?? quickPrompt).trim();
-    if (!promptToUse || drafting) return;
+    if (!promptToUse) return;
     if (seedPrompt) setQuickPrompt(seedPrompt);
-    setDrafting(true);
-    setError(null);
-    try {
-      const draft = await rpc.call("previewQuickHire", { prompt: promptToUse });
-      setBlueprint(draft);
-      setQuickName(draft.name);
-      setQuickRole(draft.roleTitle);
-      setQuickAutonomy(draft.autonomyLevel);
-      setQuickAvatar(draft.avatarConfig);
-      setQuickInstructions(draft.instructions);
-      setEnableSuggestedRoutine(Boolean(draft.suggestedRoutine));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDrafting(false);
-    }
+    clearSubmitError();
+    clearPackError();
+    await runDraft(() => rpc.call("previewQuickHire", { prompt: promptToUse }), {
+      silentToast: true,
+      onSuccess: (draft) => {
+        setBlueprint(draft);
+        setQuickName(draft.name);
+        setQuickRole(draft.roleTitle);
+        setQuickAutonomy(draft.autonomyLevel);
+        setQuickAvatar(draft.avatarConfig);
+        setQuickInstructions(draft.instructions);
+        setEnableSuggestedRoutine(Boolean(draft.suggestedRoutine));
+      },
+    });
   }
 
   async function handleHireQuick() {
     if (!blueprint || !quickName.trim() || !quickInstructions.trim() || busy) {
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await rpc.call("createAgent", {
-        name: quickName.trim(),
-        roleTitle: quickRole.trim() || quickName.trim(),
-        avatarEmoji: "🧭",
-        avatarColor:
-          quickAvatar.kind === "bot" ? quickAvatar.color : "#3b82f6",
-        avatarConfig: quickAvatar,
-        sectionId: sectionId === AUTO_VALUE ? null : sectionId,
-        hostId: hostId === AUTO_VALUE ? null : hostId,
-        autonomyLevel: quickAutonomy,
-        frontDeskProvider: modelSelection.providerId,
-        frontDeskModel: modelSelection.model,
-        frontDeskReasoning: modelSelection.reasoning,
-        preferredChatMode: "native",
-        instructions: quickInstructions.trim(),
-        starterMemories: blueprint.starterMemories,
-        suggestedRoutine:
-          enableSuggestedRoutine && blueprint.suggestedRoutine
-            ? blueprint.suggestedRoutine
-            : null,
-      });
-      onOpenChange(false);
-      onCreated(created.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      experimental_showErrorToast({
-        error: err,
+    clearDraftError();
+    clearPackError();
+    await runSubmit(
+      () =>
+        rpc.call("createAgent", {
+          name: quickName.trim(),
+          roleTitle: quickRole.trim() || quickName.trim(),
+          avatarEmoji: "🧭",
+          avatarColor:
+            quickAvatar.kind === "bot" ? quickAvatar.color : "#3b82f6",
+          avatarConfig: quickAvatar,
+          sectionId: sectionId === AUTO_VALUE ? null : sectionId,
+          hostId: hostId === AUTO_VALUE ? null : hostId,
+          autonomyLevel: quickAutonomy,
+          frontDeskProvider: modelSelection.providerId,
+          frontDeskModel: modelSelection.model,
+          frontDeskReasoning: modelSelection.reasoning,
+          preferredChatMode: "native",
+          instructions: quickInstructions.trim(),
+          starterMemories: blueprint.starterMemories,
+          suggestedRoutine:
+            enableSuggestedRoutine && blueprint.suggestedRoutine
+              ? blueprint.suggestedRoutine
+              : null,
+        }),
+      {
         fallbackMessage: "Failed to hire assistant",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: (created) => {
+          onOpenChange(false);
+          onCreated(created.id);
+        },
+      },
+    );
   }
 
   async function handleHirePack(packId: string) {
-    if (hiringPackId || busy) return;
-    setHiringPackId(packId);
-    setError(null);
-    try {
-      const res = await rpc.call("hireTeamPack", {
-        packId,
-        createChannel: createTeamChannel,
-        sectionId: sectionId === AUTO_VALUE ? null : sectionId,
-      });
-      onOpenChange(false);
-      if (res.channel && onChannelCreated) {
-        onChannelCreated(res.channel.id);
-      } else if (res.agents[0]) {
-        onCreated(res.agents[0].id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      experimental_showErrorToast({
-        error: err,
+    if (busy) return;
+    clearDraftError();
+    clearSubmitError();
+    await runPack(
+      packId,
+      () =>
+        rpc.call("hireTeamPack", {
+          packId,
+          createChannel: createTeamChannel,
+          sectionId: sectionId === AUTO_VALUE ? null : sectionId,
+        }),
+      {
         fallbackMessage: "Failed to hire team pack",
-      });
-    } finally {
-      setHiringPackId(null);
-    }
+        onSuccess: (res) => {
+          onOpenChange(false);
+          if (res.channel && onChannelCreated) {
+            onChannelCreated(res.channel.id);
+          } else if (res.agents[0]) {
+            onCreated(res.agents[0].id);
+          }
+        },
+      },
+    );
   }
 
   async function handleCreateCustom() {
     if (!name.trim() || !instructions.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await rpc.call("createAgent", {
-        name: name.trim(),
-        roleTitle: roleTitle.trim() || name.trim(),
-        avatarEmoji: customAvatar.kind === "emoji" ? customAvatar.emoji : "🧭",
-        avatarColor:
-          customAvatar.kind === "bot"
-            ? customAvatar.color
-            : customAvatar.kind === "emoji"
+    clearDraftError();
+    clearPackError();
+    await runSubmit(
+      () =>
+        rpc.call("createAgent", {
+          name: name.trim(),
+          roleTitle: roleTitle.trim() || name.trim(),
+          avatarEmoji: customAvatar.kind === "emoji" ? customAvatar.emoji : "🧭",
+          avatarColor:
+            customAvatar.kind === "bot"
               ? customAvatar.color
-              : "#3b82f6",
-        avatarConfig: customAvatar,
-        sectionId: sectionId === AUTO_VALUE ? null : sectionId,
-        hostId: hostId === AUTO_VALUE ? null : hostId,
-        autonomyLevel: autonomy,
-        frontDeskProvider: modelSelection.providerId,
-        frontDeskModel: modelSelection.model,
-        frontDeskReasoning: modelSelection.reasoning,
-        preferredChatMode: "native",
-        instructions: instructions.trim(),
-        templateId,
-      });
-      onOpenChange(false);
-      onCreated(created.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      experimental_showErrorToast({
-        error: err,
+              : customAvatar.kind === "emoji"
+                ? customAvatar.color
+                : "#3b82f6",
+          avatarConfig: customAvatar,
+          sectionId: sectionId === AUTO_VALUE ? null : sectionId,
+          hostId: hostId === AUTO_VALUE ? null : hostId,
+          autonomyLevel: autonomy,
+          frontDeskProvider: modelSelection.providerId,
+          frontDeskModel: modelSelection.model,
+          frontDeskReasoning: modelSelection.reasoning,
+          preferredChatMode: "native",
+          instructions: instructions.trim(),
+          templateId,
+        }),
+      {
         fallbackMessage: "Failed to create assistant",
-      });
-    } finally {
-      setBusy(false);
-    }
+        onSuccess: (created) => {
+          onOpenChange(false);
+          onCreated(created.id);
+        },
+      },
+    );
   }
 
   const examples =
@@ -296,7 +322,8 @@ export function NewAgentDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-bb-plugin="concierge"
-        className={`${Z_DIALOG} max-w-xl`}
+        className={`${Z_DIALOG} concierge-control-surface max-w-xl`}
+        onOpenAutoFocus={(e) => e.preventDefault()}
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>{t("newAgent")}</DialogTitle>
@@ -334,6 +361,7 @@ export function NewAgentDialog({
             <div className="space-y-2">
               <Textarea
                 rows={3}
+                className="resize-none sm:resize-y"
                 value={quickPrompt}
                 placeholder={t("quickHirePlaceholder")}
                 onChange={(e) => setQuickPrompt(e.target.value)}
@@ -351,17 +379,6 @@ export function NewAgentDialog({
                     {sample}
                   </Button>
                 ))}
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={drafting || !quickPrompt.trim()}
-                  onClick={() => void handleGenerateDraft()}
-                >
-                  <Icon name="Sparkles" className="mr-1.5 size-3.5" />
-                  {t("quickHireGenerate")}
-                </Button>
               </div>
             </div>
 
@@ -630,7 +647,7 @@ export function NewAgentDialog({
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="concierge">
                   <SelectItem value={AUTO_VALUE}>{t("machineAuto")}</SelectItem>
-                  {(workspace?.hosts ?? []).map((host) => {
+                  {hosts.map((host) => {
                     const online = isHostOnline(host);
                     return (
                       <SelectItem key={host.id} value={host.id}>
@@ -686,17 +703,38 @@ export function NewAgentDialog({
           >
             {t("cancel")}
           </Button>
-          {modeTab === "quick" && blueprint ? (
+          {modeTab === "quick" && !blueprint ? (
             <Button
               type="button"
-              disabled={busy || !quickName.trim() || !quickInstructions.trim()}
-              onClick={() => void handleHireQuick()}
+              disabled={drafting || !quickPrompt.trim()}
+              onClick={() => void handleGenerateDraft()}
             >
-              <span className="mr-1.5 rounded bg-background/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-tight">
-                {quickAutonomy}
-              </span>
-              {busy ? t("saving") : t("quickHireConfirm")}
+              <Icon name="Sparkles" className="mr-1.5 size-3.5" />
+              {t("quickHireGenerate")}
             </Button>
+          ) : null}
+          {modeTab === "quick" && blueprint ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={drafting || !quickPrompt.trim()}
+                onClick={() => void handleGenerateDraft()}
+              >
+                <Icon name="RefreshCw" className="mr-1.5 size-3.5" />
+                {locale === "zh" ? "重新生成" : "Regenerate"}
+              </Button>
+              <Button
+                type="button"
+                disabled={busy || !quickName.trim() || !quickInstructions.trim()}
+                onClick={() => void handleHireQuick()}
+              >
+                <span className="mr-1.5 rounded bg-background/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-tight">
+                  {quickAutonomy}
+                </span>
+                {busy ? t("saving") : t("quickHireConfirm")}
+              </Button>
+            </>
           ) : modeTab === "custom" ? (
             <Button
               type="button"

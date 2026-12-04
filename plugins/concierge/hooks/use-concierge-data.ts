@@ -1,5 +1,9 @@
-import { useCallback, useMemo } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useMemo } from "react";
+import {
+  type PluginRpcClient,
+  useRealtime,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import {
   CONCIERGE_BRIEFING_CHANNEL,
   CONCIERGE_CHANNEL_CHANNEL,
@@ -21,337 +25,278 @@ import type {
   UsageOverviewDto,
   WorkspaceOverviewDto,
 } from "../lib/schemas/concierge.ts";
-import {
-  prefetchConciergeCached,
-  useConciergeSwr,
-} from "../lib/ui/concierge-cache.ts";
+import { prefetchConciergeCached } from "../lib/ui/concierge-cache.ts";
 import type { ConciergeRpcContract } from "../server/contract.ts";
-import { useCoalescedRealtime } from "./use-coalesced-realtime.ts";
-import { useRetryingRead } from "./use-retrying-read.ts";
+import {
+  type ConciergeResourceSpec,
+  useConciergeQuery,
+} from "./use-concierge-swr.ts";
+
+export type ConciergeRpcClient = Pick<
+  PluginRpcClient<ConciergeRpcContract>,
+  "call"
+>;
+
+/**
+ * Single source of truth for Concierge SWR cache keys, stale times, and RPC
+ * response normalization shared across data hooks and `useConciergePrefetch`.
+ */
+export function createConciergeResourceSpecs(rpc: ConciergeRpcClient) {
+  return {
+    workspace: (): ConciergeResourceSpec<WorkspaceOverviewDto> => ({
+      key: "workspace",
+      fetcher: () => rpc.call("getWorkspace", {}),
+      staleTimeMs: 12_000,
+    }),
+
+    today: (): ConciergeResourceSpec<TodaySnapshotDto> => ({
+      key: "today",
+      fetcher: () => rpc.call("getToday", {}),
+      staleTimeMs: 15_000,
+    }),
+
+    agentDetail: (
+      agentId: string | null,
+    ): ConciergeResourceSpec<AgentDetailDto> => ({
+      key: agentId ? `agentDetail:${agentId}` : null,
+      fetcher: agentId ? () => rpc.call("getAgentDetail", { agentId }) : null,
+      staleTimeMs: 10_000,
+      enabled: Boolean(agentId),
+    }),
+
+    briefings: (
+      horizon?: BriefingHorizon,
+    ): ConciergeResourceSpec<{
+      readonly items: BriefingItemDto[];
+      readonly sources: DataSourceDto[];
+    }> => ({
+      key: `briefings:${horizon ?? "all"}`,
+      fetcher: () => rpc.call("listBriefings", horizon ? { horizon } : {}),
+      staleTimeMs: 25_000,
+    }),
+
+    routines: (agentId?: string): ConciergeResourceSpec<RoutineDto[]> => ({
+      key: `routines:${agentId ?? "all"}`,
+      fetcher: async () =>
+        (await rpc.call("listRoutines", agentId ? { agentId } : {})).routines,
+      staleTimeMs: 25_000,
+    }),
+
+    providersCatalog: (
+      hostId?: string | null,
+    ): ConciergeResourceSpec<ProviderCatalogItemDto[]> => ({
+      key: `providersCatalog:${hostId ?? "local"}`,
+      fetcher: async () =>
+        (await rpc.call("listProvidersCatalog", hostId ? { hostId } : {}))
+          .providers,
+      staleTimeMs: 45_000,
+    }),
+
+    hosts: (options?: {
+      readonly enabled?: boolean;
+    }): ConciergeResourceSpec<HostSummaryDto[]> => ({
+      key: "hosts",
+      fetcher: async () => (await rpc.call("listHosts", {})).hosts,
+      staleTimeMs: 15_000,
+      enabled: options?.enabled ?? true,
+    }),
+
+    tasksInbox: (): ConciergeResourceSpec<TasksInboxDto> => ({
+      key: "tasksInbox",
+      fetcher: () => rpc.call("getTasksInbox", {}),
+      staleTimeMs: 15_000,
+    }),
+
+    usage: (days: 7 | 30 = 7): ConciergeResourceSpec<UsageOverviewDto> => ({
+      key: `usage:${days}`,
+      fetcher: () => rpc.call("getUsageOverview", { days }),
+      staleTimeMs: 30_000,
+    }),
+
+    channelDetail: (
+      channelId: string | null,
+    ): ConciergeResourceSpec<ChannelDetailDto> => ({
+      key: channelId ? `channelDetail:${channelId}` : null,
+      fetcher: channelId
+        ? () => rpc.call("getChannelDetail", { channelId })
+        : null,
+      staleTimeMs: 10_000,
+      enabled: Boolean(channelId),
+    }),
+  } as const;
+}
 
 export function useConciergeWorkspace() {
   const rpc = useRpc<ConciergeRpcContract>();
-  const fetcher = useCallback(
-    () => rpc.call("getWorkspace", {}),
-    [rpc],
-  );
-  const swr = useConciergeSwr<WorkspaceOverviewDto>("workspace", fetcher, {
-    staleTimeMs: 12_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).workspace();
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_TODAY_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_TODAY_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
-
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+  return query.result;
 }
 
 export function useConciergeToday() {
   const rpc = useRpc<ConciergeRpcContract>();
-  const fetcher = useCallback(() => rpc.call("getToday", {}), [rpc]);
-  const swr = useConciergeSwr<TodaySnapshotDto>("today", fetcher, {
-    staleTimeMs: 15_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).today();
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_TODAY_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_TODAY_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
-
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+  return query.result;
 }
 
 export function useConciergeAgentDetail(agentId: string | null) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = agentId ? `agentDetail:${agentId}` : null;
-  const fetcher = useCallback(async () => {
-    if (!agentId) throw new Error("Missing agentId");
-    return rpc.call("getAgentDetail", { agentId });
-  }, [agentId, rpc]);
-  const swr = useConciergeSwr<AgentDetailDto>(cacheKey, fetcher, {
-    staleTimeMs: 10_000,
-    enabled: Boolean(agentId),
-  });
+  const spec = createConciergeResourceSpecs(rpc).agentDetail(agentId);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_CHAT_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_CHAT_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
-
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+  return query.result;
 }
 
 export function useConciergeBriefings(horizon?: BriefingHorizon) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = `briefings:${horizon ?? "all"}`;
-  const fetcher = useCallback(
-    () => rpc.call("listBriefings", horizon ? { horizon } : {}),
-    [horizon, rpc],
-  );
-  const swr = useConciergeSwr<{
-    readonly items: BriefingItemDto[];
-    readonly sources: DataSourceDto[];
-  }>(cacheKey, fetcher, { staleTimeMs: 25_000 });
+  const spec = createConciergeResourceSpecs(rpc).briefings(horizon);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
-
-  useCoalescedRealtime(CONCIERGE_BRIEFING_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
+  useRealtime(CONCIERGE_BRIEFING_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
   return {
-    items: Array.isArray(swr.data?.items) ? swr.data.items : [],
-    sources: Array.isArray(swr.data?.sources) ? swr.data.sources : [],
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
+    items: Array.isArray(query.result.data?.items) ? query.result.data.items : [],
+    sources: Array.isArray(query.result.data?.sources)
+      ? query.result.data.sources
+      : [],
+    loading: query.result.loading,
+    isRefreshing: query.result.isRefreshing,
+    error: query.result.error,
+    refresh: query.result.refresh,
   };
 }
 
 export function useConciergeRoutines(agentId?: string) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = `routines:${agentId ?? "all"}`;
-  const fetcher = useCallback(async () => {
-    const res = await rpc.call("listRoutines", agentId ? { agentId } : {});
-    return res.routines;
-  }, [agentId, rpc]);
-  const swr = useConciergeSwr<RoutineDto[]>(cacheKey, fetcher, {
-    staleTimeMs: 25_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).routines(agentId);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
-
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
   return {
-    routines: Array.isArray(swr.data) ? swr.data : [],
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
+    routines: Array.isArray(query.result.data) ? query.result.data : [],
+    loading: query.result.loading,
+    isRefreshing: query.result.isRefreshing,
+    error: query.result.error,
+    refresh: query.result.refresh,
   };
 }
 
 export function useProvidersCatalog(hostId?: string | null) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = `providersCatalog:${hostId ?? "local"}`;
-  const fetcher = useCallback(async () => {
-    const res = await rpc.call(
-      "listProvidersCatalog",
-      hostId ? { hostId } : {},
-    );
-    return res.providers;
-  }, [hostId, rpc]);
-  const swr = useConciergeSwr<ProviderCatalogItemDto[]>(cacheKey, fetcher, {
-    staleTimeMs: 45_000,
-  });
-
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
-
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
+  const spec = createConciergeResourceSpecs(rpc).providersCatalog(hostId);
+  const query = useConciergeQuery(spec);
 
   return {
-    providers: Array.isArray(swr.data) ? swr.data : [],
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    refresh: swr.refresh,
+    providers: Array.isArray(query.result.data) ? query.result.data : [],
+    loading: query.result.loading,
+    isRefreshing: query.result.isRefreshing,
+    error: query.result.error,
+    refresh: query.result.refresh,
   };
 }
 
-export function useConciergeHosts() {
+export function useConciergeHosts(options?: { readonly enabled?: boolean }) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const fetcher = useCallback(async () => {
-    const res = await rpc.call("listHosts", {});
-    return res.hosts;
-  }, [rpc]);
-  const swr = useConciergeSwr<HostSummaryDto[]>("hosts", fetcher, {
-    staleTimeMs: 15_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).hosts(options);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
-
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
   return {
-    hosts: Array.isArray(swr.data) ? swr.data : [],
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
+    hosts: Array.isArray(query.result.data) ? query.result.data : [],
+    loading: query.result.loading,
+    isRefreshing: query.result.isRefreshing,
+    error: query.result.error,
+    refresh: query.result.refresh,
   };
+}
+
+/**
+ * Returns hydrated workspace hosts when available without extra RPC, and falls
+ * back seamlessly to the cached `hosts` resource otherwise.
+ */
+export function useEffectiveHosts(
+  workspaceHosts?: readonly HostSummaryDto[],
+): readonly HostSummaryDto[] {
+  const hasWorkspaceHosts = Boolean(workspaceHosts && workspaceHosts.length > 0);
+  const { hosts: fetchedHosts } = useConciergeHosts({
+    enabled: !hasWorkspaceHosts,
+  });
+  return useMemo(
+    () =>
+      hasWorkspaceHosts && workspaceHosts ? workspaceHosts : fetchedHosts,
+    [fetchedHosts, hasWorkspaceHosts, workspaceHosts],
+  );
 }
 
 export function useConciergeTasksInbox() {
   const rpc = useRpc<ConciergeRpcContract>();
-  const fetcher = useCallback(() => rpc.call("getTasksInbox", {}), [rpc]);
-  const swr = useConciergeSwr<TasksInboxDto>("tasksInbox", fetcher, {
-    staleTimeMs: 15_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).tasksInbox();
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_TODAY_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_CHANNEL_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_TODAY_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_CHANNEL_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
-
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+  return query.result;
 }
 
 export function useConciergeUsage(days: 7 | 30 = 7) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = `usage:${days}`;
-  const fetcher = useCallback(
-    () => rpc.call("getUsageOverview", { days }),
-    [days, rpc],
-  );
-  const swr = useConciergeSwr<UsageOverviewDto>(cacheKey, fetcher, {
-    staleTimeMs: 30_000,
-  });
+  const spec = createConciergeResourceSpecs(rpc).usage(days);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
-
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+  return query.result;
 }
 
 export function useConciergeChannelDetail(channelId: string | null) {
   const rpc = useRpc<ConciergeRpcContract>();
-  const cacheKey = channelId ? `channelDetail:${channelId}` : null;
-  const fetcher = useCallback(async () => {
-    if (!channelId) throw new Error("Missing channelId");
-    return rpc.call("getChannelDetail", { channelId });
-  }, [channelId, rpc]);
-  const swr = useConciergeSwr<ChannelDetailDto>(cacheKey, fetcher, {
-    staleTimeMs: 10_000,
-    enabled: Boolean(channelId),
-  });
+  const spec = createConciergeResourceSpecs(rpc).channelDetail(channelId);
+  const query = useConciergeQuery(spec);
 
-  const triggerRefresh = useCallback(() => {
-    void swr.refresh();
-  }, [swr.refresh]);
+  useRealtime(CONCIERGE_CHANNEL_CHANNEL, query.coalescedRefresh);
+  useRealtime(CONCIERGE_STATE_CHANNEL, query.coalescedRefresh);
 
-  useCoalescedRealtime(CONCIERGE_CHANNEL_CHANNEL, triggerRefresh);
-  useCoalescedRealtime(CONCIERGE_STATE_CHANNEL, triggerRefresh);
-  useRetryingRead(swr.error?.message ?? null, triggerRefresh, swr.loading);
+  return query.result;
+}
 
-  return {
-    data: swr.data,
-    loading: swr.loading,
-    isRefreshing: swr.isRefreshing,
-    error: swr.error?.message ?? null,
-    refresh: swr.refresh,
-  };
+function prefetchSpec<T>(spec: ConciergeResourceSpec<T>): void {
+  if (spec.enabled === false || !spec.key || !spec.fetcher) return;
+  prefetchConciergeCached(spec.key, spec.fetcher, spec.staleTimeMs);
 }
 
 export function useConciergePrefetch() {
   const rpc = useRpc<ConciergeRpcContract>();
-  return useMemo(
-    () => ({
-      today: () =>
-        prefetchConciergeCached("today", () => rpc.call("getToday", {}), 15_000),
-      tasksInbox: () =>
-        prefetchConciergeCached(
-          "tasksInbox",
-          () => rpc.call("getTasksInbox", {}),
-          15_000,
-        ),
+  return useMemo(() => {
+    const specs = createConciergeResourceSpecs(rpc);
+    return {
+      today: () => prefetchSpec(specs.today()),
+      tasksInbox: () => prefetchSpec(specs.tasksInbox()),
       briefings: (horizon?: BriefingHorizon) =>
-        prefetchConciergeCached(
-          `briefings:${horizon ?? "all"}`,
-          () => rpc.call("listBriefings", horizon ? { horizon } : {}),
-          25_000,
-        ),
-      routines: (agentId?: string) =>
-        prefetchConciergeCached(
-          `routines:${agentId ?? "all"}`,
-          async () =>
-            (await rpc.call("listRoutines", agentId ? { agentId } : {}))
-              .routines,
-          25_000,
-        ),
-      usage: (days: 7 | 30 = 7) =>
-        prefetchConciergeCached(
-          `usage:${days}`,
-          () => rpc.call("getUsageOverview", { days }),
-          30_000,
-        ),
-      hosts: () =>
-        prefetchConciergeCached(
-          "hosts",
-          async () => (await rpc.call("listHosts", {})).hosts,
-          15_000,
-        ),
+        prefetchSpec(specs.briefings(horizon)),
+      routines: (agentId?: string) => prefetchSpec(specs.routines(agentId)),
+      usage: (days: 7 | 30 = 7) => prefetchSpec(specs.usage(days)),
+      hosts: () => prefetchSpec(specs.hosts()),
       agentDetail: (agentId: string) =>
-        prefetchConciergeCached(
-          `agentDetail:${agentId}`,
-          () => rpc.call("getAgentDetail", { agentId }),
-          10_000,
-        ),
+        prefetchSpec(specs.agentDetail(agentId)),
       channelDetail: (channelId: string) =>
-        prefetchConciergeCached(
-          `channelDetail:${channelId}`,
-          () => rpc.call("getChannelDetail", { channelId }),
-          10_000,
-        ),
-    }),
-    [rpc],
-  );
+        prefetchSpec(specs.channelDetail(channelId)),
+    };
+  }, [rpc]);
 }

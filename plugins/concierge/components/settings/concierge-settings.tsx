@@ -17,9 +17,11 @@ import {
 import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import {
+  useAsyncAction,
   useConciergeWorkspace,
+  useEffectiveHosts,
   useProvidersCatalog,
-} from "../../hooks/use-concierge-data.ts";
+} from "../../hooks/index.ts";
 import { isHostOnline } from "../../lib/domain/machines.ts";
 import type { LocaleSetting } from "../../lib/schemas/concierge.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
@@ -48,11 +50,12 @@ function parseTimeToMinutes(value: string): number | null {
 function SettingsBody() {
   const { data, refresh } = useConciergeWorkspace();
   const { providers } = useProvidersCatalog(data?.settings.defaultHostId ?? null);
+  const hosts = useEffectiveHosts(data?.hosts);
   const rpc = useRpc<ConciergeRpcContract>();
   const { locale, t } = useConciergeLocale();
+  const { run } = useAsyncAction();
 
   const settings = data?.settings;
-  const hosts = data?.hosts ?? [];
   if (!settings) {
     return (
       <DelayedLoading>
@@ -65,15 +68,17 @@ function SettingsBody() {
   }
 
   return (
-    <SettingsSection title={t("settingsTitle")} description={t("settingsDesc")}>
+    <div className="concierge-control-surface" data-bb-plugin="concierge">
+      <SettingsSection title={t("settingsTitle")} description={t("settingsDesc")}>
       <SettingsRowList>
         <SettingsDetailRow label={t("localeLabel")}>
           <Select
             value={settings.locale}
             onValueChange={(v) =>
-              void rpc
-                .call("updateSettings", { locale: v as LocaleSetting })
-                .then(refresh)
+              void run(
+                () => rpc.call("updateSettings", { locale: v as LocaleSetting }),
+                { fallbackMessage: "Failed to update language", onSuccess: refresh },
+              )
             }
           >
             <SelectTrigger
@@ -94,11 +99,13 @@ function SettingsBody() {
           <Select
             value={settings.defaultHostId ?? "__auto__"}
             onValueChange={(v) =>
-              void rpc
-                .call("updateSettings", {
-                  defaultHostId: v === "__auto__" ? null : v,
-                })
-                .then(refresh)
+              void run(
+                () =>
+                  rpc.call("updateSettings", {
+                    defaultHostId: v === "__auto__" ? null : v,
+                  }),
+                { fallbackMessage: "Failed to update machine", onSuccess: refresh },
+              )
             }
           >
             <SelectTrigger
@@ -135,13 +142,18 @@ function SettingsBody() {
             autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}
             align="end"
             onChange={(next) =>
-              void rpc
-                .call("updateSettings", {
-                  defaultFrontDeskProvider: next.providerId,
-                  defaultFrontDeskModel: next.model,
-                  defaultFrontDeskReasoning: next.reasoning,
-                })
-                .then(refresh)
+              void run(
+                () =>
+                  rpc.call("updateSettings", {
+                    defaultFrontDeskProvider: next.providerId,
+                    defaultFrontDeskModel: next.model,
+                    defaultFrontDeskReasoning: next.reasoning,
+                  }),
+                {
+                  fallbackMessage: "Failed to update default model",
+                  onSuccess: refresh,
+                },
+              )
             }
           />
         </SettingsDetailRow>
@@ -159,13 +171,18 @@ function SettingsBody() {
             autoLabel={locale === "zh" ? "自动选择可用" : "Auto"}
             align="end"
             onChange={(next) =>
-              void rpc
-                .call("updateSettings", {
-                  defaultWorkerProvider: next.providerId,
-                  defaultWorkerModel: next.model,
-                  defaultWorkerReasoning: next.reasoning,
-                })
-                .then(refresh)
+              void run(
+                () =>
+                  rpc.call("updateSettings", {
+                    defaultWorkerProvider: next.providerId,
+                    defaultWorkerModel: next.model,
+                    defaultWorkerReasoning: next.reasoning,
+                  }),
+                {
+                  fallbackMessage: "Failed to update worker model",
+                  onSuccess: refresh,
+                },
+              )
             }
           />
         </SettingsDetailRow>
@@ -176,9 +193,13 @@ function SettingsBody() {
             defaultValue={settings.ownerName}
             placeholder={locale === "zh" ? "可选" : "Optional"}
             onBlur={(e) =>
-              void rpc
-                .call("updateSettings", { ownerName: e.target.value.trim() })
-                .then(refresh)
+              void run(
+                () =>
+                  rpc.call("updateSettings", {
+                    ownerName: e.target.value.trim(),
+                  }),
+                { fallbackMessage: "Failed to update owner name", onSuccess: refresh },
+              )
             }
           />
         </SettingsDetailRow>
@@ -202,9 +223,14 @@ function SettingsBody() {
               onChange={(e) => {
                 const m = parseTimeToMinutes(e.target.value);
                 if (m !== null) {
-                  void rpc
-                    .call("updateSettings", { quietStartMinute: m })
-                    .then(refresh);
+                  void run(
+                    () =>
+                      rpc.call("updateSettings", { quietStartMinute: m }),
+                    {
+                      fallbackMessage: "Failed to update quiet hours",
+                      onSuccess: refresh,
+                    },
+                  );
                 }
               }}
             />
@@ -218,18 +244,27 @@ function SettingsBody() {
               onChange={(e) => {
                 const m = parseTimeToMinutes(e.target.value);
                 if (m !== null) {
-                  void rpc
-                    .call("updateSettings", { quietEndMinute: m })
-                    .then(refresh);
+                  void run(
+                    () => rpc.call("updateSettings", { quietEndMinute: m }),
+                    {
+                      fallbackMessage: "Failed to update quiet hours",
+                      onSuccess: refresh,
+                    },
+                  );
                 }
               }}
             />
             <Switch
               checked={settings.respectQuietHours}
               onCheckedChange={(checked) =>
-                void rpc
-                  .call("updateSettings", { respectQuietHours: checked })
-                  .then(refresh)
+                void run(
+                  () =>
+                    rpc.call("updateSettings", { respectQuietHours: checked }),
+                  {
+                    fallbackMessage: "Failed to update quiet hours",
+                    onSuccess: refresh,
+                  },
+                )
               }
             />
           </div>
@@ -245,11 +280,16 @@ function SettingsBody() {
             onBlur={(e) => {
               const num = Number(e.target.value);
               if (Number.isFinite(num) && num >= 1 && num <= 500) {
-                void rpc
-                  .call("updateSettings", {
-                    dailyAutonomyBudget: Math.round(num),
-                  })
-                  .then(refresh);
+                void run(
+                  () =>
+                    rpc.call("updateSettings", {
+                      dailyAutonomyBudget: Math.round(num),
+                    }),
+                  {
+                    fallbackMessage: "Failed to update daily budget",
+                    onSuccess: refresh,
+                  },
+                );
               }
             }}
           />
@@ -267,12 +307,19 @@ function SettingsBody() {
           <Switch
             checked={settings.globalPaused}
             onCheckedChange={(paused) =>
-              void rpc.call("setEmergencyPause", { paused }).then(refresh)
+              void run(
+                () => rpc.call("setEmergencyPause", { paused }),
+                {
+                  fallbackMessage: "Failed to update pause state",
+                  onSuccess: refresh,
+                },
+              )
             }
           />
         </SettingsRow>
       </SettingsRowList>
     </SettingsSection>
+    </div>
   );
 }
 

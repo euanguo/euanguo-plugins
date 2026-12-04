@@ -1,11 +1,5 @@
-import { useMemo, useState } from "react";
-import {
-  Markdown,
-  ThreadChat,
-  experimental_showErrorToast,
-  useBbNavigate,
-  useRpc,
-} from "@get-bb/plugin-sdk/app";
+import { useMemo, useRef, useState } from "react";
+import { Markdown, ThreadChat, useRpc } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent } from "@bb-ui/card";
@@ -24,8 +18,6 @@ import {
   DropdownMenuTrigger,
 } from "@bb-ui/dropdown-menu";
 import { EmptyState } from "@bb-ui/empty-state";
-import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
-import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
@@ -42,7 +34,16 @@ import {
 import { Skeleton } from "@bb-ui/skeleton";
 import { Textarea } from "@bb-ui/textarea";
 import BoringAvatar from "boring-avatars";
-import { useConciergeChannelDetail } from "../../hooks/use-concierge-data.ts";
+import {
+  derivePaneLayout,
+  useAsyncAction,
+  useConciergeChannelDetail,
+  useConciergeLayout,
+  useConciergeNavigate,
+  useContainerWidth,
+  useKeyedAsyncAction,
+  usePersistedDraft,
+} from "../../hooks/index.ts";
 import {
   AVATAR_PALETTE,
   resolveAgentAvatarConfig,
@@ -54,11 +55,6 @@ import type {
   ChannelTaskDto,
   ChannelTopology,
 } from "../../lib/schemas/concierge.ts";
-import { usePersistedDraft } from "../../lib/ui/concierge-cache.ts";
-import {
-  CONCIERGE_PANEL_PATH,
-  formatConciergeSubPath,
-} from "../../lib/ui/subpath.ts";
 import type { ConciergeRpcContract } from "../../server/contract.ts";
 import { AgentLiveAvatar, ConciergeAvatar } from "../ui/concierge-avatar.tsx";
 import { useConciergeLocale } from "../ui/locale-context.tsx";
@@ -132,32 +128,40 @@ export function ChannelView({
 }) {
   const { data, loading, refresh } = useConciergeChannelDetail(channelId);
   const rpc = useRpc<ConciergeRpcContract>();
-  const navigate = useBbNavigate();
-  const isCompact = useIsCompactViewport();
-  const isWideDesktop = useMediaQuery("(min-width: 1180px)");
+  const nav = useConciergeNavigate();
+  const { isCompact, isWideDesktop } = useConciergeLayout();
   const { locale, t } = useConciergeLocale();
 
   const [composerText, setComposerText, clearComposerDraft] = usePersistedDraft(
     `channel:${channelId}`,
   );
-  const [sending, setSending] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskPrompt, setTaskPrompt] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
-  const [assignBusy, setAssignBusy] = useState(false);
   const [topologyOpen, setTopologyOpen] = useState(false);
   const [topologyKind, setTopologyKind] =
     useState<Exclude<ChannelTopology, "free">>("sequential");
   const [topologyPrompt, setTopologyPrompt] = useState("");
-  const [topologyBusy, setTopologyBusy] = useState(false);
-  const [cancelingRunId, setCancelingRunId] = useState<string | null>(null);
   const [tasksSheetOpen, setTasksSheetOpen] = useState(false);
-  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [inspectThread, setInspectThread] = useState<{
     threadId: string;
     title: string;
   } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const paneWidth = useContainerWidth(containerRef);
+  const { isNarrowPane, canDockLiveDesk } = derivePaneLayout(
+    isCompact,
+    isWideDesktop,
+    paneWidth,
+  );
+  const sendAction = useAsyncAction();
+  const assignAction = useAsyncAction();
+  const topologyAction = useAsyncAction();
+  const archiveAction = useAsyncAction();
+  const cancelRunAction = useKeyedAsyncAction<string>();
+  const taskAction = useKeyedAsyncAction<string>();
 
   const memberAgentMap = useMemo(() => {
     const map = new Map<string, AgentSummaryDto>();
@@ -188,89 +192,75 @@ export function ChannelView({
 
   async function handleSend() {
     const text = composerText.trim();
-    if (!text || sending) return;
-    setSending(true);
-    try {
-      await rpc.call("sendChannelMessage", { channelId: channel.id, text });
-      clearComposerDraft();
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    if (!text) return;
+    await sendAction.run(
+      () => rpc.call("sendChannelMessage", { channelId: channel.id, text }),
+      {
         fallbackMessage: "Failed to send channel message",
-      });
-    } finally {
-      setSending(false);
-    }
+        onSuccess: () => {
+          clearComposerDraft();
+          refresh();
+        },
+      },
+    );
   }
 
   async function handleStartTopology() {
     const text = topologyPrompt.trim();
-    if (!text || topologyBusy) return;
-    setTopologyBusy(true);
-    try {
-      await rpc.call("startChannelTopologyRun", {
-        channelId: channel.id,
-        topology: topologyKind,
-        prompt: text,
-      });
-      setTopologyPrompt("");
-      setTopologyOpen(false);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    if (!text) return;
+    await topologyAction.run(
+      () =>
+        rpc.call("startChannelTopologyRun", {
+          channelId: channel.id,
+          topology: topologyKind,
+          prompt: text,
+        }),
+      {
         fallbackMessage: "Failed to start channel workflow",
-      });
-    } finally {
-      setTopologyBusy(false);
-    }
+        onSuccess: () => {
+          setTopologyPrompt("");
+          setTopologyOpen(false);
+          refresh();
+        },
+      },
+    );
   }
 
   async function handleCancelTopology(runId: string) {
-    if (cancelingRunId) return;
-    setCancelingRunId(runId);
-    try {
-      await rpc.call("cancelChannelTopologyRun", {
-        runId,
-      });
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await cancelRunAction.run(
+      runId,
+      () => rpc.call("cancelChannelTopologyRun", { runId }),
+      {
         fallbackMessage: "Failed to cancel channel workflow",
-      });
-    } finally {
-      setCancelingRunId(null);
-    }
+        onSuccess: refresh,
+      },
+    );
   }
 
   async function handleAssignTask() {
     const assignee =
       taskAssigneeId || channel.leadAgentId || channel.members[0]?.id;
-    if (!assignee || !taskTitle.trim() || !taskPrompt.trim() || assignBusy) {
+    if (!assignee || !taskTitle.trim() || !taskPrompt.trim()) {
       return;
     }
-    setAssignBusy(true);
-    try {
-      await rpc.call("assignChannelTask", {
-        channelId: channel.id,
-        assigneeAgentId: assignee,
-        title: taskTitle.trim(),
-        prompt: taskPrompt.trim(),
-      });
-      setTaskTitle("");
-      setTaskPrompt("");
-      setAssignOpen(false);
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await assignAction.run(
+      () =>
+        rpc.call("assignChannelTask", {
+          channelId: channel.id,
+          assigneeAgentId: assignee,
+          title: taskTitle.trim(),
+          prompt: taskPrompt.trim(),
+        }),
+      {
         fallbackMessage: "Failed to assign channel task",
-      });
-    } finally {
-      setAssignBusy(false);
-    }
+        onSuccess: () => {
+          setTaskTitle("");
+          setTaskPrompt("");
+          setAssignOpen(false);
+          refresh();
+        },
+      },
+    );
   }
 
   async function handleTaskAction(
@@ -278,40 +268,33 @@ export function ChannelView({
     action: "continue" | "reassign" | "cancel" | "done",
     newAssigneeAgentId?: string,
   ) {
-    setBusyTaskId(taskId);
-    try {
-      await rpc.call("updateChannelTaskStatus", {
-        taskId,
-        action,
-        newAssigneeAgentId,
-      });
-      refresh();
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await taskAction.run(
+      taskId,
+      () =>
+        rpc.call("updateChannelTaskStatus", {
+          taskId,
+          action,
+          newAssigneeAgentId,
+        }),
+      {
         fallbackMessage: "Failed to update channel task",
-      });
-    } finally {
-      setBusyTaskId(null);
-    }
+        onSuccess: refresh,
+      },
+    );
   }
 
   async function handleArchiveChannel() {
-    try {
-      await rpc.call("archiveChannel", { channelId: channel.id });
-      navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
-        subPath: formatConciergeSubPath({ view: "today" }),
-      });
-    } catch (error) {
-      experimental_showErrorToast({
-        error,
+    await archiveAction.run(
+      () => rpc.call("archiveChannel", { channelId: channel.id }),
+      {
         fallbackMessage: "Failed to archive channel",
-      });
-    }
+        onSuccess: nav.toChats,
+      },
+    );
   }
 
   function renderTaskCardBody(task: ChannelTaskDto) {
-    const busy = busyTaskId === task.id;
+    const busy = taskAction.isBusy(task.id);
     const isTerminal = task.status === "done" || task.status === "cancelled";
     return (
       <Card key={task.id} className="border-border/80">
@@ -514,36 +497,35 @@ export function ChannelView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 flex-col gap-2 border-b border-border px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3">
-        <div className="flex min-w-0 items-center gap-2.5 sm:flex-1">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+      <header className="concierge-control-surface flex shrink-0 items-center justify-between gap-2 border-b border-border px-2.5 py-2 sm:px-5 sm:py-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {isCompact ? (
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8 shrink-0"
+              className="size-9 shrink-0"
               aria-label={t("backToToday")}
-              onClick={() =>
-                navigate.toPluginPanel(CONCIERGE_PANEL_PATH, {
-                  subPath: formatConciergeSubPath({ view: "today" }),
-                })
-              }
+              onClick={() => nav.goBack({ view: "chats" })}
             >
               <Icon name="ChevronLeft" className="size-4" />
             </Button>
           ) : null}
-          <ChannelCover seed={channel.coverSeed} size={isCompact ? 30 : 34} />
+          <ChannelCover
+            seed={channel.coverSeed}
+            size={isCompact || isNarrowPane ? 30 : 34}
+          />
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5">
               <h1 className="truncate text-sm font-semibold">#{channel.name}</h1>
               {channel.leadAgentName ? (
-                <Pill variant="outline" size="sm">
+                <Pill variant="outline" size="sm" className="hidden sm:inline-flex">
                   Lead · {channel.leadAgentName}
                 </Pill>
               ) : null}
             </div>
-            {channel.topic ? (
+            {channel.topic && !(isCompact || isNarrowPane) ? (
               <p className="truncate text-xs text-muted-foreground">
                 {channel.topic}
               </p>
@@ -551,12 +533,12 @@ export function ChannelView({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-8 gap-1 text-xs"
+            className="h-8 gap-1 px-2.5 text-xs"
             onClick={() => {
               const fallbackKind =
                 channel.defaultTopology && channel.defaultTopology !== "free"
@@ -567,47 +549,76 @@ export function ChannelView({
             }}
           >
             <Icon name="Layers" className="size-3.5" />
-            {!isCompact
-              ? t("channelTopologyBtn")
-              : locale === "zh"
-                ? "协作"
-                : "Flow"}
+            <span>
+              {isCompact || isNarrowPane
+                ? locale === "zh"
+                  ? "协作"
+                  : "Flow"
+                : t("channelTopologyBtn")}
+            </span>
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-8 gap-1 text-xs"
-            onClick={() => {
-              setTaskAssigneeId(
-                channel.leadAgentId ?? channel.members[0]?.id ?? "",
-              );
-              setAssignOpen(true);
-            }}
-          >
-            <Icon name="GitBranch" className="size-3.5" />
-            {!isCompact ? t("channelAssignTask") : locale === "zh" ? "任务" : "Task"}
-          </Button>
-          {!isWideDesktop ? (
+          {!(isCompact || isNarrowPane) ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 text-xs"
-              onClick={() => setTasksSheetOpen(true)}
+              className="h-8 gap-1 text-xs"
+              onClick={() => {
+                setTaskAssigneeId(
+                  channel.leadAgentId ?? channel.members[0]?.id ?? "",
+                );
+                setAssignOpen(true);
+              }}
             >
-              {locale === "zh" ? "成员/任务" : "Tasks"} ({tasks.length})
+              <Icon name="GitBranch" className="size-3.5" />
+              {t("channelAssignTask")}
             </Button>
           ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-8 text-xs text-muted-foreground"
-            onClick={() => void handleArchiveChannel()}
-          >
-            {t("archive")}
-          </Button>
+          {!canDockLiveDesk ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              onClick={() => setTasksSheetOpen(true)}
+            >
+              {locale === "zh" ? "任务" : "Tasks"} ({tasks.length})
+            </Button>
+          ) : null}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-8 shrink-0"
+                aria-label={locale === "zh" ? "频道更多操作" : "Channel actions"}
+              >
+                <Icon name="MoreHorizontal" className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              data-bb-plugin="concierge"
+              align="end"
+              className={Z_MENU}
+            >
+              <DropdownMenuItem
+                onSelect={() => {
+                  setTaskAssigneeId(
+                    channel.leadAgentId ?? channel.members[0]?.id ?? "",
+                  );
+                  setAssignOpen(true);
+                }}
+              >
+                <Icon name="GitBranch" className="mr-2 size-3.5" />
+                {t("channelAssignTask")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleArchiveChannel()}>
+                <Icon name="Archive" className="mr-2 size-3.5" />
+                {t("archive")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 
@@ -645,7 +656,7 @@ export function ChannelView({
                             variant="outline"
                             size="sm"
                             className="h-7 shrink-0 px-2 text-[11px]"
-                            disabled={cancelingRunId === activeRun.id}
+                            disabled={cancelRunAction.isBusy(activeRun.id)}
                             onClick={() =>
                               void handleCancelTopology(activeRun.id)
                             }
@@ -776,7 +787,7 @@ export function ChannelView({
             </div>
           </ScrollArea>
 
-          <div className="concierge-pb-safe shrink-0 border-t border-border bg-background/95 px-3.5 py-2.5 sm:px-5">
+          <div className="concierge-control-surface concierge-pb-safe shrink-0 border-t border-border bg-background/95 px-3.5 py-2.5 sm:px-5">
             <div className="mx-auto max-w-3xl space-y-2">
               <div className="concierge-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
                 {channel.members.map((m) => (
@@ -831,17 +842,17 @@ export function ChannelView({
                   type="button"
                   size="sm"
                   className="h-10 shrink-0 px-4"
-                  disabled={sending || !composerText.trim()}
+                  disabled={sendAction.busy || !composerText.trim()}
                   onClick={() => void handleSend()}
                 >
-                  {sending ? t("sending") : t("send")}
+                  {sendAction.busy ? t("sending") : t("send")}
                 </Button>
               </div>
             </div>
           </div>
         </div>
 
-        {isWideDesktop ? (
+        {canDockLiveDesk ? (
           <aside className="h-full w-[336px] shrink-0 border-l border-border bg-muted/15 xl:w-[368px]">
             <ScrollArea className="h-full p-3.5">
               {renderTasksAndMembersRail(data)}
@@ -866,7 +877,7 @@ export function ChannelView({
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
         <DialogContent
           data-bb-plugin="concierge"
-          className={`${Z_DIALOG} max-w-lg`}
+          className={`${Z_DIALOG} concierge-control-surface max-w-lg`}
         >
           <DialogHeader>
             <DialogTitle>{t("channelAssignTask")}</DialogTitle>
@@ -914,10 +925,10 @@ export function ChannelView({
             </Button>
             <Button
               type="button"
-              disabled={assignBusy || !taskTitle.trim() || !taskPrompt.trim()}
+              disabled={assignAction.busy || !taskTitle.trim() || !taskPrompt.trim()}
               onClick={() => void handleAssignTask()}
             >
-              {assignBusy ? t("saving") : t("create")}
+              {assignAction.busy ? t("saving") : t("create")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -926,7 +937,7 @@ export function ChannelView({
       <Dialog open={topologyOpen} onOpenChange={setTopologyOpen}>
         <DialogContent
           data-bb-plugin="concierge"
-          className={`${Z_DIALOG} max-w-lg`}
+          className={`${Z_DIALOG} concierge-control-surface max-w-lg`}
         >
           <DialogHeader>
             <DialogTitle>{t("channelTopologyBtn")}</DialogTitle>
@@ -984,10 +995,10 @@ export function ChannelView({
             </Button>
             <Button
               type="button"
-              disabled={topologyBusy || !topologyPrompt.trim()}
+              disabled={topologyAction.busy || !topologyPrompt.trim()}
               onClick={() => void handleStartTopology()}
             >
-              {topologyBusy ? t("saving") : t("channelTopologyBtn")}
+              {topologyAction.busy ? t("saving") : t("channelTopologyBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>

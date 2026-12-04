@@ -48,7 +48,7 @@ export function ResponsiveInspector({
         <DrawerContent
           data-bb-plugin="concierge"
           className={cn(
-            "concierge-pb-safe px-4 pt-1",
+            "concierge-solid-sheet concierge-pb-safe px-4 pt-1",
             height === "auto" ? "h-auto max-h-[82dvh]" : "h-[86dvh] max-h-[90dvh]",
           )}
         >
