@@ -26,22 +26,6 @@ function LucideFrame({
   );
 }
 
-function SunGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2" />
-      <path d="M12 20v2" />
-      <path d="m4.93 4.93 1.41 1.41" />
-      <path d="m17.66 17.66 1.41 1.41" />
-      <path d="M2 12h2" />
-      <path d="M20 12h2" />
-      <path d="m6.34 17.66-1.41 1.41" />
-      <path d="m19.07 4.93-1.41 1.41" />
-    </LucideFrame>
-  );
-}
-
 function NewspaperGlyph({ className }: { className?: string }) {
   return (
     <LucideFrame className={className}>
@@ -99,18 +83,6 @@ function BellGlyph({ className }: { className?: string }) {
   );
 }
 
-function ListChecksGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="m3 17 2 2 4-4" />
-      <path d="m3 7 2 2 4-4" />
-      <path d="M13 6h8" />
-      <path d="M13 12h8" />
-      <path d="M13 18h8" />
-    </LucideFrame>
-  );
-}
-
 function BarChart3Glyph({ className }: { className?: string }) {
   return (
     <LucideFrame className={className}>
@@ -118,17 +90,6 @@ function BarChart3Glyph({ className }: { className?: string }) {
       <path d="M18 17V9" />
       <path d="M13 17V5" />
       <path d="M8 17v-3" />
-    </LucideFrame>
-  );
-}
-
-function CalendarGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="M8 2v4" />
-      <path d="M16 2v4" />
-      <rect width="18" height="18" x="3" y="4" rx="2" />
-      <path d="M3 10h18" />
     </LucideFrame>
   );
 }
@@ -178,36 +139,11 @@ function UploadGlyph({ className }: { className?: string }) {
   );
 }
 
-function Columns2Glyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M12 3v18" />
-    </LucideFrame>
-  );
-}
-
 function BookOpenGlyph({ className }: { className?: string }) {
   return (
     <LucideFrame className={className}>
       <path d="M12 7v14" />
       <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
-    </LucideFrame>
-  );
-}
-
-function PlayGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <polygon points="6 3 20 12 6 21 6 3" />
-    </LucideFrame>
-  );
-}
-
-function SquareGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <rect width="14" height="14" x="5" y="5" rx="2" />
     </LucideFrame>
   );
 }
@@ -247,15 +183,6 @@ function ActivityGlyph({ className }: { className?: string }) {
   );
 }
 
-function PanelRightGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M15 3v18" />
-    </LucideFrame>
-  );
-}
-
 function ServerGlyph({ className }: { className?: string }) {
   return (
     <LucideFrame className={className}>
@@ -280,51 +207,6 @@ function CpuGlyph({ className }: { className?: string }) {
       <path d="M20 9h2" />
       <path d="M9 2v2" />
       <path d="M9 20v2" />
-    </LucideFrame>
-  );
-}
-
-function FileTextGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="M10 9H8" />
-      <path d="M16 13H8" />
-      <path d="M16 17H8" />
-    </LucideFrame>
-  );
-}
-
-function LayersGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
-      <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
-      <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
-    </LucideFrame>
-  );
-}
-
-function ScaleGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
-      <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
-      <path d="M7 21h10" />
-      <path d="M12 3v18" />
-      <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
-    </LucideFrame>
-  );
-}
-
-function WifiGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="M12 20h.01" />
-      <path d="M2 8.82a15 15 0 0 1 20 0" />
-      <path d="M5 12.859a10 10 0 0 1 14 0" />
-      <path d="M8.5 16.429a5 5 0 0 1 7 0" />
     </LucideFrame>
   );
 }
@@ -366,14 +248,6 @@ function BellOffGlyph({ className }: { className?: string }) {
   );
 }
 
-function CheckGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <path d="M20 6 9 17l-5-5" />
-    </LucideFrame>
-  );
-}
-
 function InboxGlyph({ className }: { className?: string }) {
   return (
     <LucideFrame className={className}>
@@ -383,62 +257,40 @@ function InboxGlyph({ className }: { className?: string }) {
   );
 }
 
-function SlidersHorizontalGlyph({ className }: { className?: string }) {
-  return (
-    <LucideFrame className={className}>
-      <line x1="21" x2="14" y1="4" y2="4" />
-      <line x1="10" x2="3" y1="4" y2="4" />
-      <line x1="21" x2="12" y1="12" y2="12" />
-      <line x1="8" x2="3" y1="12" y2="12" />
-      <line x1="21" x2="16" y1="20" y2="20" />
-      <line x1="12" x2="3" y1="20" y2="20" />
-      <line x1="14" x2="14" y1="2" y2="6" />
-      <line x1="8" x2="8" y1="10" y2="14" />
-      <line x1="16" x2="16" y1="18" y2="22" />
-    </LucideFrame>
-  );
-}
-
-const CONCIERGE_SUPPLEMENTAL_ICONS = [
-  { name: "Sun", component: SunGlyph },
-  { name: "Newspaper", component: NewspaperGlyph },
-  { name: "ShieldAlert", component: ShieldAlertGlyph },
-  { name: "CheckCircle2", component: CheckCircle2Glyph },
-  { name: "Send", component: SendGlyph },
-  { name: "MessagesSquare", component: MessagesSquareGlyph },
-  { name: "Bell", component: BellGlyph },
-  { name: "ListChecks", component: ListChecksGlyph },
-  { name: "BarChart3", component: BarChart3Glyph },
-  { name: "Calendar", component: CalendarGlyph },
-  { name: "Hash", component: HashGlyph },
-  { name: "Sparkles", component: SparklesGlyph },
-  { name: "Shuffle", component: ShuffleGlyph },
-  { name: "Upload", component: UploadGlyph },
-  { name: "Columns2", component: Columns2Glyph },
-  { name: "BookOpen", component: BookOpenGlyph },
-  { name: "Play", component: PlayGlyph },
-  { name: "Square", component: SquareGlyph },
-  { name: "Sliders", component: SlidersGlyph },
-  { name: "Users", component: UsersGlyph },
-  { name: "Activity", component: ActivityGlyph },
-  { name: "PanelRight", component: PanelRightGlyph },
-  { name: "Server", component: ServerGlyph },
-  { name: "Cpu", component: CpuGlyph },
-  { name: "FileText", component: FileTextGlyph },
-  { name: "Layers", component: LayersGlyph },
-  { name: "Scale", component: ScaleGlyph },
-  { name: "Wifi", component: WifiGlyph },
-  { name: "WifiOff", component: WifiOffGlyph },
-  { name: "Share2", component: Share2Glyph },
-  { name: "BellOff", component: BellOffGlyph },
-  { name: "Check", component: CheckGlyph },
-  { name: "Inbox", component: InboxGlyph },
-  { name: "SlidersHorizontal", component: SlidersHorizontalGlyph },
+/**
+ * Namespaced supplemental icons owned exclusively by Concierge.
+ * Built-in BB icon names (Square, Check, SlidersHorizontal, FileText, Calendar,
+ * Columns2, Play, PanelRight, Layers, etc.) must NEVER be registered here
+ * because `app.experimental_icons.register()` shadows BB host icons globally.
+ */
+export const CONCIERGE_SUPPLEMENTAL_ICONS = [
+  { name: "concierge-newspaper", component: NewspaperGlyph },
+  { name: "concierge-shield-alert", component: ShieldAlertGlyph },
+  { name: "concierge-check-circle-2", component: CheckCircle2Glyph },
+  { name: "concierge-send", component: SendGlyph },
+  { name: "concierge-messages-square", component: MessagesSquareGlyph },
+  { name: "concierge-bell", component: BellGlyph },
+  { name: "concierge-bar-chart-3", component: BarChart3Glyph },
+  { name: "concierge-hash", component: HashGlyph },
+  { name: "concierge-sparkles", component: SparklesGlyph },
+  { name: "concierge-shuffle", component: ShuffleGlyph },
+  { name: "concierge-upload", component: UploadGlyph },
+  { name: "concierge-book-open", component: BookOpenGlyph },
+  { name: "concierge-sliders", component: SlidersGlyph },
+  { name: "concierge-users", component: UsersGlyph },
+  { name: "concierge-activity", component: ActivityGlyph },
+  { name: "concierge-server", component: ServerGlyph },
+  { name: "concierge-cpu", component: CpuGlyph },
+  { name: "concierge-wifi-off", component: WifiOffGlyph },
+  { name: "concierge-share-2", component: Share2Glyph },
+  { name: "concierge-bell-off", component: BellOffGlyph },
+  { name: "concierge-inbox", component: InboxGlyph },
 ] as const;
 
 /**
- * Registers Lucide icons that BB host's built-in icon registry omits,
- * preventing `<Icon>` from falling back to the generic `Zap` glyph.
+ * Registers namespaced Lucide icons omitted by BB host's built-in icon
+ * registry, preventing `<Icon>` from falling back to `Zap` while avoiding
+ * global built-in icon shadowing.
  */
 export function registerConciergeIcons(app: PluginAppBuilder): void {
   for (const entry of CONCIERGE_SUPPLEMENTAL_ICONS) {

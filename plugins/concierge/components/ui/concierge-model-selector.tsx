@@ -282,7 +282,7 @@ export function ConciergeModelSelector({
       {showPresets && providers.length > 0 ? (
         <div className="space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <Icon name="Sparkles" className="size-3 text-primary" />
+            <Icon name="concierge-sparkles" className="size-3 text-primary" />
             <span>{t("modelPresetsLabel")}</span>
           </div>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">

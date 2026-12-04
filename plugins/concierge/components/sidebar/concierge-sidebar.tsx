@@ -177,7 +177,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
     <>
       <ActionMenuItem
         surface={surface}
-        icon="Pencil"
+        icon="Edit"
         onSelect={() => {
           setRenameTarget(agent);
           setRenameValue(agent.name);
@@ -413,7 +413,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           onClick={() => nav.toInbox("needs_you")}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
-            <Icon name="Inbox" className="size-4 text-amber-500" />
+            <Icon name="concierge-inbox" className="size-4 text-amber-500" />
             {t("navInbox")}
           </span>
           {inboxBadgeCount > 0 ? (
@@ -456,7 +456,7 @@ function SidebarContent({ subPath }: PluginNavPanelProps) {
           onClick={() => nav.toConsole()}
         >
           <span className="flex items-center gap-2 text-[13px] font-medium">
-            <Icon name="BarChart3" className="size-4 text-emerald-500" />
+            <Icon name="concierge-bar-chart-3" className="size-4 text-emerald-500" />
             {t("navConsole")}
           </span>
           {consoleAlert ? (

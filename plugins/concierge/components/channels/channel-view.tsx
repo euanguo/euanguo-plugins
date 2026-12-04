@@ -689,7 +689,7 @@ export function ChannelView({
                                 step.status === "done"
                                   ? "Check"
                                   : step.status === "running"
-                                    ? "Activity"
+                                    ? "concierge-activity"
                                     : step.status === "failed" ||
                                         step.status === "cancelled"
                                       ? "X"

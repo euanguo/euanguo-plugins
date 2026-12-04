@@ -173,7 +173,7 @@ export function AvatarPicker({
             onChange(buildRandomAvatarConfig(targetKind));
           }}
         >
-          <Icon name="Shuffle" className="size-3.5" />
+          <Icon name="concierge-shuffle" className="size-3.5" />
           {t("avatarShuffle")}
         </Button>
       </div>
@@ -436,7 +436,7 @@ export function AvatarPicker({
               className="h-8 gap-1.5 text-xs"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Icon name="Upload" className="size-3.5" />
+              <Icon name="concierge-upload" className="size-3.5" />
               {t("avatarUploadBtn")}
             </Button>
             <span className="text-[11px] text-muted-foreground">

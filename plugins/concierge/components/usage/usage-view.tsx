@@ -236,7 +236,7 @@ export function UsageView() {
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
                     <Icon
-                      name="ShieldAlert"
+                      name="concierge-shield-alert"
                       className={`size-4 shrink-0 ${
                         workspace?.settings.globalPaused
                           ? "text-destructive"
@@ -292,7 +292,7 @@ export function UsageView() {
             <CardContent className="space-y-2.5 p-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Icon name="Server" className="size-4 text-primary" />
+                  <Icon name="concierge-server" className="size-4 text-primary" />
                   <span className="text-sm font-semibold">
                     {t("machineLabel")}
                   </span>
@@ -381,7 +381,7 @@ export function UsageView() {
                 <span className="text-xs text-muted-foreground">
                   {t("usageTotalTokens")} ({days}d)
                 </span>
-                <Icon name="BarChart3" className="size-4 text-sky-500" />
+                <Icon name="concierge-bar-chart-3" className="size-4 text-sky-500" />
               </div>
               <p className="mt-2 text-2xl font-semibold tabular-nums">
                 {formatTokenCount(data?.totals.tokens ?? 0)}
@@ -398,7 +398,7 @@ export function UsageView() {
                 <span className="text-xs text-muted-foreground">
                   {t("usageLiveLimits")}
                 </span>
-                <Icon name="Activity" className="size-4 text-emerald-500" />
+                <Icon name="concierge-activity" className="size-4 text-emerald-500" />
               </div>
               {data && data.providerLimits.length > 0 ? (
                 <div className="mt-2.5 space-y-2">

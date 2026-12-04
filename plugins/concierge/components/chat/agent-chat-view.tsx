@@ -369,7 +369,7 @@ export function AgentChatView({
       {
         id: "concierge-lesson-capture",
         title: t("messageActionLesson"),
-        icon: "Sparkles",
+        icon: "concierge-sparkles",
         experimental_placement: "inline",
         experimental_group: "concierge",
         experimental_order: 10,
@@ -378,7 +378,7 @@ export function AgentChatView({
           if (!text) return null;
           return {
             label: t("messageActionLesson"),
-            icon: "Sparkles",
+            icon: "concierge-sparkles",
             run: ({ confirm }) => {
               openLessonFromSnippet(text);
               confirm();
@@ -390,7 +390,7 @@ export function AgentChatView({
           if (!picked) return null;
           return {
             label: t("messageActionLesson"),
-            icon: "Sparkles",
+            icon: "concierge-sparkles",
             run: ({ confirm }) => {
               openLessonFromSnippet(picked);
               confirm();
@@ -404,7 +404,7 @@ export function AgentChatView({
       actions.push({
         id: "concierge-forward-channel",
         title: t("messageActionForward"),
-        icon: "Share2",
+        icon: "concierge-share-2",
         experimental_placement: "menu",
         experimental_group: "concierge",
         experimental_order: 20,
@@ -413,7 +413,7 @@ export function AgentChatView({
           if (!text) return null;
           return {
             label: t("messageActionForward"),
-            icon: "Share2",
+            icon: "concierge-share-2",
             run: ({ confirm }) => {
               setForwardChannelId(channels[0]?.id ?? "");
               setForwardBody(text.slice(0, 1200));
@@ -1128,7 +1128,7 @@ export function AgentChatView({
                   }
                 >
                   <Icon
-                    name={mode === "native" ? "MessagesSquare" : "Terminal"}
+                    name={mode === "native" ? "concierge-messages-square" : "Terminal"}
                     className="mr-2 size-4"
                   />
                   {mode === "native"
@@ -1141,7 +1141,7 @@ export function AgentChatView({
                 </DropdownMenuItem>
                 {agents.length > 1 || channels.length > 0 ? (
                   <DropdownMenuItem onSelect={() => setSwitcherOpen(true)}>
-                    <Icon name="Users" className="mr-2 size-4" />
+                    <Icon name="concierge-users" className="mr-2 size-4" />
                     {t("switchAssistant")}
                   </DropdownMenuItem>
                 ) : null}
@@ -1150,7 +1150,7 @@ export function AgentChatView({
                   {t("delegateWorker")}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setLessonOpen(true)}>
-                  <Icon name="BookOpen" className="mr-2 size-4" />
+                  <Icon name="concierge-book-open" className="mr-2 size-4" />
                   {t("lessonCreateBtn")}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -1159,12 +1159,12 @@ export function AgentChatView({
                     setRenameOpen(true);
                   }}
                 >
-                  <Icon name="Pencil" className="mr-2 size-4" />
+                  <Icon name="Edit" className="mr-2 size-4" />
                   {t("rename")}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => void handleRollContext()}>
-                  <Icon name="RefreshCw" className="mr-2 size-4" />
+                  <Icon name="RotateCcw" className="mr-2 size-4" />
                   {t("rollContext")}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -1260,7 +1260,7 @@ export function AgentChatView({
                   }
                 >
                   <Icon
-                    name={mode === "native" ? "MessagesSquare" : "Terminal"}
+                    name={mode === "native" ? "concierge-messages-square" : "Terminal"}
                     className="mr-2 size-3.5"
                   />
                   {mode === "native"
@@ -1276,7 +1276,7 @@ export function AgentChatView({
                   {t("delegateWorker")}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setLessonOpen(true)}>
-                  <Icon name="BookOpen" className="mr-2 size-3.5" />
+                  <Icon name="concierge-book-open" className="mr-2 size-3.5" />
                   {t("lessonCreateBtn")}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -1285,12 +1285,12 @@ export function AgentChatView({
                     setRenameOpen(true);
                   }}
                 >
-                  <Icon name="Pencil" className="mr-2 size-3.5" />
+                  <Icon name="Edit" className="mr-2 size-3.5" />
                   {t("rename")}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => void handleRollContext()}>
-                  <Icon name="RefreshCw" className="mr-2 size-3.5" />
+                  <Icon name="RotateCcw" className="mr-2 size-3.5" />
                   {t("rollContext")}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -1304,7 +1304,7 @@ export function AgentChatView({
           {agent.hostId && agent.hostOnline === false ? (
             <Alert className="mx-3 mt-2 shrink-0 border-amber-500/50 bg-amber-500/10 py-2 sm:mx-5">
               <Icon
-                name="WifiOff"
+                name="concierge-wifi-off"
                 className="size-4 text-amber-600 dark:text-amber-400"
               />
               <AlertTitle className="text-xs font-semibold">
@@ -1344,7 +1344,7 @@ export function AgentChatView({
             >
               <div className="flex min-w-0 items-center gap-2">
                 <Icon
-                  name="Bell"
+                  name="concierge-bell"
                   className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
                 />
                 <span className="truncate">
@@ -1414,7 +1414,7 @@ export function AgentChatView({
                     onClick={() => void handleSend()}
                     className="h-[52px] shrink-0 px-3.5 sm:px-4"
                   >
-                    <Icon name="Send" className="size-4" />
+                    <Icon name="concierge-send" className="size-4" />
                     <span className="hidden sm:inline">
                       {sendAction.busy ? t("sending") : t("send")}
                     </span>
@@ -1467,7 +1467,7 @@ export function AgentChatView({
                   onClick={() => void handleSend()}
                   className="h-[52px] shrink-0 px-3.5 sm:px-4"
                 >
-                  <Icon name="Send" className="size-4" />
+                  <Icon name="concierge-send" className="size-4" />
                   <span className="hidden sm:inline">
                     {sendAction.busy ? t("sending") : t("send")}
                   </span>

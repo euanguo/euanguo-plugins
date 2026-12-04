@@ -233,13 +233,43 @@ test("recordLastDesktopTarget & readLastDesktopTarget safely persist agent/chann
   assert.equal(readLastDesktopTarget(storage), null);
 });
 
-test("IA refactor registers Inbox icon and leaves zero dead legacy views", () => {
+test("IA refactor registers namespaced supplemental icons without shadowing BB builtins", () => {
   const iconsSrc = fs.readFileSync(
     path.join(PLUGIN_ROOT, "components", "ui", "concierge-icons.tsx"),
     "utf8",
   );
-  assert.ok(iconsSrc.includes('"Inbox"'));
-  assert.ok(iconsSrc.includes('"SlidersHorizontal"'));
+  assert.ok(iconsSrc.includes('"concierge-inbox"'));
+  assert.ok(iconsSrc.includes('"concierge-bar-chart-3"'));
+
+  const registeredNames = [
+    ...iconsSrc.matchAll(/name:\s*"([^"]+)"/g),
+  ].map((match) => match[1]);
+  assert.ok(registeredNames.length > 0);
+  for (const name of registeredNames) {
+    assert.ok(
+      name.startsWith("concierge-"),
+      `Concierge icon registration must be namespaced to avoid shadowing BB builtins: ${name}`,
+    );
+  }
+
+  const forbiddenBuiltinShadows = [
+    "Square",
+    "Check",
+    "SlidersHorizontal",
+    "FileText",
+    "Calendar",
+    "Columns2",
+    "Play",
+    "PanelRight",
+    "Layers",
+  ];
+  for (const builtinName of forbiddenBuiltinShadows) {
+    assert.equal(
+      registeredNames.includes(builtinName),
+      false,
+      `Must never globally shadow BB builtin icon: ${builtinName}`,
+    );
+  }
 
   const legacyFiles = [
     "components/today/today-view.tsx",

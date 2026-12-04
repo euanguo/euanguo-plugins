@@ -179,7 +179,7 @@ export function AgentRuntimeCapsule({
               className="size-3.5 shrink-0"
             />
           ) : (
-            <Icon name="Cpu" className="size-3.5 shrink-0 text-muted-foreground" />
+            <Icon name="concierge-cpu" className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <span className="min-w-0 truncate font-medium">
             {conciseModelName}
@@ -207,7 +207,7 @@ export function AgentRuntimeCapsule({
         height="auto"
         title={
           <span className="flex items-center gap-2">
-            <Icon name="Server" className="size-4 text-primary" />
+            <Icon name="concierge-server" className="size-4 text-primary" />
             <span>
               {agent.name} ·{" "}
               {locale === "zh" ? "运行机器与模型" : "Runtime & Machine"}
@@ -312,7 +312,7 @@ export function AgentRuntimeCapsule({
                     className="w-full"
                     onClick={() => void handleSwitchHost(targetHostId)}
                   >
-                    <Icon name="Server" className="mr-1.5 size-3.5" />
+                    <Icon name="concierge-server" className="mr-1.5 size-3.5" />
                     {hostBusy ? t("saving") : t("machineSwitchApply")}
                   </Button>
                 </div>

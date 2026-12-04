@@ -341,15 +341,15 @@ export function NewAgentDialog({
         >
           <TabsList className="grid w-full shrink-0 grid-cols-3">
             <TabsTrigger value="quick" className="gap-1.5 text-xs">
-              <Icon name="Sparkles" className="size-3.5" />
+              <Icon name="concierge-sparkles" className="size-3.5" />
               {t("quickHireTab")}
             </TabsTrigger>
             <TabsTrigger value="team" className="gap-1.5 text-xs">
-              <Icon name="Users" className="size-3.5" />
+              <Icon name="concierge-users" className="size-3.5" />
               {t("teamPacksTab")}
             </TabsTrigger>
             <TabsTrigger value="custom" className="gap-1.5 text-xs">
-              <Icon name="Sliders" className="size-3.5" />
+              <Icon name="concierge-sliders" className="size-3.5" />
               {t("customAgentTab")}
             </TabsTrigger>
           </TabsList>
@@ -709,7 +709,7 @@ export function NewAgentDialog({
               disabled={drafting || !quickPrompt.trim()}
               onClick={() => void handleGenerateDraft()}
             >
-              <Icon name="Sparkles" className="mr-1.5 size-3.5" />
+              <Icon name="concierge-sparkles" className="mr-1.5 size-3.5" />
               {t("quickHireGenerate")}
             </Button>
           ) : null}
@@ -721,7 +721,7 @@ export function NewAgentDialog({
                 disabled={drafting || !quickPrompt.trim()}
                 onClick={() => void handleGenerateDraft()}
               >
-                <Icon name="RefreshCw" className="mr-1.5 size-3.5" />
+                <Icon name="RotateCcw" className="mr-1.5 size-3.5" />
                 {locale === "zh" ? "重新生成" : "Regenerate"}
               </Button>
               <Button

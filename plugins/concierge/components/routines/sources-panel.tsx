@@ -193,7 +193,7 @@ export function SourcesPanel({
               disabled={syncAction.isBusy("__all__")}
               onClick={() => void handleSyncAll()}
             >
-              <Icon name="RefreshCw" className="size-3.5" />
+              <Icon name="RotateCcw" className="size-3.5" />
               {t("syncAllSources")}
             </Button>
           ) : null}
@@ -221,7 +221,7 @@ export function SourcesPanel({
         <EmptyStatePanel className="py-10">
           <div className="flex flex-col items-center gap-2.5 text-center">
             <Icon
-              name="Newspaper"
+              name="concierge-newspaper"
               className="size-8 text-muted-foreground/60"
             />
             <p className="text-sm font-medium text-foreground">

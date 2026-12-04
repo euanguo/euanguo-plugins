@@ -80,7 +80,7 @@ export function MobileNavBar({
       >
         <span className="relative inline-flex items-center justify-center">
           <Icon
-            name="Inbox"
+            name="concierge-inbox"
             className={`size-4 ${route.view === "inbox" ? "text-amber-500" : ""}`}
           />
           {inboxBadgeCount > 0 ? (
@@ -127,7 +127,7 @@ export function MobileNavBar({
       >
         <span className="relative inline-flex items-center justify-center">
           <Icon
-            name="BarChart3"
+            name="concierge-bar-chart-3"
             className={`size-4 ${route.view === "console" ? "text-emerald-500" : ""}`}
           />
           {consoleAlert ? (

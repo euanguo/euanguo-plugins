@@ -790,7 +790,7 @@ export function AgentInspectorPane({
                     disabled={reviewBusy}
                     onClick={() => void triggerReview()}
                   >
-                    <Icon name="Sparkles" className="mr-1 size-3" />
+                    <Icon name="concierge-sparkles" className="mr-1 size-3" />
                     {reviewBusy ? t("saving") : t("memoryReviewBtn")}
                   </Button>
                   <Button
@@ -1234,7 +1234,7 @@ export function AgentInspectorPane({
                       className="w-full"
                       onClick={() => void switchHost(targetHostId, { carrySummary: true })}
                     >
-                      <Icon name="Server" className="mr-1.5 size-3.5" />
+                      <Icon name="concierge-server" className="mr-1.5 size-3.5" />
                       {hostBusy ? t("saving") : t("machineSwitchApply")}
                     </Button>
                   </div>

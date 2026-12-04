@@ -410,7 +410,7 @@ export function InboxView({
                 disabled={syncAction.busy}
                 onClick={() => void handleSyncAllSources()}
               >
-                <Icon name="RefreshCw" className="size-3.5" />
+                <Icon name="RotateCcw" className="size-3.5" />
                 {t("syncAllSources")}
               </Button>
             ) : null}
@@ -529,7 +529,7 @@ export function InboxView({
               <EmptyStatePanel className="py-10 sm:py-12">
                 <div className="flex flex-col items-center gap-2">
                   <Icon
-                    name="CheckCircle2"
+                    name="concierge-check-circle-2"
                     className="size-8 text-emerald-500/80"
                   />
                   <p className="text-base font-medium text-foreground">

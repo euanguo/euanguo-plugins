@@ -187,7 +187,7 @@ export function ChatsView({
               className="h-9 gap-1 px-2.5 text-xs sm:h-8"
               onClick={onNewChannel}
             >
-              <Icon name="Hash" className="size-3.5" />
+              <Icon name="concierge-hash" className="size-3.5" />
               {t("newChannel")}
             </Button>
             <Button
@@ -228,7 +228,7 @@ export function ChatsView({
           >
             <span className="flex min-w-0 items-center gap-2">
               <Icon
-                name="Inbox"
+                name="concierge-inbox"
                 className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
               />
               <span className="truncate">
@@ -280,7 +280,7 @@ export function ChatsView({
           <EmptyStatePanel className="py-10">
             <div className="flex flex-col items-center gap-3 text-center">
               <Icon
-                name="MessagesSquare"
+                name="concierge-messages-square"
                 className="size-9 text-muted-foreground/60"
               />
               <p className="text-sm font-medium text-foreground">
@@ -421,7 +421,7 @@ export function ChatsView({
                               >
                                 <ActionMenuItem
                                   surface="dropdown"
-                                  icon="Pencil"
+                                  icon="Edit"
                                   onSelect={() => {
                                     setRenameTarget(agent);
                                     setRenameValue(agent.name);

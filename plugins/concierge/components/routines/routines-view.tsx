@@ -334,7 +334,7 @@ export function RoutinesView({
                       {rtn.quietWhenOk ? (
                         <Pill variant="outline" size="sm">
                           <span className="inline-flex items-center gap-1">
-                            <Icon name="BellOff" className="size-3 shrink-0" />
+                            <Icon name="concierge-bell-off" className="size-3 shrink-0" />
                             <span>{t("routineQuietBadge")}</span>
                           </span>
                         </Pill>
