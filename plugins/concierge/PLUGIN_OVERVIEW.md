@@ -1,24 +1,21 @@
-# Concierge (`plugins/concierge`)
+## What you get
 
-Calm Personal Agent command desk for BB — completely standalone with zero cross-plugin dependencies and zero intrusion into developer thread sidebars.
+Concierge adds a dedicated left sidebar workspace (`navPanel`) inside BB for non-coding personal assistants, daily triage, scheduled monitoring, and multi-assistant collaboration without altering your developer thread sidebar.
 
-## What it does
+- **Consolidated Inbox & Human Tasks**: Review `L0–L3` action approvals, blocking Human Tasks (`Mark Done` or `Let Agent Try`), lesson proposals with visual diffs, and time-horizon briefings from one triage queue.
+- **Hidden Multi-Model Orchestration**: Chat through BB's native thread view or structured cards while front-desk assistants delegate bounded background workers (`<= 3` concurrent per assistant) and roll context cleanly past `128K` tokens.
+- **Machine Pinning & Instant Mobile Switching**: Pin each assistant to `Auto` or a specific enrolled BB machine with continuous context handover, backed by warm SWR caching for rapid navigation on desktop and mobile.
+- **Quiet Routines & 4+1 Read-Only Sources**: Schedule recurring `Cron` or one-shot sweeps on a visual calendar with `quietWhenOk` alert suppression alongside read-only RSS, ICS Calendar, Email (`Keep unread`), Markdown/Notion, and sandboxed CLI feeds.
+- **Isolated `#Channels` & Living Avatars**: Run `Sequential`, `Peer Review`, and `Debate` workflows across multiple assistants in shared `#channels` that never leak into 1-on-1 direct chats, paired with reactive `open-bot-avatar` mascots and bundled offline `DiceBear` styles.
 
-- **Zero-pollution left navigation (`navPanel`)**: Lives under its own `Concierge` sidebar icon and never replaces BB's developer thread list. Every managed front-desk, worker, peer-exchange, and `#Channel` projection thread runs with `visibility: "hidden"`, and hooks/event handlers ignore ordinary developer threads.
-- **Zero-Reload Mobile & Remote Cache Engine**: Layered reusable Hooks (`plugins/concierge/hooks/`) over a pure SWR in-memory cache (`lib/ui/concierge-cache.ts`) with bounded `localStorage` warm hydration, detail-view LRU (cap 8), single-flight request deduplication, `reconnecting -> connected` socket reconciliation, non-blocking top shimmer revalidation, eager + hover/drawer prefetching, persisted composer drafts, and unified async action/error-toast/clipboard/navigation guards — keeping mobile & remote route switches instant without skeleton flashing.
-- **Machine Pinning & Cross-Host Continuity**: Pin runs globally or per assistant (`Auto` vs explicit enrolled machine) with strict offline guards + one-click online fallback, seamless continuity rollover (preserving Soul, curated memories, and a recent context summary into a fresh hidden thread on the new machine), and top-bar **AgentRuntimeCapsule** with host-routed model picking, semantic presets (`fast` / `balanced` / `deep`), and PII-free quota bars.
-- **Live Avatars & Quick Team Onboarding**: Size-aware animated `open-bot-avatar` characters with adaptive dark/light backdrops (`<48px` crisp 2D animated vector canvas; `>=48px` configurable `flat`/`glass`/`fluffy` studio preview) reactive to thread runtime state (`idle / thinking / working / waiting / failed`), bundled offline CC0 `DiceBear` styles (`notionists`, `lorelei`, `open-peeps`), local image uploads (`<= 256 KB`), and generative `boring-avatars` channel covers via the 3-axis Avatar Studio — paired with prompt-driven **Quick Hire** ("一句话建助理") and one-click **Ready-Made Teams** ("一键雇佣团队").
-- **Unified 4-Domain IA & Command Desk UX (Desktop + Mobile)**: Balanced 4-Tab mobile navigation (`对话 / 收件箱 / 巡检 / 面板`, auto-hidden inside active chat/channel views with true LIFO `goBack()` origin-stack history) aligned 1:1 with the desktop rail (`Inbox`, `Routines`, `Console`, live-status-badged assistants, and `#Channels`), first-class full-screen `ChatsView` mobile home, consolidated single-badge `InboxView` (`Needs You | Running | Briefings`), container-width-aware (`derivePaneLayout` + `useContainerWidth`) single-row headers with deduplicated slim mobile chat bars, unified 4-tab right **`AgentInspectorPane`** (`Activity | Files | Soul & Memory | Config` — wide docked rail on desktop `>=900px` pane, single-layer Vaul drawer on mobile with inline 2×2 autonomy grid & inline machine selector), and `QuickSwitchDrawer` for in-chat assistant hopping.
-- **Native Thread-first dual-mode chat + Message Actions**: Defaults to BB's native `<ThreadChat />` (`原生线程`) with inline message actions to capture rules/memories into `CreateLessonDialog` or forward insights into team `#Channels`, cold-start `experimental_VoiceInputTextarea`, unified **Inbox** triage, and `⋯` toggle to structured IM cards (`对话流`).
-- **Multi-Agent `#Channels` & Collaboration Topologies**: Dedicated multi-assistant collaboration rooms backed by separate hidden `(channel_id, agent_id)` BB threads (zero leakage into 1-on-1 DM history), `@mention` / Lead routing, structured Task Handoff cards, and orchestrated **Sequential / Peer Review / Debate** multi-step flows with a live sticky Stepper banner.
-- **Quiet Routines & Self-Improving Lesson Loop**: L0–L3 graduated autonomy, `message.dispatch` pause/quiet-hours/daily-budget gate, `interaction.pending` 3-tier evaluator, Human Tasks completion auto-wake + `"Let Agent Try"` worker delegation, **`quietWhenOk`** silent sweep scheduling, background + manual **Memory Review** reflection (`>= 20` turns or `>= 15m` idle w/ `>= 3` turns), and **Lesson Proposals** previewed via `<experimental_Diff>` with rollbackable Soul revisions.
-- **Schedule Calendar, Console & Usage Ring, and 4+1 Read-Only Sources**: Cron (`cron-parser` v5) + one-time (`once`) date-click scheduling calendar paired with live 4+1 RSS/Atom, Calendar, Email (`Keep unread`), Markdown/Notion, and safe `execFile` CLI probe sources under `Routines`; and a unified **Console** combining global safety controls, enrolled machine health, watermarked token/turn Usage & daily autonomy budget rings, and sanitized cached BB `usageLimits`.
-- **100% BB Native SDK & `@bb-ui/*` parity**: Built on BB SDK native primitives (`<ThreadChat>`, `experimental_messageActions`, `<Markdown>`, `<UrlLink>`, `<experimental_FileLink>`, `experimental_useThreadStorageFiles()`, `<experimental_Diff>`, `<experimental_ProviderModelPicker>` w/ `routing`, `<experimental_ProviderIcon>`, `<experimental_VoiceInputTextarea>`, `<experimental_ThreadStatusGlyph>`, `experimental_useThread`, `experimental_usePageTitle`, `experimental_copyToClipboard`, `experimental_showErrorToast`, 34 supplemental `app.experimental_icons`) plus 70 `@bb-ui/*` items synced via `scripts/sync-bb-ui.mjs --check`.
+## How it works
 
-## Development
+All assistant sessions, background workers, peer queries, and `#channel` projections run on hidden BB threads and dedicated local SQLite tables, keeping `message.dispatch` and `interaction.pending` hooks strictly scoped away from ordinary project threads. Each assistant maintains versioned Soul instructions, up to `32` curated memory blocks, three-tier command rules, and real-time quota and token usage rings on the Console dashboard.
 
-```sh
-node ../../scripts/sync-bb-ui.mjs --sync-plugins
-npm install
-npm run check
-```
+## Upstream attribution
+
+Concierge is a clean-room fused rewrite that builds directly on the multi-agent orchestration invariants of [denya/bb-plugin-agents](https://github.com/denya/bb-plugin-agents) (`agents`) and the relational governance backbone of [serjdrej/bb-pals](https://github.com/serjdrej/bb-pals) (`bb-pals`), rebuilt natively over [BB](https://github.com/get-bb/bb) UI primitives. Full source and notices live at [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/concierge#readme).
+
+## Requirements
+
+BB `0.51` or newer, Plugin SDK `0.6.216` or newer, and Node.js `22.16` or newer. Core state runs in local BB SQLite storage with no external account required; optional personal feed sources read credentials from local environment variables.

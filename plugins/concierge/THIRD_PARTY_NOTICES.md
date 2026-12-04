@@ -1,5 +1,20 @@
 # Third-Party Notices
 
+## Upstream Architectural Foundations
+
+`bb-plugin-concierge` is a clean-room implementation written for [BB](https://getbb.app) that builds upon architectural designs and invariants established by two foundational BB plugins:
+
+- **bb-plugin-agents (`denya/bb-plugin-agents`)** — <https://github.com/denya/bb-plugin-agents> (BB Marketplace id: `agents`)
+  - Inspiration & architectural basis for front-desk orchestration, bounded hidden worker pools, context-size rollover, rate-limit model failover, stale-worker watchdogs, and inter-agent exchange depth/rate/taint safeguards.
+- **bb-pals (`serjdrej/bb-pals`)** — <https://github.com/serjdrej/bb-pals> (BB Marketplace id: `bb-pals`)
+  - Inspiration & architectural basis for SQLite-backed Personal Agent command-desk governance (Today/Inbox triage, L0–L3 autonomy, quiet hours, daily budgets, decision audit log, Human Tasks, curated soul/memory blocks, and bilingual UX).
+- **BB & `@bb-ui/*` (`get-bb/bb`)** — <https://github.com/get-bb/bb>
+  - Built on `@get-bb/plugin-sdk` and UI components synced from BB's `packages/plugin-registry/r` via root `packages/bb-ui`.
+
+---
+
+## Bundled Open-Source Packages & Assets
+
 `bb-plugin-concierge` bundles or uses the following open-source libraries and vector asset packs:
 
 1. **open-bot-avatar** (`^0.5.2`) — MIT License

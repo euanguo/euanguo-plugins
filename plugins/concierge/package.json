@@ -1,19 +1,21 @@
 {
   "name": "bb-plugin-concierge",
   "version": "0.1.0",
-  "description": "Calm Personal Agent command desk for BB: multi-agent front desk with hidden multi-model workers, Today hub, L0–L3 autonomy, Human Tasks, curated soul & memory, and personal briefings.",
+  "description": "Run a team of personal AI assistants in BB with L0–L3 approvals, quiet routines, isolated #channels, machine pinning, and curated memory.",
   "license": "MIT",
   "author": "euanguo",
   "private": true,
   "keywords": [
     "bb-plugin",
     "personal-agent",
-    "concierge",
     "multi-agent",
     "autonomy",
     "human-tasks",
     "briefings",
-    "memory"
+    "memory",
+    "routines",
+    "channels",
+    "assistant"
   ],
   "type": "module",
   "engines": {
@@ -23,7 +25,7 @@
   },
   "bb": {
     "name": "Concierge",
-    "description": "Calm Personal Agent command desk for BB: multi-agent front desk with hidden multi-model workers, Today hub, L0–L3 autonomy, Human Tasks, curated soul & memory, and personal briefings.",
+    "description": "Run a team of personal AI assistants in BB with L0–L3 approvals, quiet routines, isolated #channels, machine pinning, and curated memory.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
@@ -31,6 +33,19 @@
     "app": "./app.tsx",
     "skills": [
       "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": [
+      "tasks-and-workflows",
+      "memory-and-context"
+    ],
+    "screenshots": [
+      "./docs/media/01-concierge-chat-inspector.png",
+      "./docs/media/02-concierge-inbox.png",
+      "./docs/media/03-concierge-routines-calendar.png",
+      "./docs/media/04-concierge-console-usage.png"
     ]
   },
   "dependencies": {
