@@ -302,6 +302,44 @@ test("switch and checked checkbox styling covers both app shell and portaled ove
   );
 });
 
+test("circular pill overrides reset superellipse corner shaping", () => {
+  for (const selector of [
+    ".bb-app-shell [data-promptbox] [data-promptbox-submit-action] {",
+    ".bb-app-shell [data-promptbox] [data-promptbox-send-menu] {",
+    ".bb-app-shell [role=switch],",
+    ".bb-app-shell [role=switch] > span,",
+  ]) {
+    const start = css.indexOf(selector);
+    assert.notEqual(start, -1, `missing pill selector: ${selector}`);
+    const blockEnd = css.indexOf("}", start);
+    const block = css.slice(start, blockEnd);
+    assert.match(block, /border-radius:\s*9999px\s*!important;/);
+    assert.match(block, /corner-shape:\s*round\s*!important;/);
+  }
+});
+
+test("desktop send-menu wrapper keeps ChatGPT pill surface in active and disabled states", () => {
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\[data-promptbox\]\s+\[data-promptbox-send-menu\]:has\(\[data-promptbox-submit-action\]:disabled\)\s*\{[\s\S]*?background-color:\s*var\(--chatgpt-track-off\)\s*!important;[\s\S]*?color:\s*var\(--muted-foreground\)\s*!important;[\s\S]*?opacity:\s*1\s*!important;/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell \[data-promptbox\] \[data-promptbox-send-menu\],\s*\.bb-app-shell \[data-promptbox\] \[data-promptbox-send-menu\] \[aria-label="Send options"\]\s*\{[\s\S]*?height:\s*1\.75rem\s*!important;/,
+  );
+});
+
+test("third-party composer buttons match ChatGPT toolbar height and borderless pill treatment", () => {
+  assert.match(
+    css,
+    /button\[aria-label="Enhance prompt"\]/,
+  );
+  assert.match(
+    css,
+    /button\[aria-label\^="Skills: "\]/,
+  );
+});
+
 test("CSS braces are balanced", () => {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   let depth = 0;

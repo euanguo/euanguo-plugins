@@ -2,7 +2,7 @@
 
 ## Baseline
 
-- Local BB: `0.47.2-nightly.40200590944.1`
+- Local BB: `0.51.0` (`0.47.2-nightly` baseline + live verification on `0.51.0`)
 - Upstream source: `get-bb/bb@3540a699e29034b53da32bb7efa6f5b4055209eb` (`2026-10-25`)
 - Theme entry: `themes/chatgpt.css`
 
@@ -47,7 +47,7 @@ variant such as `text-destructive`.
 | Tooltip | `packages/shared-ui/src/components/ui/tooltip.tsx` | `role=tooltip`, `[data-radix-tooltip-content]` |
 | Tab pill | `apps/app/src/components/ui/tab-pill.tsx` | `[data-tab-pill]`, `[data-tab-pill-close]` |
 | Composer root | `plugins/composer/src/PromptBoxInternal.tsx` | `[data-promptbox]` |
-| Composer actions | `plugins/composer/src/PromptBoxInternal.tsx` | `[data-promptbox-submit-action]`, action-row markers |
+| Composer actions | `plugins/composer/src/PromptBoxInternal.tsx` | `[data-promptbox-submit-action]`, `[data-promptbox-send-menu]`, action-row markers |
 | Composer pickers | `apps/app/src/components/pickers/*` | `[data-promptbox-project-control]`, shrinkable/icon-only controls, stable option class tokens |
 | Prompt stack | `apps/app/src/components/promptbox/banner/PromptStackCard.tsx` | `[data-promptbox-shell]` + `CONTEXT_CARD_CLASS` |
 | Follow-up footer | `apps/app/src/components/promptbox/FollowUpPromptBox.tsx` | `[data-follow-up-composer-footer]` |
@@ -167,6 +167,16 @@ variant such as `text-destructive`.
   beyond `.bb-app-shell` to `[data-bb-portaled-overlay]` so switches and
   checkboxes inside portaled popovers and dialogs (such as navigation/footer
   customization popovers) receive consistent theme styling.
+- Reset `corner-shape: round !important` on every element whose `border-radius`
+  is overridden to `9999px` (submit/stop/voice actions, send menu, composer
+  icon buttons and option chips, switches), preventing Chrome 139+ / Safari 18.4+
+  `superellipse(1.5)` from turning circular buttons into rounded squares.
+- Styled BB `0.51.0`'s `[data-promptbox-send-menu]` wrapper as a 28px pill with
+  `--chatgpt-track-off` disabled fill (fixing the mid-grey disabled rectangle
+  and mismatched 28px/32px send split group) and tuned the `Stop run` glyph to
+  `0.75rem` desktop / `0.875rem` coarse-pointer.
+- Integrated third-party composer toolbar buttons (`Enhance prompt` borderless
+  circle and `Skills` 28px pill on desktop) into the composer action row.
 
 ## Intentional Limits
 

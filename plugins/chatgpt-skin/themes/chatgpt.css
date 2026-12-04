@@ -282,7 +282,7 @@
     --chatgpt-corner-shape: superellipse(1.5);
   }
 
-  .bb-app-shell [class*="rounded"]:not([class~="rounded-full"]),
+  .bb-app-shell [class*="rounded"]:not([class~="rounded-full"]):not([data-promptbox-submit-action]):not([data-promptbox-send-menu]):not([role=switch]),
   [data-bb-portaled-overlay][class*="rounded"]:not([class~="rounded-full"]),
   [data-bb-portaled-overlay] [class*="rounded"]:not([class~="rounded-full"]),
   [data-radix-menu-content][class*="rounded"]:not([class~="rounded-full"]),
@@ -912,10 +912,11 @@
  * concatenated class substring, and include the three explicit promptbox hooks
  * that cover icon-only and shrinkable variants. */
 .bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
-.bb-app-shell button[data-promptbox-project-control],
-.bb-app-shell button[data-promptbox-shrinkable-control],
-.bb-app-shell button[data-promptbox-icon-only-control] {
+.bb-app-shell [data-promptbox] button[data-promptbox-project-control],
+.bb-app-shell [data-promptbox] button[data-promptbox-shrinkable-control],
+.bb-app-shell [data-promptbox] button[data-promptbox-icon-only-control] {
   border-radius: 9999px !important;
+  corner-shape: round !important;
   border: 0 !important;
   padding: 0 0.5rem !important;
   background-color: transparent !important;
@@ -925,32 +926,90 @@
 
 .bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"]:hover,
 .bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"][data-state=open],
-.bb-app-shell button[data-promptbox-project-control]:hover,
-.bb-app-shell button[data-promptbox-project-control][data-state=open],
-.bb-app-shell button[data-promptbox-shrinkable-control]:hover,
-.bb-app-shell button[data-promptbox-shrinkable-control][data-state=open],
-.bb-app-shell button[data-promptbox-icon-only-control]:hover,
-.bb-app-shell button[data-promptbox-icon-only-control][data-state=open] {
+.bb-app-shell [data-promptbox] button[data-promptbox-project-control]:hover,
+.bb-app-shell [data-promptbox] button[data-promptbox-project-control][data-state=open],
+.bb-app-shell [data-promptbox] button[data-promptbox-shrinkable-control]:hover,
+.bb-app-shell [data-promptbox] button[data-promptbox-shrinkable-control][data-state=open],
+.bb-app-shell [data-promptbox] button[data-promptbox-icon-only-control]:hover,
+.bb-app-shell [data-promptbox] button[data-promptbox-icon-only-control][data-state=open] {
   background-color: var(--state-hover) !important;
 }
 
-.bb-app-shell [data-promptbox-submit-action] {
+.bb-app-shell [data-promptbox] [data-promptbox-submit-action] {
   border-radius: 9999px !important;
+  corner-shape: round !important;
   background-color: var(--ink) !important;
   color: var(--canvas) !important;
 }
 
-.bb-app-shell [data-promptbox-submit-action]:hover {
+.bb-app-shell [data-promptbox] [data-promptbox-submit-action]:hover {
   background-color: color-mix(in oklab, var(--ink) 86%, var(--canvas)) !important;
 }
 
-.bb-app-shell [data-promptbox-submit-action]:active {
+.bb-app-shell [data-promptbox] [data-promptbox-submit-action]:active {
   background-color: color-mix(in oklab, var(--ink) 94%, var(--canvas)) !important;
 }
 
-.bb-app-shell [data-promptbox-submit-action] [data-icon-root] {
+.bb-app-shell [data-promptbox] [data-promptbox-submit-action] [data-icon-root] {
   width: 1rem !important;
   height: 1rem !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-submit-action][aria-label="Stop run"]
+  [data-icon-root] {
+  width: 0.875rem !important;
+  height: 0.875rem !important;
+}
+
+/* BB 0.51+ wraps the desktop Send button and its Send-options chevron inside
+ * `[data-promptbox-send-menu]`, which paints `bg-foreground text-background`
+ * and `opacity-50` on the wrapper while forcing child buttons transparent.
+ * Keep the outer wrapper as a true pill in both enabled and disabled states
+ * so it neither turns into a mid-grey rectangle when empty nor breaks into a
+ * mismatched 28px circle inside a 32px rounded-md box when active. */
+.bb-app-shell [data-promptbox] [data-promptbox-send-menu] {
+  border-radius: 9999px !important;
+  corner-shape: round !important;
+  overflow: hidden;
+  background-color: var(--ink) !important;
+  color: var(--canvas) !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-send-menu]:has([data-promptbox-submit-action]:disabled) {
+  background-color: var(--chatgpt-track-off) !important;
+  color: var(--muted-foreground) !important;
+  opacity: 1 !important;
+}
+
+.bb-app-shell [data-promptbox] [data-promptbox-send-menu] [data-promptbox-submit-action],
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-send-menu]
+  [data-promptbox-submit-action]:disabled {
+  background-color: transparent !important;
+  color: inherit !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-send-menu]:has([aria-label="Send options"]:not([aria-hidden="true"]))
+  [data-promptbox-submit-action] {
+  border-radius: 0 !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-send-menu]:not(:has([data-promptbox-submit-action]:disabled))
+  button:hover,
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-send-menu]:not(:has([data-promptbox-submit-action]:disabled))
+  button[data-state="open"] {
+  background-color: color-mix(in oklab, var(--canvas) 14%, transparent) !important;
 }
 
 /* These are desktop measurements. BB deliberately grows the same controls on
@@ -958,19 +1017,42 @@
  * touch targets. Apply only at BB's md breakpoint and above, or on fine pointers. */
 @media (min-width: 48rem), (pointer: fine) {
   .bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
-  .bb-app-shell button[data-promptbox-project-control],
-  .bb-app-shell button[data-promptbox-shrinkable-control],
-  .bb-app-shell button[data-promptbox-icon-only-control] {
+  .bb-app-shell [data-promptbox] button[data-promptbox-project-control],
+  .bb-app-shell [data-promptbox] button[data-promptbox-shrinkable-control],
+  .bb-app-shell [data-promptbox] button[data-promptbox-icon-only-control] {
     height: 1.75rem !important;
     min-height: 1.75rem !important;
   }
 
-  .bb-app-shell [data-promptbox-submit-action] {
+  .bb-app-shell [data-promptbox] [data-promptbox-submit-action] {
     width: 1.75rem !important;
     height: 1.75rem !important;
     min-width: 1.75rem !important;
     min-height: 1.75rem !important;
     padding: 0 !important;
+  }
+
+  .bb-app-shell
+    [data-promptbox]
+    [data-promptbox-submit-action][aria-label="Stop run"]
+    [data-icon-root] {
+    width: 0.75rem !important;
+    height: 0.75rem !important;
+  }
+
+  .bb-app-shell [data-promptbox] [data-promptbox-send-menu],
+  .bb-app-shell [data-promptbox] [data-promptbox-send-menu] [aria-label="Send options"] {
+    height: 1.75rem !important;
+    min-height: 1.75rem !important;
+  }
+
+  .bb-app-shell
+    [data-promptbox]
+    [data-promptbox-send-menu]
+    [aria-label="Send options"]:not([aria-hidden="true"]) {
+    width: 1.375rem !important;
+    border-radius: 0 !important;
+    corner-shape: round !important;
   }
 }
 
@@ -981,6 +1063,7 @@
   width: 2rem !important;
   height: 1.25rem !important;
   border-radius: 9999px !important;
+  corner-shape: round !important;
   background-color: var(--muted) !important;
 }
 
@@ -994,6 +1077,7 @@
   width: 1rem !important;
   height: 1rem !important;
   border-radius: 9999px !important;
+  corner-shape: round !important;
   /* ChatGPT's thumb is --gray-0 (#fff) in BOTH modes: measured on the settings
    * switches as rgb(255,255,255) with a 1px white border. Painting it with the
    * canvas colour made it a dark dot on the blue track in dark mode. */
@@ -1506,6 +1590,7 @@
     [class~="size-8"][class~="p-0"]
   ):not([data-promptbox-submit-action]) {
   border-radius: 9999px !important;
+  corner-shape: round !important;
   background-color: transparent !important;
   transition: background-color 150ms ease-out, color 150ms ease-out !important;
 }
@@ -1516,6 +1601,62 @@
     [class~="size-8"][class~="p-0"]
   ):not([data-promptbox-submit-action]):hover {
   background-color: var(--state-hover) !important;
+}
+
+/* Third-party composer toolbar controls (Prompt Enhancer's bordered 28px/36×40
+ * icon button and Skills' 32px pill) should integrate with ChatGPT's borderless
+ * 28px circular/pill composer toolbar instead of wearing a box border or taller
+ * rectangular height. */
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label="Enhance prompt"],
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label="Cancel enhancement"] {
+  border-color: transparent !important;
+  border-radius: 9999px !important;
+  corner-shape: round !important;
+  background-color: transparent !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label="Enhance prompt"]:hover,
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label="Cancel enhancement"]:hover {
+  background-color: var(--state-hover) !important;
+}
+
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label="Skills"],
+.bb-app-shell
+  [data-promptbox]
+  [data-promptbox-standard-actions]
+  button[aria-label^="Skills: "] {
+  border-radius: 9999px !important;
+  corner-shape: round !important;
+}
+
+@media not all and (min-width: 48rem) {
+  @media (pointer: coarse) {
+    .bb-app-shell
+      [data-promptbox]
+      [data-promptbox-standard-actions]
+      button[aria-label="Enhance prompt"],
+    .bb-app-shell
+      [data-promptbox]
+      [data-promptbox-standard-actions]
+      button[aria-label="Cancel enhancement"] {
+      width: 2.5rem !important;
+    }
+  }
 }
 
 @media (min-width: 48rem), (pointer: fine) {
@@ -1529,6 +1670,18 @@
     min-width: 1.75rem !important;
     min-height: 1.75rem !important;
     padding: 0 !important;
+  }
+
+  .bb-app-shell
+    [data-promptbox]
+    [data-promptbox-standard-actions]
+    button[aria-label="Skills"],
+  .bb-app-shell
+    [data-promptbox]
+    [data-promptbox-standard-actions]
+    button[aria-label^="Skills: "] {
+    height: 1.75rem !important;
+    min-height: 1.75rem !important;
   }
 }
 
