@@ -1,3 +1,7 @@
+## Deprecated
+
+Nest is deprecated and has been removed from this repository's root plugin bundle. Use [Harbor](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/harbor#readme) instead, which supersedes Nest and includes one-click migration from Nest.
+
 ## What you get
 
 Nest replaces bb's scrolling thread list with a project-first sidebar. Your work

@@ -20,7 +20,7 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout & sandboxed CodeGraph across all Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Cockpit & Parallel Workbench for BB: active/parked features, Feature Hub & Delivery Matrix, decoupled projects/workspaces, and agent access control. |
 | Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
-| Nest *(legacy)* | [`plugins/nested-sidebar`](plugins/nested-sidebar) | Legacy group-first sidebar superseded by Harbor (Harbor includes one-click migration from Nest). |
+| Nest *(deprecated)* | [`plugins/nested-sidebar`](plugins/nested-sidebar) | Deprecated group-first sidebar (removed from `.bb/plugins.json`; superseded by Harbor with one-click migration). |
 
 ## Install
 
@@ -32,7 +32,6 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin an
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin concierge
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin nested-sidebar
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
 ```
 
@@ -55,7 +54,7 @@ ln -s "$PWD/hermes-plugins/hermes-chatgpt-skin/desktop" \
 ## Releases
 
 Each plugin is versioned and tagged on its own as `<id>/vX.Y.Z` (for example
-`harbor/v0.1.1` or `nested-sidebar/v0.4.1`). Bump the plugin's `package.json`
+`harbor/v0.2.0` or `concierge/v0.1.0`). Bump the plugin's `package.json`
 version, commit, then tag that commit with the matching prefix.
 
 ## Submitting a Hermes plugin to the catalog

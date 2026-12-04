@@ -73,6 +73,9 @@
       "skills"
     ]
   },
+  "bbMarketplace": {
+    "category": "agents-and-providers"
+  },
   "scripts": {
     "build": "bb plugin build",
     "check": "tsc --noEmit",

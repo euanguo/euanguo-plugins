@@ -35,6 +35,13 @@
       "vendor/self-evolving-workflow/skills"
     ]
   },
+  "bbMarketplace": {
+    "category": "memory-and-context",
+    "secondaryCategories": [
+      "tasks-and-workflows",
+      "code-and-reviews"
+    ]
+  },
   "dependencies": {
     "@colbymchenry/codegraph": "1.6.4",
     "@node-rs/jieba": "2.0.1",

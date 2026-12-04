@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Deprecated**: Nest (`bb-plugin-nested-sidebar`) is deprecated and has been removed from the root `.bb/plugins.json` marketplace bundle. Please migrate to [**Harbor**](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/harbor#readme), which supersedes Nest and includes one-click migration for your groups, aliases, and settings.
+
 <div align="center">
 
 <picture>
@@ -5,7 +8,7 @@
   <img src="assets/logo.svg" width="72" height="72" alt="" />
 </picture>
 
-# Nest
+# Nest (Deprecated)
 
 **Stable projects, clear attention, inline agents.**
 

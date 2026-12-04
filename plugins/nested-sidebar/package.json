@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-nested-sidebar",
   "version": "0.7.1",
-  "description": "A group-first sidebar: project groups, worktree-aware thread trees, and activity that bubbles up.",
+  "description": "[Deprecated — superseded by Harbor] A group-first sidebar: project groups, worktree-aware thread trees, and activity that bubbles up.",
   "license": "MIT",
   "author": "euanguo (fork of an unpublished Nest fork by verger, itself a fork of Dockside by Mateo Cerquetella)",
   "private": true,
@@ -21,8 +21,8 @@
     "bbPluginSdk": ">=0.6.141"
   },
   "bb": {
-    "name": "Nest",
-    "description": "A group-first sidebar: project groups, worktree-aware thread trees, and activity that bubbles up.",
+    "name": "Nest (Deprecated)",
+    "description": "[Deprecated — superseded by Harbor] A group-first sidebar: project groups, worktree-aware thread trees, and activity that bubbles up.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {

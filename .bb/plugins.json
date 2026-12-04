@@ -7,7 +7,6 @@
     { "name": "chatgpt-skin", "source": "./plugins/chatgpt-skin" },
     { "name": "concierge", "source": "./plugins/concierge" },
     { "name": "evolve", "source": "./plugins/evolve" },
-    { "name": "harbor", "source": "./plugins/harbor" },
-    { "name": "nested-sidebar", "source": "./plugins/nested-sidebar" }
+    { "name": "harbor", "source": "./plugins/harbor" }
   ]
 }
