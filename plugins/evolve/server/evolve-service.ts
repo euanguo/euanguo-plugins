@@ -50,6 +50,10 @@ import {
 } from "../bridge/upstream-loader.ts";
 import { evolveHostContract, evolveHostSignals } from "../host/contract.ts";
 import {
+  DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
+  planPendingBacklogCleanup,
+} from "../lib/domain/candidate-dedup.ts";
+import {
   DEFAULT_PROJECT_ACTIVATION_SETTINGS,
   isProjectEnabled,
   resolveProjectActivation,
@@ -72,6 +76,8 @@ import {
   EVOLVE_STATE_CHANNEL,
 } from "../lib/realtime-channels.ts";
 import type {
+  BacklogCleanupMode,
+  BacklogCleanupResultDto,
   CandidateItemDto,
   CaptureRecordDto,
   CodeSymbolHitDto,
@@ -101,7 +107,10 @@ const SETTINGS_KV_KEY = "evolve:settings:v1";
 
 export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
   closeoutMode: "threshold_model",
-  autoCaptureOnIdle: true,
+  closeoutTriggerPolicy: "terminal_only",
+  autoCaptureOnIdle: false,
+  autoSettleLowRiskMemories: false,
+  maxCandidatesPerCloseout: DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
   contextBudgetChars: 10_000,
   maxInjectedMemories: 12,
   extractorProviderId: null,
@@ -238,6 +247,10 @@ export interface EvolveServiceContext {
     targetProjectKey?: string;
   }): Promise<{ resolvedCount: number; failedIds: string[] }>;
   clearPendingCandidates(projectKey: string): Promise<number>;
+  cleanupPendingBacklog(args: {
+    projectKey?: string;
+    mode: BacklogCleanupMode;
+  }): Promise<BacklogCleanupResultDto>;
   getWikiPage(projectKey: string, id: string): Promise<WikiPageDetailDto | null>;
   upsertWikiPage(args: {
     projectKey: string;
@@ -380,11 +393,12 @@ export interface EvolveServiceContext {
   handleEnvironmentRemoved(environmentId: string): Promise<void>;
   handleThreadIdleOrArchived(args: {
     threadId: string;
-    trigger: "thread.idle" | "thread.archived";
+    trigger: "thread.idle" | "thread.archived" | "manual";
     forceModel?: boolean;
   }): Promise<{
     capture: CaptureRecordDto;
     candidates: CandidateItemDto[];
+    autoSettledCount: number;
   } | null>;
   getThreadContextSnapshot(args: {
     threadId: string;
@@ -457,8 +471,17 @@ export function createEvolveService(args: {
       const raw = await bb.storage.kv.get<Partial<EvolveSettingsDto>>(SETTINGS_KV_KEY);
       cachedSettings = {
         closeoutMode: raw?.closeoutMode ?? DEFAULT_EVOLVE_SETTINGS.closeoutMode,
+        closeoutTriggerPolicy:
+          raw?.closeoutTriggerPolicy ??
+          DEFAULT_EVOLVE_SETTINGS.closeoutTriggerPolicy,
         autoCaptureOnIdle:
           raw?.autoCaptureOnIdle ?? DEFAULT_EVOLVE_SETTINGS.autoCaptureOnIdle,
+        autoSettleLowRiskMemories:
+          raw?.autoSettleLowRiskMemories ??
+          DEFAULT_EVOLVE_SETTINGS.autoSettleLowRiskMemories,
+        maxCandidatesPerCloseout:
+          raw?.maxCandidatesPerCloseout ??
+          DEFAULT_EVOLVE_SETTINGS.maxCandidatesPerCloseout,
         contextBudgetChars:
           raw?.contextBudgetChars ?? DEFAULT_EVOLVE_SETTINGS.contextBudgetChars,
         maxInjectedMemories:
@@ -1977,6 +2000,91 @@ export function createEvolveService(args: {
       return clearedCount;
     },
 
+    async cleanupPendingBacklog({ projectKey, mode }) {
+      const targetProjects = projectKey
+        ? [getMustProject(projectKey)]
+        : store.listProjects();
+      const upstream = await getUpstream();
+      const now = Date.now();
+      let scannedCount = 0;
+      let rejectedCount = 0;
+      let keptCount = 0;
+      let dirtySnapshotCount = 0;
+      let idleNoiseCount = 0;
+      let duplicateCount = 0;
+      const affectedProjects: string[] = [];
+
+      for (const proj of targetProjects) {
+        const pending = store.listCandidates({
+          projectKey: proj.project_key,
+          status: "pending",
+          limit: 5000,
+        });
+        if (pending.length === 0) continue;
+        scannedCount += pending.length;
+
+        const archivedAtByThreadId =
+          mode === "clear_idle"
+            ? store.listArchivedCaptureTimestampsByThread(proj.project_key)
+            : undefined;
+        const activeMemoryTexts: string[] = [];
+        if (mode !== "clear_all" && upstream && existsSync(proj.evolve_root)) {
+          const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+          if (existsSync(dbPath)) {
+            const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+            try {
+              for (const r of mem.list({ status: "active", limit: 100 }).results) {
+                activeMemoryTexts.push(r.content);
+              }
+            } finally {
+              mem.close();
+            }
+          }
+        }
+
+        const plan = planPendingBacklogCleanup({
+          pending,
+          mode,
+          archivedAtByThreadId,
+          activeMemoryTexts,
+        });
+        const updated = store.bulkUpdateCandidateStatus(
+          plan.rejectIds,
+          "rejected",
+          now,
+        );
+        rejectedCount += updated;
+        keptCount += plan.keepIds.length;
+        dirtySnapshotCount += plan.dirtySnapshotCount;
+        idleNoiseCount += plan.idleNoiseCount;
+        duplicateCount += plan.duplicateCount;
+
+        if (updated > 0) {
+          affectedProjects.push(proj.project_key);
+          syncCache.refreshProject({
+            projectKey: proj.project_key,
+            store,
+            upstream,
+          });
+          publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, proj.project_key, {
+            cleanupMode: mode,
+            rejectedCount: updated,
+          });
+        }
+      }
+
+      return {
+        mode,
+        scannedCount,
+        rejectedCount,
+        keptCount,
+        dirtySnapshotCount,
+        idleNoiseCount,
+        duplicateCount,
+        affectedProjects,
+      };
+    },
+
     async getWikiPage(projectKey, id) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
@@ -3078,7 +3186,15 @@ export function createEvolveService(args: {
     },
 
     async handleThreadIdleOrArchived({ threadId, trigger, forceModel }) {
-      if (!forceModel && !cachedSettings.autoCaptureOnIdle) return null;
+      await loadSettings();
+      if (
+        !forceModel &&
+        trigger === "thread.idle" &&
+        (cachedSettings.closeoutTriggerPolicy === "terminal_only" ||
+          !cachedSettings.autoCaptureOnIdle)
+      ) {
+        return null;
+      }
 
       const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
       if (!thread) return null;
@@ -3205,12 +3321,17 @@ export function createEvolveService(args: {
         threadId,
         trigger,
         closeoutMode: cachedSettings.closeoutMode,
+        closeoutTriggerPolicy: cachedSettings.closeoutTriggerPolicy,
+        autoCaptureOnIdle: cachedSettings.autoCaptureOnIdle,
+        autoSettleLowRiskMemories: cachedSettings.autoSettleLowRiskMemories,
+        maxCandidatesPerCloseout: cachedSettings.maxCandidatesPerCloseout,
         extractorProviderId: cachedSettings.extractorProviderId,
         extractorModel: cachedSettings.extractorModel,
         extractorReasoningLevel: cachedSettings.extractorReasoningLevel,
         forceModel,
       });
 
+      if (!result) return null;
       syncCache.refreshProject({ projectKey: reg.projectKey, store, upstream });
       publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, reg.projectKey, { threadId });
       return result;

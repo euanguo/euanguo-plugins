@@ -886,7 +886,7 @@ export function registerEvolveToolsAndCli(
       try {
         const res = await service.handleThreadIdleOrArchived({
           threadId: ctx.threadId,
-          trigger: "thread.idle",
+          trigger: "manual",
           forceModel: params.forceModel,
         });
         return textResult(res ?? { skipped: true });
@@ -932,6 +932,11 @@ export function registerEvolveToolsAndCli(
         name: "disable",
         summary: "Disable Evolve on a project (`bb evolve disable <projectKey|name>`)",
         usage: "bb evolve disable <projectKey|name>",
+      },
+      {
+        name: "cleanup",
+        summary: "Deduplicate or clear historical Pending Candidates (`bb evolve cleanup [--mode dedupe|clear-idle|clear-all] [--project <key>]`)",
+        usage: "bb evolve cleanup [--mode dedupe|clear-idle|clear-all] [--project <key>] [--json]",
       },
     ],
     async run(argv) {
@@ -1031,6 +1036,30 @@ export function registerEvolveToolsAndCli(
         return {
           exitCode: 0,
           stdout: JSON.stringify(res, null, 2),
+          stderr: "",
+        };
+      }
+
+      if (sub === "cleanup") {
+        const modeIdx = argv.indexOf("--mode");
+        const rawMode = modeIdx >= 0 ? argv[modeIdx + 1] : "dedupe";
+        const mode =
+          rawMode === "clear-idle" || rawMode === "clear_idle"
+            ? "clear_idle"
+            : rawMode === "clear-all" || rawMode === "clear_all"
+              ? "clear_all"
+              : "dedupe";
+        const projIdx = argv.indexOf("--project");
+        const projectKey = projIdx >= 0 ? argv[projIdx + 1] : undefined;
+        const res = await service.cleanupPendingBacklog({
+          ...(projectKey ? { projectKey } : {}),
+          mode,
+        });
+        return {
+          exitCode: 0,
+          stdout: asJson
+            ? JSON.stringify(res, null, 2)
+            : `Cleanup (${res.mode}): scanned ${res.scannedCount}, rejected ${res.rejectedCount} (dirty=${res.dirtySnapshotCount}, idle=${res.idleNoiseCount}, dup=${res.duplicateCount}), kept ${res.keptCount} across ${res.affectedProjects.length} project(s).`,
           stderr: "",
         };
       }

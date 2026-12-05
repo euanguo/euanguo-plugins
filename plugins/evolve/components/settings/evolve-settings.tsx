@@ -29,7 +29,10 @@ import { Slider } from "@bb-ui/slider";
 import { Switch } from "@bb-ui/switch";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
-import type { CloseoutMode } from "../../lib/schemas/evolve.ts";
+import type {
+  CloseoutMode,
+  CloseoutTriggerPolicy,
+} from "../../lib/schemas/evolve.ts";
 import { EVOLVE_PANEL_PATH } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ProjectActivationManager } from "./project-activation-manager.tsx";
@@ -397,20 +400,54 @@ export function EvolveSettingsSection() {
         description="控制每个线程自动注入的字符预算与对话结束后的自动化捕获方式（全量落盘均在外置 BB 插件目录）。"
       >
         <SettingsRowList>
+          <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                Closeout 自动触发时机
+              </div>
+              <div className="text-xs text-muted-foreground">
+                默认严格对齐上游协议：仅在线程归档（thread.archived）或手动点「提炼」时运行，并按消息增量游标去重，避免每轮回复反复触发堆积待审
+              </div>
+            </div>
+            <Select
+              value={settings.closeoutTriggerPolicy}
+              disabled={saving}
+              onValueChange={(v) => {
+                const policy = v as CloseoutTriggerPolicy;
+                void patchSettings({
+                  closeoutTriggerPolicy: policy,
+                  autoCaptureOnIdle: policy === "idle_and_terminal",
+                });
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-60">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent data-bb-plugin="evolve">
+                <SelectItem value="terminal_only">
+                  仅终态收尾（推荐，对齐上游）
+                </SelectItem>
+                <SelectItem value="idle_and_terminal">
+                  暂停 + 终态（含 10 分钟冷却与增量游标）
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+
           <SettingsRow className="justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
-                对话结束捕获 (thread.idle / archived)
+                分层自动沉淀（减少低风险待审）
               </div>
               <div className="text-xs text-muted-foreground">
-                先做零成本确定性信号捕获，收集变动文件与明确约束指令（自动过滤纯疑问句与重复候选）
+                开启后，收尾提取的无 Wiki 冲突普通工作决策/事实将自动低优写入外置工作记忆；强约束、规则叠加、流程缺陷及 Wiki 冲突仍进入待审队列人工确认
               </div>
             </div>
             <Switch
-              checked={settings.autoCaptureOnIdle}
+              checked={settings.autoSettleLowRiskMemories}
               disabled={saving}
               onCheckedChange={(checked) =>
-                void patchSettings({ autoCaptureOnIdle: checked })
+                void patchSettings({ autoSettleLowRiskMemories: checked })
               }
             />
           </SettingsRow>
@@ -419,22 +456,23 @@ export function EvolveSettingsSection() {
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">模型 Closeout 提炼策略</div>
               <div className="text-xs text-muted-foreground">
-                选择何时自动派生后台隐藏线程调用上游 harvestConversation 抽取候选记忆
+                控制收尾触发时是否派生后台隐藏线程调用上游 harvestConversation 抽取候选记忆（单次最多保留 {settings.maxCandidatesPerCloseout} 条高价值提案）
               </div>
             </div>
             <Select
               value={settings.closeoutMode}
+              disabled={saving}
               onValueChange={(v) =>
                 void patchSettings({ closeoutMode: v as CloseoutMode })
               }
             >
-              <SelectTrigger className="w-full sm:w-56">
+              <SelectTrigger className="w-full sm:w-60">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent data-bb-plugin="evolve">
-                <SelectItem value="capture_only">仅确定性捕获（手动触发模型）</SelectItem>
-                <SelectItem value="threshold_model">按阈值自动提炼（推荐）</SelectItem>
-                <SelectItem value="always_model">每次 idle 都自动模型提炼</SelectItem>
+                <SelectItem value="capture_only">仅确定性约束捕获（手动点提炼才调模型）</SelectItem>
+                <SelectItem value="threshold_model">按阈值自动模型提炼（推荐）</SelectItem>
+                <SelectItem value="always_model">每次终态收尾均调模型提炼</SelectItem>
               </SelectContent>
             </Select>
           </SettingsRow>

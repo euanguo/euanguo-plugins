@@ -198,11 +198,12 @@ flowchart LR
   A["用户在业务项目/任意 Worktree 开启对话"] --> B["自动识别 projectKey & worktreeKey<br/>(0 文件写入业务仓)"]
   B --> C["实时注入上下文<br/>(Project Rule Overlays + 相关记忆/Wiki + 开放 Session)"]
   C --> D["右侧 Tab 可随时查看当前注入了什么 / 手动查写记忆与图谱"]
-  A --> E["对话 idle / archived"]
-  E --> F["轻量确定性捕获 → 按需后台 Closeout 提炼"]
-  F --> G["左栏徽章 +1<br/>进入 Pending Candidates 待审队列"]
-  G -->|Approve| H["写入外置 Memory / Wiki"]
-  G -->|Promote| I["升级为 Project Rule Overlay 或外置私有 Git 定制 Skill<br/>并即时刷新下一轮注入"]
+  A --> E["线程归档 (thread.archived) / 手动提炼<br/>(默认仅终态，可选含冷却 idle)"]
+  E --> F["增量游标切片 → 语义去重 + 限额 (<=5)"]
+  F -->|低风险且开启分层自动沉淀| H["直接低优写入外置 MemoryStore"]
+  F -->|高约束/规则/冲突或默认模式| G["进入 Pending Candidates 待审队列"]
+  G -->|Approve| H
+  G -->|Promote| I["升级为 Project Rule Overlay / Wiki / 外置私有 Git 定制 Skill<br/>并即时刷新下一轮注入"]
 ```
 
 ### 6.2 入口 A：BB 左侧导航工作台（`navPanel` + `experimental_sidebar` + `experimental_useBadge`）
@@ -217,7 +218,8 @@ flowchart LR
 3. **主工作区（紧凑单行 Command Bar + `⌘K` 全局快搜 + 7 个高内聚视图）**：
    - **单行 Sticky Command Bar**：移除冗余宣传副标题与重复静态徽章，仅保留项目名、多仓联邦标、项目切换器、`⌘K` 跨源快搜（一次检索 Memory + Wiki + CodeGraph 并点击直达对应视图聚焦）、`项目 (X/Y)` 范围配置与 `@bb-ui/dropdown-menu` 更多管理菜单（扫描、刷新、重命名、启停、运行时修复）；前端数据 Hooks 采用 Stale-While-Revalidate 按项目缓存 + 请求序列号竞态保护，切换项目零串台、刷新零闪烁。
    - **Overview（演化总览）**：顶部紧凑 6 格态势指标条（可点击直达各视图）+ 治理待办提醒条 + 行动优先的「待审候选快处（支持直达原线程 `toThread`）」与「最近 Closeout 动态」+ Worktree 共享矩阵 / 多仓联邦控制台 + 可折叠复制的外置存储路径元信息。
-   - **Memory & Candidates（待审分诊 & 工作记忆）**：支持全选/多选复选框批量审批（批量入记忆 / 批量升格规则 / 批量忽略）、卡片内联编辑（`⌘+Enter` 快捷落盘）、原线程直达、多仓目标回流以及可折叠「已处理历史」回溯；下方工作记忆支持 260ms 防抖实时混合检索、分类快筛芯片、内联快速录入、编辑已有记忆、一键晋升为 Rule Overlay / Wiki、归档与删除。
+   - **Memory & Candidates（待审分诊 & 工作记忆）**：支持全选/多选复选框批量审批（批量入记忆 / 批量升格规则 / 批量忽略）、**一键「智能去重」**（`cleanupPendingBacklog` / `bb evolve cleanup`）、卡片内联编辑（`⌘+Enter` 快捷落盘）、原线程直达、多仓目标回流以及可折叠「已处理历史」回溯；下方工作记忆支持 260ms 防抖实时混合检索、分类快筛芯片、内联快速录入、编辑已有记忆、一键晋升为 Rule Overlay / Wiki、归档与删除。
+   - **Closeout 防膨胀与分层沉淀约束（`lib/domain/candidate-dedup.ts` + `evolve_thread_bindings` 增量水位线）**：默认 `closeoutTriggerPolicy: "terminal_only"` 严格对齐上游协议，仅在 `thread.archived` 或显式手动提炼时触发模型 Closeout（`thread.idle` 静默）；每次提炼按 `last_harvested_message_id` 仅分析新增消息并经 CJK/ASCII bigram 语义相似度 + 证据消息 ID 去重（单次上限默认 `5` 条，彻底剔除低价值脏文件快照）；支持在设置页开启可控的 **分层自动沉淀（`autoSettleLowRiskMemories`）**，将无 Wiki 冲突的普通决策/事实自动以低优先级写入外置 `MemoryStore`，仅强约束、规则叠加、流程缺陷与 Wiki 冲突保留人工待审。
    - **Wiki（外置知识百科 & SHA-256 Diff 治理）**：内容驱动自适应双栏，支持类型/关键字快筛、原位 Markdown 编辑并通过上游 `proposeWikiChange` 生成变更草案、借助 BB 原生 `experimental_Diff` 核对 Before/After Diff 与基线 SHA-256 后一键 `applyWikiChange` 发布提交，底部支持正/反向链接点击漫游。
    - **Rules & Skills（规则 Overlay & 内置技能）**：支持单行独立开关与快捷优先级步进调节；右侧预览直接读取后端 `buildEvolveDynamicInstructions` 组装出的真实上下文与字符预算进度条；底部以结构化双语卡片展示全部 10 个 Skills（含 `ew-knowledge-curate`），支持过滤与一键复制 `/skill` 触发指令。
    - **Health & Export（`v0.10.0` 洞察、冲突裁决与增量导出）**：展示检索热点与零命中盲区、Wiki/记忆新鲜度、P0/P1/P2 Lint 告警（点击目标直达 Wiki/Memory 修复）、待应用 Wiki Diff 提案审核、知识冲突台账一键裁决（`resolved_merged` / `resolved_superseded` / `dismissed`），以及基于上游 `evolve-kb-export/1.0` 的 `Dry-Run` 预演与安全外置导出（`<evolveRoot>/exports/`）。

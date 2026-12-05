@@ -224,6 +224,9 @@ export default function register(bb: BbPluginApi): void {
       const clearedCount = await service.clearPendingCandidates(input.projectKey);
       return { clearedCount };
     },
+    async cleanupPendingBacklog(input) {
+      return service.cleanupPendingBacklog(input);
+    },
     async getWikiPage(input) {
       const page = await service.getWikiPage(input.projectKey, input.id);
       return { page };
@@ -289,7 +292,7 @@ export default function register(bb: BbPluginApi): void {
     async triggerCloseout(input) {
       const res = await service.handleThreadIdleOrArchived({
         threadId: input.threadId,
-        trigger: "thread.idle",
+        trigger: "manual",
         forceModel: input.forceModel,
       });
       if (!res) {

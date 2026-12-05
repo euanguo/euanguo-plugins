@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  backlogCleanupModeSchema,
+  backlogCleanupResultSchema,
   candidateItemSchema,
   captureRecordSchema,
   codeNeighborSchema,
@@ -198,6 +200,14 @@ export const evolveRpcContract = defineRpcContract({
     output: z.object({
       clearedCount: z.number().int().nonnegative(),
     }),
+  },
+
+  cleanupPendingBacklog: {
+    input: z.object({
+      projectKey: z.string().optional(),
+      mode: backlogCleanupModeSchema.default("dedupe"),
+    }),
+    output: backlogCleanupResultSchema,
   },
 
   getWikiPage: {
@@ -438,6 +448,7 @@ export const evolveRpcContract = defineRpcContract({
     output: z.object({
       capture: captureRecordSchema,
       candidates: z.array(candidateItemSchema),
+      autoSettledCount: z.number().int().nonnegative().default(0),
     }),
   },
 

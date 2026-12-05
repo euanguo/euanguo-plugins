@@ -301,6 +301,33 @@ export function MemoryView({
     }
   };
 
+  const handleDedupePending = async () => {
+    setBusyId("dedupe-pending");
+    setFeedback(null);
+    try {
+      const res = await rpc.call("cleanupPendingBacklog", {
+        projectKey: project.projectKey,
+        mode: "dedupe",
+      });
+      setSelectedIds([]);
+      setFeedback({
+        tone: "ok",
+        text:
+          res.rejectedCount > 0
+            ? `智能去重完成：清理 ${res.rejectedCount} 条重复/低噪候选（保留 ${res.keptCount} 条）`
+            : "当前待审队列无重复或低噪候选。",
+      });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleClearAllPending = async () => {
     setBusyId("clear-pending");
     setFeedback(null);
@@ -532,15 +559,26 @@ export function MemoryView({
                   </Button>
                 </>
               ) : pendingCandidates.length >= 2 ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 text-xs text-muted-foreground"
-                  disabled={busyId !== null}
-                  onClick={() => setClearAllOpen(true)}
-                >
-                  全部忽略
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() => void handleDedupePending()}
+                  >
+                    {busyId === "dedupe-pending" ? "去重中..." : "智能去重"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs text-muted-foreground"
+                    disabled={busyId !== null}
+                    onClick={() => setClearAllOpen(true)}
+                  >
+                    全部忽略
+                  </Button>
+                </>
               ) : null}
             </div>
           </div>

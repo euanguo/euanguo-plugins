@@ -98,6 +98,9 @@ export const EVOLVE_MIGRATIONS = [
    )`,
   `ALTER TABLE evolve_candidates ADD COLUMN suggested_target_project_key TEXT`,
   `ALTER TABLE evolve_projects ADD COLUMN is_implicit_member INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_message_id TEXT`,
+  `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_message_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_at INTEGER`,
 ];
 
 export interface StoredProjectRow {
@@ -609,6 +612,82 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       return Number(result.changes ?? 0);
     },
 
+    bulkUpdateCandidateStatus(
+      ids: readonly string[],
+      status: CandidateItemDto["status"],
+      resolvedAt: number,
+    ): number {
+      if (ids.length === 0) return 0;
+      const stmt = db.prepare(
+        "UPDATE evolve_candidates SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'",
+      );
+      let updated = 0;
+      for (const id of ids) {
+        const res = stmt.run(status, resolvedAt, id);
+        updated += Number(res.changes ?? 0);
+      }
+      return updated;
+    },
+
+    listArchivedCaptureTimestampsByThread(
+      projectKey?: string,
+    ): Map<string, number> {
+      const rows = (
+        projectKey
+          ? db
+              .prepare(
+                "SELECT thread_id, MAX(created_at) AS archived_at FROM evolve_captures WHERE trigger = 'thread.archived' AND project_key = ? GROUP BY thread_id",
+              )
+              .all(projectKey)
+          : db
+              .prepare(
+                "SELECT thread_id, MAX(created_at) AS archived_at FROM evolve_captures WHERE trigger = 'thread.archived' GROUP BY thread_id",
+              )
+              .all()
+      ) as Array<{ thread_id: string; archived_at: number }>;
+      return new Map(rows.map((r) => [r.thread_id, Number(r.archived_at)]));
+    },
+
+    listCandidatesForDedup(projectKey: string, limit = 500): CandidateItemDto[] {
+      const rows = db
+        .prepare(
+          `SELECT * FROM evolve_candidates
+           WHERE project_key = ?
+           ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+           LIMIT ?`,
+        )
+        .all(projectKey, limit) as Array<{
+        id: string;
+        project_key: string;
+        worktree_key: string | null;
+        thread_id: string | null;
+        source: CandidateItemDto["source"];
+        kind: CandidateItemDto["kind"];
+        title: string;
+        content: string;
+        evidence: string | null;
+        suggested_target_project_key?: string | null;
+        status: CandidateItemDto["status"];
+        created_at: number;
+        resolved_at: number | null;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        projectKey: row.project_key,
+        worktreeKey: row.worktree_key,
+        threadId: row.thread_id,
+        source: row.source,
+        kind: row.kind,
+        title: row.title,
+        content: row.content,
+        evidence: row.evidence,
+        suggestedTargetProjectKey: row.suggested_target_project_key ?? null,
+        status: row.status,
+        createdAt: row.created_at,
+        resolvedAt: row.resolved_at,
+      }));
+    },
+
     listCandidates(args?: {
       readonly projectKey?: string;
       readonly status?: CandidateItemDto["status"] | "all" | "resolved";
@@ -800,6 +879,9 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       branch: string | null;
       sessionId: string | null;
       lastInjectedChars: number;
+      lastHarvestedMessageId: string | null;
+      lastHarvestedMessageCount: number;
+      lastHarvestedAt: number | null;
     } | null {
       const row = db
         .prepare("SELECT * FROM evolve_thread_bindings WHERE thread_id = ?")
@@ -811,6 +893,9 @@ export function createEvolveRepoStore(db: SqlDatabase) {
             branch: string | null;
             session_id: string | null;
             last_injected_chars: number;
+            last_harvested_message_id?: string | null;
+            last_harvested_message_count?: number | null;
+            last_harvested_at?: number | null;
           }
         | undefined;
       if (!row) return null;
@@ -821,7 +906,40 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         branch: row.branch,
         sessionId: row.session_id,
         lastInjectedChars: row.last_injected_chars,
+        lastHarvestedMessageId: row.last_harvested_message_id ?? null,
+        lastHarvestedMessageCount: Number(row.last_harvested_message_count ?? 0),
+        lastHarvestedAt: row.last_harvested_at ?? null,
       };
+    },
+
+    updateThreadHarvestWatermark(input: {
+      readonly threadId: string;
+      readonly projectKey: string;
+      readonly worktreeKey?: string | null;
+      readonly lastHarvestedMessageId: string | null;
+      readonly lastHarvestedMessageCount: number;
+      readonly lastHarvestedAt: number;
+    }): void {
+      db.prepare(
+        `INSERT INTO evolve_thread_bindings (
+           thread_id, project_key, worktree_key, worktree_path, branch, session_id,
+           last_injected_chars, last_harvested_message_id, last_harvested_message_count,
+           last_harvested_at, updated_at
+         ) VALUES (?, ?, ?, NULL, NULL, NULL, 0, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           last_harvested_message_id = excluded.last_harvested_message_id,
+           last_harvested_message_count = excluded.last_harvested_message_count,
+           last_harvested_at = excluded.last_harvested_at,
+           updated_at = excluded.updated_at`,
+      ).run(
+        input.threadId,
+        input.projectKey,
+        input.worktreeKey ?? null,
+        input.lastHarvestedMessageId,
+        input.lastHarvestedMessageCount,
+        input.lastHarvestedAt,
+        Date.now(),
+      );
     },
 
     saveSyncSnapshot(projectKey: string, snapshotJson: string): void {

@@ -140,9 +140,13 @@ export function EvolveThreadTab({
         threadId,
         forceModel: true,
       });
+      const settled = res.autoSettledCount ?? 0;
       setStatusNote({
         tone: "ok",
-        text: `Closeout 完成：新增 ${res.candidates.length} 条待审候选`,
+        text:
+          settled > 0
+            ? `Closeout 完成：新增 ${res.candidates.length} 条待审，自动沉淀 ${settled} 条记忆`
+            : `Closeout 完成：新增 ${res.candidates.length} 条待审候选`,
       });
       if (res.candidates.length > 0) {
         setActiveTab("triage");

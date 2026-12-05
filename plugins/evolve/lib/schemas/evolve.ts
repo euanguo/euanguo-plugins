@@ -412,6 +412,12 @@ export const closeoutModeSchema = z.enum([
 ]);
 export type CloseoutMode = z.infer<typeof closeoutModeSchema>;
 
+export const closeoutTriggerPolicySchema = z.enum([
+  "terminal_only",
+  "idle_and_terminal",
+]);
+export type CloseoutTriggerPolicy = z.infer<typeof closeoutTriggerPolicySchema>;
+
 export const projectActivationModeSchema = z.enum([
   "all_except_excluded",
   "allowlist",
@@ -420,7 +426,10 @@ export type ProjectActivationMode = z.infer<typeof projectActivationModeSchema>;
 
 export const evolveSettingsSchema = z.object({
   closeoutMode: closeoutModeSchema,
-  autoCaptureOnIdle: z.boolean(),
+  closeoutTriggerPolicy: closeoutTriggerPolicySchema.default("terminal_only"),
+  autoCaptureOnIdle: z.boolean().default(false),
+  autoSettleLowRiskMemories: z.boolean().default(false),
+  maxCandidatesPerCloseout: z.number().int().min(1).max(15).default(5),
   contextBudgetChars: z.number().int().min(1000).max(28000),
   maxInjectedMemories: z.number().int().min(1).max(30),
   extractorProviderId: z.string().nullable(),
@@ -431,6 +440,25 @@ export const evolveSettingsSchema = z.object({
   disabledProjectKeys: z.array(z.string()).default([]),
 });
 export type EvolveSettingsDto = z.infer<typeof evolveSettingsSchema>;
+
+export const backlogCleanupModeSchema = z.enum([
+  "dedupe",
+  "clear_idle",
+  "clear_all",
+]);
+export type BacklogCleanupMode = z.infer<typeof backlogCleanupModeSchema>;
+
+export const backlogCleanupResultSchema = z.object({
+  mode: backlogCleanupModeSchema,
+  scannedCount: z.number().int().nonnegative(),
+  rejectedCount: z.number().int().nonnegative(),
+  keptCount: z.number().int().nonnegative(),
+  dirtySnapshotCount: z.number().int().nonnegative(),
+  idleNoiseCount: z.number().int().nonnegative(),
+  duplicateCount: z.number().int().nonnegative(),
+  affectedProjects: z.array(z.string()),
+});
+export type BacklogCleanupResultDto = z.infer<typeof backlogCleanupResultSchema>;
 
 export const federatedMemberSummarySchema = z.object({
   dirName: z.string(),

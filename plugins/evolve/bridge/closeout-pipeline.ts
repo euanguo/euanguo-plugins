@@ -1,10 +1,21 @@
 import { existsSync } from "node:fs";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  checkDuplicateCandidate,
+  DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
+  type DedupComparableCandidate,
+  isLowRiskAutoSettleEligible,
+  rankAndCapCandidates,
+  shouldAllowAutomaticCloseout,
+  sliceIncrementalMessages,
+  type ThreadHarvestWatermark,
+} from "../lib/domain/candidate-dedup.ts";
 import type {
   CandidateItemDto,
   CandidateKind,
   CaptureRecordDto,
   CloseoutMode,
+  CloseoutTriggerPolicy,
 } from "../lib/schemas/evolve.ts";
 import type { createEvolveRepoStore } from "../server/db.ts";
 import type {
@@ -52,7 +63,7 @@ export function extractDeclarativeRuleClauses(text: string): string[] {
 
 export function deterministicSignalsFromTranscript(
   messages: readonly ConversationMessage[],
-  dirtyFiles: readonly string[],
+  _dirtyFiles: readonly string[] = [],
 ): Array<{
   readonly kind: CandidateKind;
   readonly title: string;
@@ -88,16 +99,6 @@ export function deterministicSignalsFromTranscript(
         evidence: `Extracted deterministically from user message ${msg.id}`,
       });
     }
-  }
-
-  if (dirtyFiles.length >= 3 && candidates.length === 0) {
-    const sample = dirtyFiles.slice(0, 6).join(", ");
-    candidates.push({
-      kind: "fact",
-      title: `工作区改动摘要 (${dirtyFiles.length} 个文件)`,
-      content: `本轮对话在工作区涉及 ${dirtyFiles.length} 个文件变更，包括: ${sample}`,
-      evidence: `Worktree dirty snapshot (${dirtyFiles.length} files)`,
-    });
   }
 
   return candidates;
@@ -297,6 +298,10 @@ export async function runCloseoutCapturePipeline(args: {
   readonly threadId: string;
   readonly trigger: CaptureRecordDto["trigger"];
   readonly closeoutMode: CloseoutMode;
+  readonly closeoutTriggerPolicy?: CloseoutTriggerPolicy;
+  readonly autoCaptureOnIdle?: boolean;
+  readonly autoSettleLowRiskMemories?: boolean;
+  readonly maxCandidatesPerCloseout?: number;
   readonly extractorProviderId: string | null;
   readonly extractorModel: string | null;
   readonly extractorReasoningLevel?: string | null;
@@ -304,51 +309,101 @@ export async function runCloseoutCapturePipeline(args: {
 }): Promise<{
   readonly capture: CaptureRecordDto;
   readonly candidates: CandidateItemDto[];
-}> {
+  readonly autoSettledCount: number;
+} | null> {
   const transcript = await readThreadTranscriptViaSdk(args.bb, args.threadId);
   const now = Date.now();
   const dirtyCount = args.worktreeDirtyFiles.length;
+  const binding = args.store.getThreadBinding(args.threadId);
+  const watermark: ThreadHarvestWatermark | null = binding
+    ? {
+        lastHarvestedMessageId: binding.lastHarvestedMessageId,
+        lastHarvestedMessageCount: binding.lastHarvestedMessageCount,
+        lastHarvestedAt: binding.lastHarvestedAt,
+      }
+    : null;
+
+  const incrementalMessages = sliceIncrementalMessages(
+    transcript.messages,
+    watermark,
+  );
+  const gate = shouldAllowAutomaticCloseout({
+    trigger: args.trigger,
+    forceModel: args.forceModel,
+    triggerPolicy: args.closeoutTriggerPolicy ?? "terminal_only",
+    autoCaptureOnIdle: args.autoCaptureOnIdle ?? false,
+    watermark,
+    newMessageCount: incrementalMessages.length,
+    now,
+  });
+  if (!gate.allow) {
+    return null;
+  }
+
+  const isManual = Boolean(args.forceModel || args.trigger === "manual");
+  const messagesToAnalyze =
+    incrementalMessages.length >= 2
+      ? incrementalMessages
+      : isManual && !watermark?.lastHarvestedAt
+        ? transcript.messages.slice(-40)
+        : incrementalMessages;
+
+  // Build semantic dedup corpus from recent pending/resolved candidates + active memories.
+  const dedupCorpus: DedupComparableCandidate[] = args.store
+    .listCandidatesForDedup(args.projectKey, 500)
+    .map((c) => ({
+      id: c.id,
+      threadId: c.threadId,
+      kind: c.kind,
+      content: c.content,
+      evidence: c.evidence,
+    }));
+
+  if (args.upstream && existsSync(args.evolveRoot)) {
+    const memDbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
+    if (existsSync(memDbPath)) {
+      const mem = new args.upstream.memory.MemoryStore(memDbPath, { readOnly: true });
+      try {
+        for (const r of mem.list({ status: "active", limit: 100 }).results) {
+          dedupCorpus.push({
+            id: r.id,
+            threadId: null,
+            kind: r.type,
+            content: r.content,
+            evidence: null,
+          });
+        }
+      } finally {
+        mem.close();
+      }
+    }
+  }
+
+  interface StagedProposal extends DedupComparableCandidate {
+    readonly id: string;
+    readonly source: CandidateItemDto["source"];
+    readonly kind: CandidateKind;
+    readonly title: string;
+    readonly hasWikiRelation: boolean;
+  }
+
+  const staged: StagedProposal[] = [];
 
   const detSignals = deterministicSignalsFromTranscript(
-    transcript.messages,
+    messagesToAnalyze,
     args.worktreeDirtyFiles,
   );
-  const createdCandidates: CandidateItemDto[] = [];
-
   for (const sig of detSignals) {
-    if (
-      args.store.hasMatchingCandidate({
-        projectKey: args.projectKey,
-        kind: sig.kind,
-        content: sig.content,
-        threadId: args.threadId,
-        dirtySummaryOnly: sig.evidence.startsWith("Worktree dirty snapshot"),
-      })
-    ) {
-      continue;
-    }
-    const cand: CandidateItemDto = {
+    staged.push({
       id: `cand_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-      projectKey: args.projectKey,
-      worktreeKey: args.worktreeKey,
       threadId: args.threadId,
       source: "deterministic",
       kind: sig.kind,
       title: sig.title,
       content: sig.content,
       evidence: sig.evidence,
-      suggestedTargetProjectKey: inferSuggestedTargetProjectKey({
-        title: sig.title,
-        content: sig.content,
-        memberDirToProjectKey: args.memberDirToProjectKey,
-        dirtyFilesByMember: args.dirtyFilesByMember,
-      }),
-      status: "pending",
-      createdAt: now,
-      resolvedAt: null,
-    };
-    args.store.insertCandidate(cand);
-    createdCandidates.push(cand);
+      hasWikiRelation: false,
+    });
   }
 
   let extractedWithModel = false;
@@ -356,13 +411,15 @@ export async function runCloseoutCapturePipeline(args: {
     args.forceModel ||
     args.closeoutMode === "always_model" ||
     (args.closeoutMode === "threshold_model" &&
-      (dirtyCount >= 2 || transcript.messages.length >= 4));
+      (args.trigger === "thread.archived"
+        ? messagesToAnalyze.length >= 2
+        : dirtyCount >= 2 || messagesToAnalyze.length >= 6));
 
   if (
     shouldRunModel &&
     args.upstream?.closeout &&
     args.bbProjectId &&
-    transcript.messages.length >= 2 &&
+    messagesToAnalyze.length >= 2 &&
     existsSync(args.evolveRoot)
   ) {
     try {
@@ -382,7 +439,7 @@ export async function runCloseoutCapturePipeline(args: {
         {
           host: "bb",
           session: args.threadId,
-          messages: transcript.messages,
+          messages: messagesToAnalyze,
         },
         () => llm,
       );
@@ -390,40 +447,24 @@ export async function runCloseoutCapturePipeline(args: {
 
       for (const upstreamCand of harvest.candidates) {
         const mappedKind = mapUpstreamCandidateKind(upstreamCand.candidate_kind);
-        if (
-          args.store.hasMatchingCandidate({
-            projectKey: args.projectKey,
-            kind: mappedKind,
-            content: upstreamCand.content,
-          })
-        ) {
-          continue;
-        }
         const candTitle =
           upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
           "Closeout 候选记忆";
-        const cand: CandidateItemDto = {
+        const hasWikiRelation = Boolean(
+          upstreamCand.matched_entry ||
+            (upstreamCand.related_entries &&
+              upstreamCand.related_entries.length > 0),
+        );
+        staged.push({
           id: `hc_${harvest.id}_${upstreamCand.id}`,
-          projectKey: args.projectKey,
-          worktreeKey: args.worktreeKey,
           threadId: args.threadId,
           source: "upstream-harvest",
           kind: mappedKind,
           title: candTitle,
           content: upstreamCand.content,
           evidence: upstreamCand.sources.join(", ") || null,
-          suggestedTargetProjectKey: inferSuggestedTargetProjectKey({
-            title: candTitle,
-            content: upstreamCand.content,
-            memberDirToProjectKey: args.memberDirToProjectKey,
-            dirtyFilesByMember: args.dirtyFilesByMember,
-          }),
-          status: "pending",
-          createdAt: Date.now(),
-          resolvedAt: null,
-        };
-        args.store.insertCandidate(cand);
-        createdCandidates.push(cand);
+          hasWikiRelation,
+        });
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -433,10 +474,126 @@ export async function runCloseoutCapturePipeline(args: {
     }
   }
 
+  // Filter against historical corpus (pending + resolved + active memories), then rank & cap.
+  const freshProposals: StagedProposal[] = [];
+  for (const proposal of staged) {
+    if (
+      args.store.hasMatchingCandidate({
+        projectKey: args.projectKey,
+        kind: proposal.kind,
+        content: proposal.content,
+        threadId: args.threadId,
+      })
+    ) {
+      continue;
+    }
+    const dup = checkDuplicateCandidate(proposal, dedupCorpus);
+    if (dup.duplicate) continue;
+    freshProposals.push(proposal);
+  }
+
+  const capped = rankAndCapCandidates(
+    freshProposals,
+    args.maxCandidatesPerCloseout ?? DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
+  );
+
+  const createdCandidates: CandidateItemDto[] = [];
+  let autoSettledCount = 0;
+  const autoSettleEnabled = Boolean(args.autoSettleLowRiskMemories);
+  let autoMemStore: InstanceType<UpstreamCoreBundle["memory"]["MemoryStore"]> | null =
+    null;
+
+  try {
+    for (const item of capped) {
+      const canAutoSettle =
+        autoSettleEnabled &&
+        args.upstream !== null &&
+        existsSync(args.evolveRoot) &&
+        isLowRiskAutoSettleEligible({
+          kind: item.kind,
+          hasWikiRelation: item.hasWikiRelation,
+        });
+
+      const suggestedTargetProjectKey = inferSuggestedTargetProjectKey({
+        title: item.title,
+        content: item.content,
+        memberDirToProjectKey: args.memberDirToProjectKey,
+        dirtyFilesByMember: args.dirtyFilesByMember,
+      });
+
+      if (canAutoSettle && args.upstream) {
+        if (!autoMemStore) {
+          const dbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
+          autoMemStore = new args.upstream.memory.MemoryStore(dbPath);
+        }
+        await autoMemStore.put({
+          content:
+            item.title === item.content
+              ? item.content
+              : `${item.title}: ${item.content}`,
+          type: item.kind,
+          scene: "bb-closeout-auto",
+          session: args.threadId,
+          priority: 5,
+        });
+        const settled: CandidateItemDto = {
+          id: item.id,
+          projectKey: args.projectKey,
+          worktreeKey: args.worktreeKey,
+          threadId: args.threadId,
+          source: item.source,
+          kind: item.kind,
+          title: item.title,
+          content: item.content,
+          evidence: item.evidence,
+          suggestedTargetProjectKey,
+          status: "approved_memory",
+          createdAt: now,
+          resolvedAt: now,
+        };
+        args.store.insertCandidate(settled);
+        autoSettledCount += 1;
+        continue;
+      }
+
+      const cand: CandidateItemDto = {
+        id: item.id,
+        projectKey: args.projectKey,
+        worktreeKey: args.worktreeKey,
+        threadId: args.threadId,
+        source: item.source,
+        kind: item.kind,
+        title: item.title,
+        content: item.content,
+        evidence: item.evidence,
+        suggestedTargetProjectKey,
+        status: "pending",
+        createdAt: now,
+        resolvedAt: null,
+      };
+      args.store.insertCandidate(cand);
+      createdCandidates.push(cand);
+    }
+  } finally {
+    autoMemStore?.close();
+  }
+
+  // Advance per-thread harvest watermark so processed messages are never re-harvested.
+  const latestMsgId = transcript.messages.at(-1)?.id ?? watermark?.lastHarvestedMessageId ?? null;
+  args.store.updateThreadHarvestWatermark({
+    threadId: args.threadId,
+    projectKey: args.projectKey,
+    worktreeKey: args.worktreeKey,
+    lastHarvestedMessageId: latestMsgId,
+    lastHarvestedMessageCount: transcript.messages.length,
+    lastHarvestedAt: now,
+  });
+
   const summaryParts = [
-    `${transcript.messages.length} 条消息`,
-    `${dirtyCount} 个脏文件`,
-    extractedWithModel ? "已调用模型 Closeout 提炼" : "轻量确定性捕获",
+    `增量 ${messagesToAnalyze.length}/${transcript.messages.length} 条消息`,
+    ...(dirtyCount > 0 ? [`${dirtyCount} 个脏文件`] : []),
+    extractedWithModel ? "终态模型提炼" : "轻量确定性捕获",
+    ...(autoSettledCount > 0 ? [`自动沉淀 ${autoSettledCount} 条记忆`] : []),
   ];
 
   const capture: CaptureRecordDto = {
@@ -454,7 +611,7 @@ export async function runCloseoutCapturePipeline(args: {
   };
   args.store.insertCapture(capture);
 
-  return { capture, candidates: createdCandidates };
+  return { capture, candidates: createdCandidates, autoSettledCount };
 }
 
 export async function resolveCandidateAction(args: {
