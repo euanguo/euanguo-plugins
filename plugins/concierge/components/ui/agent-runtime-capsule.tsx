@@ -336,7 +336,7 @@ export function AgentRuntimeCapsule({
                 showPresets
                 settings={settings}
                 costGuardedProviders={
-                  settings?.costGuardedProviders ?? ["antigravity-cli"]
+                  settings?.costGuardedProviders ?? ["antigravity-cli", "antigravity-pro"]
                 }
                 autoLabel={
                   locale === "zh" ? "跟随全局默认" : "Global Default"

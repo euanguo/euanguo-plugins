@@ -19,7 +19,7 @@
 3. **Unrestricted Provider & Permission Resolution (`lib/domain/permission-routing.ts`)**:
    - Removes hardcoded `CODE_PROVIDERS` allowlists and `full` mode bans.
    - `resolvePermissionMode` inspects the provider's `capabilities.permissionModes` from `bb.sdk.providers.list()` and selects `full` cleanly when `pi` (or another `full`-only provider) requires it, or fits `auto`/`accept-edits` + model `sessionOptions` when available.
-   - `resolveWorkerModel` supports `costGuardedProviders` to prevent high-cost models (such as `antigravity-cli`) from entering automatic rate-limit fallback chains unless explicitly selected.
+   - `resolveWorkerModel` supports `costGuardedProviders` to prevent high-cost models (such as `antigravity-cli` / `antigravity-pro`) from entering automatic rate-limit fallback chains unless explicitly selected.
 
 ---
 

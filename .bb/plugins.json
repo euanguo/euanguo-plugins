@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "name": "euanguo-plugins",
   "plugins": [
-    { "name": "antigravity-cli", "source": "./plugins/antigravity-cli" },
+    { "name": "antigravity-pro", "source": "./plugins/antigravity-pro" },
     { "name": "chatgpt-skin", "source": "./plugins/chatgpt-skin" },
     { "name": "concierge", "source": "./plugins/concierge" },
     { "name": "evolve", "source": "./plugins/evolve" },

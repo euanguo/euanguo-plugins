@@ -165,7 +165,7 @@ export function resolveModelPresetSelection(args: {
   >;
 }): { providerId: string; model: string; reasoning: string | null } | null {
   const guarded = new Set(
-    args.settings?.costGuardedProviders ?? ["antigravity-cli"],
+    args.settings?.costGuardedProviders ?? ["antigravity-cli", "antigravity-pro"],
   );
   const available = args.providers.filter(
     (p) => p.available && p.models.length > 0,

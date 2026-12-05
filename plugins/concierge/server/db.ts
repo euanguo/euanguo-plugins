@@ -18,7 +18,7 @@ export const CONCIERGE_MIGRATIONS: string[] = [
     timezone                   TEXT NOT NULL DEFAULT 'UTC',
     daily_autonomy_budget      INTEGER NOT NULL DEFAULT 40,
     global_paused              INTEGER NOT NULL DEFAULT 0,
-    cost_guarded_providers_json TEXT NOT NULL DEFAULT '["antigravity-cli"]',
+    cost_guarded_providers_json TEXT NOT NULL DEFAULT '["antigravity-cli","antigravity-pro"]',
     fallback_chain_json        TEXT NOT NULL DEFAULT '[]',
     reset_at_tokens            INTEGER NOT NULL DEFAULT 128000,
     owner_name                 TEXT NOT NULL DEFAULT '',

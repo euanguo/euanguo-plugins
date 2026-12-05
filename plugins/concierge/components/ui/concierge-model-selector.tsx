@@ -200,7 +200,7 @@ function formatPresetModelDisplay(
 export function ConciergeModelSelector({
   value,
   providers,
-  costGuardedProviders = ["antigravity-cli"],
+  costGuardedProviders = ["antigravity-cli", "antigravity-pro"],
   autoLabel,
   fallbackSummary,
   fallbackProviderId,
