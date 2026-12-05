@@ -20,6 +20,9 @@ import { createSubagentController } from "./subagents.ts";
 import { BoundedSet, sanitizeSubprocessEnv } from "./runtime-primitives.ts";
 import { readSwarmBoard } from "./swarm-board.ts";
 import { hostContract } from "./swarm-contract.ts";
+import { createTelemetryBridgeEnricher } from "./telemetry-bridge.ts";
+import { telemetryHostContract } from "./telemetry-contract.ts";
+import { readThreadArtifactPreview, readThreadLocalTelemetry } from "./telemetry-local.ts";
 import { readAntigravityProviderUsage } from "./usage.ts";
 import { createQuotaLimitTracker } from "./quota-limit.ts";
 import {
@@ -91,6 +94,7 @@ let rawStdoutWrite: typeof process.stdout.write | null = null;
 let trackerInstance: ReturnType<typeof createBackgroundTaskTracker> | null = null;
 let autoCompactionInstance: ReturnType<typeof createAutoCompactionTracker> | null = null;
 let turnStabilityInstance: ReturnType<typeof createTurnStabilityController> | null = null;
+let telemetryBridgeInstance: ReturnType<typeof createTelemetryBridgeEnricher> | null = null;
 let profileBindings: ReturnType<typeof createProfileBindings> | undefined;
 let sessionInstructions: ReturnType<typeof createSessionInstructionsCoordinator> | undefined;
 let quotaLimits: ReturnType<typeof createQuotaLimitTracker> | undefined;
@@ -145,6 +149,13 @@ function getTurnStability() {
     });
   }
   return turnStabilityInstance;
+}
+
+function getTelemetryBridge() {
+  if (!telemetryBridgeInstance) {
+    telemetryBridgeInstance = createTelemetryBridgeEnricher();
+  }
+  return telemetryBridgeInstance;
 }
 
 const unscopedSandboxEscapeIds = new BoundedSet<string>(MAX_TRACKED_SANDBOX_ESCAPES);
@@ -595,6 +606,7 @@ function processBridgeOutputLine(line: string): string[] {
     if (streamChanged) params.deltas = quotaChecked;
   }
   const compactionChanged = getAutoCompactionTracker().processStdoutMessage(message);
+  const telemetryEnriched = getTelemetryBridge().processStdoutMessage(message);
   const stabilityOutcome = turnStabilityInstance ? turnStabilityInstance.processStdoutMessage(message) : "unchanged";
   if (stabilityOutcome === "drop") return [];
   if (message?.method === "thread/delta" && typeof params?.threadId === "string" && Array.isArray(params.deltas)) {
@@ -612,6 +624,7 @@ function processBridgeOutputLine(line: string): string[] {
     modesChanged ||
     descriptionsChanged ||
     compactionChanged ||
+    telemetryEnriched ||
     tasksChanged ||
     streamChanged ||
     stabilityOutcome === "modified"
@@ -675,6 +688,7 @@ function threadLifecycles(): readonly (ThreadLifecycle | null | undefined)[] {
       dispose: sessionInstructions.dispose,
     },
     autoCompactionInstance,
+    telemetryBridgeInstance,
     trackerInstance,
     turnStabilityInstance && {
       onSessionEnded: (threadId) => {
@@ -702,6 +716,7 @@ function disposeTracker(): void {
   for (const tracker of threadLifecycles()) tracker?.dispose();
   trackerInstance = null;
   autoCompactionInstance = null;
+  telemetryBridgeInstance = null;
   turnStabilityInstance = null;
   profileBindings = undefined;
   sessionInstructions = undefined;
@@ -929,6 +944,7 @@ export const experimental_providerBridge = {
         threadId !== undefined && nativeAutoOffered.has(threadId),
       );
       getAutoCompactionTracker().handleInboundRequest(enriched);
+      getTelemetryBridge().handleInboundRequest(enriched);
       const closeDeltas = getBackgroundTaskTracker().handleInboundRequest(enriched);
       if (closeDeltas.length > 0 && threadId !== undefined) {
         emitDeltas(threadId, closeDeltas);
@@ -955,11 +971,20 @@ export const experimental_providerBridge = {
 export default experimental_defineHostEntry({
   contract: {
     ...hostContract,
+    ...telemetryHostContract,
     ...experimental_nativeRootsHostContract,
   },
   handlers: {
     readSwarmBoard: ({ providerThreadId }) =>
       readSwarmBoard(providerThreadId, {
+        appDataDir: getProfileBindings().getAppDataDir(providerThreadId.trim()),
+      }),
+    readThreadLocalTelemetry: ({ providerThreadId }) =>
+      readThreadLocalTelemetry(providerThreadId, {
+        appDataDir: getProfileBindings().getAppDataDir(providerThreadId.trim()),
+      }),
+    readThreadArtifactPreview: ({ providerThreadId, relativePath, mode }) =>
+      readThreadArtifactPreview(providerThreadId, relativePath, mode, {
         appDataDir: getProfileBindings().getAppDataDir(providerThreadId.trim()),
       }),
     readAuthStateStamp: () => ({

@@ -18,6 +18,15 @@
 - **Compaction & Quotas (`auto-compaction.ts`, `quota-limit.ts`)**:
   - Surfaces manual `/compact` and auto-compaction checkpoints in thread timelines, and buffers model/account quota exhaustion notices (`5h`/`7d` windows).
 
+## Telemetry, Plan Progress & Artifacts UI (Pure Read-Only)
+- **Sticky Plan Progress Card (`ui-plan-card.tsx`, `telemetry-db.ts`, `dialect.ts`)**:
+  - Reads `update_steps`, `enter_plan_mode`, and `exit_plan_mode` from thread events (with read-only transcript fallback) to display a collapsible live step progress stack card above the Composer, plus clean de-noised timeline tool cards (`ui-tool-renderer.tsx`) with one-click `Raw` fallback toggle.
+- **Usage, Cache Telemetry, Retries & Artifacts (`ui-artifacts-tab.tsx`, `ui-telemetry-slots.tsx`, `telemetry-local.ts`)**:
+  - Adds a fixed **Artifacts** thread side-panel tab with three focused sections: **Deliverables** (`implementation_plan.md`, `UserFacing` docs, `RequestFeedback` pending confirmation callout, `ImageLightbox` gallery, collapsed `steps/*/output.txt`), **Metrics & Skills** (Prompt Cache hit ratio & sharp drop alerts, `CHECKPOINT` compaction ledger, live `ERROR_MESSAGE` API retry indicator, crash log correlation, loaded `SKILL.md` chips), and **Coordination** (native subagents, `schedule` timers matched with `messages/`, `bbtools_thread_*` child threads with timeout alerts).
+  - Contributes thread Info rows, upper-right Context Card rows, Composer Attention/Runtime segments, batch-queried sidebar thread telemetry pills (`showSidebarTelemetryBadges`), per-turn model tags, and a right-edge Milestones navigation rail.
+- **Optional Opt-In Bridge Delta Enrichment (`telemetry-bridge.ts`)**:
+  - Strictly disabled by default (`enrichNativeBridgeDeltas: false` preserves 100% pure read-only operation). When opted in, upgrades live `update_steps` deltas into suppressed `planSteps` and forwards incremental token `usage` and retry `provider.error` events.
+
 ## Swarm Board UI, Skills & Maintenance
 - **Swarm Board (`app.tsx`, `swarm-board.ts`)**:
   - Side-panel tab + thread context header summary showing coordinator plans, member phases, and live filterable board messages; auto-opens once when `/swarm` starts (`autoOpenSwarmBoard`).

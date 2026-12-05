@@ -21,6 +21,27 @@ import {
   ANTIGRAVITY_PROVIDER_ID,
   createThreadErrorRowStatusController,
 } from "./thread-error-status.ts";
+import { ARTIFACTS_TAB_REF } from "./ui-telemetry-hooks.ts";
+import { AntigravityPlanBanner } from "./ui-plan-card.tsx";
+import {
+  AntigravityArtifactsTab,
+  useArtifactsTabVisible,
+} from "./ui-artifacts-tab.tsx";
+import { AntigravityToolRenderer } from "./ui-tool-renderer.tsx";
+import {
+  AntigravityAttentionDetails,
+  AntigravityAttentionSummary,
+  AntigravityContextCardRows,
+  AntigravityInfoRows,
+  AntigravityMessageMeta,
+  AntigravityMilestonesRail,
+  AntigravityRuntimeDetails,
+  AntigravityRuntimeSummary,
+  AntigravityThreadRowBadge,
+  useAntigravityRowMetadata,
+  useAttentionSegmentVisible,
+  useRuntimeSegmentVisible,
+} from "./ui-telemetry-slots.tsx";
 
 const errorRowStatusController = createThreadErrorRowStatusController(ANTIGRAVITY_PROVIDER_ID);
 
@@ -535,5 +556,88 @@ export default definePluginApp((app) => {
     group: "2_swarm",
     useVisible: useSwarmContextSegmentVisible,
     summary: SwarmContextSummary,
+  });
+
+  app.composer.customize({
+    id: "antigravity-plan",
+    scopes: ["thread"],
+    banners: [
+      {
+        id: "plan-card",
+        chrome: "bare",
+        component: AntigravityPlanBanner,
+      },
+    ],
+  });
+
+  app.slots.experimental_tab({
+    id: "artifacts",
+    title: "Artifacts",
+    icon: "Layers",
+    tooltip: "Antigravity 交付物、用量与协同",
+    layout: "flush",
+    context: { kind: "thread" },
+    availability: "fixed",
+    experimental_target: ARTIFACTS_TAB_REF.experimental_target,
+    useVisible: useArtifactsTabVisible,
+    component: AntigravityArtifactsTab,
+  });
+
+  app.slots.experimental_timelineRenderer({
+    kind: "tool",
+    component: AntigravityToolRenderer,
+  });
+
+  app.slots.experimental_threadInfoRow({
+    id: "antigravity-telemetry",
+    group: "4_antigravity",
+    order: 1,
+    component: AntigravityInfoRows,
+  });
+
+  app.slots.experimental_threadContextCardRow({
+    id: "antigravity-telemetry",
+    group: "4_antigravity",
+    order: 1,
+    component: AntigravityContextCardRows,
+  });
+
+  app.slots.experimental_threadContextSegment({
+    id: "antigravity-attention",
+    title: "Antigravity 待处理",
+    group: "2_antigravity_a",
+    order: 1,
+    useVisible: useAttentionSegmentVisible,
+    summary: AntigravityAttentionSummary,
+    details: AntigravityAttentionDetails,
+  });
+
+  app.slots.experimental_threadContextSegment({
+    id: "antigravity-runtime",
+    title: "Antigravity 协同",
+    group: "2_antigravity_b",
+    order: 2,
+    useVisible: useRuntimeSegmentVisible,
+    summary: AntigravityRuntimeSummary,
+    details: AntigravityRuntimeDetails,
+  });
+
+  app.slots.experimental_threadRowMetadata({
+    id: "antigravity-telemetry",
+    order: 20,
+    useData: useAntigravityRowMetadata,
+    component: AntigravityThreadRowBadge,
+  });
+
+  app.slots.experimental_messageMetadata({
+    id: "antigravity-telemetry",
+    placement: "actionRow",
+    component: AntigravityMessageMeta,
+  });
+
+  app.slots.experimental_threadRail({
+    id: "antigravity-milestones",
+    order: 10,
+    component: AntigravityMilestonesRail,
   });
 });

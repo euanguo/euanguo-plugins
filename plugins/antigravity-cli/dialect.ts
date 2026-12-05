@@ -90,6 +90,10 @@ export const CANONICAL_ANTIGRAVITY_TOOLS: ReadonlySet<string> = new Set([
   // Background tasks & scheduling
   "manage_task",
   "schedule",
+  // Plan lifecycle
+  "update_steps",
+  "enter_plan_mode",
+  "exit_plan_mode",
   // User interaction
   "ask_question",
 ]);
@@ -353,6 +357,17 @@ export function inferAntigravityToolName(event: {
     // Has questions (array) -> "ask_question"
     if (Array.isArray(rawInput.questions)) {
       return "ask_question";
+    }
+
+    // Plan lifecycle structural detection
+    if (
+      Array.isArray(rawInput.steps) ||
+      (typeof rawInput.steps === "string" && rawInput.steps.trim().startsWith("["))
+    ) {
+      return "update_steps";
+    }
+    if (typeof rawInput.plan === "string" && Object.keys(rawInput).length === 1) {
+      return "exit_plan_mode";
     }
 
     // Has Path and (Target or Replacement) -> "edit_file"
@@ -1496,6 +1511,122 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
         item: {
           type: "tool",
           tool: "swarm_wait",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "update_steps": {
+      let stepCount = 0;
+      let doneCount = 0;
+      let activeTitle: string | undefined;
+      let stepsSource: unknown = rawInput.steps;
+      if (typeof stepsSource === "string") {
+        try {
+          stepsSource = JSON.parse(stepsSource);
+        } catch {
+          stepsSource = undefined;
+        }
+      }
+      if (Array.isArray(stepsSource)) {
+        for (const entry of stepsSource) {
+          if (!entry || typeof entry !== "object") continue;
+          const obj = entry as Record<string, unknown>;
+          const title = typeof obj.title === "string" ? obj.title.trim() : "";
+          if (!title) continue;
+          stepCount += 1;
+          if (obj.status === "done" || obj.status === "skipped" || obj.status === "completed") {
+            doneCount += 1;
+          } else if (
+            !activeTitle &&
+            (obj.status === "in_progress" || obj.status === "active")
+          ) {
+            activeTitle = title;
+          }
+        }
+      }
+      const progressPrefix = stepCount > 0 ? `${doneCount}/${stepCount}` : undefined;
+      const cardTitle = progressPrefix
+        ? activeTitle
+          ? `${progressPrefix} · ${activeTitle}`
+          : `Plan steps (${progressPrefix})`
+        : "Update plan steps";
+
+      const presentation: DialectPresentation = {
+        label: { pending: "Updating plan", completed: "Updated plan" },
+        icon: { glyph: "ListTodo" },
+        title: cardTitle.length > 88 ? `${cardTitle.slice(0, 85)}...` : cardTitle,
+      };
+
+      return {
+        kind: "tool_use",
+        tool: "update_steps",
+        detail: activeTitle ?? progressPrefix ?? null,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "update_steps",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "enter_plan_mode": {
+      const reason =
+        typeof rawInput.reason === "string" && rawInput.reason.trim()
+          ? rawInput.reason.trim()
+          : undefined;
+      const firstLine = reason ? reason.split(/\r?\n/, 1)[0].trim() : undefined;
+      const presentation: DialectPresentation = {
+        label: { pending: "Entering plan mode", completed: "Entered plan mode" },
+        icon: { glyph: "Workflow" },
+        title: firstLine
+          ? firstLine.length > 88
+            ? `${firstLine.slice(0, 85)}...`
+            : firstLine
+          : "Enter plan mode",
+        ...(reason && reason !== firstLine ? { detail: truncatePresentationDetail(reason) } : {}),
+      };
+      return {
+        kind: "tool_use",
+        tool: "enter_plan_mode",
+        detail: reason ? truncatePresentationDetail(reason) : null,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "enter_plan_mode",
+          args: event.rawInput,
+        },
+      };
+    }
+
+    case "exit_plan_mode": {
+      const plan =
+        typeof rawInput.plan === "string" && rawInput.plan.trim() ? rawInput.plan.trim() : undefined;
+      const firstLine = plan
+        ? plan
+            .split(/\r?\n/)
+            .map((line) => line.replace(/^#+\s*/, "").trim())
+            .find((line) => line.length > 0 && !/^[-=]{3,}$/.test(line))
+        : undefined;
+      const presentation: DialectPresentation = {
+        label: { pending: "Finalizing plan", completed: "Presented plan" },
+        icon: { glyph: "FileText" },
+        title: firstLine
+          ? firstLine.length > 88
+            ? `${firstLine.slice(0, 85)}...`
+            : firstLine
+          : "Present plan",
+        ...(plan ? { detail: truncatePresentationDetail(plan) } : {}),
+      };
+      return {
+        kind: "tool_use",
+        tool: "exit_plan_mode",
+        detail: firstLine ?? null,
+        presentation,
+        item: {
+          type: "tool",
+          tool: "exit_plan_mode",
           args: event.rawInput,
         },
       };

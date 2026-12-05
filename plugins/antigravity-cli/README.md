@@ -19,9 +19,11 @@ Full-featured BB provider plugin (`v0.3.0`) for Google's official Antigravity CL
 - **Quotas & Usage Tracking (`usage.ts`, `quota-limit.ts`, `auth-state.ts`, `auth-reload.ts`)**:
   - Normalizes `agy -p /usage --output-format json` windows ordered `5h` before `7d` (`Gemini`, `Claude/GPT`, `Argon`), detects expired/unauthenticated/API-key states, and auto-invalidates caches via non-secret file-stat stamps when active profiles or logins change.
   - Surfaces structured quota-exhaustion notices (`5h`/`7d` reset countdowns) without false-positiving on normal markdown prose.
-- **Swarm Board & Error Indicators (`app.tsx`, `swarm-board.ts`, `swarm-contract.ts`, `thread-error-status.ts`)**:
-  - Renders a live **Swarm** side-panel tab and header context summary reading local swarm rosters, coordinator plans, and message feeds, auto-opening once when `/swarm` starts.
-  - Maintains visible sidebar error badges on failed `antigravity-cli` threads until recovery.
+- **Swarm Board, Thread Telemetry & Artifacts UI (`app.tsx`, `swarm-board.ts`, `telemetry-db.ts`, `telemetry-local.ts`, `ui-*.tsx`)**:
+  - Renders a sticky collapsible **Plan Progress Card** above the Composer (`update_steps`, `enter_plan_mode`, `exit_plan_mode`) plus de-noised timeline tool cards (`ui-tool-renderer.tsx`) with `Raw` payload toggle.
+  - Provides a fixed **Artifacts** side-panel tab surfacing deliverables (`UserFacing`, `RequestFeedback` alerts, Markdown & `ImageLightbox` previews), Prompt Cache / compaction / live API retry telemetry, loaded `SKILL.md` badges, subagents, `schedule` timers, and `bbtools_thread_*` child threads.
+  - Adds Info rows, Context Card rows, Attention/Runtime segments, sidebar telemetry badges, message model tags, and a right-edge Milestones rail—all via read-only BB event queries and read-only local thread metadata (`enrichNativeBridgeDeltas` stays strictly opt-in `false` by default).
+  - Keeps the live **Swarm** tab and persistent failed-thread error indicators in the sidebar.
 - **Background Tasks, Orphan Commands & Async Turn Stability (`background-tasks.ts`, `turn-stability.ts`)**:
   - Tracks background shell commands and subagents across restarts with atomic file locks, settles orphan `run_command` executions, detects repeated silent-failure loops, and extends quiet tolerance (`agentTurnQuietSeconds`, `5–300s`).
 - **Skills, Native Roots & Maintenance (`native-roots.ts`, `maintenance.ts`, `profile-bindings.ts`)**:
@@ -37,6 +39,9 @@ Configure in **Settings -> Installed plugins -> Antigravity CLI**:
 | `processPerSession` | boolean | `true` | Isolate each session with `--process-per-session` |
 | `agentTurnQuietSeconds` | number | `30` | Async agent turn quiet timeout (`5–300` seconds) |
 | `autoOpenSwarmBoard` | boolean | `true` | Auto-open Swarm tab once when `/swarm` starts |
+| `showPlanProgressCard` | boolean | `true` | Show live collapsible plan progress card above Composer |
+| `showSidebarTelemetryBadges` | boolean | `true` | Show compact plan/retry/background badges in sidebar rows |
+| `enrichNativeBridgeDeltas` | boolean | `false` | Opt-in: inject `planSteps`/`usage`/`provider.error` deltas in bridge |
 | `commandDescriptionsEnabled` | boolean | `true` | Use plain-English `toolSummary` as command titles |
 | `subagentsDisabled` | boolean | `false` | Redirect delegation to BB threads instead of CLI subagents |
 | `acceptEditsApproval` | select | `"ask"` | `"ask"`, `"auto-in-sandbox"`, or `"auto-all"` |

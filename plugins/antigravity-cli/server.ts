@@ -3,9 +3,11 @@ import { BoundedMap } from "./runtime-primitives.ts";
 import { registerAntigravityAuthReload } from "./auth-reload.ts";
 import { ANTIGRAVITY_ACP_DIALECT_ID } from "./dialect.ts";
 import { emptySwarmBoardSnapshot, hostContract, swarmRpcContract } from "./swarm-contract.ts";
+import { telemetryHostContract, telemetryRpcContract } from "./telemetry-contract.ts";
+import { createTelemetryService, type HostTelemetryBridge } from "./telemetry-db.ts";
 import { registerAntigravityUsageSource } from "./usage.ts";
 
-export { swarmRpcContract };
+export { swarmRpcContract, telemetryRpcContract };
 
 const PROVIDER_ID = "antigravity-cli";
 const MAX_THREAD_IDENTITY_CACHE = 256;
@@ -38,8 +40,12 @@ interface CachedThreadTarget {
 }
 
 export default async function antigravity(bb: BbPluginApi) {
+  const combinedHostContract = {
+    ...hostContract,
+    ...telemetryHostContract,
+  } as const;
   const hostClient = bb.hosts?.experimental_client
-    ? bb.hosts.experimental_client({ contract: hostContract })
+    ? bb.hosts.experimental_client({ contract: combinedHostContract })
     : null;
   const usageSource = registerAntigravityUsageSource(bb, {
     readHostAuthStamp: hostClient
@@ -62,7 +68,7 @@ export default async function antigravity(bb: BbPluginApi) {
     onReload: usageSource.clearCache,
   });
 
-  if (hostClient && bb.rpc?.register) {
+  if (bb.rpc?.register) {
     const threadIdentityCache = new BoundedMap<string, CachedThreadTarget>(MAX_THREAD_IDENTITY_CACHE);
     let threadEventsRevision = 0;
 
@@ -139,37 +145,118 @@ export default async function antigravity(bb: BbPluginApi) {
       return target;
     }
 
-    bb.rpc.register(swarmRpcContract, {
-      async getSwarmBoard({ threadId }, context) {
-        const target = await resolveThreadTarget(threadId, context.experimental_signal);
-        if (!target) return emptySwarmBoardSnapshot(null);
-        try {
-          return await hostClient.call(
-            "readSwarmBoard",
-            { providerThreadId: target.providerThreadId },
-            { hostId: target.hostId, signal: context.experimental_signal },
-          );
-        } catch (error) {
-          bb.log?.debug?.(
-            `readSwarmBoard failed for ${threadId}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          return emptySwarmBoardSnapshot(target.providerThreadId);
-        }
-      },
-    });
+    if (hostClient) {
+      bb.rpc.register(swarmRpcContract, {
+        async getSwarmBoard({ threadId }, context) {
+          const target = await resolveThreadTarget(threadId, context.experimental_signal);
+          if (!target) return emptySwarmBoardSnapshot(null);
+          try {
+            return await hostClient.call(
+              "readSwarmBoard",
+              { providerThreadId: target.providerThreadId },
+              { hostId: target.hostId, signal: context.experimental_signal },
+            );
+          } catch (error) {
+            bb.log?.debug?.(
+              `readSwarmBoard failed for ${threadId}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return emptySwarmBoardSnapshot(target.providerThreadId);
+          }
+        },
+      });
+    }
+
+    let telemetry: ReturnType<typeof createTelemetryService> | null = null;
+    if (bb.sdk?.threads) {
+      const hostBridge: HostTelemetryBridge | null = hostClient
+        ? {
+            readThreadLocalTelemetry: ({ providerThreadId, hostId, signal }) =>
+              hostClient.call(
+                "readThreadLocalTelemetry",
+                { providerThreadId },
+                { hostId, signal },
+              ),
+            readThreadArtifactPreview: ({
+              providerThreadId,
+              hostId,
+              relativePath,
+              mode,
+              signal,
+            }) =>
+              hostClient.call(
+                "readThreadArtifactPreview",
+                { providerThreadId, relativePath, mode },
+                { hostId, signal },
+              ),
+          }
+        : null;
+
+      telemetry = createTelemetryService({
+        bb,
+        providerId: PROVIDER_ID,
+        hostBridge,
+      });
+
+      bb.rpc.register(telemetryRpcContract, {
+        getThreadTelemetry: ({ threadId }, context) =>
+          telemetry!.getThreadTelemetry(threadId, context?.experimental_signal),
+        listThreadsBadgeTelemetry: ({ keys }, context) =>
+          telemetry!.listThreadsBadgeTelemetry(keys, context?.experimental_signal),
+        getArtifactPreview: (input, context) =>
+          telemetry!.getArtifactPreview(input, context?.experimental_signal),
+      });
+    }
+
+    const pendingTelemetryInvalidate = new Map<string, ReturnType<typeof setTimeout>>();
+    const scheduleTelemetryInvalidate = (threadId: string) => {
+      if (!telemetry || pendingTelemetryInvalidate.has(threadId)) return;
+      const timer = setTimeout(() => {
+        pendingTelemetryInvalidate.delete(threadId);
+        telemetry?.invalidateThread(threadId);
+        bb.rpc?.experimental_invalidate([`telemetry:${threadId}`]);
+      }, 280);
+      pendingTelemetryInvalidate.set(threadId, timer);
+    };
 
     bb.events?.on?.("experimental_thread.events", ({ thread }) => {
       if (thread.providerId === PROVIDER_ID) {
         invalidateThreadTarget(thread.id);
-        bb.rpc.experimental_invalidate([`swarm:${thread.id}`]);
+        bb.rpc?.experimental_invalidate([`swarm:${thread.id}`]);
+        scheduleTelemetryInvalidate(thread.id);
+      }
+    });
+    bb.events?.on?.("thread.active", ({ thread }) => {
+      if (thread.providerId === PROVIDER_ID) {
+        scheduleTelemetryInvalidate(thread.id);
+      }
+    });
+    bb.events?.on?.("thread.idle", ({ thread }) => {
+      if (thread.providerId === PROVIDER_ID) {
+        scheduleTelemetryInvalidate(thread.id);
+      }
+    });
+    bb.events?.on?.("thread.failed", ({ thread }) => {
+      if (thread.providerId === PROVIDER_ID) {
+        scheduleTelemetryInvalidate(thread.id);
       }
     });
     bb.events?.on?.("thread.deleted", ({ thread }) => {
       invalidateThreadTarget(thread.id);
+      const pending = pendingTelemetryInvalidate.get(thread.id);
+      if (pending) {
+        clearTimeout(pending);
+        pendingTelemetryInvalidate.delete(thread.id);
+      }
+      telemetry?.deleteThread(thread.id);
     });
     bb.onDispose?.(() => {
       threadEventsRevision += 1;
       threadIdentityCache.clear();
+      for (const timer of pendingTelemetryInvalidate.values()) {
+        clearTimeout(timer);
+      }
+      pendingTelemetryInvalidate.clear();
+      telemetry?.clear();
     });
   }
 
@@ -234,6 +321,27 @@ export default async function antigravity(bb: BbPluginApi) {
         "Pass --sandbox to agy on new threads instead of inheriting your CLI default. Requires a supported OS; Full access can still approve commands outside the sandbox.",
       default: false,
     },
+    showPlanProgressCard: {
+      type: "boolean",
+      label: "Show plan progress card above composer",
+      description:
+        "Display a collapsible task-step progress card above the composer when Antigravity threads report update_steps or plan documents.",
+      default: true,
+    },
+    showSidebarTelemetryBadges: {
+      type: "boolean",
+      label: "Show telemetry badges in sidebar rows",
+      description:
+        "Show compact plan progress, active background task, and retry status pills under Antigravity thread titles when sidebar metadata is enabled.",
+      default: true,
+    },
+    enrichNativeBridgeDeltas: {
+      type: "boolean",
+      label: "Experimental: write parsed telemetry into BB native deltas",
+      description:
+        "Keep false for 100% read-only thread observation. Enable to also emit standard BB planSteps, tokenUsage, and retry warning deltas during live turns.",
+      default: false,
+    },
     enabled: {
       type: "boolean",
       label: "Enable Antigravity CLI provider",
@@ -274,6 +382,7 @@ export default async function antigravity(bb: BbPluginApi) {
           promptOnSandboxEscape,
           providerSubagentsEnabled: current.subagentsDisabled !== true,
           commandDescriptionsEnabled: current.commandDescriptionsEnabled !== false,
+          enrichNativeBridgeDeltas: current.enrichNativeBridgeDeltas === true,
           agentTurnQuietSeconds: normalizeQuietSeconds(current.agentTurnQuietSeconds),
           acpDialect: ANTIGRAVITY_ACP_DIALECT_ID,
           acpLaunchSpec: {

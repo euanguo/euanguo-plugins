@@ -41,7 +41,18 @@
     "quota-limit.ts",
     "swarm-contract.ts",
     "swarm-board.ts",
+    "telemetry-contract.ts",
+    "telemetry-local.ts",
+    "telemetry-db.ts",
+    "telemetry-bridge.ts",
+    "telemetry-format.ts",
     "thread-error-status.ts",
+    "ui-telemetry-hooks.ts",
+    "ui-telemetry-primitives.tsx",
+    "ui-plan-card.tsx",
+    "ui-tool-renderer.tsx",
+    "ui-artifacts-tab.tsx",
+    "ui-telemetry-slots.tsx",
     "runtime-primitives.ts",
     "dist/*.js",
     "dist/*.css",
@@ -56,8 +67,8 @@
     "skills"
   ],
   "engines": {
-    "bb": ">=0.50",
-    "bbPluginSdk": ">=0.6.157 <0.7",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216 <0.7",
     "node": ">=22"
   },
   "bb": {
@@ -83,7 +94,7 @@
     "smoke": "node --experimental-strip-types scripts/smoke.mjs"
   },
   "dependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.216",
     "zod": "^4.3.6"
   },
   "devDependencies": {
