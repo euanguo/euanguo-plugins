@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
@@ -204,6 +205,7 @@ export interface EvolveServiceContext {
     query: string;
     limit?: number;
     type?: string;
+    skipTelemetry?: boolean;
   }): Promise<{ strategy: string; results: MemoryItemDto[] }>;
   addMemory(args: {
     projectKey: string;
@@ -1629,7 +1631,7 @@ export function createEvolveService(args: {
       };
     },
 
-    async searchMemory({ projectKey, query, limit, type }) {
+    async searchMemory({ projectKey, query, limit, type, skipTelemetry }) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
       if (!upstream) {
@@ -1684,7 +1686,7 @@ export function createEvolveService(args: {
           version: r.version,
           score: r.score,
         }));
-        if (upstream.knowledgeTelemetry) {
+        if (!skipTelemetry && upstream.knowledgeTelemetry) {
           try {
             upstream.knowledgeTelemetry.recordQueryAndHits(proj.evolve_root, {
               command: "kb_search",
@@ -1849,22 +1851,47 @@ export function createEvolveService(args: {
         };
       }
 
-      if (!upstream.kb) {
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const mode = existing.type === "constraint" ? "constraint" : "reference";
+      if (upstream.wikiChange) {
+        const ascii = resolvedTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gu, "-")
+          .replace(/^-+|-+$/gu, "")
+          .slice(0, 36);
+        const hash = createHash("sha256")
+          .update(`${resolvedTitle}:${existing.id}`)
+          .digest("hex")
+          .slice(0, 8);
+        const entryId = ascii ? `entries/${ascii}-${hash}` : `entries/mem-${hash}`;
+        const staged = upstream.wikiChange.proposeWikiChange(
+          wiki,
+          {
+            operation: "create",
+            entry: entryId,
+            title: resolvedTitle,
+            mode,
+            body: existing.content,
+          },
+          [`memory:${existing.id}`],
+        );
+        upstream.wikiChange.applyWikiChange(wiki, staged.id);
+      } else if (upstream.kb) {
+        const kbStore = new upstream.kb.KnowledgeStore([{ scope: "project", wiki }]);
+        await kbStore.add(
+          {
+            kind: mode,
+            title: resolvedTitle,
+            content: existing.content,
+            sources: [`memory:${existing.id}`],
+          },
+          { scope: "project", apply: true },
+        );
+      } else {
         throw new Error(
-          "Upstream KnowledgeStore module is unavailable in this self-evolving-workflow build.",
+          "Upstream Wiki governance module is unavailable in this self-evolving-workflow build.",
         );
       }
-      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
-      const kbStore = new upstream.kb.KnowledgeStore([{ scope: "project", wiki }]);
-      await kbStore.add(
-        {
-          kind: existing.type === "constraint" ? "constraint" : "reference",
-          title: resolvedTitle,
-          content: existing.content,
-          sources: [`memory:${existing.id}`],
-        },
-        { scope: "project", apply: true },
-      );
       commitExternalRootChanges(
         proj.evolve_root,
         `docs(wiki): promote memory ${existing.id}`,

@@ -104,6 +104,27 @@ export function useEvolveDashboard() {
     void load();
   }, [load]);
 
+  // Refresh silently when returning to the tab so CLI/plugin reloads never leave stale counts.
+  const lastFocusRefreshRef = useRef(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocusOrVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 4000) return;
+      lastFocusRefreshRef.current = now;
+      void load();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [load]);
+
   useCoalescedRealtime(EVOLVE_STATE_CHANNEL, refresh);
   useCoalescedRealtime(EVOLVE_CANDIDATE_CHANNEL, refresh);
   useCoalescedRealtime(EVOLVE_CODEGRAPH_CHANNEL, refresh);
@@ -312,6 +333,27 @@ export function useEvolveThreadContext(input: {
   const refresh = useCallback(() => {
     void load();
   }, [load]);
+
+  // Refresh silently when returning to the visible tab so CLI/plugin reloads never leave stale counts.
+  const lastFocusRefreshRef = useRef(0);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    const onFocusOrVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 4000) return;
+      lastFocusRefreshRef.current = now;
+      void load();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [enabled, load]);
 
   useCoalescedRealtime(EVOLVE_STATE_CHANNEL, refresh);
   useCoalescedRealtime(EVOLVE_CANDIDATE_CHANNEL, refresh);

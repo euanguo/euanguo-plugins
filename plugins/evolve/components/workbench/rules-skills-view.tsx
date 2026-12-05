@@ -39,6 +39,7 @@ import {
   splitBilingualDescription,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 interface RulesSkillsViewProps {
   readonly detail: ProjectDetailData;
@@ -491,9 +492,11 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                         {parsed.zhSummary}
                       </p>
                       {parsed.enDetail ? (
-                        <p className="line-clamp-2 text-[11px] text-muted-foreground">
-                          {parsed.enDetail}
-                        </p>
+                        <ExpandableText
+                          text={parsed.enDetail}
+                          lines={2}
+                          className="text-[11px] text-muted-foreground"
+                        />
                       ) : null}
                     </div>
 

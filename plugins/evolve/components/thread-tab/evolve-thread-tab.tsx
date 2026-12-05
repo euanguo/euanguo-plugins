@@ -38,10 +38,12 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import { EVOLVE_PANEL_PATH, formatEvolveSubPath } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { EvolveMarkGlyph } from "../ui/evolve-icon.tsx";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 type ThreadCompanionTab = "recall" | "triage" | "context";
 
@@ -73,6 +75,7 @@ export function EvolveThreadTab({
   const [quickKind, setQuickKind] = useState("constraint");
   const [quickTitle, setQuickTitle] = useState("");
   const [quickNote, setQuickNote] = useState("");
+  const [showAllHighlights, setShowAllHighlights] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<{
@@ -264,6 +267,19 @@ export function EvolveThreadTab({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-6"
+              aria-label="刷新上下文快照"
+              disabled={ctx.refreshing}
+              onClick={ctx.refresh}
+            >
+              <Icon
+                name={ctx.refreshing ? "Loading" : "RotateCcw"}
+                className={ctx.refreshing ? "size-3 animate-spin" : "size-3"}
+              />
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -459,25 +475,37 @@ export function EvolveThreadTab({
                                 >
                                   Wiki · {w.type}
                                 </Badge>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-5 px-1.5 text-[10px]"
-                                  onClick={() =>
-                                    insertIntoChat(
-                                      `[Wiki: ${w.title}] ${w.snippet}`,
-                                    )
-                                  }
-                                >
-                                  插入
-                                </Button>
+                                <div className="flex items-center gap-0.5">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-5 px-1.5 text-[10px]"
+                                    onClick={() => handleOpenWorkbench("wiki")}
+                                  >
+                                    工作台
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-5 px-1.5 text-[10px]"
+                                    onClick={() =>
+                                      insertIntoChat(
+                                        `[Wiki: ${w.title}] ${w.snippet}`,
+                                      )
+                                    }
+                                  >
+                                    插入
+                                  </Button>
+                                </div>
                               </div>
                               <div className="font-medium text-foreground">
                                 {w.title}
                               </div>
-                              <p className="line-clamp-2 text-[11px] text-muted-foreground">
-                                {w.snippet}
-                              </p>
+                              <ExpandableText
+                                text={w.snippet}
+                                lines={2}
+                                className="text-[11px] text-muted-foreground"
+                              />
                             </div>
                           ))}
 
@@ -493,18 +521,38 @@ export function EvolveThreadTab({
                                 >
                                   {getKindMeta(m.type).shortLabel}
                                 </Badge>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-5 px-1.5 text-[10px]"
-                                  onClick={() => insertIntoChat(m.content)}
-                                >
-                                  插入
-                                </Button>
+                                <div className="flex items-center gap-0.5">
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="size-5 text-muted-foreground"
+                                    aria-label="复制全文"
+                                    onClick={() => {
+                                      void copyToClipboard(m.content).then((ok) =>
+                                        setStatusNote({
+                                          tone: ok ? "ok" : "error",
+                                          text: ok ? "已复制完整记忆文本" : "复制失败",
+                                        }),
+                                      );
+                                    }}
+                                  >
+                                    <Icon name="Copy" className="size-3" />
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-5 px-1.5 text-[10px]"
+                                    onClick={() => insertIntoChat(m.content)}
+                                  >
+                                    插入
+                                  </Button>
+                                </div>
                               </div>
-                              <p className="line-clamp-3 text-[11px] text-foreground/90">
-                                {m.content}
-                              </p>
+                              <ExpandableText
+                                text={m.content}
+                                lines={3}
+                                className="text-[11px] leading-relaxed text-foreground/90"
+                              />
                             </div>
                           ))}
 
@@ -540,35 +588,78 @@ export function EvolveThreadTab({
                     </div>
                   ) : snap.topConstraints.length > 0 ? (
                     <div className="space-y-1.5">
-                      <div className="text-[10px] font-medium text-muted-foreground">
-                        当前高优记忆（点击插入对话）
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-medium text-muted-foreground">
+                        <span>当前高优记忆（点正文展开全文）</span>
+                        <span className="evolve-tabular">
+                          {snap.topConstraints.length} 条
+                        </span>
                       </div>
-                      {snap.topConstraints.slice(0, 4).map((hit) => (
+                      {(showAllHighlights
+                        ? snap.topConstraints
+                        : snap.topConstraints.slice(0, 4)
+                      ).map((hit) => (
                         <div
                           key={hit.id}
                           className="rounded-md border border-border/80 p-2"
                         >
                           <div className="flex items-center justify-between gap-1">
-                            <Badge
-                              variant="outline"
-                              className={`px-1 py-0 text-[10px] ${getKindMeta(hit.type).badgeClass}`}
-                            >
-                              {getKindMeta(hit.type).shortLabel}
-                            </Badge>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-5 px-1.5 text-[10px]"
-                              onClick={() => insertIntoChat(hit.content)}
-                            >
-                              插入输入框
-                            </Button>
+                            <div className="flex items-center gap-1">
+                              <Badge
+                                variant="outline"
+                                className={`px-1 py-0 text-[10px] ${getKindMeta(hit.type).badgeClass}`}
+                              >
+                                {getKindMeta(hit.type).shortLabel}
+                              </Badge>
+                              <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
+                                P{hit.priority}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-0.5">
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-5 text-muted-foreground"
+                                aria-label="复制全文"
+                                onClick={() => {
+                                  void copyToClipboard(hit.content).then((ok) =>
+                                    setStatusNote({
+                                      tone: ok ? "ok" : "error",
+                                      text: ok ? "已复制完整记忆文本" : "复制失败",
+                                    }),
+                                  );
+                                }}
+                              >
+                                <Icon name="Copy" className="size-3" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-5 px-1.5 text-[10px]"
+                                onClick={() => insertIntoChat(hit.content)}
+                              >
+                                插入输入框
+                              </Button>
+                            </div>
                           </div>
-                          <p className="mt-1 line-clamp-2 text-[11px] text-foreground/90">
-                            {hit.content}
-                          </p>
+                          <ExpandableText
+                            text={hit.content}
+                            lines={2}
+                            className="mt-1 text-[11px] leading-relaxed text-foreground/90"
+                          />
                         </div>
                       ))}
+                      {snap.topConstraints.length > 4 ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 w-full text-[11px] text-muted-foreground"
+                          onClick={() => setShowAllHighlights((v) => !v)}
+                        >
+                          {showAllHighlights
+                            ? "收起高优记忆"
+                            : `查看其余 ${snap.topConstraints.length - 4} 条高优记忆`}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -660,18 +751,34 @@ export function EvolveThreadTab({
                   <>
                     {pendingList.map((cand) => {
                       const kindMeta = getKindMeta(cand.kind);
+                      const wikiRelations = parseCandidateWikiRelations(cand.evidence);
                       return (
                         <div
                           key={cand.id}
                           className="space-y-1.5 rounded-md border border-border p-2.5"
                         >
                           <div className="flex items-center justify-between gap-1.5">
-                            <Badge
-                              variant="outline"
-                              className={`px-1 py-0 text-[10px] ${kindMeta.badgeClass}`}
-                            >
-                              {kindMeta.shortLabel}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                variant="outline"
+                                className={`px-1 py-0 text-[10px] ${kindMeta.badgeClass}`}
+                              >
+                                {kindMeta.shortLabel}
+                              </Badge>
+                              {wikiRelations.map((rel) => (
+                                <Badge
+                                  key={`${rel.relation}:${rel.entryId}`}
+                                  variant="outline"
+                                  className={
+                                    rel.relation === "conflict"
+                                      ? "evolve-badge-danger border-0 px-1 py-0 text-[10px]"
+                                      : "evolve-badge-warning border-0 px-1 py-0 text-[10px]"
+                                  }
+                                >
+                                  {rel.relation === "conflict" ? "Wiki冲突" : "Wiki重叠"}
+                                </Badge>
+                              ))}
+                            </div>
                             <span className="text-[10px] text-muted-foreground">
                               {formatRelativeTime(cand.createdAt)}
                             </span>
@@ -679,9 +786,16 @@ export function EvolveThreadTab({
                           <div className="font-medium text-foreground">
                             {cand.title}
                           </div>
-                          <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
-                            {cand.content}
-                          </p>
+                          <ExpandableText
+                            text={cand.content}
+                            lines={3}
+                            className="text-[11px] leading-relaxed text-muted-foreground"
+                          />
+                          {cand.kind === "deterministic_check" ? (
+                            <div className="text-[10px] text-muted-foreground">
+                              提示：此类门禁建议落地为代码/Lint/测试，而不只写入提示词。
+                            </div>
+                          ) : null}
                           <div className="flex flex-wrap gap-1 pt-0.5">
                             <Button
                               size="sm"

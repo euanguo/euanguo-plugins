@@ -116,6 +116,7 @@ export const candidateKindSchema = z.enum([
   "preference",
   "fact",
   "workflow_issue",
+  "deterministic_check",
   "rule_overlay",
 ]);
 export type CandidateKind = z.infer<typeof candidateKindSchema>;

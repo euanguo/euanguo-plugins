@@ -32,6 +32,7 @@ export const DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT = 5;
 
 const KIND_PRIORITY: Record<string, number> = {
   constraint: 100,
+  deterministic_check: 95,
   rule_overlay: 90,
   workflow_issue: 80,
   pitfall: 70,

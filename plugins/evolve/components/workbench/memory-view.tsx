@@ -57,8 +57,10 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 interface MemoryViewProps {
   readonly detail: ProjectDetailData;
@@ -93,7 +95,9 @@ export function MemoryView({
     Record<string, string>
   >({});
   const [resolvedHistoryOpen, setResolvedHistoryOpen] = useState(false);
+  const [showAllResolved, setShowAllResolved] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
+  const highlightedMemoryRef = useRef<HTMLDivElement | null>(null);
 
   // Memory search & quick add
   const [query, setQuery] = useState("");
@@ -126,6 +130,18 @@ export function MemoryView({
     const valid = new Set(pendingCandidates.map((c) => c.id));
     setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
   }, [pendingCandidates]);
+
+  // Auto-scroll highlighted memory into view when jumping from ⌘K search or HealthView
+  useEffect(() => {
+    if (!initialHighlightId) return;
+    const raf = requestAnimationFrame(() => {
+      highlightedMemoryRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [initialHighlightId]);
 
   // Debounced live search when typing; auto-reset when cleared
   useEffect(() => {
@@ -738,6 +754,24 @@ export function MemoryView({
                             >
                               {kindMeta.shortLabel}
                             </Badge>
+                            {parseCandidateWikiRelations(cand.evidence).map((rel) => (
+                              <Badge
+                                key={`${rel.relation}:${rel.entryId}`}
+                                variant="outline"
+                                className={
+                                  rel.relation === "conflict"
+                                    ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                                    : "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                                }
+                              >
+                                {rel.relation === "conflict"
+                                  ? "Wiki 冲突"
+                                  : rel.relation === "overlap"
+                                    ? "Wiki 重叠"
+                                    : "已有 Wiki"}
+                                : {rel.entryId}
+                              </Badge>
+                            ))}
                             <span className="break-words text-sm font-medium text-foreground">
                               {cand.title}
                             </span>
@@ -745,9 +779,20 @@ export function MemoryView({
                               {formatRelativeTime(cand.createdAt)}
                             </span>
                           </div>
-                          <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-                            {cand.content}
-                          </p>
+                          <ExpandableText
+                            text={cand.content}
+                            lines={4}
+                            className="text-xs leading-relaxed text-muted-foreground"
+                          />
+                          {cand.kind === "deterministic_check" ? (
+                            <div className="text-[11px] text-muted-foreground">
+                              上游路由建议：此类确定性门禁应优先落地为代码 / Lint / 测试 / Hook，而非仅写入提示词规则。
+                            </div>
+                          ) : cand.kind === "workflow_issue" ? (
+                            <div className="text-[11px] text-muted-foreground">
+                              上游路由建议：此类流程缺口适合交由 <code className="font-mono">/workflow-evolve</code> 迭代对应 Skill。
+                            </div>
+                          ) : null}
                           {cand.evidence ? (
                             <div className="truncate font-mono text-[10px] text-muted-foreground/80">
                               依据: {cand.evidence}
@@ -902,12 +947,17 @@ export function MemoryView({
                 </Button>
               </CollapsibleTrigger>
               <CollapsibleContent className="mt-1.5 space-y-1">
-                {resolvedCandidates.slice(0, 12).map((item) => (
+                {(showAllResolved
+                  ? resolvedCandidates
+                  : resolvedCandidates.slice(0, 12)
+                ).map((item) => (
                   <div
                     key={item.id}
                     className="flex items-center justify-between gap-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground"
                   >
-                    <span className="truncate">{item.title}</span>
+                    <span className="truncate" title={item.content}>
+                      {item.title}
+                    </span>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                         {item.status === "approved_memory"
@@ -924,6 +974,18 @@ export function MemoryView({
                     </div>
                   </div>
                 ))}
+                {resolvedCandidates.length > 12 ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 w-full text-[11px] text-muted-foreground"
+                    onClick={() => setShowAllResolved((v) => !v)}
+                  >
+                    {showAllResolved
+                      ? "收起部分历史"
+                      : `展开全部 ${resolvedCandidates.length} 条已处理历史`}
+                  </Button>
+                ) : null}
               </CollapsibleContent>
             </Collapsible>
           ) : null}
@@ -1082,6 +1144,7 @@ export function MemoryView({
               return (
                 <div
                   key={mem.id}
+                  ref={isHighlighted ? highlightedMemoryRef : undefined}
                   className={
                     isHighlighted
                       ? "evolve-surface-info group flex items-start justify-between gap-3 rounded-md border p-3 text-xs"
@@ -1111,9 +1174,12 @@ export function MemoryView({
                         {formatRelativeTime(mem.updatedAt)}
                       </span>
                     </div>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                      {mem.content}
-                    </p>
+                    <ExpandableText
+                      text={mem.content}
+                      lines={4}
+                      defaultExpanded={isHighlighted}
+                      className="text-sm leading-relaxed text-foreground"
+                    />
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5">

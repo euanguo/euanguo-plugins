@@ -16,6 +16,7 @@ import {
   sliceIncrementalMessages,
 } from "../lib/domain/candidate-dedup.ts";
 import type { CandidateItemDto } from "../lib/schemas/evolve.ts";
+import { parseCandidateWikiRelations } from "../lib/ui/format.ts";
 import {
   createEvolveRepoStore,
   EVOLVE_MIGRATIONS,
@@ -180,6 +181,19 @@ describe("closeout anti-bloat, incremental watermark, and tiered auto-settle", (
     assert.equal(
       isLowRiskAutoSettleEligible({ kind: "workflow_issue", hasWikiRelation: false }),
       false,
+    );
+    assert.equal(
+      isLowRiskAutoSettleEligible({ kind: "deterministic_check", hasWikiRelation: false }),
+      false,
+    );
+    assert.deepEqual(
+      parseCandidateWikiRelations(
+        "receipt:proj:conv#m1, [wiki:conflict=entries/auth-rule], [wiki:overlap=entries/api-style]",
+      ),
+      [
+        { relation: "conflict", entryId: "entries/auth-rule" },
+        { relation: "overlap", entryId: "entries/api-style" },
+      ],
     );
 
     const capped = rankAndCapCandidates(

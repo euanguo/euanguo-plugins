@@ -37,12 +37,41 @@ export const MEMORY_KIND_META: Record<
     shortLabel: "流程",
     badgeClass: "evolve-badge-warning border-0",
   },
+  deterministic_check: {
+    label: "代码门禁",
+    shortLabel: "门禁",
+    badgeClass: "evolve-badge-warning border-0",
+  },
   rule_overlay: {
     label: "规则建议",
     shortLabel: "规则",
     badgeClass: "evolve-badge-info border-0",
   },
 };
+
+export interface CandidateWikiRelationBadge {
+  readonly relation: "conflict" | "overlap" | "match";
+  readonly entryId: string;
+}
+
+export function parseCandidateWikiRelations(
+  evidence: string | null | undefined,
+): CandidateWikiRelationBadge[] {
+  if (!evidence) return [];
+  const out: CandidateWikiRelationBadge[] = [];
+  const seen = new Set<string>();
+  const re = /\[wiki:(conflict|overlap|match)=([^\]]+)\]/gu;
+  for (const match of evidence.matchAll(re)) {
+    const relation = match[1] as "conflict" | "overlap" | "match";
+    const entryId = match[2]?.trim();
+    if (!entryId) continue;
+    const key = `${relation}:${entryId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ relation, entryId });
+  }
+  return out;
+}
 
 export function getKindMeta(kind: string): {
   readonly label: string;

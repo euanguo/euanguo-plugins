@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -243,8 +244,20 @@ function mapUpstreamCandidateKind(
 ): CandidateKind {
   if (kind === "constraint") return "constraint";
   if (kind === "workflow_issue") return "workflow_issue";
-  if (kind === "deterministic_check") return "rule_overlay";
+  // Upstream closeout-protocol: deterministic_check belongs in code/lint/tests/hooks,
+  // not automatically stuffed into prompt Rule Overlays.
+  if (kind === "deterministic_check") return "deterministic_check";
   return "decision";
+}
+
+function buildGovernedWikiEntryId(title: string, seed: string): string {
+  const ascii = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 36);
+  const hash = createHash("sha256").update(`${title}:${seed}`).digest("hex").slice(0, 8);
+  return ascii ? `entries/${ascii}-${hash}` : `entries/entry-${hash}`;
 }
 
 export function inferSuggestedTargetProjectKey(args: {
@@ -455,6 +468,19 @@ export async function runCloseoutCapturePipeline(args: {
             (upstreamCand.related_entries &&
               upstreamCand.related_entries.length > 0),
         );
+        const relationTags: string[] = [];
+        if (upstreamCand.matched_entry) {
+          relationTags.push(`[wiki:match=${upstreamCand.matched_entry}]`);
+        }
+        for (const rel of upstreamCand.related_entries ?? []) {
+          if (rel.relation === "conflict" || rel.relation === "overlap") {
+            relationTags.push(`[wiki:${rel.relation}=${rel.id}]`);
+          }
+        }
+        const evidenceParts = [
+          ...upstreamCand.sources,
+          ...relationTags,
+        ].filter(Boolean);
         staged.push({
           id: `hc_${harvest.id}_${upstreamCand.id}`,
           threadId: args.threadId,
@@ -462,7 +488,7 @@ export async function runCloseoutCapturePipeline(args: {
           kind: mappedKind,
           title: candTitle,
           content: upstreamCand.content,
-          evidence: upstreamCand.sources.join(", ") || null,
+          evidence: evidenceParts.join(", ") || null,
           hasWikiRelation,
         });
       }
@@ -667,24 +693,43 @@ export async function resolveCandidateAction(args: {
   }
 
   if (args.action === "promote_wiki") {
-    if (!args.upstream.kb) {
+    const wiki = new args.upstream.wiki.Wiki(args.evolveRoot);
+    const mode = existing.kind === "constraint" ? "constraint" : "reference";
+    const sources = existing.threadId
+      ? [`thread:${existing.threadId}`, `candidate:${existing.id}`]
+      : ["bb-closeout", `candidate:${existing.id}`];
+    if (args.upstream.wikiChange) {
+      const entryId = buildGovernedWikiEntryId(title, existing.id);
+      const staged = args.upstream.wikiChange.proposeWikiChange(
+        wiki,
+        {
+          operation: "create",
+          entry: entryId,
+          title,
+          mode,
+          body: content,
+        },
+        sources,
+      );
+      args.upstream.wikiChange.applyWikiChange(wiki, staged.id);
+    } else if (args.upstream.kb) {
+      const kbStore = new args.upstream.kb.KnowledgeStore([
+        { scope: "project", wiki },
+      ]);
+      await kbStore.add(
+        {
+          kind: mode,
+          title,
+          content,
+          sources,
+        },
+        { scope: "project", apply: true },
+      );
+    } else {
       throw new Error(
-        "Upstream KnowledgeStore module is unavailable in the loaded self-evolving-workflow build.",
+        "Upstream Wiki governance module is unavailable in the loaded self-evolving-workflow build.",
       );
     }
-    const wiki = new args.upstream.wiki.Wiki(args.evolveRoot);
-    const kbStore = new args.upstream.kb.KnowledgeStore([
-      { scope: "project", wiki },
-    ]);
-    await kbStore.add(
-      {
-        kind: existing.kind === "constraint" ? "constraint" : "reference",
-        title,
-        content,
-        sources: existing.threadId ? [`thread:${existing.threadId}`] : ["bb-closeout"],
-      },
-      { scope: "project", apply: true },
-    );
     commitExternalRootChanges(args.evolveRoot, `docs(wiki): promote candidate ${existing.id}`);
     args.store.updateCandidateStatus(existing.id, "promoted_wiki", now);
     return { ...existing, title, content, status: "promoted_wiki", resolvedAt: now };

@@ -266,6 +266,7 @@ export function registerEvolveToolsAndCli(
                     projectKey: target.projectKey,
                     query: params.query,
                     limit: params.limit,
+                    skipTelemetry: true,
                   })
                 ).results.map((m) => ({
                   ...m,
@@ -295,6 +296,45 @@ export function registerEvolveToolsAndCli(
                 sourceRepo: target.sourceRepo,
                 sourceProjectKey: target.projectKey,
               }));
+            }
+          }
+
+          // Record unified agent recall telemetry (Memory + Wiki together) so
+          // HealthView hotspots, zero-hit gaps, and freshness stay truthful.
+          if (
+            upstream?.knowledgeTelemetry &&
+            (params.scope === "all" ||
+              params.scope === "memory" ||
+              params.scope === "wiki") &&
+            params.query.trim().length > 0
+          ) {
+            try {
+              upstream.knowledgeTelemetry.recordQueryAndHits(target.evolveRoot, {
+                command: "search_merged",
+                scope: "project",
+                query: params.query.trim(),
+                host: "bb",
+                returnedItems: [
+                  ...wikiHits.map((w) => ({
+                    id: w.id,
+                    raw_id: w.id,
+                    kind: "reference" as const,
+                    storage_kind: "wiki" as const,
+                    scope: "project" as const,
+                    score: w.score,
+                  })),
+                  ...memHits.map((m) => ({
+                    id: m.id,
+                    raw_id: m.id,
+                    kind: "episodic" as const,
+                    storage_kind: "memory" as const,
+                    scope: "project" as const,
+                    ...(typeof m.score === "number" ? { score: m.score } : {}),
+                  })),
+                ],
+              });
+            } catch {
+              // Telemetry is best-effort and must never fail agent recall.
             }
           }
 
@@ -521,9 +561,9 @@ export function registerEvolveToolsAndCli(
   bb.agents.registerTool({
     name: "evolve_wiki",
     description:
-      "Read, list, add/update entries, or rebuild/lint the project's external Markdown Wiki stored outside the business repository.",
+      "Read, list, propose a SHA-256 staged change (recommended governed path), upsert entries, or rebuild/lint the project's external Markdown Wiki stored outside the business repository.",
     parameters: z.object({
-      action: z.enum(["list", "read", "upsert", "rebuild_and_lint"]),
+      action: z.enum(["list", "read", "propose", "upsert", "rebuild_and_lint"]),
       pageId: z.string().optional(),
       title: z.string().optional(),
       content: z.string().optional(),
@@ -635,6 +675,37 @@ export function registerEvolveToolsAndCli(
         }
 
         const writable = assertWritableTarget(selection);
+        if (params.action === "propose") {
+          if (!params.content && !params.title) {
+            return textResult(
+              "title or content is required for propose",
+              true,
+            );
+          }
+          const isUpdate = Boolean(params.pageId?.trim());
+          const entry =
+            params.pageId?.trim() ||
+            `entries/${(params.title ?? "proposal")
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/gu, "-")
+              .replace(/^-+|-+$/gu, "")
+              .slice(0, 36) || "draft"}-${Date.now().toString(36).slice(-5)}`;
+          const change = await service.proposeWikiChange({
+            projectKey: writable.projectKey,
+            operation: isUpdate ? "update" : "create",
+            entry,
+            ...(params.title ? { title: params.title } : {}),
+            mode: params.kind,
+            ...(params.content ? { body: params.content } : {}),
+            evidence: [`thread:${ctx.threadId}`],
+          });
+          return textResult({
+            staged: true,
+            targetRepo: writable.targetName,
+            change,
+            note: "Staged in Evolve Wiki Diff queue. Review & apply in the Evolve Wiki or Health & Export view.",
+          });
+        }
         if (params.action === "upsert") {
           if (!params.title || !params.content) {
             return textResult("title and content are required for upsert", true);

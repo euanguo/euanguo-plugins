@@ -41,6 +41,7 @@ import {
 import type { WikiChangeItemDto } from "../../lib/schemas/evolve.ts";
 import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 interface HealthViewProps {
   readonly detail: ProjectDetailData;
@@ -61,6 +62,7 @@ export function HealthView({
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
+  const [showAllLint, setShowAllLint] = useState(false);
   const [exportTarget, setExportTarget] = useState("json");
   const [exportResult, setExportResult] = useState<{
     dryRun: boolean;
@@ -557,44 +559,65 @@ export function HealthView({
             {data.lintFindings.length === 0 ? (
               <EmptyState icon="Check" message="知识库巡检零告警。" />
             ) : (
-              data.lintFindings.slice(0, 10).map((f) => (
-                <div
-                  key={f.id}
-                  className="space-y-1 rounded-md border border-border/80 p-2.5 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant="outline"
-                      className={
-                        f.severity === "P0"
-                          ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
-                          : f.severity === "P1"
-                            ? "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
-                            : "evolve-badge-info border-0 px-1.5 py-0 text-[10px]"
-                      }
-                    >
-                      {f.severity}
-                    </Badge>
-                    <span className="font-mono text-[11px] font-medium">
-                      {f.category}
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {f.targets.slice(0, 3).map((t) => (
-                        <Button
-                          key={t}
-                          size="sm"
-                          variant="secondary"
-                          className="h-5 px-1.5 font-mono text-[10px]"
-                          onClick={() => jumpToTarget(t)}
-                        >
-                          {t}
-                        </Button>
-                      ))}
+              <>
+                {(showAllLint
+                  ? data.lintFindings
+                  : data.lintFindings.slice(0, 10)
+                ).map((f) => (
+                  <div
+                    key={f.id}
+                    className="space-y-1 rounded-md border border-border/80 p-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={
+                          f.severity === "P0"
+                            ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                            : f.severity === "P1"
+                              ? "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                              : "evolve-badge-info border-0 px-1.5 py-0 text-[10px]"
+                        }
+                      >
+                        {f.severity}
+                      </Badge>
+                      <span className="font-mono text-[11px] font-medium">
+                        {f.category}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {f.targets.slice(0, 3).map((t) => (
+                          <Button
+                            key={t}
+                            size="sm"
+                            variant="secondary"
+                            className="h-5 px-1.5 font-mono text-[10px]"
+                            onClick={() => jumpToTarget(t)}
+                          >
+                            {t}
+                          </Button>
+                        ))}
+                      </div>
                     </div>
+                    <ExpandableText
+                      text={f.message}
+                      lines={3}
+                      className="text-[11px] text-muted-foreground"
+                    />
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{f.message}</p>
-                </div>
-              ))
+                ))}
+                {data.lintFindings.length > 10 ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 w-full text-xs text-muted-foreground"
+                    onClick={() => setShowAllLint((v) => !v)}
+                  >
+                    {showAllLint
+                      ? "收起部分告警"
+                      : `展开全部 ${data.lintFindings.length} 条告警`}
+                  </Button>
+                ) : null}
+              </>
             )}
           </CardContent>
         </Card>

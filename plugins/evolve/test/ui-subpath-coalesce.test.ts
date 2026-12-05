@@ -129,5 +129,21 @@ describe("evolve UI routing & realtime coalescing", () => {
     );
     assert.match(sidebarSrc, /data-evolve-sidebar=""/u);
     assert.match(sidebarSrc, /pl-2 pr-3/u);
+
+    // Every surface that clamps long memory/candidate text must provide ExpandableText
+    for (const relPath of [
+      "thread-tab/evolve-thread-tab.tsx",
+      "workbench/overview-view.tsx",
+      "workbench/memory-view.tsx",
+      "workbench/rules-skills-view.tsx",
+      "workbench/health-view.tsx",
+    ]) {
+      const content = readFileSync(path.join(componentsRoot, relPath), "utf8");
+      assert.match(
+        content,
+        /<ExpandableText\b/u,
+        `${relPath} must use ExpandableText so clamped entries can be expanded in place`,
+      );
+    }
   });
 });

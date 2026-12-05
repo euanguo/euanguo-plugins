@@ -43,6 +43,17 @@ function matchesScopePaths(
   });
 }
 
+const MAX_SINGLE_MEMORY_HIGHLIGHT_CHARS = 420;
+
+function formatCompactMemoryHighlight(id: string, content: string): string {
+  const normalized = content.trim();
+  if (normalized.length <= MAX_SINGLE_MEMORY_HIGHLIGHT_CHARS) {
+    return normalized;
+  }
+  const shortId = id.slice(0, 8);
+  return `${normalized.slice(0, MAX_SINGLE_MEMORY_HIGHLIGHT_CHARS).trimEnd()}… [id:${shortId}, use evolve_recall for full text]`;
+}
+
 function fitChunksToBudget(
   chunks: readonly string[],
   budgetChars: number,
@@ -182,7 +193,7 @@ export function buildEvolveDynamicInstructions(args: {
       }
       for (const mem of memberMem) {
         lines.push(
-          `- [${member.dirName} | ${mem.type}${mem.priority >= 8 ? " | high" : ""}] ${mem.content}`,
+          `- [${member.dirName} | ${mem.type}${mem.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(mem.id, mem.content)}`,
         );
       }
       primaryRenderedSections.push({
@@ -204,7 +215,10 @@ export function buildEvolveDynamicInstructions(args: {
       wsChunks.push(lines.join("\n"));
     }
     if (snap.wikiConstraints.length > 0) {
-      const lines = ["", "### Workspace Binding Wiki Constraints"];
+      const lines = [
+        "",
+        "### Workspace Binding Wiki Constraints (use `evolve_wiki(action: \"read\", pageId)` for full text)",
+      ];
       for (const c of snap.wikiConstraints.slice(0, 4)) {
         lines.push(`- **${c.title}** (\`${c.id}\`): ${c.snippet}`);
       }
@@ -214,7 +228,9 @@ export function buildEvolveDynamicInstructions(args: {
     if (wsMem.length > 0) {
       const lines = ["", "### Workspace Working Memory Highlights"];
       for (const m of wsMem) {
-        lines.push(`- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${m.content}`);
+        lines.push(
+          `- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(m.id, m.content)}`,
+        );
       }
       wsChunks.push(lines.join("\n"));
     }
@@ -302,7 +318,10 @@ export function buildEvolveDynamicInstructions(args: {
   }
 
   if (snap.wikiConstraints.length > 0) {
-    const lines = ["", "### Binding Wiki Constraints"];
+    const lines = [
+      "",
+      "### Binding Wiki Constraints (use `evolve_wiki(action: \"read\", pageId)` for full text)",
+    ];
     for (const c of snap.wikiConstraints.slice(0, 6)) {
       lines.push(`- **${c.title}** (\`${c.id}\`): ${c.snippet}`);
     }
@@ -313,7 +332,9 @@ export function buildEvolveDynamicInstructions(args: {
   if (memories.length > 0) {
     const lines = ["", "### Project Working Memory Highlights"];
     for (const m of memories) {
-      lines.push(`- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${m.content}`);
+      lines.push(
+        `- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(m.id, m.content)}`,
+      );
     }
     chunks.push(lines.join("\n"));
   }

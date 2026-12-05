@@ -42,9 +42,11 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import type { EvolveSection } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 interface OverviewViewProps {
   readonly detail: ProjectDetailData;
@@ -321,6 +323,7 @@ export function OverviewView({
             ) : (
               pendingCandidates.slice(0, 4).map((cand) => {
                 const kindMeta = getKindMeta(cand.kind);
+                const wikiRelations = parseCandidateWikiRelations(cand.evidence);
                 const targetName =
                   cand.suggestedTargetProjectKey &&
                   memberNameByKey.has(cand.suggestedTargetProjectKey)
@@ -340,6 +343,19 @@ export function OverviewView({
                           >
                             {kindMeta.shortLabel}
                           </Badge>
+                          {wikiRelations.map((rel) => (
+                            <Badge
+                              key={`${rel.relation}:${rel.entryId}`}
+                              variant="outline"
+                              className={
+                                rel.relation === "conflict"
+                                  ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                                  : "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                              }
+                            >
+                              {rel.relation === "conflict" ? "冲突" : "重叠"}: {rel.entryId}
+                            </Badge>
+                          ))}
                           {targetName ? (
                             <Badge
                               variant="outline"
@@ -348,13 +364,15 @@ export function OverviewView({
                               回流 → {targetName}
                             </Badge>
                           ) : null}
-                          <span className="truncate text-xs font-medium text-foreground">
+                          <span className="break-words text-xs font-medium text-foreground">
                             {cand.title}
                           </span>
                         </div>
-                        <p className="line-clamp-2 text-xs text-muted-foreground">
-                          {cand.content}
-                        </p>
+                        <ExpandableText
+                          text={cand.content}
+                          lines={2}
+                          className="text-xs leading-relaxed text-muted-foreground"
+                        />
                       </div>
                       {cand.threadId ? (
                         <Button
