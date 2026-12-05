@@ -5,7 +5,7 @@
 | Phase | Trigger | Action |
 |-------|---------|--------|
 | **Iteration start** | Phase 3 invoked OR previous iteration `converged == false` | Run "Iteration Start" workflow (select -> assign -> dispatch -> join) |
-| **Iteration end** | All `N` dispatched ant workers have joined / finished | Run "Iteration End" workflow (verify roster -> optional score -> update -> converged?) |
+| **Iteration end** | All `N` dispatched ant workers have joined / finished | Run "Iteration End" workflow (verify roster -> optional blind score -> update -> converged? -> retire workers) |
 
 ## Iteration Start Workflow
 
@@ -48,7 +48,7 @@ Parse stdout JSON. Expected:
 
 On error -> log to issues.md and ask user via host structured user-prompt capability (see [host-adapters.md](../../../references/host-adapters.md)) to retry or abort.
 
-For a Run, `select --iter <k>` persists `assignments/<k>.json` before dispatch. Re-run the same command after an interruption to recover the original IDs and start nodes. Use the roster and task mapping to reuse live jobs and completed artifacts. Create a worker only for an assignment that still needs one.
+For a Run, `select --iter <k>` persists `assignments/<k>.json` before dispatch. Re-run the same command after an interruption to recover the original IDs and start nodes. Use the roster, live worker handles, and task mapping to reuse live jobs and completed artifacts. Create a worker only for an assignment that still needs one.
 
 ### Step 3: Record ant assignments in Evolve roster
 
@@ -67,20 +67,26 @@ session.active_iteration = <k>
 session.active_workers = [<list of ant IDs>]
 ```
 
-Then dispatch one worker per assignment in parallel using the host's parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)). Start every `ant` worker with a **fresh context window** (reserve `fork` only for warm deep-dive branches needing primary-source context) and pass only the **sparse pointer payload** below (avoid duplicating coordinator history or large file contents), then **join/await all dispatched workers** before Iteration End (in a version-bound Run, instruct each worker to read `roles/ant/role.md` via `evolve run read skill <run-id> roles/ant/role.md --from SKILL.md --session <canonical-session-id>`):
+Then dispatch one worker per assignment in parallel using the host's parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)). Start every `ant` worker with a **fresh context window** (reserve `fork` only for warm recovery branches needing primary-source context) and pass a **self-contained sparse-pointer brief** (avoid duplicating coordinator history or large file contents — each worker sees only this brief), then **join/await all dispatched workers** before Iteration End:
 
 ```text
 ## Role Assignment
 role: ant
 role_spec: roles/ant/role.md
+role_read_cmd: evolve run read skill <run-id> roles/ant/role.md --from SKILL.md --session <canonical-session-id>
 team_dir: <session_path>                     # {run_dir}/work/team
 session_id: <canonical-session-id>           # Evolve canonical Session ID (for evolve run task report --session)
 run_id: <run-id>                             # Evolve Run ID (for evolve run task report --run)
 run_dir: <exact run_dir from the birth packet or team-session.json.run.run_dir>
 assignment_id: ANT-<k>-<i>                   # matches assignment.ant_id
-worker_id: <worker-id>                       # exact --role registered in evolve run task assign (e.g., ANT-<k>-<i>)
+worker_id: <worker-id>                       # exact --role registered in evolve run task assign (e.g., ANT-<k>-<i>; keep lowercase board alias in host adapter if needed)
 expected_orchestration_revision: <current_orchestration_revision>
+output_path: {run_dir}/outputs/ant-<k>-<i>.json
+workspace_mode: <inherit (read-only/JSON) | isolated worktree/branch>
+knowledge_reads_path: {run_dir}/knowledge-reads.json
 requirement: <config.ant_prompt.objective>
+must_not_touch: pheromone/, best.json, trails/, team-session.json, other ants' outputs
+done_criteria: Write self-validated JSON to output_path + run `evolve run task report` (never leak self_score or self_confidence in shared worker channels)
 inner_loop: false
 
 ## Assignment
@@ -90,6 +96,8 @@ inner_loop: false
 ### Step 5: Proceed on synchronous join
 
 Once all `N` dispatched ant workers have finished (joined), proceed directly to the **Iteration End Workflow** below.
+
+*Done when*: All `N` assignments are registered in the Evolve roster, `team-session.json` records `active_iteration = k`, and all `N` ant workers have finished and joined.
 
 ---
 
@@ -101,7 +109,7 @@ Check `evolve run task list --session <canonical-session-id> --run <run-id>` for
 
 If all `ANT-<k>-*` assignments are resolved (`result` or `cancellation`) -> proceed (halt and ask the user if >50% of ants in the iteration failed/cancelled or if zero valid artifacts remain).
 
-### Step 2: (Conditional) Assign & dispatch scorer
+### Step 2: (Conditional) Assign & dispatch blind scorer
 
 If `config.scoring.mode == "llm"` (or `"hybrid"` when LLM scoring is used for this iteration):
 1. Register the scorer assignment in the Evolve roster before dispatch:
@@ -109,8 +117,26 @@ If `config.scoring.mode == "llm"` (or `"hybrid"` when LLM scoring is used for th
    evolve run task assign --session <canonical-session-id> --run <run-id> --id SCORE-<k> --role <scorer-worker-id> --path work/team/scores/iter-<k>-scores.json --actor <coordinator> --expected-orchestration-revision <revision>
    ```
    Capture the updated `orchestration_revision` from the `assign` receipt.
-2. Dispatch a `scorer` worker in a **fresh context window** (never forked from coordinator or ant history, keeping scoring blind) via the host parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)) and **wait/join** for completion before Step 3 (instructing it to read `roles/scorer/role.md` via `evolve run read skill <run-id> roles/scorer/role.md --from SKILL.md --session <canonical-session-id>`):
-   - Pass sparse pointers only: `Iteration to score: <k>`, `team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id: SCORE-<k>`, `worker_id` (matching `--role`), `expected_orchestration_revision`, output path `{run_dir}/work/team/scores/iter-<k>-scores.json`, and input glob `{run_dir}/outputs/ant-<k>-*.json`.
+2. Dispatch a `scorer` worker in a **fresh context window** (**never** forked from coordinator or ant history, keeping scoring blind) via the host parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)) and **wait/join** for completion before Step 3 using only self-contained sparse pointers (never copy-paste ant findings into the prompt):
+   ```text
+   ## Role Assignment
+   role: scorer
+   role_spec: roles/scorer/role.md
+   role_read_cmd: evolve run read skill <run-id> roles/scorer/role.md --from SKILL.md --session <canonical-session-id>
+   iteration: <k>
+   team_dir: <session_path>                   # {run_dir}/work/team
+   session_id: <canonical-session-id>
+   run_id: <run-id>
+   run_dir: <run_dir>
+   assignment_id: SCORE-<k>
+   worker_id: <scorer-worker-id>              # exact --role registered in evolve run task assign
+   expected_orchestration_revision: <current_orchestration_revision>
+   input_glob: {run_dir}/outputs/ant-<k>-*.json
+   output_path: {run_dir}/work/team/scores/iter-<k>-scores.json
+   blind_scoring: true
+   must_not_touch: outputs/ant-*.json, pheromone/, best.json, trails/, team-session.json
+   done_criteria: Score every valid ant-<k>-*.json blind to self_score, write iter-<k>-scores.json, and run `evolve run task report`
+   ```
 3. After the scorer joins, verify `SCORE-<k>` in `evolve run task list` carries `result` and `scores/iter-<k>-scores.json` covers every valid `ant-<k>-*.json` artifact 1:1. If the scorer failed and you accept self-score fallback for this Run iteration, cancel `SCORE-<k>` via `evolve run task cancel --reason "<reason>"` before running `update --iter <k> --allow-score-fallback`. Once the controller commits the iteration, replay must keep the same scoring decision and inputs.
 
 If `config.scoring.mode == "script"` or `"fallback"` (or `"hybrid"` using `script_path` only) -> proceed directly to Step 3.
@@ -153,9 +179,11 @@ Parse:
 { "converged": <bool>, "triggered_by": [...], "reason": "...", "metrics": {...} }
 ```
 
-### Step 6: Branch on convergence
+### Step 6: Land edits, retire iteration workers & branch on convergence
 
-```
+If any iteration-`k` worker ran in an isolated workspace/branch, land/merge its verified edits first; then retire/clean up finished iteration-`k` `ant` (and `scorer`) worker handles per [host-adapters.md](../../../references/host-adapters.md) so stale workers do not accumulate across rounds:
+
+```text
 if converged:
     update session: completed_iterations.push(k), status = "converging"
     -> proceed to Phase 4 (converge.md)
@@ -167,12 +195,14 @@ else:
 ### Step 7: Output progress to user
 
 After each iteration:
-```
+```text
 [coordinator] Iteration <k>/<max> complete.
 [coordinator]   best=<best_score>  mean=<mean_score>  delta=<delta>
 [coordinator]   entropy=<entropy>  hallucinations=<count>
 [coordinator]   Status: <converged | continuing to iter k+1>
 ```
+
+*Done when*: Iteration `k` roster tasks (`ANT-<k>-*` and conditional `SCORE-<k>`) are all resolved, `aco.py update` and `converged` have committed/reported, isolated worker changes are landed and iteration-`k` workers retired, and the user progress update is emitted.
 
 ---
 
@@ -184,5 +214,6 @@ After each iteration:
 | Ant produced no artifact | `aco.py update` skips missing `outputs/ant-<k>-*.json` files, but the roster still requires resolution: cancel missing ant(s) via `evolve run task cancel --reason "no artifact produced"`; if all ants lack valid artifacts -> `update` exits 1 -> halt |
 | `aco.py update` fails (fail-closed) | Read stderr/JSON error message: (1) if caused by a malformed/schema-invalid `outputs/ant-<k>-<i>.json`, either repair/re-run that ant or move the bad file out of `outputs/` to `work/team/artifacts/` and `evolve run task cancel` its assignment; (2) if caused by missing/mismatched `scores/iter-<k>-scores.json` in `llm` mode, regenerate the score batch covering the exact remaining valid `ant-<k>-*.json` set (or cancel `SCORE-<k>` and pass `--allow-score-fallback`); (3) re-run `<controller_script> update --iter <k>`. If still failing -> halt with error report |
 | Scorer worker fails | Record the failure and cancel `SCORE-<k>` via `evolve run task cancel --session <canonical-session-id> --run <run-id> --id SCORE-<k> --actor <coordinator> --expected-orchestration-revision <rev> --reason "<reason>"`. Retry scorer once or, for an intentional self-score fallback in a Run, run `update --iter <k> --allow-score-fallback` and record that choice for replay |
-| Iteration takes too long | After timeout (configurable), check the host job and Evolve assignment roster |
+| Worker quota exhaustion / host interruption | Preserve completed artifacts and persisted `assignments/<k>.json`. If the host adapter supports in-place model switching (see [host-adapters.md](../../../references/host-adapters.md)), switch the stalled worker's model and inform the user; otherwise leave `team-session.json` `status = "paused"` with unfinished assignments intact for `handleResume` |
+| Iteration takes too long | After timeout (configurable), inspect live host worker handles and the Evolve assignment roster |
 | User sends `feedback <text>` mid-iteration | Append to wisdom/learnings.md; apply at next iteration start (not mid-iter) |

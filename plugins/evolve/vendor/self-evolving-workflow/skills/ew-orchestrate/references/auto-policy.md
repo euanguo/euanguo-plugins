@@ -4,7 +4,7 @@
 
 ## Execution Authority Invariants
 
-1. 单协调者顺序流中，`--actor` 与 `--expected-orchestration-revision` / `--expected-run-revision` 均为**可选项**，默认可省略以精简命令（需要显式校验能力时可先查 `evolve capabilities`）。
+1. 单协调者顺序流中，`--actor` 与 `--expected-orchestration-revision` / `--expected-run-revision` 均为**可选项**，默认可省略以精简命令（需要核对参数支持时可查 `evolve session --help` / `evolve run --help`）。
 2. 在多 Worker、重试或并行竞态场景下，建议开启乐观并发守卫：全程固定同一 `actor_id` 并传给 `--actor`（`--participant` 可选，默认等同 `--actor`，若传入必须一致），沿 `Evolve mutation receipt` 刷新 `--expected-orchestration-revision`（Run 目标操作另传 `--expected-run-revision`）；每次重试同一请求复用原 `--request-id`，遇到 `REVISION_CONFLICT` 先读 `evolve session get`。
 3. 在 `session create` 时显式持久化 `--boundary-contract`、`--goals` 与 `--auto` / `--goal-mode` 策略（`Session.policy.auto_mode` 控制 `continuation.authority = "automatic"`）；未设置 `--auto` 时需按 `S_CONFIRM` 与每步人工节点推进。
 4. 禁止绕过 `evolve session` / `evolve run` 命令行直接修改状态；Run 封存后不可变（连续步进可使用 `evolve run complete ... --next` 在单次调用中封存当前 Run 并立即派发下一待执行 Run），失败重试须通过 `evolve run transition ... failed`（或 `cancel` / `decide fix` 重开）后再经 `evolve run create` 派发。Runtime 计算 `--retry-max` 时统计同一 `step_id` 下全部非 `running` 的历史 Run（含 `failed`、`cancelled` 以及被 `run decide --verdict fix` 重开的 `sealed` Run）。

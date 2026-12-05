@@ -7,11 +7,11 @@ Master protocol document for ew-swarm: defines how the LLM coordinator and Pytho
 | Principle | Rationale |
 |-----------|-----------|
 | **Outer loop = script, inner loop = LLM** | Optimization math is cheap and deterministic; LLM evaluation is expensive and noisy. Separate them. |
-| **Coordinator is a hybrid** | LLM coordinator translates user intent + dispatches workers; Python script makes all numeric decisions (selection, update, convergence). |
-| **Fresh context & sparse pointers** | Start every worker (`ant`, `scorer`, `analyst`) in a fresh context window (reserving `fork` strictly for warm deep-dive branches) and pass pointer locators rather than parent history or large file dumps. |
-| **Workspace isolation** | Run read-only / JSON-output workers in the shared workspace and isolate concurrent code-editing workers in dedicated worktrees or branches, landing changes before workspace cleanup (see [host-adapters.md](../references/host-adapters.md)). |
+| **Coordinator orchestrates, workers execute** | LLM coordinator translates user intent, sizes lean non-colliding assignments, dispatches workers, and judges script/roster results — never runs exploration or scoring inline. |
+| **Fresh context, blind isolation & sparse pointers** | Start every worker (`ant`, `scorer`, `analyst`) in a fresh context window (reserving `fork` strictly for warm deep-dive recovery, never for `scorer`) and pass self-contained locators + `must_not_touch` / `done_criteria` instead of parent history or copy-pasted reports. |
+| **Workspace isolation & clean teardown** | Run read-only / JSON-output workers in the shared workspace; isolate concurrent code-editing workers in dedicated worktrees or branches, land edits before teardown, and retire finished iteration workers between rounds (see [host-adapters.md](../references/host-adapters.md)). |
 | **Schema-locked ant output** | LLM output → algorithm input bridge demands strict JSON contract. Free-text outputs cannot feed pheromone updates. |
-| **Two-layer scoring** | `verified_score` (`llm`, `script`, or `hybrid`) is authoritative whenever active; when falling back (`mode: "fallback"`, missing/failed script, or `--allow-score-fallback`), `FallbackScorer` derives `effective_score` from `self_score * self_confidence * self_score_discount`. |
+| **Two-layer verified-first scoring** | Prefer `verified_score` (`llm`, `script`, or `hybrid`) whenever quality verification matters; when falling back (`mode: "fallback"`, missing/failed script, or `--allow-score-fallback`), `FallbackScorer` derives `effective_score` from `self_score * self_confidence * self_score_discount` (capped at `0.5`). |
 | **Universal task space** | Coordinator stays domain-agnostic: `swarm-config.json` defines task space + scoring rule (`script_path` resolved relative to project `cwd`). Optionally use `DESIGN-IT-TWICE` constraint-divergent `ant_prompt` slices for architecture/interface search. |
 
 ## Three-Component Architecture
@@ -56,21 +56,23 @@ Master protocol document for ew-swarm: defines how the LLM coordinator and Pytho
   ├─> python <controller.script> --session {run_dir}/work/team --run-dir <run_dir> select --iter k
   │    └─> returns N ant assignments (paths to explore)
   ├─> register N ant assignments in Evolve roster (`evolve run task assign`)
-  ├─> dispatch N × ant workers in parallel and wait/join
+  ├─> dispatch N × ant workers in parallel (self-contained pointer briefs) and wait/join
   └─> advance when all N ants finish (`result` or `cancellation` in roster)
   
 [Coordinator] all N ants resolved → Iteration End
-  ├─> (when scoring.mode = llm or optional hybrid) assign `SCORE-<k>`, dispatch scorer worker → `work/team/scores/iter-<k>-scores.json` (`script` mode evaluates in memory without writing scores/)
+  ├─> (when scoring.mode = llm or optional hybrid) assign `SCORE-<k>`, dispatch fresh blind scorer worker → `work/team/scores/iter-<k>-scores.json` (`script` mode evaluates in memory without writing scores/)
   ├─> python <controller.script> --session {run_dir}/work/team --run-dir <run_dir> update --iter k
   │    └─> reads {run_dir}/outputs/ant-k-*.json + scores/iter-k-scores.json (if llm/hybrid)
   │    └─> updates pheromone + elite + history (fail-closed in Run mode)
   ├─> python <controller.script> --session {run_dir}/work/team --run-dir <run_dir> converged
   │    └─> {converged: true|false, reason: ...}
+  ├─> land isolated worker edits and retire finished iteration-k workers
   └─> converged → Phase 4; else → iteration k+1
 
 [Coordinator] Phase 4: converge
   ├─> python <controller.script> --session {run_dir}/work/team --run-dir <run_dir> report → stdout JSON saved as outputs/swarm-report.json
-  ├─> dispatch analyst worker (outside team roster) → outputs/best-solution.md
+  ├─> dispatch fresh analyst worker (outside team roster, artifact pointers only) → outputs/best-solution.md
+  ├─> close/clean up active worker handles, write report.md, seal (if self-started)
   └─> completion action (Archive & Finalize / Keep Active / Export Best Solution / Run Another Round)
 ```
 
@@ -98,7 +100,7 @@ Run-scoped `select` saves `assignments/k.json` and returns the same batch on rep
 |----------|-------|--------|
 | User intent → config | LLM coordinator | swarm-config.json |
 | Pheromone state | Python script | pheromone/current.json |
-| Ant assignment → ant prompt | LLM coordinator (templated) | injected into role-spec at spawn |
+| Ant assignment → ant prompt | LLM coordinator (templated) | sparse pointer payload + assignment JSON |
 | Ant exploration → artifact | LLM ant | {run_dir}/outputs/ant-<k>-<i>.json (`ant_id.toLowerCase()`, schema-locked) |
 | Artifact → pheromone update | Python script | reads artifacts, computes delta tau |
 | Elite solutions → human report | LLM analyst | {run_dir}/outputs/best-solution.md |

@@ -82,6 +82,8 @@ export function EvolveSettingsSection() {
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
   const [catalogFetchError, setCatalogFetchError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [draftBudgetChars, setDraftBudgetChars] = useState<number | null>(null);
+  const [draftMaxMemories, setDraftMaxMemories] = useState<number | null>(null);
 
   const settings = data?.settings;
   const diagnostics = data?.diagnostics;
@@ -339,11 +341,26 @@ export function EvolveSettingsSection() {
         },
         { key: "Lint", ok: diagnostics.upstreamCapabilities.knowledgeLint },
         {
+          key: "Telemetry",
+          ok: diagnostics.upstreamCapabilities.knowledgeTelemetry,
+        },
+        {
+          key: "Export",
+          ok: diagnostics.upstreamCapabilities.knowledgeExport,
+        },
+        {
+          key: "WikiDiff",
+          ok: diagnostics.upstreamCapabilities.wikiChange,
+        },
+        {
           key: "CodeGraph",
           ok: diagnostics.codegraphAvailable,
         },
       ]
     : [];
+
+  const shownBudgetChars = draftBudgetChars ?? settings.contextBudgetChars;
+  const shownMaxMemories = draftMaxMemories ?? settings.maxInjectedMemories;
 
   return (
     <div className="space-y-6" data-bb-plugin="evolve">
@@ -425,10 +442,10 @@ export function EvolveSettingsSection() {
           <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
-                单回合上下文注入上限 ({settings.contextBudgetChars} 字符)
+                单回合上下文注入上限 ({shownBudgetChars} 字符)
               </div>
               <div className="text-xs text-muted-foreground">
-                始终控制在 BB SDK 32,768 字符安全红线以内
+                始终控制在 BB SDK 32,768 字符安全红线以内（松手后保存）
               </div>
             </div>
             <div className="w-full sm:w-48">
@@ -436,10 +453,13 @@ export function EvolveSettingsSection() {
                 min={2000}
                 max={28000}
                 step={1000}
-                value={[settings.contextBudgetChars]}
-                onValueChange={(val) =>
-                  void patchSettings({ contextBudgetChars: val[0] ?? 10000 })
-                }
+                value={[shownBudgetChars]}
+                onValueChange={(val) => setDraftBudgetChars(val[0] ?? 10000)}
+                onValueCommit={(val) => {
+                  const nextVal = val[0] ?? 10000;
+                  setDraftBudgetChars(null);
+                  void patchSettings({ contextBudgetChars: nextVal });
+                }}
               />
             </div>
           </SettingsRow>
@@ -447,7 +467,7 @@ export function EvolveSettingsSection() {
           <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
-                默认注入置顶记忆条数 ({settings.maxInjectedMemories})
+                默认注入置顶记忆条数 ({shownMaxMemories})
               </div>
               <div className="text-xs text-muted-foreground">
                 除全部激活 Rule Overlays 外，默认附带的高优工作记忆数
@@ -458,10 +478,13 @@ export function EvolveSettingsSection() {
                 min={3}
                 max={25}
                 step={1}
-                value={[settings.maxInjectedMemories]}
-                onValueChange={(val) =>
-                  void patchSettings({ maxInjectedMemories: val[0] ?? 12 })
-                }
+                value={[shownMaxMemories]}
+                onValueChange={(val) => setDraftMaxMemories(val[0] ?? 12)}
+                onValueCommit={(val) => {
+                  const nextVal = val[0] ?? 12;
+                  setDraftMaxMemories(null);
+                  void patchSettings({ maxInjectedMemories: nextVal });
+                }}
               />
             </div>
           </SettingsRow>

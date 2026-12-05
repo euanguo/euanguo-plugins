@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
@@ -23,6 +23,7 @@ import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
+import { Progress } from "@bb-ui/progress";
 import {
   Select,
   SelectContent,
@@ -32,6 +33,8 @@ import {
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
+import type { WorkflowSessionDto } from "../../lib/schemas/evolve.ts";
+import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface SessionsViewProps {
@@ -39,21 +42,43 @@ interface SessionsViewProps {
   readonly onRefresh: () => void;
 }
 
+const SESSION_COMMANDS = [
+  { value: "ew-orchestrate", label: "ew-orchestrate (主力一条龙编排)" },
+  { value: "ew-prototype", label: "ew-prototype (双轨架构/前端原型)" },
+  { value: "ew-impeccable", label: "ew-impeccable (前端单轮打磨)" },
+  { value: "ew-odyssey-debug", label: "ew-odyssey --mode debug (多轮排障)" },
+  { value: "ew-odyssey-arch", label: "ew-odyssey --mode arch (多轮架构)" },
+  { value: "ew-knowledge-curate", label: "ew-knowledge-curate (知识整理导出)" },
+] as const;
+
 export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const { project, sessions } = detail;
 
+  const [statusFilter, setStatusFilter] = useState<"all" | "open" | "completed">("all");
   const [openDialog, setOpenDialog] = useState(false);
   const [objective, setObjective] = useState("");
   const [definitionOfDone, setDefinitionOfDone] = useState("");
   const [command, setCommand] = useState("ew-orchestrate");
-  const [creating, setCreating] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const openCount = sessions.filter((s) => s.status === "open").length;
+  const completedCount = sessions.length - openCount;
+
+  const filteredSessions = useMemo(() => {
+    if (statusFilter === "all") return sessions;
+    return sessions.filter((s) => s.status === statusFilter);
+  }, [sessions, statusFilter]);
 
   const handleCreate = async () => {
     if (!objective.trim() || !definitionOfDone.trim()) return;
-    setCreating(true);
-    setActionError(null);
+    setBusyId("create");
+    setFeedback(null);
     try {
       await rpc.call("createSession", {
         projectKey: project.projectKey,
@@ -64,99 +89,212 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
       setObjective("");
       setDefinitionOfDone("");
       setOpenDialog(false);
+      setFeedback({ tone: "ok", text: "已创建主题 Session 并绑定外置私有 Git 技能版本" });
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
-      setCreating(false);
+      setBusyId(null);
+    }
+  };
+
+  const handleComplete = async (sess: WorkflowSessionDto) => {
+    setBusyId(sess.id);
+    setFeedback(null);
+    try {
+      await rpc.call("completeSession", {
+        projectKey: project.projectKey,
+        sessionId: sess.id,
+        reason: "Completed from BB Evolve Workbench",
+      });
+      setFeedback({ tone: "ok", text: `已完结会话：${sess.objective}` });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCopyResumePrompt = async (sess: WorkflowSessionDto) => {
+    const prompt = `/ew-orchestrate --resume ${sess.id}\n目标：${sess.objective}\n验收标准：${sess.definitionOfDone}`;
+    const ok = await copyToClipboard(prompt);
+    if (ok) {
+      setCopiedId(sess.id);
+      setTimeout(() => setCopiedId((prev) => (prev === sess.id ? null : prev)), 1500);
     }
   };
 
   return (
-    <div className="space-y-4">
-      {actionError ? (
-        <Alert variant="destructive">
-          <Icon name="AlertCircle" className="size-4" />
-          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+    <div className="space-y-3">
+      {feedback ? (
+        <Alert variant={feedback.tone === "error" ? "destructive" : "default"}>
+          <Icon
+            name={feedback.tone === "error" ? "AlertCircle" : "Check"}
+            className="size-4"
+          />
+          <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+            <span>{feedback.text}</span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-5 shrink-0"
+              onClick={() => setFeedback(null)}
+              aria-label="关闭提示"
+            >
+              <Icon name="X" className="size-3" />
+            </Button>
+          </AlertDescription>
         </Alert>
       ) : null}
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold">
-            上游 Topic Workflow Sessions ({sessions.length})
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            由外置 <code className="font-mono">.evolve/</code> WorkflowStore 持久化，跨 Worktree 接力目标与验收条件
-          </p>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          {(
+            [
+              ["all", `全部 (${sessions.length})`],
+              ["open", `进行中 (${openCount})`],
+              ["completed", `已完成 (${completedCount})`],
+            ] as const
+          ).map(([id, label]) => (
+            <Button
+              key={id}
+              size="sm"
+              variant={statusFilter === id ? "secondary" : "ghost"}
+              onClick={() => setStatusFilter(id)}
+              className="h-7 px-2.5 text-xs font-normal"
+            >
+              {label}
+            </Button>
+          ))}
         </div>
-        <Button size="sm" onClick={() => setOpenDialog(true)}>
+
+        <Button
+          size="sm"
+          className="h-8 text-xs"
+          onClick={() => setOpenDialog(true)}
+        >
           <Icon name="Plus" className="mr-1 size-3.5" />
           创建主题 Session
         </Button>
       </div>
 
-      {sessions.length === 0 ? (
+      {filteredSessions.length === 0 ? (
         <Card>
           <CardContent className="py-8">
             <EmptyState
               icon="Workflow"
-              message="当前项目暂无主题工作流 Session。可点击右上角创建，或由 Agent 调用 evolve_session 工具开启。"
+              message={
+                sessions.length === 0
+                  ? "当前项目暂无主题工作流 Session；点击右上角创建或由 Agent 调用 evolve_session 开启。"
+                  : "当前筛选状态下没有匹配的 Session。"
+              }
             />
           </CardContent>
         </Card>
       ) : (
         <div className="grid gap-3">
-          {sessions.map((sess) => (
-            <Card key={sess.id}>
-              <CardHeader className="pb-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Badge
-                      variant={sess.status === "open" ? "default" : "secondary"}
-                      className={
-                        sess.status === "open" ? "evolve-badge-success border-0" : ""
-                      }
-                    >
-                      {sess.status}
-                    </Badge>
-                    <CardTitle className="text-base">{sess.objective}</CardTitle>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Pill variant="outline" size="sm">
-                      {`rev ${sess.revision}`}
-                    </Pill>
-                    <Pill variant="secondary" size="sm">
-                      {`${sess.runCount} runs`}
-                    </Pill>
-                    <code className="font-mono text-[11px] text-muted-foreground">
-                      {sess.id}
-                    </code>
-                  </div>
-                </div>
-                <CardDescription className="text-xs">
-                  完成定义: {sess.definitionOfDone}
-                  {sess.continuationAction
-                    ? ` · 下一步动作: ${sess.continuationAction}`
-                    : ""}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="pt-0">
-                <div className="flex flex-wrap gap-1.5">
-                  {sess.steps.map((st) => (
-                    <div
-                      key={st.id}
-                      className="flex items-center gap-1.5 rounded border border-border px-2 py-1 text-xs"
-                    >
-                      <span className="font-mono text-[11px]">{st.command}</span>
-                      <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                        {st.status}
-                      </Badge>
+          {filteredSessions.map((sess) => {
+            const doneSteps = sess.steps.filter(
+              (s) => s.status === "completed" || s.status === "done",
+            ).length;
+            const totalSteps = Math.max(1, sess.steps.length);
+            const pct =
+              sess.status === "completed"
+                ? 100
+                : Math.round((doneSteps / totalSteps) * 100);
+
+            return (
+              <Card key={sess.id}>
+                <CardHeader className="space-y-2 pb-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={sess.status === "open" ? "default" : "secondary"}
+                          className={
+                            sess.status === "open"
+                              ? "evolve-badge-success border-0 px-1.5 py-0 text-[10px]"
+                              : "px-1.5 py-0 text-[10px]"
+                          }
+                        >
+                          {sess.status === "open" ? "进行中" : "已完成"}
+                        </Badge>
+                        <CardTitle className="text-sm font-semibold">
+                          {sess.objective}
+                        </CardTitle>
+                      </div>
+                      <CardDescription className="text-xs">
+                        验收：{sess.definitionOfDone}
+                      </CardDescription>
                     </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => void handleCopyResumePrompt(sess)}
+                      >
+                        <Icon name="Copy" className="mr-1 size-3" />
+                        {copiedId === sess.id ? "已复制接力指令" : "复制接力指令"}
+                      </Button>
+                      {sess.status === "open" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 text-xs"
+                          disabled={busyId === sess.id}
+                          onClick={() => void handleComplete(sess)}
+                        >
+                          <Icon name="Check" className="mr-1 size-3" />
+                          {busyId === sess.id ? "完结中..." : "标记完成"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+                    <Progress value={pct} className="h-1.5 flex-1" />
+                    <span className="evolve-tabular shrink-0 font-mono">
+                      {doneSteps}/{sess.steps.length} 步骤 · {sess.runCount} runs ·{" "}
+                      {formatRelativeTime(sess.completedAt ?? sess.createdAt)}
+                    </span>
+                  </div>
+                </CardHeader>
+
+                <CardContent className="flex flex-wrap items-center justify-between gap-2 pt-0">
+                  <div className="flex flex-wrap gap-1.5">
+                    {sess.steps.map((st) => (
+                      <div
+                        key={st.id}
+                        className="flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs"
+                      >
+                        <span className="font-mono text-[11px]">{st.command}</span>
+                        <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                          {st.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                    {sess.continuationAction ? (
+                      <Pill variant="outline" size="sm">
+                        next: {sess.continuationAction}
+                      </Pill>
+                    ) : null}
+                    <code className="font-mono">{sess.id}</code>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
 
@@ -165,7 +303,7 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
           <DialogHeader>
             <DialogTitle>开启主题 Workflow Session</DialogTitle>
             <DialogDescription>
-              通过外置 <code className="font-mono">evolveRoot</code> 私有 Git 钉扎 Skill 版本并写入上游 WorkflowStore。
+              通过外置私有 Git 钉扎 Skill 版本并写入上游 WorkflowStore，跨 Worktree 接力进度。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
@@ -176,10 +314,11 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
-                  <SelectItem value="ew-orchestrate">ew-orchestrate (通用编排)</SelectItem>
-                  <SelectItem value="ew-odyssey-debug">ew-odyssey --mode debug</SelectItem>
-                  <SelectItem value="ew-odyssey-arch">ew-odyssey --mode arch</SelectItem>
-                  <SelectItem value="ew-impeccable">ew-impeccable (UI 精修)</SelectItem>
+                  {SESSION_COMMANDS.map((cmd) => (
+                    <SelectItem key={cmd.value} value={cmd.value}>
+                      {cmd.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -206,10 +345,14 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
               取消
             </Button>
             <Button
-              disabled={creating || !objective.trim() || !definitionOfDone.trim()}
-              onClick={handleCreate}
+              disabled={
+                busyId === "create" ||
+                !objective.trim() ||
+                !definitionOfDone.trim()
+              }
+              onClick={() => void handleCreate()}
             >
-              创建 Session
+              {busyId === "create" ? "创建中..." : "创建 Session"}
             </Button>
           </DialogFooter>
         </DialogContent>

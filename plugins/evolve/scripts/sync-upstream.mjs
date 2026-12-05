@@ -12,9 +12,11 @@ import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -35,11 +37,29 @@ const DEFAULT_SKILL_DIRS = [
   path.join(PLUGIN_ROOT, "skills"),
   path.join(BUNDLED_VENDOR, "skills"),
 ];
+const VENDOR_SYNC_ENTRIES = [
+  "package.json",
+  "LICENSE",
+  "README.md",
+  "dist",
+  "skills",
+  "agents",
+  "assets",
+  "rules",
+  "workflows",
+];
+const VENDOR_PRUNE_REL_PATHS = ["dist/app-panel.html"];
+const MCP_ONLY_UPSTREAM_DEPS = new Set([
+  "@modelcontextprotocol/ext-apps",
+  "@modelcontextprotocol/sdk",
+  "zod",
+]);
 
 function parseArgs(argv) {
   let mode = "check";
   let sourceDir = null;
   let npmSpec = null;
+  let commitOverride = null;
   let apply = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -50,6 +70,9 @@ function parseArgs(argv) {
       mode = "localize";
     } else if (arg === "--apply") {
       apply = true;
+    } else if (arg === "--commit") {
+      commitOverride = argv[i + 1] ?? null;
+      i += 1;
     } else if (arg === "--from") {
       mode = "from";
       sourceDir = argv[i + 1] ?? null;
@@ -61,7 +84,7 @@ function parseArgs(argv) {
       if (npmSpec !== "latest") i += 1;
     }
   }
-  return { mode, sourceDir, npmSpec, apply };
+  return { mode, sourceDir, npmSpec, commitOverride, apply };
 }
 
 function readJson(filePath) {
@@ -319,6 +342,33 @@ async function probeVendorCompatibility(vendorRoot) {
       fallbackRelPaths: ["dist/workflow-skills.js", "dist/index.js"],
       symbols: ["bindWorkflowSkill"],
     }),
+    checkCapability({
+      name: "knowledgeTelemetry",
+      required: false,
+      exportKeys: [".", "./knowledge-telemetry"],
+      fallbackRelPaths: ["dist/index.js", "dist/knowledge-telemetry.js"],
+      symbols: [
+        "computeKnowledgeAnalytics",
+        "listConflicts",
+        "resolveConflictById",
+        "getKnowledgeLineage",
+        "syncLintConflicts",
+      ],
+    }),
+    checkCapability({
+      name: "knowledgeExport",
+      required: false,
+      exportKeys: [".", "./knowledge-export"],
+      fallbackRelPaths: ["dist/index.js", "dist/knowledge-export.js"],
+      symbols: ["buildKnowledgeExportBundle", "runKnowledgeExport", "discoverExporterAdapters"],
+    }),
+    checkCapability({
+      name: "wikiChange",
+      required: false,
+      exportKeys: ["./wiki-change", "."],
+      fallbackRelPaths: ["dist/wiki-change.js", "dist/index.js"],
+      symbols: ["listWikiChanges", "proposeWikiChange", "applyWikiChange"],
+    }),
   ]);
 
   const pluginPkg = readJson(PLUGIN_PKG_PATH);
@@ -326,6 +376,7 @@ async function probeVendorCompatibility(vendorRoot) {
   const upstreamDeps = pkg.dependencies ?? {};
   const depDiffs = [];
   for (const [dep, ver] of Object.entries(upstreamDeps)) {
+    if (MCP_ONLY_UPSTREAM_DEPS.has(dep)) continue;
     if (pluginDeps[dep] !== ver) {
       depDiffs.push({
         dependency: dep,
@@ -384,7 +435,7 @@ async function main() {
         throw new Error("--from requires a directory path");
       }
       candidateRoot = path.resolve(args.sourceDir);
-      commitTag = tryReadGitCommit(candidateRoot);
+      commitTag = args.commitOverride ?? tryReadGitCommit(candidateRoot);
     } else if (args.mode === "npm") {
       tempRoot = mkdtempSync(path.join(os.tmpdir(), "evolve-upstream-sync-"));
       const packed = execFileSync(
@@ -399,9 +450,15 @@ async function main() {
         throw new Error("npm pack did not produce a tarball");
       }
       const unpackDir = path.join(tempRoot, "unpacked");
-      execFileSync("mkdir", ["-p", unpackDir]);
+      mkdirSync(unpackDir, { recursive: true });
       execFileSync("tar", ["-xzf", path.join(tempRoot, packed), "-C", unpackDir]);
       candidateRoot = path.join(unpackDir, "package");
+      const pluginNodeModules = path.join(PLUGIN_ROOT, "node_modules");
+      const probeNodeModules = path.join(unpackDir, "node_modules");
+      if (existsSync(pluginNodeModules) && !existsSync(probeNodeModules)) {
+        symlinkSync(pluginNodeModules, probeNodeModules, "dir");
+      }
+      commitTag = args.commitOverride ?? null;
     }
 
     const report = await probeVendorCompatibility(candidateRoot);
@@ -452,7 +509,15 @@ async function main() {
 
     if (args.mode !== "check" && (args.apply || args.mode === "from")) {
       rmSync(BUNDLED_VENDOR, { recursive: true, force: true });
-      cpSync(candidateRoot, BUNDLED_VENDOR, { recursive: true });
+      mkdirSync(BUNDLED_VENDOR, { recursive: true });
+      for (const entry of VENDOR_SYNC_ENTRIES) {
+        const srcEntry = path.join(candidateRoot, entry);
+        if (!existsSync(srcEntry)) continue;
+        cpSync(srcEntry, path.join(BUNDLED_VENDOR, entry), { recursive: true });
+      }
+      for (const relPath of VENDOR_PRUNE_REL_PATHS) {
+        rmSync(path.join(BUNDLED_VENDOR, relPath), { recursive: true, force: true });
+      }
       const localized = applyBilingualSkillDescriptions(
         DEFAULT_SKILL_DIRS,
         readJson(SKILL_ZH_PREFIXES_PATH),

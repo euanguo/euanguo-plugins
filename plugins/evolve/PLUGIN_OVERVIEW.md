@@ -1,26 +1,26 @@
 ## Zero-Intrusion Project Memory, Wiki & Self-Evolving Workflows
 
-**Evolve** brings the full [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) engine (`MemoryStore`, structured Markdown `Wiki`, `KnowledgeStore`, `Topic Sessions`, `Closeout`, and `CodeGraph`) directly into BB **without writing a single file into your business repositories**.
+**Evolve** brings the full [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.10.0`) engine (`MemoryStore`, structured Markdown `Wiki`, `KnowledgeStore`, Telemetry/Conflicts/Export, `Topic Sessions`, `Closeout`, and `CodeGraph`) into BB **without writing a single file into your business repositories**.
 
-Instead of injecting `AGENTS.md`, `skills/`, `.evolve/`, `wiki/`, or `.codegraph/` into project checkouts, Evolve automatically resolves each BB project and all of its Git worktrees (main checkouts, BB managed worktrees, Harbor Feature worktrees, and manual `git worktree add` folders) onto a shared external workspace inside BB plugin storage, and injects live project context strictly in-memory via `bb.agents.configure`.
+Instead of injecting `AGENTS.md`, `skills/`, `.evolve/`, `wiki/`, or `.codegraph/` into checkouts, Evolve maps each BB project and all of its Git worktrees (main checkouts, BB managed worktrees, Harbor Feature worktrees, and manual `git worktree add` folders) to a shared external workspace inside BB plugin storage, injecting live context purely in-memory via `bb.agents.configure`.
 
 ## Unified Project & Multi-Worktree Sharing
 
-Every worktree belonging to the same Git repository shares one external `projectKey` (`git-remote` / `git-common-dir` canonical identity), while preserving per-worktree CodeGraph indexes:
+Every worktree of the same Git repository shares one external `projectKey` (`git-remote` / `git-common-dir` identity) while keeping per-worktree CodeGraph indexes:
 
-- **Shared across all worktrees**: Long-term working memories (SQLite + hybrid search + CJK segmentation), external Markdown Wiki (`purpose.md`, `schema.md`, `entries/`), Project Rule Overlays, pending Closeout candidates, and cross-worktree Topic Sessions.
-- **Isolated per worktree via external sandboxes**: Host workers index each checkout inside a separate symlink-forest sandbox in BB host data storage—zero `.codegraph/` folders or `.git/info/exclude` mutations ever touch user checkouts.
-- **Private external Git versioning**: Rule Overlays and bundled upstream skills sit in an external Git repository per project so upstream workflow commit pinning (`WorkflowStore` / `bindWorkflowSkill`) continues to work cleanly offline.
+- **Shared across all worktrees**: Working memories (SQLite hybrid search + CJK segmentation), external Markdown Wiki (`purpose.md`, `schema.md`, `entries/`), Project Rule Overlays, pending Closeout candidates, and Topic Sessions.
+- **Sandboxed per-worktree CodeGraph**: Host workers index each checkout inside an external symlink-forest sandbox—zero `.codegraph/` or `.git/info/exclude` writes touch user repos.
+- **External private Git versioning**: Rule Overlays and bundled upstream skills live in an isolated external Git repo per project so `WorkflowStore` / `bindWorkflowSkill` commit pinning works offline.
 
 ## Visual Workbench & Thread Companion
 
-Open **Evolve** from the left navigation rail (with live pending-candidate badges) or use the **Evolve** tab inside any thread's right panel:
+Open **Evolve** from the left rail (with live pending badges) or use the **Evolve** tab in any thread's right panel:
 
-- **Workbench (`navPanel` + `experimental_sidebar`)**: Browse projects and worktrees in the sidebar or mobile header switcher, inspect zero-intrusion status matrices, approve or promote Closeout candidates (`Memory` / `Rule Overlay` / `Wiki`), search hybrid memory, author and lint external Wiki pages, preview exact `bb.agents.configure` injection budgets, manage Topic Sessions, and explore CodeGraph symbol call graphs.
-- **Thread Right Panel (`experimental_tab`) & Context Row**: Inspect *"What Agent Sees"* for the active turn, run unified recall across Memory + Wiki + CodeGraph, insert snippets directly into the composer, capture constraints on the spot, or trigger on-demand Closeout extraction.
-- **Per-project activation & Closeout model picker**: Enable or disable Evolve per project from Settings, the Workbench header (`开启项目`), or `bb evolve enable|disable`; pick any installed BB provider, model, and reasoning level via cascading Settings dropdowns, and review or batch-clear Closeout candidates with built-in question/duplicate filtering.
-- **CLI & Agent Tools**: Exposes native `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, and `evolve_closeout` tools, the embedded upstream `ew-*` workflow skill suite, plus `bb evolve status`, `bb evolve sync`, `bb evolve enable`, and `bb evolve disable`.
+- **Workbench (`navPanel` + `experimental_sidebar`)**: Single-click project sidebar with global pending inbox and composite member drilldown; compact Command Bar with `⌘K` unified search (`Memory` + `Wiki` + `CodeGraph`); and seven focused views — **Overview**, **Memory & Candidates** (batch resolve, inline edit, promote to Overlay/Wiki, split-pane source thread jump), **Wiki** (Master-Detail with inline edit, SHA-256 `propose → experimental_Diff → apply`, and outlinks/backlinks), **Rules & Skills** (real injection preview & searchable bilingual skills), **Health & Export** (`v0.10.0` Telemetry hotspots/zero-hit gaps, P0/P1/P2 Lint jump-to-source, Wiki Diff & Conflict adjudication, and external export), **Sessions**, and **CodeGraph** (Callers/Callees drilldown trail).
+- **Thread Right Panel (`experimental_tab`) & Context Row**: Sticky turn-budget bar (`contextBudgetChars`), 3-tab companion (**检索 & 快记**, **待审** in-place candidate triage, **注入透视** *"What Agent Sees"*), one-click composer insert, and on-demand Closeout extraction.
+- **Activation & Model Picker**: Enable/disable Evolve per project from Settings, the Workbench header, or `bb evolve enable|disable`; choose any installed BB provider, model, and reasoning level for Closeout extraction.
+- **CLI & Agent Tools**: Exposes `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, `evolve_closeout`, the upstream `ew-*` skill suite (including `ew-knowledge-curate`), and `bb evolve status|sync|enable|disable`.
 
 ## Requirements
 
-BB 0.48 or newer and Plugin SDK 0.6.157 or newer. Works offline by default; includes one-click host runtime recovery when installed under `--omit=optional`.
+BB 0.51+ and Plugin SDK 0.6.216+. Works offline by default with one-click host runtime recovery under `--omit=optional`.

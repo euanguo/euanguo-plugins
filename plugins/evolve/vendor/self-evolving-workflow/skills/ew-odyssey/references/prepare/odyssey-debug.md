@@ -29,6 +29,10 @@ contract:
       role: evidence
       alias: debug-explore
       required: false
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/odyssey-debug.md
 goal: true
 ---
 
@@ -36,7 +40,7 @@ goal: true
 
 ## Purpose
 
-Odyssey debug is a multi-iteration standalone debugging cycle: symptom intake → archaeology → code exploration → hypothesis-driven diagnosis → fix → confirmation → 3-layer generalization → discovery → knowledge persistence. Unlike single-concern quick edits (`ew-orchestrate` `ew-companion`, `<=2` files) or bounded single-pass root-cause diagnosis inside an Evolve chain (`ew-orchestrate` `ew-debug`, `<=2–3` modules, producing `diagnosis.json` + `fix-directions.json` for `ew-plan --gaps`), odyssey-debug carries through to fix, confirm, generalize sibling occurrences, and persist learnings.
+Odyssey debug is a multi-iteration standalone debugging cycle: symptom intake → archaeology → code exploration → hypothesis-driven diagnosis → fix → confirmation → 3-layer generalization → discovery → knowledge persistence. Unlike single-concern deliverable fixes (`ew-orchestrate` `ew-companion`, no multi-iteration loop) or bounded single-pass root-cause diagnosis inside an Evolve chain (`ew-orchestrate` `ew-debug`, `<=2–3` modules, producing `diagnosis.json` + `fix-directions.json` for `ew-plan --gaps`), odyssey-debug carries through to fix, confirm, generalize sibling occurrences, and persist learnings.
 
 ## Input Interpretation
 
@@ -81,7 +85,7 @@ Satisfy the Knowledge Gate per [shared base](../odyssey-base.md) §Phase Initial
 - **Missing-seam escalation (`--mode arch`):** Write the regression test at a seam that exercises the real caller pattern; if no clean seam exists to lock down the bug, record the architectural blocker (`evidence phase=decision` / `phase=issue`) and recommend `/ew-odyssey <area> --mode arch`.
 - **Generalize is mandatory** unless `skip_generalize == true`; prior-phase convergence is NOT a valid skip reason.
 - **Fix scope:** source code modifications during fix phase are in-scope and committed per verified fix (`evidence phase=fix`). Session artifacts target `{run_dir}/outputs/` only.
-- **In scope:** Multi-iteration bug-hunt + fix + generalize loop. **Out of scope:** Small edit (`<=2` files) → `ew-orchestrate` (`ew-companion`) | Bounded chain diagnosis (`<=2–3` modules) → `ew-orchestrate` (`ew-debug`) | Features → `--mode planex` | Quality review → `--mode review` | UI → `--mode ui` | Architecture deepening / missing seam → `--mode arch`.
+- **In scope:** Multi-iteration bug-hunt + fix + generalize loop. **Out of scope:** Single-concern deliverable fix → `ew-orchestrate` (`ew-companion`) | Bounded chain diagnosis (`<=2–3` modules) → `ew-orchestrate` (`ew-debug`) | Features → `--mode planex` | Quality review → `--mode review` | UI → `--mode ui` | Architecture deepening / missing seam → `--mode arch`.
 
 ## Run Artifact Metadata
 

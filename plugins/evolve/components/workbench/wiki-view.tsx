@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  experimental_Diff as DiffView,
   experimental_SourceCode as SourceCode,
   Markdown,
   useRpc,
@@ -37,37 +38,64 @@ import {
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
-import type { WikiPageDetailDto } from "../../lib/schemas/evolve.ts";
+import type {
+  WikiChangeItemDto,
+  WikiPageDetailDto,
+} from "../../lib/schemas/evolve.ts";
+import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface WikiViewProps {
   readonly detail: ProjectDetailData;
+  readonly initialPageId?: string | null;
   readonly onRefresh: () => void;
 }
 
-export function WikiView({ detail, onRefresh }: WikiViewProps) {
+export function WikiView({
+  detail,
+  initialPageId,
+  onRefresh,
+}: WikiViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const { project, wikiPages } = detail;
 
   const [selectedId, setSelectedId] = useState<string | null>(
-    wikiPages[0]?.id ?? null,
+    initialPageId ?? wikiPages[0]?.id ?? null,
   );
   const [pageDetail, setPageDetail] = useState<WikiPageDetailDto | null>(null);
+  const [loadingPage, setLoadingPage] = useState(false);
   const [filter, setFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState<string>("all");
+
+  // Governed inline editor + SHA-verified proposal diff state
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editMode, setEditMode] = useState<"reference" | "constraint">("reference");
+  const [editBody, setEditBody] = useState("");
+  const [stagedChange, setStagedChange] = useState<WikiChangeItemDto | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
   const [lintSummary, setLintSummary] = useState<{
     pages: number;
     edges: number;
     lintFindingsCount: number;
     lintReportText: string;
   } | null>(null);
-  const [rebuilding, setRebuilding] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newKind, setNewKind] = useState<"reference" | "constraint">("reference");
   const [newContent, setNewContent] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (initialPageId) {
+      setSelectedId(initialPageId);
+    }
+  }, [initialPageId]);
 
   useEffect(() => {
     if (!selectedId && wikiPages[0]) {
@@ -75,30 +103,133 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
     }
   }, [selectedId, wikiPages]);
 
+  const loadPage = useCallback(
+    (pageId: string | null) => {
+      if (!pageId) {
+        setPageDetail(null);
+        return;
+      }
+      setLoadingPage(true);
+      void rpc
+        .call("getWikiPage", { projectKey: project.projectKey, id: pageId })
+        .then((res) => {
+          setPageDetail(res.page);
+          setStagedChange(res.page?.pendingChanges[0] ?? null);
+        })
+        .catch((err) => {
+          setFeedback({
+            tone: "error",
+            text: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => setLoadingPage(false));
+    },
+    [project.projectKey, rpc],
+  );
+
   useEffect(() => {
-    if (!selectedId) {
-      setPageDetail(null);
-      return;
+    setEditing(false);
+    setStagedChange(null);
+    loadPage(selectedId);
+  }, [loadPage, selectedId]);
+
+  const pageTypes = useMemo(() => {
+    const counts: Record<string, number> = { all: wikiPages.length };
+    for (const p of wikiPages) {
+      counts[p.type] = (counts[p.type] ?? 0) + 1;
     }
-    let cancelled = false;
-    void rpc
-      .call("getWikiPage", { projectKey: project.projectKey, id: selectedId })
-      .then((res) => {
-        if (!cancelled) setPageDetail(res.page);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setActionError(err instanceof Error ? err.message : String(err));
-        }
+    return counts;
+  }, [wikiPages]);
+
+  const filteredPages = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return wikiPages.filter((p) => {
+      if (typeFilter !== "all" && p.type !== typeFilter) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.path.toLowerCase().includes(q) ||
+        p.snippet.toLowerCase().includes(q) ||
+        p.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [filter, typeFilter, wikiPages]);
+
+  const isEditableEntry = Boolean(
+    pageDetail &&
+      (pageDetail.id.startsWith("entries/") ||
+        pageDetail.path.includes("entries/")),
+  );
+
+  const openInlineEditor = () => {
+    if (!pageDetail) return;
+    setEditTitle(pageDetail.title);
+    setEditMode(pageDetail.type === "constraint" ? "constraint" : "reference");
+    setEditBody(pageDetail.body);
+    setStagedChange(null);
+    setEditing(true);
+  };
+
+  const handleProposeEdit = async () => {
+    if (!pageDetail || !editBody.trim()) return;
+    setBusyAction("propose");
+    setFeedback(null);
+    try {
+      const res = await rpc.call("proposeWikiChange", {
+        projectKey: project.projectKey,
+        operation: "update",
+        entry: pageDetail.id,
+        title: editTitle.trim() || pageDetail.title,
+        mode: editMode,
+        body: editBody,
+        evidence: ["manual:bb-workbench"],
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [project.projectKey, rpc, selectedId]);
+      setStagedChange(res.change);
+      setFeedback({
+        tone: "ok",
+        text: `已生成变更草案 ${res.change.id.slice(0, 10)}，核对下方 Diff 后即可应用发布`,
+      });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyProposal = async (change: WikiChangeItemDto) => {
+    setBusyAction("apply");
+    setFeedback(null);
+    try {
+      await rpc.call("applyWikiChange", {
+        projectKey: project.projectKey,
+        changeId: change.id,
+        expectedBaselineSha256: change.beforeSha256,
+      });
+      setStagedChange(null);
+      setEditing(false);
+      setFeedback({
+        tone: "ok",
+        text: `已校验基线 SHA-256 并发布更新：${change.entry}`,
+      });
+      onRefresh();
+      loadPage(selectedId);
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleRebuildLint = async () => {
-    setRebuilding(true);
-    setActionError(null);
+    setBusyAction("rebuild");
+    setFeedback(null);
     try {
       const res = await rpc.call("rebuildWikiIndex", {
         projectKey: project.projectKey,
@@ -106,87 +237,162 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
       setLintSummary(res);
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
-      setRebuilding(false);
+      setBusyAction(null);
     }
   };
 
   const handleCreate = async () => {
     if (!newTitle.trim() || !newContent.trim()) return;
-    setSaving(true);
-    setActionError(null);
+    setBusyAction("create");
+    setFeedback(null);
     try {
-      await rpc.call("upsertWikiPage", {
+      const res = await rpc.call("upsertWikiPage", {
         projectKey: project.projectKey,
         title: newTitle.trim(),
         content: newContent.trim(),
         kind: newKind,
       });
+      const created = res.pages.find(
+        (p) => p.title.toLowerCase() === newTitle.trim().toLowerCase(),
+      );
       setNewTitle("");
       setNewContent("");
       setCreateOpen(false);
+      setFeedback({ tone: "ok", text: "已创建 Wiki 条目并提交外置私有 Git" });
       onRefresh();
+      if (created) setSelectedId(created.id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
-      setSaving(false);
+      setBusyAction(null);
     }
   };
 
-  const filteredPages = wikiPages.filter((p) => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.title.toLowerCase().includes(q) ||
-      p.path.toLowerCase().includes(q) ||
-      p.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  });
-
   return (
-    <div className="space-y-4">
-      {actionError ? (
-        <Alert variant="destructive">
-          <Icon name="AlertCircle" className="size-4" />
-          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+    <div className="space-y-3">
+      {feedback ? (
+        <Alert variant={feedback.tone === "error" ? "destructive" : "default"}>
+          <Icon
+            name={feedback.tone === "error" ? "AlertCircle" : "Check"}
+            className="size-4"
+          />
+          <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+            <span>{feedback.text}</span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-5 shrink-0"
+              onClick={() => setFeedback(null)}
+              aria-label="关闭提示"
+            >
+              <Icon name="X" className="size-3" />
+            </Button>
+          </AlertDescription>
         </Alert>
       ) : null}
+
+      {/* Compact Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-1 items-center gap-2">
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤 Wiki 条目 / 标签 / 路径..."
-            className="max-w-sm"
-          />
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="过滤标题 / 标签 / 内容..."
+              className="h-8 pr-7 text-xs"
+            />
+            {filter ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setFilter("")}
+                aria-label="清空过滤"
+                className="absolute right-1 top-1 size-6 text-muted-foreground"
+              >
+                <Icon name="X" className="size-3" />
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {["all", "constraint", "reference"].map((t) => {
+              const count = pageTypes[t] ?? 0;
+              return (
+                <Button
+                  key={t}
+                  size="sm"
+                  variant={typeFilter === t ? "secondary" : "ghost"}
+                  onClick={() => setTypeFilter(t)}
+                  className="h-7 px-2 text-xs font-normal"
+                >
+                  {t === "all"
+                    ? "全部"
+                    : t === "constraint"
+                      ? "强约束"
+                      : "参考条目"}
+                  <span className="evolve-tabular ml-1 text-[10px] text-muted-foreground">
+                    {count}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
             size="sm"
-            disabled={rebuilding}
-            onClick={handleRebuildLint}
+            className="h-8 text-xs"
+            disabled={busyAction !== null}
+            onClick={() => void handleRebuildLint()}
           >
             <Icon
-              name={rebuilding ? "Loading" : "FolderSync"}
-              className={rebuilding ? "mr-1 size-3.5 animate-spin" : "mr-1 size-3.5"}
+              name={busyAction === "rebuild" ? "Loading" : "FolderSync"}
+              className={
+                busyAction === "rebuild"
+                  ? "mr-1 size-3.5 animate-spin"
+                  : "mr-1 size-3.5"
+              }
             />
             重建索引 & Lint
           </Button>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button
+            size="sm"
+            className="h-8 text-xs"
+            onClick={() => setCreateOpen(true)}
+          >
             <Icon name="Plus" className="mr-1 size-3.5" />
-            新建 Wiki 条目
+            新建条目
           </Button>
         </div>
       </div>
 
+      {/* Dismissible Lint Report */}
       {lintSummary ? (
         <Alert>
           <Icon name="Info" className="size-4" />
-          <AlertTitle>
-            索引已重建：{lintSummary.pages} 页 · {lintSummary.edges} 条图边 ·{" "}
-            {lintSummary.lintFindingsCount} 项 Lint 发现
+          <AlertTitle className="flex items-center justify-between text-xs">
+            <span>
+              索引已重建：{lintSummary.pages} 页 · {lintSummary.edges} 条互链 ·{" "}
+              {lintSummary.lintFindingsCount} 项 Lint 发现
+            </span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-5"
+              onClick={() => setLintSummary(null)}
+              aria-label="关闭报告"
+            >
+              <Icon name="X" className="size-3" />
+            </Button>
           </AlertTitle>
           <AlertDescription>
             <div className="mt-1 max-h-40 overflow-auto rounded border border-border">
@@ -199,19 +405,21 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
         </Alert>
       ) : null}
 
+      {/* Master-Detail Content-Driven Workspace */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <Card className="lg:col-span-4">
+        <Card className="min-w-0 lg:col-span-4">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">
+            <CardTitle className="text-sm font-semibold">
               条目目录 ({filteredPages.length})
             </CardTitle>
-            <CardDescription className="text-xs">
-              外置 Markdown 仓库，直接复用上游 <code className="font-mono">Wiki</code>
-            </CardDescription>
           </CardHeader>
-          <CardContent className="p-2">
-            <ScrollArea className="h-[460px]">
-              <div className="space-y-1 pr-2">
+          <CardContent className="p-2 pt-0">
+            <ScrollArea
+              viewportProps={{
+                className: "max-h-[calc(100dvh-18rem)] h-auto overscroll-contain",
+              }}
+            >
+              <div className="space-y-1 pr-3">
                 {filteredPages.length === 0 ? (
                   <EmptyState
                     icon="FileText"
@@ -225,18 +433,28 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
                         key={p.id}
                         variant={active ? "secondary" : "ghost"}
                         onClick={() => setSelectedId(p.id)}
-                        className="h-auto w-full flex-col items-stretch justify-start gap-0.5 p-2 text-left font-normal"
+                        className="h-auto w-full flex-col items-stretch justify-start gap-1 p-2 text-left font-normal"
                       >
                         <div className="flex w-full items-center justify-between gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">
                             {p.title}
                           </span>
-                          <Badge variant="outline" className="text-[10px]">
+                          <Badge
+                            variant="outline"
+                            className={
+                              p.type === "constraint"
+                                ? "evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                                : "shrink-0 px-1.5 py-0 text-[10px]"
+                            }
+                          >
                             {p.type}
                           </Badge>
                         </div>
-                        <div className="w-full truncate font-mono text-[10px] text-muted-foreground">
-                          {p.path}
+                        <div className="flex w-full items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                          <span className="truncate font-mono">{p.id}</span>
+                          <span className="shrink-0">
+                            {formatRelativeTime(p.updatedAt)}
+                          </span>
                         </div>
                       </Button>
                     );
@@ -247,44 +465,254 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-8">
+        <Card className="min-w-0 lg:col-span-8">
           <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-base">
-                  {pageDetail?.title ?? "选择左侧 Wiki 页面查看详情"}
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <CardTitle className="truncate text-base">
+                  {pageDetail?.title ?? "选择左侧条目查看正文"}
                 </CardTitle>
                 {pageDetail ? (
-                  <CardDescription className="font-mono text-xs">
-                    {pageDetail.path} · 更新于 {pageDetail.updatedAt}
+                  <CardDescription className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono">{pageDetail.path}</span>
+                    <span>·</span>
+                    <span>更新于 {formatRelativeTime(pageDetail.updatedAt)}</span>
                   </CardDescription>
                 ) : null}
               </div>
-              {pageDetail && pageDetail.tags.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {pageDetail.tags.map((tag) => (
-                    <Pill key={tag} variant="secondary" size="sm">
-                      {tag}
-                    </Pill>
-                  ))}
+
+              {pageDetail ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs"
+                    onClick={() =>
+                      void copyToClipboard(pageDetail.body).then((ok) => {
+                        if (ok) {
+                          setFeedback({ tone: "ok", text: "已复制页面 Markdown" });
+                        }
+                      })
+                    }
+                  >
+                    <Icon name="Copy" className="mr-1 size-3" />
+                    复制
+                  </Button>
+                  {isEditableEntry ? (
+                    editing ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => {
+                          setEditing(false);
+                          setStagedChange(null);
+                        }}
+                      >
+                        退出编辑
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 text-xs"
+                        onClick={openInlineEditor}
+                      >
+                        <Icon name="Edit" className="mr-1 size-3" />
+                        编辑 / 发起 Diff 提案
+                      </Button>
+                    )
+                  ) : null}
                 </div>
               ) : null}
             </div>
+
+            {pageDetail && pageDetail.tags.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {pageDetail.tags.map((tag) => (
+                  <Pill key={tag} variant="secondary" size="sm">
+                    {tag}
+                  </Pill>
+                ))}
+              </div>
+            ) : null}
           </CardHeader>
-          <CardContent>
-            {pageDetail ? (
-              <ScrollArea className="h-[460px] pr-2">
-                <div className="prose prose-sm max-w-none dark:prose-invert">
-                  <Markdown content={pageDetail.body} />
+
+          <CardContent className="space-y-4">
+            {/* Staged SHA-Verified Proposal Diff Review Banner */}
+            {stagedChange ? (
+              <div className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <Badge
+                      variant="outline"
+                      className="evolve-badge-warning border-0"
+                    >
+                      待审草案 · {stagedChange.operation.toUpperCase()}
+                    </Badge>
+                    <code className="font-mono text-[11px] text-muted-foreground">
+                      SHA: {stagedChange.beforeSha256?.slice(0, 10) ?? "new"} →{" "}
+                      {stagedChange.afterSha256.slice(0, 10)}
+                    </code>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => setStagedChange(null)}
+                    >
+                      收起预览
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={busyAction === "apply"}
+                      onClick={() => void handleApplyProposal(stagedChange)}
+                    >
+                      <Icon name="Check" className="mr-1 size-3" />
+                      {busyAction === "apply"
+                        ? "校验并应用中..."
+                        : "核对无误 · 应用发布"}
+                    </Button>
+                  </div>
                 </div>
-                {pageDetail.sources.length > 0 ? (
-                  <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground">
-                    来源：{pageDetail.sources.join(" · ")}
+                <div className="max-h-72 overflow-auto rounded border border-border bg-background">
+                  <DiffView
+                    patch={stagedChange.patch}
+                    path={`wiki/${stagedChange.entry}.md`}
+                    view="unified"
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {editing && pageDetail ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label className="text-xs">条目标题</Label>
+                    <Input
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">条目性质</Label>
+                    <Select
+                      value={editMode}
+                      onValueChange={(v) =>
+                        setEditMode(v as "reference" | "constraint")
+                      }
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent data-bb-plugin="evolve">
+                        <SelectItem value="reference">reference (参考)</SelectItem>
+                        <SelectItem value="constraint">constraint (强约束)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Markdown 正文</Label>
+                  <Textarea
+                    rows={14}
+                    value={editBody}
+                    onChange={(e) => setEditBody(e.target.value)}
+                    className="font-mono text-xs leading-relaxed"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditing(false);
+                      setStagedChange(null);
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busyAction === "propose" || !editBody.trim()}
+                    onClick={() => void handleProposeEdit()}
+                  >
+                    {busyAction === "propose"
+                      ? "生成草案中..."
+                      : "生成 Diff 草案预览"}
+                  </Button>
+                </div>
+              </div>
+            ) : loadingPage && !pageDetail ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                加载页面内容中...
+              </div>
+            ) : pageDetail ? (
+              <div className="space-y-4">
+                <ScrollArea
+                  viewportProps={{
+                    className: "max-h-[calc(100dvh-21rem)] h-auto overscroll-contain",
+                  }}
+                >
+                  <div className="prose prose-sm max-w-none pr-3 dark:prose-invert">
+                    <Markdown content={pageDetail.body} />
+                  </div>
+                </ScrollArea>
+
+                {/* Outlinks, Backlinks & Provenance Navigation */}
+                {pageDetail.links.length > 0 ||
+                pageDetail.backlinks.length > 0 ||
+                pageDetail.sources.length > 0 ? (
+                  <div className="space-y-2 border-t border-border pt-3 text-xs">
+                    {pageDetail.links.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-muted-foreground">引用条目:</span>
+                        {pageDetail.links.map((lnk) => (
+                          <Button
+                            key={lnk}
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 font-mono text-[11px] font-normal"
+                            onClick={() => setSelectedId(lnk)}
+                          >
+                            {lnk}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
+                    {pageDetail.backlinks.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-muted-foreground">被引用自:</span>
+                        {pageDetail.backlinks.map((bl) => (
+                          <Button
+                            key={bl}
+                            size="sm"
+                            variant="secondary"
+                            className="h-6 px-2 font-mono text-[11px] font-normal"
+                            onClick={() => setSelectedId(bl)}
+                          >
+                            {bl}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
+                    {pageDetail.sources.length > 0 ? (
+                      <div className="text-[11px] text-muted-foreground">
+                        溯源：{pageDetail.sources.join(" · ")}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
-              </ScrollArea>
+              </div>
             ) : (
-              <EmptyState icon="FileText" message="选择任意页面以预览正文与反向关联。" />
+              <EmptyState
+                icon="FileText"
+                message="选择任意条目即可预览正文、编辑提案或查看反向引用。"
+              />
             )}
           </CardContent>
         </Card>
@@ -293,9 +721,9 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
-            <DialogTitle>写入外置 Wiki 条目</DialogTitle>
+            <DialogTitle>新建外置 Wiki 条目</DialogTitle>
             <DialogDescription>
-              通过上游 <code className="font-mono">KnowledgeStore.add(..., apply: true)</code> 写入并提交至外置私有 Git 仓。
+              写入外置 Markdown 百科并提交至外置私有 Git 仓，绝不触碰业务仓。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
@@ -312,14 +740,16 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
                 <Label>条目性质</Label>
                 <Select
                   value={newKind}
-                  onValueChange={(v) => setNewKind(v as "reference" | "constraint")}
+                  onValueChange={(v) =>
+                    setNewKind(v as "reference" | "constraint")
+                  }
                 >
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent data-bb-plugin="evolve">
                     <SelectItem value="reference">reference (参考)</SelectItem>
-                    <SelectItem value="constraint">constraint (约束)</SelectItem>
+                    <SelectItem value="constraint">constraint (强约束)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -330,7 +760,7 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
                 rows={7}
                 value={newContent}
                 onChange={(e) => setNewContent(e.target.value)}
-                placeholder="支持标准 Markdown 与 Wiki 互链..."
+                placeholder="支持标准 Markdown 与 [[entry]] 互链..."
               />
             </div>
           </div>
@@ -339,10 +769,12 @@ export function WikiView({ detail, onRefresh }: WikiViewProps) {
               取消
             </Button>
             <Button
-              disabled={saving || !newTitle.trim() || !newContent.trim()}
-              onClick={handleCreate}
+              disabled={
+                busyAction === "create" || !newTitle.trim() || !newContent.trim()
+              }
+              onClick={() => void handleCreate()}
             >
-              创建并重建索引
+              {busyAction === "create" ? "保存中..." : "创建并重建索引"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -15,7 +15,7 @@ Back-half: `S_GENERALIZE → S_DISCOVER → S_RECORD → END` (see [shared phase
 ## Boundary
 
 **In scope:** Multi-iteration bug-hunt and generalization campaigns — tight red-loop repro → minimal repro → falsifiable root cause → seam regression test + fix → confirm → generalize → discover adjacent defects.
-**Out of scope:** Single-concern small edit (`<=2` files, no chain) → `ew-orchestrate` (`ew-companion`) | Bounded single-pass diagnosis inside an Evolve chain (`<=2–3` modules, producing `diagnosis.json` + `fix-directions.json` for `ew-plan --gaps` → `ew-execute`) → `ew-orchestrate` (`ew-debug`) | Architecture deepening / missing seam → `--mode arch` | Features → `--mode planex` | Quality review → `--mode review` | UI → `--mode ui`
+**Out of scope:** Single-concern deliverable fix needing no multi-iteration diagnosis or chain → `ew-orchestrate` (`ew-companion`) | Bounded single-pass diagnosis inside an Evolve chain (`<=2–3` modules, producing `diagnosis.json` + `fix-directions.json` for `ew-plan --gaps` → `ew-execute`) → `ew-orchestrate` (`ew-debug`) | Architecture deepening / missing seam → `--mode arch` | Features → `--mode planex` | Quality review → `--mode review` | UI → `--mode ui`
 
 ---
 

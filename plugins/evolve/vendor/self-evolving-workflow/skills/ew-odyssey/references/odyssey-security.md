@@ -78,7 +78,7 @@ S_REPORT → S_GENERALIZE  : report produced, !skip_generalize
 S_REPORT → S_RECORD      : report produced, skip_generalize
 ```
 
-Discover routes: new security concern in sibling module → S_SCAN (re-scan with expanded scope, `cross_phase_loops < max_loops`; after S_REPORT, re-run S_GENERALIZE only on new findings per [shared base](odyssey-base.md) `A_DISCOVER`).
+Discover routes: new security concern in sibling module → increment `cross_phase_loops++` and re-enter `S_SCAN` (re-scan expanded scope in read-only mode while `cross_phase_loops < max_loops`; after `S_REPORT`, re-run `S_GENERALIZE` only on new findings per [shared base](odyssey-base.md) `A_DISCOVER`, else record `issue` / `decision` and advance to `S_RECORD`).
 
 ---
 

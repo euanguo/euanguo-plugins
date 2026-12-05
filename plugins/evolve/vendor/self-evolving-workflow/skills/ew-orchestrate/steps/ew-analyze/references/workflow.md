@@ -41,7 +41,7 @@ In macro / Session-scoped mode, Step 5 sets `scope_verdict` (`small | medium | l
 
 ### Step 1: Setup & Scoping
 
-1. **Upstream typed artifacts**: read only via injected alias->path (`upstream-context`, `current-brainstorm`, `current-roadmap`, `current-blueprint`, `latest-debug`), never guess latest by mtime. Keep locked constraints fixed; prioritize open constraints/questions. Reuse `architecture_template_evidence` when present without re-searching. Under `-c`, also inspect prior incomplete/bound Run state via `evolve run get`.
+1. **Upstream typed artifacts**: read only via injected alias->path (`upstream-context`, `current-brainstorm`, `current-roadmap`, `current-blueprint`, `current-prototype`, `latest-debug`), never guess latest by mtime. Keep locked constraints fixed; prioritize open constraints/questions. Reuse `architecture_template_evidence` from `current-prototype` (or workspace `architecture-decision.json`) / `current-blueprint` when present without re-searching. Under `-c`, also inspect prior incomplete/bound Run state via `evolve run get`.
 2. **Project knowledge**: complete the Run Knowledge Gate (`evolve skill workflows show session-run`) for `arch` scope (CLI `--task analyze` when using `--reads`).
 3. **Domain terminology & prior runs**: align with `arch` Wiki references, record new term candidates in `report.md`, and skip already-decided areas from prior `current-analysis` runs targeting the same `current-roadmap` Session.
 
@@ -64,7 +64,7 @@ Initialize `report.md`: metadata, original User Intent, replaceable `Current Und
 
 ### Step 2: Exploration & Multi-Perspective Analysis
 
-**2.0 Research handoff** (only when `external_research` is active, or architecture patterns are active without upstream `architecture_template_evidence`):
+**2.0 Research handoff** (only when `external_research` is active, or architecture patterns are active without upstream `architecture_template_evidence` from `current-prototype` / `architecture-decision.json`):
 1. If `external_research` is selected, run 2-3 targeted web searches (`search_web` in Antigravity, host web search, or `workflow-external-researcher`) for stack, architecture patterns, and pitfalls.
 2. Delegate synthesis (plus one focused architecture-template lookup if absent) to a `workflow-research-synthesizer` / `research` subagent (joined before proceeding; fall back to inline instructions when absent) returning markdown only: `## Standard Stack`, `## Architecture Patterns`, `## Don't Hand-Roll`, `## Common Pitfalls`, and optional `## Architecture Template Evidence` (preserve `no_match`/`load_failed` status cleanly). Store as in-memory `researchContext`.
 

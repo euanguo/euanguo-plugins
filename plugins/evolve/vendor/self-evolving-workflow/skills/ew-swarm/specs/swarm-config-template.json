@@ -43,7 +43,7 @@
       "At least 1 file:line reference per node visited",
       "Concrete code snippet showing the suspicious pattern"
     ],
-    "tools_hint": "Use Grep + Read for code-based exploration"
+    "tools_hint": "Use workspace search and file-read tools (or evolve code search) for code-based exploration"
   },
 
   "convergence": {

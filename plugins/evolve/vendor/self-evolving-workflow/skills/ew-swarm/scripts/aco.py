@@ -89,9 +89,30 @@ def _write_atomic(path: Path, content: str) -> None:
             file.write(content)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary, path)
+        for attempt in range(8):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError:
+                if os.name != "nt" or attempt == 7:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def _trail_files(paths: SessionPaths) -> List[Path]:
+    def _sort_key(path: Path) -> tuple[int, str]:
+        return (int(path.stem), path.name) if path.stem.isdigit() else (sys.maxsize, path.name)
+    return sorted(paths.trails.glob("*.jsonl"), key=_sort_key)
+
+
+def _load_trail_lines(trail_file: Path) -> List[dict]:
+    return [
+        json.loads(line)
+        for line in trail_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 @contextmanager
@@ -125,7 +146,9 @@ def _discover_nodes(spec: dict) -> List[str]:
     if isinstance(spec.get("nodes"), list):
         return [str(n) for n in spec["nodes"]]
     if "auto_discover_from" in spec:
-        pattern = spec["auto_discover_from"]
+        pattern = str(spec["auto_discover_from"])
+        if ".." in Path(pattern).parts:
+            raise ValueError(f"auto_discover_from cannot contain '..': {pattern}")
         # Glob relative to cwd (workspace root), not session
         matches = sorted(glob.glob(pattern, recursive=True))
         if not matches:
@@ -165,7 +188,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         "start_nodes": config.get("task_space", {}).get("start_nodes", "any"),
         "edges": config.get("task_space", {}).get("edges", "complete"),
     }
-    paths.task_space.write_text(json.dumps(task_space, indent=2, ensure_ascii=False), encoding="utf-8")
+    _write_atomic(paths.task_space, json.dumps(task_space, indent=2, ensure_ascii=False))
 
     # Initialize pheromone
     aco_cfg = config.get("aco", {})
@@ -332,11 +355,17 @@ def cmd_update(args: argparse.Namespace) -> None:
     if args.allow_score_fallback and not llm_run:
         _fail(2, "--allow-score-fallback applies to a Run using llm scoring")
     rule = None
+    cwd_root = Path.cwd().resolve()
     if scoring_cfg.get("mode") in ("script", "hybrid"):
         rule_path = scoring_cfg.get("script_path")
         if rule_path:
             # Relative scoring scripts belong to the project cwd, not the Run's work/team parent.
-            full = Path(rule_path) if Path(rule_path).is_absolute() else Path.cwd() / rule_path
+            raw_rule = Path(rule_path)
+            if ".." in raw_rule.parts:
+                _fail(2, f"scoring script cannot contain '..': {rule_path}")
+            full = (raw_rule if raw_rule.is_absolute() else cwd_root / raw_rule).resolve()
+            if not full.is_relative_to(cwd_root):
+                _fail(2, f"scoring script must live within workspace root ({cwd_root}): {rule_path}")
             if not full.is_file():
                 _fail(2, f"scoring script not found: {full}")
             rule = full
@@ -369,7 +398,7 @@ def cmd_update(args: argparse.Namespace) -> None:
         _fail(1, f"expected iteration {state.iteration + 1}; completed legacy iterations lack replay receipts")
     if llm_run and not args.allow_score_fallback and not score_path.is_file():
         _fail(1, f"missing LLM scores file for iteration {args.iter}: {score_path.name}")
-    script_scorer = ScriptScorer(rule) if rule else None
+    script_scorer = ScriptScorer(rule, allowed_root=cwd_root) if rule else None
 
     selected_starts = None
     if selection is not None:
@@ -515,11 +544,11 @@ def cmd_converged(args: argparse.Namespace) -> None:
     if st.get("enabled", True):
         patience = st.get("patience", 2)
         min_delta = st.get("min_delta", 0.01)
-        # Use trails to compute per-iter best
-        trail_files = sorted(paths.trails.glob("*.jsonl"))
+        # Use trails to compute per-iter best (numerical order for >=10 iterations, UTF-8 safe)
+        trail_files = _trail_files(paths)
         per_iter_best = []
         for tf in trail_files:
-            lines = [json.loads(l) for l in tf.read_text().splitlines() if l.strip()]
+            lines = _load_trail_lines(tf)
             if lines:
                 per_iter_best.append(max(l.get("verified_score", 0) for l in lines))
         if len(per_iter_best) > patience:
@@ -555,10 +584,8 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     # Top-K trails across all iterations
     all_trails = []
-    for tf in sorted(paths.trails.glob("*.jsonl")):
-        for line in tf.read_text().splitlines():
-            if line.strip():
-                all_trails.append(json.loads(line))
+    for tf in _trail_files(paths):
+        all_trails.extend(_load_trail_lines(tf))
     top_k = sorted(all_trails, key=lambda x: -x.get("verified_score", 0))[:5]
 
     # Convergence curve

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { UpstreamCoreBundle } from "./upstream-loader.ts";
 
@@ -145,7 +145,7 @@ export function ensureExternalEvolveRoot(args: {
   const upstreamPkg = JSON.parse(
     readFileSync(path.join(pluginRoot, "vendor", "UPSTREAM.json"), "utf8"),
   ) as { version?: string; commit?: string };
-  const stampValue = `${upstreamPkg.version ?? "0.8.3"}@${upstreamPkg.commit ?? "unknown"}`;
+  const stampValue = `${upstreamPkg.version ?? "0.10.0"}@${upstreamPkg.commit ?? "unknown"}`;
 
   let needsSkillSync = !existsSync(targetSkillsDir);
   if (!needsSkillSync && existsSync(versionStampPath)) {
@@ -162,6 +162,7 @@ export function ensureExternalEvolveRoot(args: {
   }
 
   if (needsSkillSync && existsSync(bundledSkillsDir)) {
+    rmSync(targetSkillsDir, { recursive: true, force: true });
     cpSync(bundledSkillsDir, targetSkillsDir, { recursive: true, force: true });
     writeFileSync(
       versionStampPath,

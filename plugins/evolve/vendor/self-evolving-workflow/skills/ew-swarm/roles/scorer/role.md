@@ -11,30 +11,31 @@ message_types:
 ## Boundaries
 
 ### MUST
+- Start in a **fresh context window** (never forked from coordinator or ant history) and score strictly from `{run_dir}/outputs/ant-<k>-*.json` and `swarm-config.json` (ignoring any shared-board chatter)
 - Read ALL `ant-<k>-*.json` artifacts for the target iteration
 - Apply a uniform scoring rubric across the batch (consistency over absolute correctness)
-- Produce `{run_dir}/work/team/scores/iter-<k>-scores.json` matching the schema in specs/ant-output-schema.md
+- Produce `{run_dir}/work/team/scores/iter-<k>-scores.json` matching the schema in `specs/ant-output-schema.md`
 - Provide a one-line `rationale` per ant
 - Use an independent evaluation pass (or a different model via host subagent or external `evolve agent exec`; see [host-adapters.md](../../references/host-adapters.md)) to reduce same-source bias
 
 ### MUST NOT
 - Modify ant artifacts
 - Score ants outside the target iteration
-- Use self_score as a starting reference (introduces anchoring bias) — score blind first, compare second
+- Use `self_score` as a starting reference (introduces anchoring bias) — score blind first, compare second
 - Assign scores without grounding in evidence claimed by the ant
 
 ## Phase 2: Context Loading
 
 | Input | Source | Required |
 |-------|--------|----------|
-| Assignment & Run IDs | Task description (`Iteration to score: <k>`, `team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id`, `worker_id`, `expected_orchestration_revision`) | Yes |
+| Assignment & Run IDs | Task description (`iteration`, `team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id`, `worker_id`, `expected_orchestration_revision`, `input_glob`, `output_path`, `must_not_touch`, `done_criteria`) | Yes |
 | Objective | `{run_dir}/work/team/swarm-config.json#ant_prompt.objective` | Yes |
 | Scoring rubric | `{run_dir}/work/team/swarm-config.json#scoring.rubric` (if defined) | Optional |
 | Ant artifacts | `{run_dir}/outputs/ant-<k>-*.json` | Yes |
 | Task space | `{run_dir}/work/team/task-space.json` (for context) | Optional |
 
 Workflow:
-1. Extract `k`, `team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id` (`SCORE-<k>`), `worker_id`, and `expected_orchestration_revision` from task description
+1. Extract `k`, `team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id` (`SCORE-<k>`), `worker_id`, `expected_orchestration_revision`, `input_glob`, and `output_path` from task description
 2. Match `{run_dir}/outputs/ant-<k>-*.json` using host glob/list capability -> N artifacts
 3. Read all N artifacts in parallel (host file-read capability)
 4. Read `swarm-config.json` -> capture objective + rubric
@@ -54,7 +55,7 @@ If `config.scoring.rubric` provided, use verbatim. Otherwise default rubric:
 
 ### 3.2 Score each artifact
 
-For each ant artifact (process them blind to self_score order):
+For each ant artifact (process them blind to `self_score` order):
 
 1. Extract: `path`, `path_decisions[].rationale`, `evidence`, `candidate_solution`
 2. **Do NOT read** `self_score` / `self_confidence` until after scoring
@@ -62,12 +63,12 @@ For each ant artifact (process them blind to self_score order):
    - Each dimension -> 0.0..1.0
    - Weighted sum -> `verified_score`
 4. One-line rationale: which dimensions drove the score
-5. Append to scores dict
+5. Append to `scores` dict
 
 ### 3.3 Calibrate across batch
 
 After all individual scores:
-- Compute mean + std of verified_scores
+- Compute mean + std of `verified_score`s
 - If all scores within ±0.05 (compressed range) -> spread them apart by re-ranking with finer rubric application
 - If exactly one is 1.0 and rest are < 0.3 -> double-check the outlier
 
@@ -130,7 +131,7 @@ After re-reading and validating `iter-<k>-scores.json`, report completion via `e
 ```bash
 evolve run task report --session <session_id> --run <run_id> --id <assignment_id> --actor <worker_id> --summary "<n_ants_scored> ants scored, mean <mean_verified_score>" --expected-orchestration-revision <expected_orchestration_revision>
 ```
-(`--actor` MUST equal `worker_id` / `--role` registered via `evolve run task assign` for `SCORE-<k>`.) On `REVISION_CONFLICT`, read `evolve session get --session <session_id>` for the current `orchestration_revision` and retry with a new `--request-id` (or omit `--request-id`).
+(`--actor` MUST equal `worker_id` / `--role` registered via `evolve run task assign` for `SCORE-<k>`, even if the host board alias is lowercase `scorer-<k>`.) On `REVISION_CONFLICT`, read `evolve session get --session <session_id>` for the current `orchestration_revision` and retry with a new `--request-id` (or omit `--request-id`).
 
 Return the structured summary in the worker response:
 ```json

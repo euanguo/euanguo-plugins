@@ -199,6 +199,11 @@ def test_scoring_unit():
         check("ScriptScorer loads user rule", ss.score({"self_score": 0.3}) == 0.6)
         check("ScriptScorer clamps > 1.0", ss.score({"self_score": 0.9}) == 1.0)
         check("ScriptScorer clamps < 0.0", ss.score({"self_score": -0.5}) == 0.0)
+        try:
+            ScriptScorer(rule, allowed_root=Path(td) / "sub")
+            check("ScriptScorer blocks paths escaping allowed_root", False)
+        except ValueError:
+            check("ScriptScorer blocks paths escaping allowed_root", True)
 
     check("hallucination_check true at diff > 0.4",
           hallucination_check(0.9, 0.4) is True)
@@ -570,6 +575,26 @@ def test_auto_discover_from_glob():
               f"got {r['n_nodes']}")
 
 
+def test_numeric_trail_sort_and_utf8():
+    section("aco.py — numeric trail sort (>=10 iters) & UTF-8")
+
+    with tempfile.TemporaryDirectory() as td:
+        session = Path(td)
+        write_config(session)
+        run_aco(session, "init")
+        trails = session / "trails"
+        trails.mkdir(parents=True, exist_ok=True)
+        for i in range(1, 12):
+            entry = {"ant_id": f"ANT-{i}-1", "path": ["node_0"], "verified_score": 0.1 if i < 10 else 0.9, "note": "中文轨迹"}
+            (trails / f"{i}.jsonl").write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
+        # Stagnation check at iter 10-11 sees the 0.9 jump at iter 10 instead of sorting 10 before 2
+        cfg = json.loads((session / "swarm-config.json").read_text(encoding="utf-8"))
+        cfg["convergence"] = {"max_iterations": 20, "target_score": {"enabled": False}, "stagnation": {"enabled": True, "patience": 1, "min_delta": 0.05}}
+        (session / "swarm-config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        res = run_aco(session, "converged")
+        check("converged sees 0.1->0.9->0.9 stagnation in numeric order", "stagnation" in res["triggered_by"])
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -591,6 +616,7 @@ def main():
     test_run_selection_replay()
     test_run_llm_scoring()
     test_auto_discover_from_glob()
+    test_numeric_trail_sort_and_utf8()
 
     print("\n" + "=" * 60)
     print(f"Results: {PASS} passed, {FAIL} failed")

@@ -5,7 +5,7 @@ Session DAG decomposition: `Parse & Context -> Codebase Mapping -> Decompose / R
 ## Step 1: Load Context & Upstream
 
 1. Complete the Run Knowledge Gate (`evolve skill workflows show session-run`) and inspect existing `evolve session list` state so already-completed work is excluded. Under `-c`, inspect prior Run evidence/partial `outputs/roadmap.json` via `evolve run get` (or bound `current-roadmap`) before continuing.
-2. Read bound `current-blueprint` / `current-brainstorm` / `upstream-context` when provided (`read_artifact` / `evolve run read artifact`).
+2. Read bound `current-blueprint` / `current-brainstorm` / `current-prototype` / `upstream-context` when provided (`read_artifact` / `evolve run read artifact`), plus workspace `architecture-decision.json` / `DESIGN.md` if present, so Session boundaries respect settled prototype splits.
 3. If architectural boundaries are unclear, run a read-only exploration subagent (`cli-explore-agent` / `cli_explore_agent`, joined before Step 2) and optional `search_web` for external API constraints -> save summary to `{run_dir}/evidence/roadmap-context.json`. Dispatch `workflow-roadmapper` (`workflow_roadmapper`, or inline role instructions when absent; joined before Step 3) when delegating Session DAG decomposition/review.
 
 ## Step 2: Execute Selected Mode

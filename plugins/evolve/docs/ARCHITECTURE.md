@@ -1,7 +1,7 @@
 # BB Evolve Plugin (`plugins/evolve`) — 架构与交互设计规范
 
 > **定位声明（Embed & Bridge，而非 Rewrite）**  
-> 本插件是上游开源项目 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（基准版本 `v0.8.3`）的 **BB 嵌入式桥接版本（BB Edition）**。  
+> 本插件是上游开源项目 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（基准版本 `v0.10.0`）的 **BB 嵌入式桥接版本（BB Edition）**。  
 > 核心原则是 **“完整内置上游仓库能力，通过 BB 插件机制桥接其运行时与存储逻辑，实现 100% 业务仓零侵入”** —— **不重写**上游的记忆存储、混合检索、Wiki、工作流状态机、Closeout 提炼与技能体系，而是在外围构建精准的 BB Bridge（工程识别、Worktree 路由、外置根重定向、生命周期钩子、CodeGraph 外部沙盒）与原生的 `@bb-ui/*` 可视化工作台。
 
 ---
@@ -39,12 +39,14 @@
    - 直接复用 AST 符号解析、调用图谱、Impact 影响分析、Dead Code 检出与图谱搜索。
    - **桥接方式**：通过 Host 侧“外置沙盒根 / 存储重定向桥接”（见第 4.4 节）使 `.codegraph/` 与任何 Git exclude 探测仅落在 BB Host 数据目录内，完全隔离业务仓。
 5. **上游原生工作流资产（`skills/`、`workflows/index.json`、`agents/`、`rules/AGENTS.md`）**
-   - 直接内置上游 `ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`、`ew-skill-design`、`workflow-evolve` 等技能包，通过 BB `manifest.bb.skills` + `bb.agents.configure` 暴露给各 Agent Provider。
+   - 直接内置上游 `ew-orchestrate`、`ew-knowledge`、`ew-knowledge-curate`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`（v0.2.0 双轨原型枢纽）、`ew-skill-design`、`workflow-evolve` 等技能包，通过 BB `manifest.bb.skills` + `bb.agents.configure` 暴露给各 Agent Provider。
+6. **上游 `v0.10.0` 知识治理、遥测与增量导出引擎（`knowledge-telemetry`、`knowledge-export`、`wiki-change`）**
+   - 直接复用上游 `.evolve/telemetry.db` 查询热点/零命中盲区统计、冲突台账裁决（`listConflicts` / `resolveConflictById` / `syncLintConflicts`）、基线 SHA-256 校验的受治理 Wiki 变更提案（`proposeWikiChange` / `applyWikiChange` / `listWikiChanges`）以及可扩展增量导出（`buildKnowledgeExportBundle` / `runKnowledgeExport`，所有正式导出文件强制落在 `<evolveRoot>/exports/` 绝不写入业务仓）。
 
 ### 2.2 BB 插件独占新增的模块（Thin Bridge + UI Workbench）
 
 1. **`Export-First & Capability-Probed Upstream Loader`（`bridge/upstream-loader.ts` + `scripts/sync-upstream.mjs`）**：
-   - 优先通过上游 `package.json` 的 `"exports"`（`.`、`./memory`、`./wiki`、`./code`）解析入口并再按能力签名探测可选子模块（`kb`、`closeout`、`workflowRuntime`、`workflowSkills`、`knowledgeLint`）；移除无运行时调用的内部耦合导入，并将能力可用状态透出至 `diagnostics.upstreamCapabilities`，提升上游版本升级兼容度。
+   - 优先通过上游 `package.json` 的 `"exports"`（`.`、`./memory`、`./wiki`、`./code`）解析入口并再按能力签名探测可选子模块（`kb`、`closeout`、`workflowRuntime`、`workflowSkills`、`knowledgeLint`、`knowledgeTelemetry`、`knowledgeExport`、`wikiChange`）；自动过滤上游独立 MCP Server 专属依赖（`@modelcontextprotocol/*`、`zod`）并将能力可用状态透出至 `diagnostics.upstreamCapabilities`，提升上游版本升级兼容度。
 2. **`Project & Worktree Identity Resolver`**：基于 BB `Project` / `Environment` + Host Git probe 统一解析 `(projectKey, worktreeKey)`。
 3. **`External Evolve Root Manager`**：管理 `<pluginDataDir>/projects/<projectKey>/` 目录初始化、外置 `skills-repo` Git 提交与工作树索引清理。
 4. **`BB Lifecycle & Agent Bridge`**：用 `bb.agents.configure`、`bb.agents.registerTool`、`bb.cli.register`、`bb.events.on` 替代上游侵入式的 `installSkills` / `configureMemory` / `AGENTS.md` / IDE hooks 注入。
@@ -57,7 +59,7 @@
 ```mermaid
 flowchart TB
   subgraph UI["Frontend Workbench (plugins/evolve/src/app) — @bb-ui/* + Harbor UI Core"]
-    Nav["左栏 navPanel + experimental_sidebar + Badge<br/>(Project/Worktree 导航树 · 6 大视图 · Candidate 审批)"]
+    Nav["左栏 navPanel + experimental_sidebar + Badge<br/>(全局待审直达 · 项目/多仓精简切换 · 7 大工作台视图)"]
     Tab["线程右侧 experimental_tab<br/>(实时注入预览 · 快速检索 · 手动记一条 · 立即提炼)"]
     Settings["settingsSection & Command Palette"]
   end
@@ -133,7 +135,7 @@ flowchart TB
 **解决痛点**：用户希望既保留上游 `ew-*` Skill 生态及 `bindWorkflowSkill`（Git commit 钉扎）与 `workflow-evolve` / `skill-replay` 自我演进闭环，又不许向业务项目写入任何 `skills/` 目录或产生 commit。
 
 1. **双轨 Skill & Rule 架构**：
-   - **全局底座 Skills**：上游仓库的 `skills/`（`ew-orchestrate`、`ew-knowledge`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`、`ew-skill-design`、`workflow-evolve`）与插件原生 `evolve` Skill 注册到 `package.json -> bb.skills`，由 BB 分发给线程。通过 `scripts/skill-zh-prefixes.json` + `scripts/sync-upstream.mjs --localize-skills` 在各顶级 `SKILL.md` frontmatter `description` 前置中文短述（保留原始英文摘要与完整英文正文，并在上游同步时自动重新叠加），让用户 `/` 触发时首屏即看清用途且不改 AI 执行语义。
+   - **全局底座 Skills**：上游仓库的 `skills/`（`ew-orchestrate`、`ew-knowledge`、`ew-knowledge-curate`、`ew-odyssey`、`ew-swarm`、`ew-impeccable`、`ew-prototype`、`ew-skill-design`、`workflow-evolve`）与插件原生 `evolve` Skill 注册到 `package.json -> bb.skills`，由 BB 分发给线程。通过 `scripts/skill-zh-prefixes.json` + `scripts/sync-upstream.mjs --localize-skills` 在各顶级 `SKILL.md` frontmatter `description` 前置中文短述（保留原始英文摘要与完整英文正文，并在上游同步时自动重新叠加），让用户 `/` 触发时首屏即看清用途且不改 AI 执行语义。
    - **项目规则 Overlay（Project Rule Overlays）**：项目在多次开发与 Closeout 复盘中提炼出的特定规范、架构禁忌、领域词汇与 Skill 行为微调，以声明式规则/补丁片形式存放在外置 `<evolveRoot>/overlays/` 下，通过 `bb.agents.configure` 实时叠加上下文。
 2. **外置 `<evolveRoot>` 私有 Git 仓桥接上游 `workflow-skills`**：
    - 初始化 `<evolveRoot>` 时将其建为一个独立的插件私有 Git 仓（`.gitignore` 忽略 `.evolve/*.db*` / `.lock` 等二进制或锁文件），承载 `overlays/`、`wiki/` 与从插件内置镜像过来的项目微调 `skills/`。
@@ -208,48 +210,27 @@ flowchart LR
 1. **左栏图标与待审徽章**：
    - 在 BB 主导航条注册 **Evolve** 入口；
    - `experimental_useBadge` 动态显示当前全库或聚焦项目的 `待审候选（Pending Candidates）+ 失败提炼提醒` 数量（无待办时不显示干扰红点）。
-2. **`experimental_sidebar`（项目演化树侧边栏）**：
-   - 顶部工具栏：搜索项目/关键词过滤框 + “仅看当前活跃项目”开关 + 一键触发全项目校验按钮。
-   - **项目导航树**（支持按最近活跃 / Harbor 分组组织）：
-     - 第一层：**已识别 BB 项目**（显示项目名、外置库健康徽标、待审数角标、记忆/Wiki/Rules 计数）；
-     - 第二层（展开项目）：
-       - **工作树分组（Worktrees）**：列出关联的主仓 + 所有 BB/Harbor/磁盘手工 Worktree（标识分支名、活跃线程数、CodeGraph 索引状态）；
-       - **功能区快捷导航**：`总览 Overview` · `记忆与待审 Memory` · `外置 Wiki` · `规则与技能 Rules & Skills` · `工作流会话 Sessions` · `代码图谱 CodeGraph`。
-   - 支持 **Context Menu / 操作项**：打开该项目的 BB Thread、重建外置 Wiki 索引、刷新/清理已移除 Worktree 的外部 CodeGraph 缓存、导出外置库备份。
-3. **主工作区（右侧内容面板，6 个清晰子视图）**：
-   - **Overview（演化总览）**：
-     - 顶部 KPI Row：外置记忆总数、Wiki 条目数、激活 Rule Overlays 数、待审 Candidate 数、CodeGraph 已索引 Worktree 数；
-     - **实时 Worktree 感知矩阵**：直观展示哪些工作树当前被识别并共享同一外置 `evolveRoot`，验证“业务仓零改动”状态；
-     - **待处理优先队列**：高亮显示最新自动提炼出的 Candidate，支持直接点击 Approve / Reject / Promote。
-   - **Memory & Candidates（记忆库与 Closeout 审阅队列）**：
-     - 上半部 **Pending Candidates 审阅流**：展示来源线程链接、抽取依据摘要、推荐分类（`constraint` / `decision` / `pitfall` / `fact` / `preference`）、推荐去向，提供 **Approve（入库记忆） / Promote to Rule Overlay（升格为强约束） / Promote to Wiki / Edit / Reject** 按钮；
-     - 下半部 **记忆浏览器**：直接调用上游 `MemoryStore.search` 执行关键词 + 语义关联混合检索，支持按 kind、置信度、命中次数排序、手动新增、修订或遗忘/归档。
-   - **Wiki（外置知识百科）**：
-     - 左侧显示 `purpose.md`、`schema.md` 及 `entries/` 目录树；
-     - 右侧使用 BB `Markdown` 渲染内容与关联引文，显示条目关联的来源线程与最近更新时间戳，提供 **触发增量整理 / 重建索引 / 运行 Lint 校验** 按钮。
-   - **Rules & Skills（Project Rule Overlays & 内置 Evolve Skills）**：
-     - **Project Rule Overlays 编辑器**：查看、排序、启停、编辑本项目的外置约束规则，并提供 **Effective Injection Preview** 面板（精确显示当前下发给 Agent `configure()` 的最终文本与字符占用预算）；
-     - **Bundled Evolve Skills & 外置私有 Git 仓**：展示插件内置上游 `ew-*` Skills 列表，以及本项目的外置 `skills-repo` Git Commit 历史、版本号钉扎状态与 `skill-replay` 演进回放对比。
-   - **Sessions & Runs（主题工作流会话）**：
-     - 直接读取上游 `WorkflowStore` 展示所有 `Topic Session`（Open / Paused / Done）及其下挂载的 `Workflow Run` 步骤、绑定 Skill Commit、关联的多个 BB 线程链接（可跨 Worktree 接力同一 Topic）。
-   - **CodeGraph（外部代码图谱控制台）**：
-     - 选择项目下任一 Worktree 查看图谱构建进度、宿主机二进制/沙盒健康状态；
-     - 提供 **增量索引 / 全量重建 / 清理沙盒** 按钮，以及交互式 **Symbol Search / Impact 影响面分析 / Dead Code** 检查器。
+2. **`experimental_sidebar`（项目切换与全局待审聚焦侧栏）**：
+   - 去除与右侧主区重复的 6 子菜单展开，让左栏专注「项目/多仓切换 + 全局待审热力聚焦」：
+   - 顶部集成 **全局待审收件箱直达条**（`待审收件箱 · N 条跨 M 项目`）与「全部 / 仅看有待审」快速过滤；
+   - 每个项目以紧凑信息行展示名称、拓扑图标、待审角标（点击直达 `memory` 分诊）、Worktree/成员仓数与知识密度摘要；仅当前选中项目在下方展开成员仓快捷下钻芯片（可点击直接进入子仓）、分支标签与本项目启停开关。
+3. **主工作区（紧凑单行 Command Bar + `⌘K` 全局快搜 + 7 个高内聚视图）**：
+   - **单行 Sticky Command Bar**：移除冗余宣传副标题与重复静态徽章，仅保留项目名、多仓联邦标、项目切换器、`⌘K` 跨源快搜（一次检索 Memory + Wiki + CodeGraph 并点击直达对应视图聚焦）、`项目 (X/Y)` 范围配置与 `@bb-ui/dropdown-menu` 更多管理菜单（扫描、刷新、重命名、启停、运行时修复）；前端数据 Hooks 采用 Stale-While-Revalidate 按项目缓存 + 请求序列号竞态保护，切换项目零串台、刷新零闪烁。
+   - **Overview（演化总览）**：顶部紧凑 6 格态势指标条（可点击直达各视图）+ 治理待办提醒条 + 行动优先的「待审候选快处（支持直达原线程 `toThread`）」与「最近 Closeout 动态」+ Worktree 共享矩阵 / 多仓联邦控制台 + 可折叠复制的外置存储路径元信息。
+   - **Memory & Candidates（待审分诊 & 工作记忆）**：支持全选/多选复选框批量审批（批量入记忆 / 批量升格规则 / 批量忽略）、卡片内联编辑（`⌘+Enter` 快捷落盘）、原线程直达、多仓目标回流以及可折叠「已处理历史」回溯；下方工作记忆支持 260ms 防抖实时混合检索、分类快筛芯片、内联快速录入、编辑已有记忆、一键晋升为 Rule Overlay / Wiki、归档与删除。
+   - **Wiki（外置知识百科 & SHA-256 Diff 治理）**：内容驱动自适应双栏，支持类型/关键字快筛、原位 Markdown 编辑并通过上游 `proposeWikiChange` 生成变更草案、借助 BB 原生 `experimental_Diff` 核对 Before/After Diff 与基线 SHA-256 后一键 `applyWikiChange` 发布提交，底部支持正/反向链接点击漫游。
+   - **Rules & Skills（规则 Overlay & 内置技能）**：支持单行独立开关与快捷优先级步进调节；右侧预览直接读取后端 `buildEvolveDynamicInstructions` 组装出的真实上下文与字符预算进度条；底部以结构化双语卡片展示全部 10 个 Skills（含 `ew-knowledge-curate`），支持过滤与一键复制 `/skill` 触发指令。
+   - **Health & Export（`v0.10.0` 洞察、冲突裁决与增量导出）**：展示检索热点与零命中盲区、Wiki/记忆新鲜度、P0/P1/P2 Lint 告警（点击目标直达 Wiki/Memory 修复）、待应用 Wiki Diff 提案审核、知识冲突台账一键裁决（`resolved_merged` / `resolved_superseded` / `dismissed`），以及基于上游 `evolve-kb-export/1.0` 的 `Dry-Run` 预演与安全外置导出（`<evolveRoot>/exports/`）。
+   - **Sessions & Runs（主题工作流会话）**：支持状态筛选、步骤进度条、一键复制 `/ew-orchestrate --resume` 接力指令与 `completeSession` 完结操作。
+   - **CodeGraph（外部代码图谱控制台）**：支持整行点击即查源码、右侧内建 `Callers / Callees` 分段切换、下钻调用链面包屑栈（支持一键回退）与一键复制 `file:line`。
 
-### 6.3 入口 B：线程右侧 Tab 面板（`experimental_tab` — 对话陪伴视窗）
+### 6.3 入口 B：线程右侧 Tab 面板（`experimental_tab` — 三段式对话陪伴视窗）
 
-用户无需切换离开正在编码的线程，打开右侧 **Evolve** Tab 即可获得完整透明性：
+采用「固定紧凑身份头（含真实 `budgetChars` 占比进度条、`立即提炼`、`打开工作台`）+ 3 个内部分段 Tab」结构，告别窄栏纵向无限堆叠：
 
-1. **识别状态头（Context Identity Bar）**：
-   - 显示当前线程所属 `Project`、`Worktree（分支与路径别名）` 以及映射到的外置 `evolveRoot`（明确标识 `Zero-Intrusion Active`）。
-2. **本线程注入快照（What Agent Sees）**：
-   - 可折叠展示本回合通过 `bb.agents.configure` 注入给模型的 **Project Rule Overlays + 命中的记忆 + 开放 Topic Session** 精确内容，帮助用户随时排查“为什么 Agent 知道或没遵守某条规则”。
-3. **随手查与随手记（Quick Recall & Capture）**：
-   - 快捷检索框同时查询本项目 `Memory + Wiki + CodeGraph`；结果卡片支持 **一键插入到当前对话框（`useComposer`）** 或定位到文件行号（`experimental_FileLink`）；
-   - 轻量快速记录表单（选 Kind + 输入一行内容 → 立刻入库外置 `MemoryStore` 并刷新当前缓存）。
-4. **线程 Closeout & 关联开关**：
-   - 展示当前线程绑定的 Topic Session、本轮已被确定性捕获到的改动摘要；
-   - 提供 **“立即提炼本线程记忆（Closeout Now）”** 按钮（直接查看本次产出的 Candidate 并就地 Approve）。
+1. **检索 & 快记（默认）**：防抖跨源检索（同步查询 `Memory + Wiki + CodeGraph`），结果一键插入当前输入框（`useComposer`）；下方内嵌快记框支持选择「存工作记忆」或「直接存 Rule Overlay」并支持 `⌘+Enter` 秒存。
+2. **待审（带角标）**：就地直接审批本项目的 Pending Candidates（入记忆 / 升规则 / 忽略），无需切离当前编码线程。
+3. **注入透视**：展示当前回合激活的规则/记忆/技能数、多仓联邦成员权重、完整注入指令 Markdown 预览（支持一键复制）与本线程 Closeout 捕获记录。
 
 ### 6.4 入口 C：轻量辅助融合位
 
@@ -323,12 +304,14 @@ plugins/evolve/
 │   │   ├── evolve.ts
 │   │   └── rpc-contract.ts
 │   └── ui/
+│       ├── format.ts             # 共享相对时间、分类语义标、双语描述拆分与剪贴板工具
 │       ├── realtime-coalesce.ts
-│       └── subpath.ts
+│       ├── subpath.ts
+│       └── unified-diff.ts       # 无依赖行级 unified diff 构造器（供 experimental_Diff 渲染）
 ├── hooks/
 │   ├── use-coalesced-realtime.ts
 │   ├── use-retrying-read.ts
-│   └── use-evolve-data.ts
+│   └── use-evolve-data.ts        # SWR 缓存 + 竞态保护 + 按需健康遥测 Hook
 ├── components/
 │   ├── sidebar/evolve-sidebar.tsx
 │   ├── workbench/
@@ -337,6 +320,7 @@ plugins/evolve/
 │   │   ├── memory-view.tsx
 │   │   ├── wiki-view.tsx
 │   │   ├── rules-skills-view.tsx
+│   │   ├── health-view.tsx       # v0.10.0 遥测热点、Lint、冲突裁决、Wiki 草案与外置导出
 │   │   ├── sessions-view.tsx
 │   │   └── codegraph-view.tsx
 │   ├── thread-tab/
@@ -366,7 +350,7 @@ plugins/evolve/
 - **M1（已完成）**：内置 `self-evolving-workflow@0.8.3`、`bb-ui.json` 70 项组件全量同步、`project-identity`（Git remote / commonDir 归一、纯 CJK ASCII Slug 回退与跨宿主 Worktree 折叠）、`data.db` 与 `<evolveRoot>` 私有 Git 外置库搭建。
 - **M2（已完成）**：`ProjectSyncIndexCache` + `bb.agents.configure` 零侵入上下文注入（含真实分支解析）、6 个 `evolve_*` 工具与 `bb evolve` CLI、两阶段 Closeout 捕获与提炼管线、Rule Overlays + 私有 Git Skill 钉扎、Host Symlink-Forest CodeGraph 沙盒（含 `pluginRootHint` 隔离工件定位与 `--omit=optional` 运行时恢复）。
 - **M3（已完成）**：左栏 `navPanel` + `experimental_sidebar` + 待审徽章、6 大桌面/移动端自适应工作台视图、线程右侧 `experimental_tab`、上下文卡片行、Command Palette 与 Settings 面板全部交付并实测截图验收。
-- **M4（已完成）**：零侵入红线测试、上游桥接测试、`@bb-ui/*` 0 漂移校验、`scripts/check-sanitization.mjs` 脱敏门禁、以及真机 BB 桌面端 + CLI RPC + 日志零报错自循环验收全部通过。
+- **M5（已完成，v0.2.0）**：上游内核升级至 `self-evolving-workflow@0.10.0`（commit `7145023f`），同步新增 `ew-knowledge-curate` 与 v0.2.0 双轨 `ew-prototype` 技能；桥接 `knowledgeTelemetry`、`knowledgeExport`、`wikiChange` 能力并全面重构全套交互与展示架构（SWR 防竞态缓存、去重单行 Command Bar + `⌘K` 全局快搜、侧栏全局待审直达、批量分诊与记忆编辑/晋升、SHA-256 校验 Wiki Diff 治理工作流、全新 `HealthView` 洞察与外置导出、CodeGraph 调用链面包屑漫游、以及三段式 `EvolveThreadTab` 就地审批与真实预算进度条）。
 
 ---
 

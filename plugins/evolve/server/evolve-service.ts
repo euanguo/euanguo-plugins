@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
 
@@ -75,17 +75,22 @@ import type {
   CandidateItemDto,
   CaptureRecordDto,
   CodeSymbolHitDto,
+  EffectiveInjectionPreviewDto,
   EvolveRuntimeDiagnosticsDto,
   EvolveSettingsDto,
+  KnowledgeConflictDto,
+  KnowledgeHealthSnapshotDto,
   MemoryItemDto,
   ProjectSummary,
   ThreadContextSnapshotDto,
+  WikiChangeItemDto,
   WikiPageDetailDto,
   WikiPageSummaryDto,
   WorkflowSessionDto,
   WorkspaceMemberRecord,
   WorktreeRecord,
 } from "../lib/schemas/evolve.ts";
+import { buildUnifiedDiffPatch } from "../lib/ui/unified-diff.ts";
 import {
   createEvolveRepoStore,
   type SqlDatabase,
@@ -181,6 +186,9 @@ export interface EvolveServiceContext {
     skills: ReturnType<typeof listSkillsFromDirectories>;
     sessions: WorkflowSessionDto[];
     captures: CaptureRecordDto[];
+    effectivePreview: EffectiveInjectionPreviewDto;
+    pendingWikiChangesCount: number;
+    unresolvedConflictsCount: number;
   }>;
   searchMemory(args: {
     projectKey: string;
@@ -201,6 +209,20 @@ export interface EvolveServiceContext {
     id: string;
     status: "active" | "archived" | "deleted";
   }): Promise<boolean>;
+  updateMemory(args: {
+    projectKey: string;
+    id: string;
+    content?: string;
+    type?: string;
+    priority?: number;
+    status?: "active" | "archived";
+  }): Promise<MemoryItemDto | null>;
+  promoteMemory(args: {
+    projectKey: string;
+    id: string;
+    target: "overlay" | "wiki";
+    title?: string;
+  }): Promise<{ ok: boolean; detail: string }>;
   resolveCandidate(args: {
     projectKey: string;
     candidateId: string;
@@ -209,6 +231,12 @@ export interface EvolveServiceContext {
     overrideContent?: string;
     targetProjectKey?: string;
   }): Promise<CandidateItemDto>;
+  batchResolveCandidates(args: {
+    projectKey: string;
+    candidateIds: readonly string[];
+    action: "approve_memory" | "promote_overlay" | "promote_wiki" | "reject";
+    targetProjectKey?: string;
+  }): Promise<{ resolvedCount: number; failedIds: string[] }>;
   clearPendingCandidates(projectKey: string): Promise<number>;
   getWikiPage(projectKey: string, id: string): Promise<WikiPageDetailDto | null>;
   upsertWikiPage(args: {
@@ -223,6 +251,43 @@ export interface EvolveServiceContext {
     edges: number;
     lintFindingsCount: number;
     lintReportText: string;
+  }>;
+  proposeWikiChange(args: {
+    projectKey: string;
+    operation: "create" | "update" | "promote" | "retire";
+    entry: string;
+    title?: string;
+    mode?: "reference" | "constraint";
+    body?: string;
+    evidence?: readonly string[];
+  }): Promise<WikiChangeItemDto>;
+  applyWikiChange(args: {
+    projectKey: string;
+    changeId: string;
+    expectedBaselineSha256?: string | null;
+  }): Promise<{ change: WikiChangeItemDto; replayed: boolean }>;
+  getKnowledgeHealth(args: {
+    projectKey: string;
+    syncLint?: boolean;
+  }): Promise<KnowledgeHealthSnapshotDto>;
+  resolveConflict(args: {
+    projectKey: string;
+    conflictId: string;
+    status: "resolved_superseded" | "resolved_merged" | "dismissed";
+    rationale?: string;
+  }): Promise<KnowledgeConflictDto>;
+  exportKnowledge(args: {
+    projectKey: string;
+    target?: string;
+    dryRun?: boolean;
+    includeDeprecated?: boolean;
+  }): Promise<{
+    dryRun: boolean;
+    target: string;
+    outputPath: string | null;
+    entryCount: number;
+    summary: string;
+    previewText: string;
   }>;
   upsertRuleOverlay(args: {
     projectKey: string;
@@ -249,6 +314,21 @@ export interface EvolveServiceContext {
     definitionOfDone: string;
     command: string;
   }): Promise<WorkflowSessionDto>;
+  completeWorkflowSession(args: {
+    projectKey: string;
+    sessionId: string;
+    reason?: string;
+  }): Promise<WorkflowSessionDto>;
+  quickRecallUnified(args: {
+    projectKey: string;
+    query: string;
+    worktreeKey?: string | null;
+    limit?: number;
+  }): Promise<{
+    memories: MemoryItemDto[];
+    wiki: WikiPageSummaryDto[];
+    code: CodeSymbolHitDto[];
+  }>;
   indexCodegraph(args: {
     projectKey: string;
     worktreeKey?: string;
@@ -1389,10 +1469,11 @@ export function createEvolveService(args: {
         status: "pending",
         limit: 100,
       });
-      const resolvedCandidates = store
-        .listCandidates({ projectKey, status: "all", limit: 100 })
-        .filter((c) => c.status !== "pending")
-        .slice(0, 50);
+      const resolvedCandidates = store.listCandidates({
+        projectKey,
+        status: "resolved",
+        limit: 50,
+      });
       const captures = store.listCaptures({ projectKey, limit: 30 });
       const overlays = readRuleOverlays(proj.evolve_root);
 
@@ -1400,6 +1481,8 @@ export function createEvolveService(args: {
       let wikiPages: WikiPageSummaryDto[] = [];
       let skills: ReturnType<typeof listSkillsFromDirectories> = [];
       let sessions: WorkflowSessionDto[] = [];
+      let pendingWikiChangesCount = 0;
+      let unresolvedConflictsCount = 0;
 
       if (upstream && existsSync(proj.evolve_root)) {
         const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
@@ -1455,7 +1538,56 @@ export function createEvolveService(args: {
             wfStore.close();
           }
         }
+
+        if (upstream.wikiChange) {
+          try {
+            const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+            pendingWikiChangesCount = upstream.wikiChange
+              .listWikiChanges(wiki)
+              .filter((c) => c.state !== "applied").length;
+          } catch {
+            pendingWikiChangesCount = 0;
+          }
+        }
+
+        if (upstream.knowledgeTelemetry) {
+          try {
+            unresolvedConflictsCount = upstream.knowledgeTelemetry
+              .listConflicts(proj.evolve_root, { status: "unresolved", limit: 200 })
+              .length;
+          } catch {
+            unresolvedConflictsCount = 0;
+          }
+        }
       }
+
+      const refreshedSnapshot = syncCache.getSnapshot(projectKey);
+      const federatedMembers =
+        refreshedSnapshot?.topology === "composite-workspace"
+          ? getFederatedContextInputs(projectKey, cachedSettings)
+          : [];
+      const builtPreview = buildEvolveDynamicInstructions({
+        snapshot: refreshedSnapshot,
+        projectName: summary.displayName,
+        environmentPath: worktrees[0]?.path ?? null,
+        branchName: worktrees[0]?.branch ?? null,
+        budgetChars: cachedSettings.contextBudgetChars,
+        maxMemories: cachedSettings.maxInjectedMemories,
+        federatedMembers,
+      });
+
+      const effectivePreview: EffectiveInjectionPreviewDto = {
+        instructions: builtPreview.instructions,
+        injectedChars: builtPreview.instructions.length,
+        budgetChars: cachedSettings.contextBudgetChars,
+        activeOverlayCount: builtPreview.appliedOverlays.length,
+        wikiConstraintCount: refreshedSnapshot?.wikiConstraints.length ?? 0,
+        memoryCount: Math.min(
+          cachedSettings.maxInjectedMemories,
+          refreshedSnapshot?.topConstraints.length ?? 0,
+        ),
+        openSessionCount: refreshedSnapshot?.openSessions.length ?? 0,
+      };
 
       return {
         project: summary,
@@ -1468,6 +1600,9 @@ export function createEvolveService(args: {
         skills,
         sessions,
         captures,
+        effectivePreview,
+        pendingWikiChangesCount,
+        unresolvedConflictsCount,
       };
     },
 
@@ -1512,22 +1647,43 @@ export function createEvolveService(args: {
           ...(type ? { type } : {}),
           status: "active",
         });
+        const mapped = searched.results.map((r) => ({
+          id: r.id,
+          content: r.content,
+          type: r.type,
+          scene: r.scene,
+          session: r.session,
+          priority: r.priority,
+          status: r.status,
+          sourceMessageIds: r.sourceMessageIds,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          version: r.version,
+          score: r.score,
+        }));
+        if (upstream.knowledgeTelemetry) {
+          try {
+            upstream.knowledgeTelemetry.recordQueryAndHits(proj.evolve_root, {
+              command: "kb_search",
+              scope: "project",
+              query: query.trim(),
+              host: "bb",
+              returnedItems: mapped.map((m) => ({
+                id: m.id,
+                raw_id: m.id,
+                kind: "episodic",
+                storage_kind: "memory",
+                scope: "project",
+                ...(typeof m.score === "number" ? { score: m.score } : {}),
+              })),
+            });
+          } catch {
+            // Telemetry is best-effort and must never fail user search.
+          }
+        }
         return {
           strategy: searched.strategy,
-          results: searched.results.map((r) => ({
-            id: r.id,
-            content: r.content,
-            type: r.type,
-            scene: r.scene,
-            session: r.session,
-            priority: r.priority,
-            status: r.status,
-            sourceMessageIds: r.sourceMessageIds,
-            createdAt: r.createdAt,
-            updatedAt: r.updatedAt,
-            version: r.version,
-            score: r.score,
-          })),
+          results: mapped,
         };
       } finally {
         mem.close();
@@ -1591,6 +1747,113 @@ export function createEvolveService(args: {
       }
     },
 
+    async updateMemory({ projectKey, id, content, type, priority, status }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return null;
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const patch: Record<string, unknown> = {};
+        if (content !== undefined) patch.content = content.trim();
+        if (type !== undefined) patch.type = type;
+        if (priority !== undefined) patch.priority = priority;
+        if (status !== undefined) patch.status = status;
+        const updated = await mem.update(id, patch);
+        if (!updated) return null;
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return {
+          id: updated.id,
+          content: updated.content,
+          type: updated.type,
+          scene: updated.scene,
+          session: updated.session,
+          priority: updated.priority,
+          status: updated.status,
+          sourceMessageIds: updated.sourceMessageIds,
+          createdAt: updated.createdAt,
+          updatedAt: updated.updatedAt,
+          version: updated.version,
+        };
+      } finally {
+        mem.close();
+      }
+    },
+
+    async promoteMemory({ projectKey, id, target, title }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) {
+        throw new Error("Memory store has not been initialized yet.");
+      }
+      const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+      const existing = (() => {
+        try {
+          return mem.get(id, { trackUsage: false });
+        } finally {
+          mem.close();
+        }
+      })();
+      if (!existing) {
+        throw new Error(`Memory record not found: ${id}`);
+      }
+      const resolvedTitle =
+        title?.trim() ||
+        existing.content.split(/[\n。!?]/u)[0]?.slice(0, 64) ||
+        `工作记忆晋升 (${existing.type})`;
+
+      if (target === "overlay") {
+        const res = upsertRuleOverlay(proj.evolve_root, {
+          title: resolvedTitle,
+          content: existing.content,
+          enabled: true,
+          priority: Math.min(100, Math.max(50, existing.priority * 10)),
+        });
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return {
+          ok: true,
+          detail: `已升格为 Rule Overlay (${res.item.title})`,
+        };
+      }
+
+      if (!upstream.kb) {
+        throw new Error(
+          "Upstream KnowledgeStore module is unavailable in this self-evolving-workflow build.",
+        );
+      }
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const kbStore = new upstream.kb.KnowledgeStore([{ scope: "project", wiki }]);
+      await kbStore.add(
+        {
+          kind: existing.type === "constraint" ? "constraint" : "reference",
+          title: resolvedTitle,
+          content: existing.content,
+          sources: [`memory:${existing.id}`],
+        },
+        { scope: "project", apply: true },
+      );
+      commitExternalRootChanges(
+        proj.evolve_root,
+        `docs(wiki): promote memory ${existing.id}`,
+      );
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+      return {
+        ok: true,
+        detail: `已沉淀至外置 Wiki (${resolvedTitle})`,
+      };
+    },
+
     async resolveCandidate({
       projectKey,
       candidateId,
@@ -1643,6 +1906,68 @@ export function createEvolveService(args: {
       return updated;
     },
 
+    async batchResolveCandidates({
+      projectKey,
+      candidateIds,
+      action,
+      targetProjectKey,
+    }) {
+      getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      const effectiveTargetKey =
+        targetProjectKey && action !== "reject" ? targetProjectKey : projectKey;
+      const targetProj = getMustProject(effectiveTargetKey);
+      if (action !== "reject") {
+        ensureExternalEvolveRoot({
+          evolveRoot: targetProj.evolve_root,
+          pluginRoot,
+          upstream,
+        });
+      }
+
+      let resolvedCount = 0;
+      const failedIds: string[] = [];
+      for (const candidateId of candidateIds) {
+        try {
+          const existing = store.getCandidate(candidateId);
+          if (!existing || existing.projectKey !== projectKey || existing.status !== "pending") {
+            failedIds.push(candidateId);
+            continue;
+          }
+          await resolveCandidateAction({
+            store,
+            upstream,
+            candidateId,
+            evolveRoot: targetProj.evolve_root,
+            projectKey: targetProj.project_key,
+            action,
+          });
+          resolvedCount += 1;
+        } catch {
+          failedIds.push(candidateId);
+        }
+      }
+
+      syncCache.refreshProject({ projectKey, store, upstream });
+      if (effectiveTargetKey !== projectKey) {
+        syncCache.refreshProject({
+          projectKey: effectiveTargetKey,
+          store,
+          upstream,
+        });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, effectiveTargetKey, {
+          promotedFrom: projectKey,
+        });
+      }
+      publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, projectKey, {
+        batchResolved: resolvedCount,
+      });
+      return { resolvedCount, failedIds };
+    },
+
     async clearPendingCandidates(projectKey) {
       getMustProject(projectKey);
       const clearedCount = store.rejectAllPendingCandidates(projectKey);
@@ -1659,6 +1984,43 @@ export function createEvolveService(args: {
       const pages = upstream.wiki.readWikiPages(proj.evolve_root, false);
       const found = pages.find((p) => p.id === id);
       if (!found) return null;
+      const backlinks = pages
+        .filter(
+          (p) =>
+            p.id !== found.id &&
+            p.links.some((link) => link === found.id || link === `wiki/${found.id}.md`),
+        )
+        .map((p) => p.id);
+
+      let pendingChanges: WikiChangeItemDto[] = [];
+      if (upstream.wikiChange) {
+        try {
+          const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+          pendingChanges = upstream.wikiChange
+            .listWikiChanges(wiki, { entry: found.id })
+            .filter((ch) => ch.state !== "applied")
+            .map((ch) => ({
+              id: ch.id,
+              entry: ch.entry,
+              operation: ch.operation,
+              state: ch.state === "applied" ? "applied" : "pending",
+              before: ch.before,
+              after: ch.after,
+              beforeSha256: ch.baseline_sha256,
+              afterSha256: ch.result_sha256,
+              patch: buildUnifiedDiffPatch({
+                filePath: `wiki/${ch.entry}.md`,
+                before: ch.before,
+                after: ch.after,
+              }),
+              sources: ch.sources,
+              appliedAt: ch.applied_at ?? null,
+            }));
+        } catch {
+          pendingChanges = [];
+        }
+      }
+
       return {
         id: found.id,
         title: found.title,
@@ -1670,6 +2032,8 @@ export function createEvolveService(args: {
         links: found.links,
         sources: found.sources,
         body: found.body,
+        backlinks,
+        pendingChanges,
       };
     },
 
@@ -1739,6 +2103,395 @@ export function createEvolveService(args: {
         lintFindingsCount: lint?.findings.length ?? 0,
         lintReportText,
       };
+    },
+
+    async proposeWikiChange({
+      projectKey,
+      operation,
+      entry,
+      title,
+      mode,
+      body,
+      evidence,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      if (!upstream.wikiChange) {
+        throw new Error(
+          "Upstream wiki-change governance module is unavailable in this self-evolving-workflow version.",
+        );
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const normalizedEntry = entry.startsWith("entries/")
+        ? entry
+        : `entries/${entry.replace(/^\/+/u, "")}`;
+      const draft: Record<string, unknown> = {
+        operation,
+        entry: normalizedEntry,
+        ...(title !== undefined ? { title } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(body !== undefined ? { body } : {}),
+      };
+      const staged = upstream.wikiChange.proposeWikiChange(
+        wiki,
+        draft,
+        evidence && evidence.length > 0 ? evidence : ["manual:bb-workbench"],
+      );
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+        wikiChangeProposed: staged.id,
+      });
+      return {
+        id: staged.id,
+        entry: staged.entry,
+        operation: staged.operation,
+        state: staged.state === "applied" ? "applied" : "pending",
+        before: staged.before,
+        after: staged.after,
+        beforeSha256: staged.baseline_sha256,
+        afterSha256: staged.result_sha256,
+        patch: buildUnifiedDiffPatch({
+          filePath: `wiki/${staged.entry}.md`,
+          before: staged.before,
+          after: staged.after,
+        }),
+        sources: staged.sources,
+        appliedAt: staged.applied_at ?? null,
+      };
+    },
+
+    async applyWikiChange({ projectKey, changeId, expectedBaselineSha256 }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      if (!upstream.wikiChange) {
+        throw new Error(
+          "Upstream wiki-change governance module is unavailable in this self-evolving-workflow version.",
+        );
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      if (expectedBaselineSha256 !== undefined) {
+        const current = upstream.wikiChange.listWikiChanges(wiki, { id: changeId })[0];
+        if (!current) {
+          throw new Error(`Wiki change proposal not found: ${changeId}`);
+        }
+        if (current.baseline_sha256 !== expectedBaselineSha256) {
+          throw new Error(
+            `基线 SHA-256 已变化，请重新刷新草案后再应用 (${changeId})`,
+          );
+        }
+      }
+      const applied = upstream.wikiChange.applyWikiChange(wiki, changeId);
+      commitExternalRootChanges(
+        proj.evolve_root,
+        `docs(wiki): apply proposal ${applied.id} (${applied.entry})`,
+      );
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+        wikiChangeApplied: applied.id,
+      });
+      return {
+        change: {
+          id: applied.id,
+          entry: applied.entry,
+          operation: applied.operation,
+          state: "applied",
+          before: applied.before,
+          after: applied.after,
+          beforeSha256: applied.baseline_sha256,
+          afterSha256: applied.result_sha256,
+          patch: buildUnifiedDiffPatch({
+            filePath: `wiki/${applied.entry}.md`,
+            before: applied.before,
+            after: applied.after,
+          }),
+          sources: applied.sources,
+          appliedAt: applied.applied_at ?? new Date().toISOString(),
+        },
+        replayed: applied.replayed,
+      };
+    },
+
+    async getKnowledgeHealth({ projectKey, syncLint }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        throw new Error(upstreamErrorMsg ?? "Upstream core is not loaded");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const memPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      const mem = existsSync(memPath)
+        ? new upstream.memory.MemoryStore(memPath, { readOnly: true })
+        : undefined;
+      const layers = [{ scope: "project" as const, wiki, ...(mem ? { memory: mem } : {}) }];
+
+      try {
+        const lint = upstream.knowledgeLint
+          ? upstream.knowledgeLint.lintKnowledge({
+              root: proj.evolve_root,
+              scope: "project",
+              layers,
+            })
+          : null;
+
+        if (syncLint && lint && upstream.knowledgeTelemetry) {
+          upstream.knowledgeTelemetry.syncLintConflicts(proj.evolve_root, lint);
+        }
+
+        const analytics = upstream.knowledgeTelemetry
+          ? upstream.knowledgeTelemetry.computeKnowledgeAnalytics({
+              root: proj.evolve_root,
+              scope: "project",
+              layers,
+            })
+          : null;
+
+        const rawConflicts = upstream.knowledgeTelemetry
+          ? upstream.knowledgeTelemetry.listConflicts(proj.evolve_root, {
+              status: "all",
+              limit: 100,
+            })
+          : [];
+
+        const pendingWikiChanges: WikiChangeItemDto[] = upstream.wikiChange
+          ? upstream.wikiChange
+              .listWikiChanges(wiki)
+              .filter((ch) => ch.state !== "applied")
+              .map((ch) => ({
+                id: ch.id,
+                entry: ch.entry,
+                operation: ch.operation,
+                state: "pending",
+                before: ch.before,
+                after: ch.after,
+                beforeSha256: ch.baseline_sha256,
+                afterSha256: ch.result_sha256,
+                patch: buildUnifiedDiffPatch({
+                  filePath: `wiki/${ch.entry}.md`,
+                  before: ch.before,
+                  after: ch.after,
+                }),
+                sources: ch.sources,
+                appliedAt: ch.applied_at ?? null,
+              }))
+          : [];
+
+        let exporters: Array<{ name: string; description: string | null }> = [
+          { name: "json", description: "Standard evolve-kb-export/1.0 JSON IR snapshot" },
+          { name: "markdown", description: "Incremental Markdown bundle with manifest" },
+        ];
+        if (upstream.knowledgeExport) {
+          try {
+            const discovered = await upstream.knowledgeExport.discoverExporterAdapters(
+              proj.evolve_root,
+            );
+            exporters = [...discovered.values()].map((a) => ({
+              name: a.name,
+              description: a.description ?? null,
+            }));
+          } catch {
+            // Keep builtin fallback list
+          }
+        }
+
+        return {
+          generatedAt: analytics?.generated_at ?? new Date().toISOString(),
+          totalQueries: analytics?.queries.total ?? 0,
+          zeroHitQueriesCount: analytics?.queries.zero_hit_total ?? 0,
+          truncatedQueriesCount: analytics?.queries.truncated_total ?? 0,
+          wikiFreshnessAvg: lint?.freshness.wiki_avg ?? 1,
+          episodicFreshnessAvg: lint?.freshness.episodic_avg ?? 1,
+          feedback: {
+            total: analytics?.feedback.total ?? 0,
+            adopted: analytics?.feedback.adopted ?? 0,
+            helpful: analytics?.feedback.helpful ?? 0,
+            ineffective: analytics?.feedback.ineffective ?? 0,
+            conflict: analytics?.feedback.conflict ?? 0,
+          },
+          lintSummary: {
+            p0: lint?.summary.p0 ?? 0,
+            p1: lint?.summary.p1 ?? 0,
+            p2: lint?.summary.p2 ?? 0,
+            wikiActive: lint?.summary.wiki_active ?? 0,
+            episodicActive: lint?.summary.episodic_total ?? 0,
+          },
+          topQueries: (analytics?.queries.top_queries ?? []).slice(0, 12).map((q) => ({
+            query: q.query,
+            count: q.count,
+            avgHits: q.avg_hits,
+            zeroHits: q.zero_hits,
+            lastSeen: q.last_seen,
+          })),
+          zeroHitQueries: (analytics?.queries.zero_hit_queries ?? [])
+            .slice(0, 12)
+            .map((q) => ({
+              query: q.query,
+              count: q.count,
+              lastSeen: q.last_seen,
+            })),
+          hotspots: (analytics?.items.hotspots ?? []).slice(0, 12).map((item) => ({
+            id: item.id,
+            kind: item.kind,
+            title: item.title,
+            searchHits: item.search_hits,
+            readCount: item.read_count,
+            freshness: item.freshness,
+          })),
+          lintFindings: (lint?.findings ?? []).slice(0, 60).map((f) => ({
+            id: f.id,
+            severity: f.severity,
+            category: f.category,
+            message: f.evidence,
+            suggestedAction: f.suggested_action,
+            targets: [...f.targets],
+          })),
+          conflicts: rawConflicts.map((cf) => ({
+            conflictId: cf.conflict_id,
+            leftId: cf.left_id,
+            rightId: cf.right_id,
+            leftKind: cf.left_kind,
+            rightKind: cf.right_kind,
+            relation: cf.relation,
+            reason: cf.reason,
+            score: cf.score,
+            detectedBy: cf.detected_by,
+            status: cf.status,
+            evidence: [...cf.evidence],
+            resolutionRationale: cf.resolution_rationale ?? null,
+            detectedAt: cf.detected_at,
+            resolvedAt: cf.resolved_at ?? null,
+          })),
+          pendingWikiChanges,
+          exporters,
+        };
+      } finally {
+        mem?.close();
+      }
+    },
+
+    async resolveConflict({ projectKey, conflictId, status, rationale }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.knowledgeTelemetry) {
+        throw new Error("Upstream knowledge-telemetry module is unavailable.");
+      }
+      const updated = upstream.knowledgeTelemetry.resolveConflictById(
+        proj.evolve_root,
+        conflictId,
+        {
+          status,
+          ...(rationale?.trim() ? { rationale: rationale.trim() } : {}),
+        },
+      );
+      if (!updated) {
+        throw new Error(`Conflict not found: ${conflictId}`);
+      }
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+        conflictResolved: conflictId,
+      });
+      return {
+        conflictId: updated.conflict_id,
+        leftId: updated.left_id,
+        rightId: updated.right_id,
+        leftKind: updated.left_kind,
+        rightKind: updated.right_kind,
+        relation: updated.relation,
+        reason: updated.reason,
+        score: updated.score,
+        detectedBy: updated.detected_by,
+        status: updated.status,
+        evidence: [...updated.evidence],
+        resolutionRationale: updated.resolution_rationale ?? null,
+        detectedAt: updated.detected_at,
+        resolvedAt: updated.resolved_at ?? null,
+      };
+    },
+
+    async exportKnowledge({
+      projectKey,
+      target = "json",
+      dryRun = true,
+      includeDeprecated = false,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.knowledgeExport) {
+        throw new Error("Upstream knowledge-export module is unavailable.");
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const memPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      const mem = existsSync(memPath)
+        ? new upstream.memory.MemoryStore(memPath, { readOnly: true })
+        : undefined;
+      const layers = [{ scope: "project" as const, wiki, ...(mem ? { memory: mem } : {}) }];
+
+      try {
+        const bundle = upstream.knowledgeExport.buildKnowledgeExportBundle({
+          root: proj.evolve_root,
+          scope: "project",
+          layers,
+          includeDeprecated,
+        });
+
+        const exportsRoot = path.join(proj.evolve_root, "exports");
+        if (dryRun) {
+          const rawPreview = JSON.stringify(bundle, null, 2);
+          return {
+            dryRun: true,
+            target,
+            outputPath: null,
+            entryCount: bundle.entries.length,
+            summary: `预演完成：将导出 ${bundle.entries.length} 条知识记录（目标适配器：${target}，仅预览未落盘）`,
+            previewText: rawPreview.slice(0, 24_000),
+          };
+        }
+
+        mkdirSync(exportsRoot, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/gu, "-").slice(0, 19);
+        if (target === "json") {
+          const outFile = path.join(exportsRoot, `knowledge-ir-${stamp}.json`);
+          const rawJson = `${JSON.stringify(bundle, null, 2)}\n`;
+          writeFileSync(outFile, rawJson, "utf8");
+          return {
+            dryRun: false,
+            target,
+            outputPath: outFile,
+            entryCount: bundle.entries.length,
+            summary: `已导出 ${bundle.entries.length} 条记录至外置 JSON 文件`,
+            previewText: rawJson.slice(0, 24_000),
+          };
+        }
+
+        const outDir = path.join(exportsRoot, `${target}-${stamp}`);
+        const report = await upstream.knowledgeExport.runKnowledgeExport(bundle, {
+          root: proj.evolve_root,
+          target,
+          targetProfile: target,
+          out: outDir,
+          dryRun: false,
+          force: false,
+          includeDeprecated,
+        });
+        const reportText = JSON.stringify(report, null, 2);
+        return {
+          dryRun: false,
+          target,
+          outputPath: outDir,
+          entryCount: bundle.entries.length,
+          summary: `已完成 ${target} 增量导出（新建 ${report.summary.created} · 更新 ${report.summary.updated_content + report.summary.updated_props} · 跳过 ${report.summary.skipped}）`,
+          previewText: reportText.slice(0, 24_000),
+        };
+      } finally {
+        mem?.close();
+      }
     },
 
     async upsertRuleOverlay({
@@ -1821,6 +2574,208 @@ export function createEvolveService(args: {
       } finally {
         wfStore.close();
       }
+    },
+
+    async completeWorkflowSession({ projectKey, sessionId, reason }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.workflowRuntime) {
+        throw new Error(
+          "Upstream WorkflowStore module is unavailable in this self-evolving-workflow version",
+        );
+      }
+      const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
+      try {
+        wfStore.completeSession(
+          sessionId,
+          {
+            actor: "bb-user",
+            ...(reason?.trim() ? { reason: reason.trim() } : {}),
+          },
+          projectKey,
+        );
+        const dto = mapWorkflowSessionDto(wfStore.status(sessionId));
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_SESSION_CHANNEL, projectKey, {
+          sessionId,
+          completed: true,
+        });
+        return dto;
+      } finally {
+        wfStore.close();
+      }
+    },
+
+    async quickRecallUnified({ projectKey, query, worktreeKey, limit = 8 }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      const trimmed = query.trim();
+      if (!trimmed) {
+        return { memories: [], wiki: [], code: [] };
+      }
+
+      const [memRes, codeHits] = await Promise.all([
+        (async () => {
+          if (!upstream) return [] as MemoryItemDto[];
+          const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+          if (!existsSync(dbPath)) return [] as MemoryItemDto[];
+          const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+          try {
+            const searched = await mem.search(trimmed, {
+              limit,
+              status: "active",
+            });
+            return searched.results.map((r) => ({
+              id: r.id,
+              content: r.content,
+              type: r.type,
+              scene: r.scene,
+              session: r.session,
+              priority: r.priority,
+              status: r.status,
+              sourceMessageIds: r.sourceMessageIds,
+              createdAt: r.createdAt,
+              updatedAt: r.updatedAt,
+              version: r.version,
+              score: r.score,
+            }));
+          } finally {
+            mem.close();
+          }
+        })(),
+        (async () => {
+          try {
+            const worktrees = store.listWorktrees(projectKey);
+            const wt = worktreeKey
+              ? worktrees.find((w) => w.worktreeKey === worktreeKey)
+              : worktrees[0];
+            if (proj.workspace_topology === "composite-workspace") {
+              const members = store
+                .listWorkspaceMembers(projectKey)
+                .filter((m) => effectiveMemberRole(m.mount_kind, m.role_override) !== "muted");
+              const ready = members
+                .map((m) => ({
+                  m,
+                  wt: store.findWorktreeByKey(m.member_worktree_key),
+                }))
+                .filter((x) => x.wt?.codegraphStatus === "ready")
+                .slice(0, 4);
+              const nested = await Promise.all(
+                ready.map(async ({ m, wt: mWt }) => {
+                  if (!mWt) return [] as CodeSymbolHitDto[];
+                  const res = await hostClient
+                    .call(
+                      "codegraphSearch",
+                      {
+                        projectKey: m.member_project_key,
+                        worktreeKey: mWt.worktreeKey,
+                        query: trimmed,
+                        limit: Math.min(limit, 6),
+                        pluginRootHint: pluginRoot,
+                      },
+                      { hostId: mWt.hostId, timeoutMs: 8000 },
+                    )
+                    .catch(() => ({ hits: [] }));
+                  return res.hits.map((h) => ({
+                    ...h,
+                    sourceRepo: m.dir_name,
+                    sourceProjectKey: m.member_project_key,
+                    sourceWorktreeKey: mWt.worktreeKey,
+                  }));
+                }),
+              );
+              return nested
+                .flat()
+                .sort((a, b) => b.score - a.score)
+                .slice(0, limit);
+            }
+            if (wt?.codegraphStatus !== "ready") return [] as CodeSymbolHitDto[];
+            const res = await hostClient.call(
+              "codegraphSearch",
+              {
+                projectKey,
+                worktreeKey: wt.worktreeKey,
+                query: trimmed,
+                limit,
+                pluginRootHint: pluginRoot,
+              },
+              { hostId: wt.hostId, timeoutMs: 8000 },
+            );
+            return res.hits;
+          } catch {
+            return [] as CodeSymbolHitDto[];
+          }
+        })(),
+      ]);
+
+      let wikiHits: WikiPageSummaryDto[] = [];
+      if (upstream && existsSync(proj.evolve_root)) {
+        try {
+          const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+          if (wiki.hasWiki()) {
+            const found = wiki.search(trimmed, { limit });
+            const pageMap = new Map(
+              upstream.wiki
+                .readWikiPages(proj.evolve_root, false)
+                .map((p) => [p.id, p]),
+            );
+            wikiHits = found.results.map((r) => {
+              const full = pageMap.get(r.id);
+              return {
+                id: r.id,
+                title: r.title,
+                type: full?.type ?? "reference",
+                path: full?.path ?? `wiki/${r.id}.md`,
+                snippet: r.snippet,
+                updatedAt: full?.updatedAt ?? "",
+                tags: full?.tags ?? [],
+                links: full?.links ?? [],
+                sources: full?.sources ?? [],
+                score: r.score,
+              };
+            });
+          }
+        } catch {
+          wikiHits = [];
+        }
+      }
+
+      if (upstream?.knowledgeTelemetry) {
+        try {
+          upstream.knowledgeTelemetry.recordQueryAndHits(proj.evolve_root, {
+            command: "search_merged",
+            scope: "project",
+            query: trimmed,
+            host: "bb",
+            returnedItems: [
+              ...memRes.map((m) => ({
+                id: m.id,
+                raw_id: m.id,
+                kind: "episodic",
+                storage_kind: "memory" as const,
+                scope: "project",
+                ...(typeof m.score === "number" ? { score: m.score } : {}),
+              })),
+              ...wikiHits.map((w) => ({
+                id: w.id,
+                raw_id: w.id,
+                kind: w.type,
+                storage_kind: "wiki" as const,
+                scope: "project",
+                ...(typeof w.score === "number" ? { score: w.score } : {}),
+              })),
+            ],
+          });
+        } catch {
+          // Best-effort telemetry only
+        }
+      }
+
+      return {
+        memories: memRes,
+        wiki: wikiHits,
+        code: codeHits,
+      };
     },
 
     async indexCodegraph({ projectKey, worktreeKey, mode }) {
@@ -2339,10 +3294,12 @@ export function createEvolveService(args: {
           injectedInstructions:
             "本项目当前未开启 Evolve（已暂停 Agent 对话注入、工具暴露与 Closeout 自动捕获）。",
           injectedChars: 0,
+          budgetChars: cachedSettings.contextBudgetChars,
           injectedSkills: [],
           activeOverlays: [],
           topConstraints: [],
           pendingCandidates: snapshot?.pendingCandidatesCount ?? 0,
+          pendingCandidateItems: [],
           recentCaptures: store.listCaptures({
             ...(projectKey ? { projectKey } : {}),
             threadId,
@@ -2374,6 +3331,14 @@ export function createEvolveService(args: {
         upstream: upstream as UpstreamCoreBundle,
       });
 
+      const pendingCandidateItems = resolvedKey
+        ? store.listCandidates({
+            projectKey: resolvedKey,
+            status: "pending",
+            limit: 12,
+          })
+        : [];
+
       return {
         threadId,
         projectKey: snapshot?.projectKey ?? projectKey,
@@ -2388,13 +3353,15 @@ export function createEvolveService(args: {
         zeroIntrusionVerified: true,
         injectedInstructions: built.instructions,
         injectedChars: built.instructions.length,
+        budgetChars: cachedSettings.contextBudgetChars,
         injectedSkills: skills.map((s) => s.name),
         activeOverlays: built.appliedOverlays,
         topConstraints: [...(snapshot?.topConstraints ?? [])].slice(
           0,
           cachedSettings.maxInjectedMemories,
         ),
-        pendingCandidates: snapshot?.pendingCandidatesCount ?? 0,
+        pendingCandidates: snapshot?.pendingCandidatesCount ?? pendingCandidateItems.length,
+        pendingCandidateItems,
         recentCaptures: store.listCaptures({
           ...(projectKey ? { projectKey } : {}),
           threadId,

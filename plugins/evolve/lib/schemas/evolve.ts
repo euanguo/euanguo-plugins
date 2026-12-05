@@ -160,10 +160,135 @@ export const wikiPageSummarySchema = z.object({
 });
 export type WikiPageSummaryDto = z.infer<typeof wikiPageSummarySchema>;
 
+export const wikiChangeItemSchema = z.object({
+  id: z.string(),
+  entry: z.string(),
+  operation: z.enum(["create", "update", "promote", "retire"]),
+  state: z.enum(["pending", "applied"]),
+  before: z.string().nullable(),
+  after: z.string(),
+  beforeSha256: z.string().nullable(),
+  afterSha256: z.string(),
+  patch: z.string(),
+  sources: z.array(z.string()),
+  appliedAt: z.string().nullable().default(null),
+});
+export type WikiChangeItemDto = z.infer<typeof wikiChangeItemSchema>;
+
 export const wikiPageDetailSchema = wikiPageSummarySchema.extend({
   body: z.string(),
+  backlinks: z.array(z.string()).default([]),
+  pendingChanges: z.array(wikiChangeItemSchema).default([]),
 });
 export type WikiPageDetailDto = z.infer<typeof wikiPageDetailSchema>;
+
+export const knowledgeConflictSchema = z.object({
+  conflictId: z.string(),
+  leftId: z.string(),
+  rightId: z.string(),
+  leftKind: z.string(),
+  rightKind: z.string(),
+  relation: z.string(),
+  reason: z.string(),
+  score: z.number(),
+  detectedBy: z.string(),
+  status: z.enum([
+    "open",
+    "contested",
+    "resolved_superseded",
+    "resolved_merged",
+    "dismissed",
+  ]),
+  evidence: z.array(z.string()),
+  resolutionRationale: z.string().nullable().default(null),
+  detectedAt: z.string(),
+  resolvedAt: z.string().nullable().default(null),
+});
+export type KnowledgeConflictDto = z.infer<typeof knowledgeConflictSchema>;
+
+export const knowledgeLintFindingSchema = z.object({
+  id: z.string(),
+  severity: z.enum(["P0", "P1", "P2"]),
+  category: z.string(),
+  message: z.string(),
+  suggestedAction: z.string().default(""),
+  targets: z.array(z.string()),
+});
+export type KnowledgeLintFindingDto = z.infer<typeof knowledgeLintFindingSchema>;
+
+export const knowledgeHealthSnapshotSchema = z.object({
+  generatedAt: z.string(),
+  totalQueries: z.number().int().nonnegative(),
+  zeroHitQueriesCount: z.number().int().nonnegative(),
+  truncatedQueriesCount: z.number().int().nonnegative(),
+  wikiFreshnessAvg: z.number(),
+  episodicFreshnessAvg: z.number(),
+  feedback: z.object({
+    total: z.number().int().nonnegative(),
+    adopted: z.number().int().nonnegative(),
+    helpful: z.number().int().nonnegative(),
+    ineffective: z.number().int().nonnegative(),
+    conflict: z.number().int().nonnegative(),
+  }),
+  lintSummary: z.object({
+    p0: z.number().int().nonnegative(),
+    p1: z.number().int().nonnegative(),
+    p2: z.number().int().nonnegative(),
+    wikiActive: z.number().int().nonnegative(),
+    episodicActive: z.number().int().nonnegative(),
+  }),
+  topQueries: z.array(
+    z.object({
+      query: z.string(),
+      count: z.number().int().nonnegative(),
+      avgHits: z.number(),
+      zeroHits: z.number().int().nonnegative(),
+      lastSeen: z.string(),
+    }),
+  ),
+  zeroHitQueries: z.array(
+    z.object({
+      query: z.string(),
+      count: z.number().int().nonnegative(),
+      lastSeen: z.string(),
+    }),
+  ),
+  hotspots: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      title: z.string(),
+      searchHits: z.number().int().nonnegative(),
+      readCount: z.number().int().nonnegative(),
+      freshness: z.number(),
+    }),
+  ),
+  lintFindings: z.array(knowledgeLintFindingSchema),
+  conflicts: z.array(knowledgeConflictSchema),
+  pendingWikiChanges: z.array(wikiChangeItemSchema),
+  exporters: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string().nullable(),
+    }),
+  ),
+});
+export type KnowledgeHealthSnapshotDto = z.infer<
+  typeof knowledgeHealthSnapshotSchema
+>;
+
+export const effectiveInjectionPreviewSchema = z.object({
+  instructions: z.string(),
+  injectedChars: z.number().int().nonnegative(),
+  budgetChars: z.number().int().positive(),
+  activeOverlayCount: z.number().int().nonnegative(),
+  wikiConstraintCount: z.number().int().nonnegative(),
+  memoryCount: z.number().int().nonnegative(),
+  openSessionCount: z.number().int().nonnegative(),
+});
+export type EffectiveInjectionPreviewDto = z.infer<
+  typeof effectiveInjectionPreviewSchema
+>;
 
 export const ruleOverlaySchema = z.object({
   id: z.string(),
@@ -258,6 +383,9 @@ export const upstreamCapabilitiesSchema = z.object({
   workflowRuntime: z.boolean(),
   workflowSkills: z.boolean(),
   knowledgeLint: z.boolean(),
+  knowledgeTelemetry: z.boolean().default(false),
+  knowledgeExport: z.boolean().default(false),
+  wikiChange: z.boolean().default(false),
   codegraphEntrypointPresent: z.boolean(),
 });
 export type UpstreamCapabilitiesDto = z.infer<typeof upstreamCapabilitiesSchema>;
@@ -328,10 +456,12 @@ export const threadContextSnapshotSchema = z.object({
   zeroIntrusionVerified: z.boolean(),
   injectedInstructions: z.string(),
   injectedChars: z.number().int().nonnegative(),
+  budgetChars: z.number().int().positive().default(10_000),
   injectedSkills: z.array(z.string()),
   activeOverlays: z.array(ruleOverlaySchema),
   topConstraints: z.array(memoryItemSchema),
   pendingCandidates: z.number().int().nonnegative(),
+  pendingCandidateItems: z.array(candidateItemSchema).default([]),
   recentCaptures: z.array(captureRecordSchema),
   boundSessionId: z.string().nullable(),
   codegraphStatus: z.string().nullable(),

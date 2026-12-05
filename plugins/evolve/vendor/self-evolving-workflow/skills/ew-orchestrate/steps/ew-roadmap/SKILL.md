@@ -36,6 +36,12 @@ contract:
     schema: blueprint/1.0
     role: primary
     accepts_negative_evidence: true
+  - kind: prototype-decision
+    alias: current-prototype
+    required: false
+    schema: prototype-decision/1.0
+    role: primary
+    accepts_negative_evidence: true
   - kind: priors
     alias: session-priors
     required: false

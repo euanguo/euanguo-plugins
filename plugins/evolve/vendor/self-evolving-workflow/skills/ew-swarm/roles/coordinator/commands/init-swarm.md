@@ -16,7 +16,7 @@ Perform the coordinator role's **Run Lifecycle Integration** before creating `wo
 
 Invoke `evolve run task controller --session <session_id> --run <run_id>` to materialize the pinned controller scripts into `{run_dir}/work/controller/` and capture `controller.script` (`{run_dir}/work/controller/aco.py`) and `controller.config_template`:
 
-```
+```text
 run_dir = <exact path returned by Run birth packet or team-session.json.run.run_dir>
 session_path = Path(run_dir) / "work" / "team"
 controller_script = <script returned by evolve run task controller>  # {run_dir}/work/controller/aco.py
@@ -37,10 +37,10 @@ Write the Phase 1-generated config to `<session_path>/swarm-config.json`.
 
 Validate before write:
 - `task_space.nodes` OR `task_space.auto_discover_from` present
-- `swarm.n_ants` >= 2 (single-ant defeats swarm purpose)
+- `swarm.n_ants` >= 2 (single-ant defeats swarm purpose; keep sized to real independent branches, typically `<= 5`)
 - `convergence.max_iterations` >= 1
 - If `scoring.mode` is `"script"` or `"hybrid"`, `scoring.script_path` MUST be non-empty and resolve to an existing `.py` file relative to project `cwd` (or an absolute path) defining `def score(ant_artifact) -> float` (otherwise `aco.py` silently degrades to fallback if omitted or exits 2 if missing)
-- If `scoring.mode` is `"fallback"`, `convergence.target_score.enabled` MUST be `false`
+- If `scoring.mode` is `"fallback"`, `convergence.target_score.enabled` MUST be `false` (note that `fallback` provides no independent verification and caps `effective_score` at `0.5`)
 
 ### Step 4: Verify Evolve Run roster
 
@@ -117,12 +117,14 @@ Save the phase summary in team-session.json.
 
 Do NOT spawn any workers in this command. First spawn happens in iterate.md step 4.
 
+*Done when*: All Success Criteria below pass before entering `iterate.md`.
+
 ## Success Criteria
 
 - `{run_dir}/work/team/swarm-config.json` exists and validates
 - `{run_dir}/work/team/pheromone/current.json` exists with `iteration: 0`
 - `{run_dir}/work/team/task-space.json` exists with `n_nodes > 0`
-- team-session.json initialized with `iteration: 0`
+- `team-session.json` initialized with `iteration: 0`, `active_iteration: null`, and `status: "active"`
 
 ## Failure Recovery
 
@@ -139,4 +141,4 @@ Do NOT spawn any workers in this command. First spawn happens in iterate.md step
 2. Inspect the exact team session and reconcile canonical Run status (`evolve run check` / `evolve run get`), live host worker handles (via host live-worker inspection in [host-adapters.md](../../../references/host-adapters.md)), non-terminal roster tasks (`evolve run task list` entries lacking `result` and `cancellation`), and ordered activity timestamps (`team-session.json.updated_at`, `evolve session get` receipt `recorded_at`, `work/team/pheromone/updates/*.json`, `outputs/ant-*.json`).
 3. Offer **Resume** only when the exact candidate is a verified matching `ew-swarm` session with lifecycle `active`, `paused`, or `converging` (`converging` resumes directly at Phase 4 `converge.md`). If health is `stale_candidate`, show the evidence and require an explicit operator choice; never convert stale health into cleanup eligibility.
 4. If exact locator evidence is absent, mismatched, `unknown`, or `inconsistent`, fail closed without scanning or guessing an unlocated candidate.
-5. Do not offer a generic "clean or resume" action. Transitioning to `abandoned` requires an explicit audited update (`team-session.json` `status = "abandoned"` + `evolve run cancel --reason "<evidence>"`) after all liveness/activity checks, and cleanup requires a second confirmation that removes only `{run_dir}/work/team` coordination state, never Run authority or `outputs/`.
+5. Do not offer a generic "clean or resume" action. Transitioning to `abandoned` requires an explicit audited update (`team-session.json` `status = "abandoned"` + `evolve run cancel --reason "<evidence>"`) after all liveness/activity checks, and cleanup requires a second confirmation that removes only `{run_dir}/work/team`, never Run authority or `outputs/`.

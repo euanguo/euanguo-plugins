@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,9 +47,14 @@ if (!Number.isInteger(codexTimeout) || codexTimeout < 1) throw new Error('CODEX_
 const replayCli = fileURLToPath(new URL('./memory-codex-cli.mjs', import.meta.url));
 
 /** 运行一次 codex exec，返回最后一条 agent 消息。 */
-function codexExec(prompt, cwd, sandbox, env = {}) {
-  const stdout = execFileSync(codexEntry.length ? process.execPath : codex, [...codexEntry, '-a', 'never', 'exec', '--ephemeral', '--ignore-user-config',
-    '--skip-git-repo-check', '--json', '--sandbox', sandbox, '-'], {
+function codexExec(prompt, cwd, sandbox, env = {}, writableDirs = []) {
+  const addDirArgs = codexEntry.length === 0 && sandbox === 'workspace-write'
+    ? writableDirs.flatMap(dir => ['--add-dir', dir])
+    : [];
+  const stdout = execFileSync(codexEntry.length ? process.execPath : codex, [
+    ...codexEntry, '-a', 'never', 'exec', '--ephemeral', '--ignore-user-config',
+    '--skip-git-repo-check', '--json', '--sandbox', sandbox, ...addDirArgs, '-',
+  ], {
     input: prompt,
     cwd,
     env: { ...process.env, ...env },
@@ -57,7 +62,7 @@ function codexExec(prompt, cwd, sandbox, env = {}) {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: codexTimeout,
-    maxBuffer: 8 * 1024 * 1024,
+    maxBuffer: 16 * 1024 * 1024,
     shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(codex),
   });
   const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -84,12 +89,16 @@ function judge(answer, cwd) {
 
 const clip = value => value.length > 300 ? value.slice(0, 300) + '…' : value;
 const scratch = mkdtempSync(join(tmpdir(), 'evolve-codex-task-'));
+const controlDir = mkdtempSync(join(tmpdir(), 'evolve-codex-ctrl-'));
+const proofDir = join(controlDir, 'proof');
+mkdirSync(proofDir, { recursive: true });
+const configPath = join(controlDir, 'replay-config.json');
 try {
-  const db = process.env.AGENT_MEMORY_DB ? resolve(process.env.AGENT_MEMORY_DB) : join(scratch, 'memory.db');
-  const loadedPath = join(scratch, 'skill-reads.json');
-  const tracePath = join(scratch, 'knowledge-reads.json');
-  const configPath = join(scratch, 'replay-config.json');
+  const db = process.env.AGENT_MEMORY_DB ? resolve(process.env.AGENT_MEMORY_DB) : join(controlDir, 'memory.db');
+  const loadedPath = join(proofDir, 'skill-reads.json');
+  const tracePath = join(proofDir, 'knowledge-reads.json');
   writeFileSync(configPath, JSON.stringify({ memoryCli, root, db, entry, commit, statePath: loadedPath, tracePath }));
+  try { chmodSync(configPath, 0o444); } catch { /* ignore on restricted filesystems */ }
   const cliPrefix = `${JSON.stringify(process.execPath)} ${JSON.stringify(replayCli)} --config ${JSON.stringify(configPath)}`;
   const prompt = [
     'Run one Skill replay using only the replay CLI commands below (do not read repository files directly):',
@@ -103,7 +112,7 @@ try {
   ].join('\n');
   const { answer, transcript } = codexExec(prompt, scratch, 'workspace-write', {
     EVOLVE_REPLAY_CLI: replayCli, EVOLVE_REPLAY_CONFIG: configPath,
-  });
+  }, [proofDir]);
   const loaded = existsSync(loadedPath) ? JSON.parse(readFileSync(loadedPath, 'utf8')) : [];
   const expected = [entry, ...required.map(link => posix.join(posix.dirname(entry), link.split('#', 1)[0]))];
   const missing = expected.filter(path => !loaded.some(read => read.path === path));
@@ -124,6 +133,8 @@ try {
     ...(failed?.feedback ? { feedback: failed.feedback } : {}),
   }));
 } finally {
-  // 临时目录由本次回放独占。
-  rmSync(scratch, { recursive: true, force: true });
+  // Replay config and proof logs are isolated outside the agent workspace-write CWD.
+  try { chmodSync(configPath, 0o600); } catch { /* ignore */ }
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmSync(controlDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }

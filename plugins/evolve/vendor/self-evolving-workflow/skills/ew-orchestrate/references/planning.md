@@ -14,7 +14,7 @@
    - `>` **已有 compatible open Session（进入 `S_RUN_LOOP`）**：通过 `evolve session list --status open` 命中同主题或同模块范围的开放 Session（即便先前的 Step 已 `completed`），优先用 `evolve session step add`（必要时配合 `session amend`）追加步骤复用该 Session，不重复新建 Session
    - `>` `--goal` / `--auto` 长链或重型多模块/跨包架构工程链（`>= 3` 耦合模块、跨包接口变更、`>= 2` 未定开放问题，或显式要求 `analyze`/`plan`/`execute`/`verify`/`review` 多阶段流水线）
    - `>` tracked issue（带显式 Issue ID 且需要 `--gaps` 拆解的多步链；单关注点小修复仍可走 `ew-companion` 或 `END`）
-   - `>` 前端 UI/设计（`ew-impeccable`，可自动路由）或一次性设计原型验证（`ew-prototype`，`session-mode: none` 独立调用，用于用可运行原型收敛状态模型/UI 结构疑问）
+   - `>` 架构/前端选型与原型决策（`ew-prototype`，`session-mode: run`，分 `arch` 与 `frontend` 双轨：量化技术栈与 Spike 产出 `ADR`/`architecture-decision.json`，UI 选型与 `?variant=` 原型产出 `DESIGN.md` / `design-ref/MASTER.md` / `PRODUCT.md`）或受契约约束的前端实现与单轮精修（`ew-impeccable`，继承原型已批准的 `DESIGN.md`，可自动路由）
    - `>` 显式单步强契约任务（用户明确点名 `ew-init` / `ew-analyze` / `ew-plan` / `ew-review` / `ew-verify` / `ew-test` / `ew-auto-test` / `ew-brainstorm` / `ew-grill` / `ew-blueprint` / `ew-roadmap` / `ew-retrospective`，或已有 `current-plan` 走 `ew-execute`）
    - `>` `ew-companion`（**轻量可追溯通道**：已有 Evolve 管理的工程中或显式 `/ew-orchestrate` 下，涉及**实质生产源码或项目交付物改动**、需要可追溯 Run 证据的单关注点开发/修复/重构任务，**不限文件数**，无需下游类型化工件或正式决策门时直接在主上下文单 Run 完成）
    - `>` `END`（未启用 Evolve 编排的项目中的直接独立执行）。

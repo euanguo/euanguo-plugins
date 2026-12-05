@@ -1,15 +1,20 @@
-import { useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@bb-ui/card";
+import { Checkbox } from "@bb-ui/checkbox";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
@@ -22,6 +27,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -37,55 +49,140 @@ import {
 import { Slider } from "@bb-ui/slider";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
-import type { CandidateItemDto, MemoryItemDto } from "../../lib/schemas/evolve.ts";
+import type {
+  CandidateItemDto,
+  MemoryItemDto,
+} from "../../lib/schemas/evolve.ts";
+import {
+  copyToClipboard,
+  formatRelativeTime,
+  getKindMeta,
+} from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface MemoryViewProps {
   readonly detail: ProjectDetailData;
+  readonly initialHighlightId?: string | null;
   readonly onRefresh: () => void;
 }
 
-export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
+const MEMORY_KINDS = [
+  "all",
+  "constraint",
+  "decision",
+  "pitfall",
+  "preference",
+  "fact",
+] as const;
+
+export function MemoryView({
+  detail,
+  initialHighlightId,
+  onRefresh,
+}: MemoryViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
-  const { project, memories, pendingCandidates } = detail;
+  const navigate = useBbNavigate();
+  const { project, memories, pendingCandidates, resolvedCandidates } = detail;
 
-  const [query, setQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState("all");
-  const [searchResults, setSearchResults] = useState<MemoryItemDto[] | null>(null);
-  const [searchStrategy, setSearchStrategy] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const [addOpen, setAddOpen] = useState(false);
-  const [newContent, setNewContent] = useState("");
-  const [newType, setNewType] = useState("constraint");
-  const [newPriority, setNewPriority] = useState(8);
-
-  const [editingCandidate, setEditingCandidate] = useState<CandidateItemDto | null>(null);
+  // Triage selection & inline editing
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [targetByCandidateId, setTargetByCandidateId] = useState<
     Record<string, string>
   >({});
+  const [resolvedHistoryOpen, setResolvedHistoryOpen] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
 
-  const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // Memory search & quick add
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [searchResults, setSearchResults] = useState<MemoryItemDto[] | null>(null);
+  const [searchStrategy, setSearchStrategy] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const searchSeqRef = useRef(0);
 
-  const promotionTargets =
-    project.topology === "composite-workspace"
-      ? [
-          {
-            projectKey: project.projectKey,
-            label: `当前工作区 (${project.displayName})`,
-          },
-          ...project.members
-            .filter((m) => m.effectiveRole !== "muted" && m.enabled)
-            .map((m) => ({
-              projectKey: m.memberProjectKey,
-              label: `回流至 [${m.dirName}] (${m.memberDisplayName})`,
-            })),
-        ]
-      : [];
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [newContent, setNewContent] = useState("");
+  const [newType, setNewType] = useState("constraint");
+  const [newPriority, setNewPriority] = useState(8);
+
+  // Memory editing & actions
+  const [editingMemory, setEditingMemory] = useState<MemoryItemDto | null>(null);
+  const [editMemContent, setEditMemContent] = useState("");
+  const [editMemType, setEditMemType] = useState("fact");
+  const [editMemPriority, setEditMemPriority] = useState(7);
+
+  const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  // Keep multi-selection pruned when candidates resolve
+  useEffect(() => {
+    const valid = new Set(pendingCandidates.map((c) => c.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [pendingCandidates]);
+
+  // Debounced live search when typing; auto-reset when cleared
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSearchResults(null);
+      setSearchStrategy(null);
+      setSearching(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const seq = ++searchSeqRef.current;
+      setSearching(true);
+      void rpc
+        .call("searchMemory", {
+          projectKey: project.projectKey,
+          query: trimmed,
+          limit: 50,
+          ...(kindFilter !== "all" ? { type: kindFilter } : {}),
+        })
+        .then((res) => {
+          if (seq !== searchSeqRef.current) return;
+          setSearchResults(res.results);
+          setSearchStrategy(res.strategy);
+        })
+        .catch((err) => {
+          if (seq !== searchSeqRef.current) return;
+          setFeedback({
+            tone: "error",
+            text: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          if (seq === searchSeqRef.current) setSearching(false);
+        });
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [kindFilter, project.projectKey, query, rpc]);
+
+  const promotionTargets = useMemo(
+    () =>
+      project.topology === "composite-workspace"
+        ? [
+            {
+              projectKey: project.projectKey,
+              label: `工作区 (${project.displayName})`,
+            },
+            ...project.members
+              .filter((m) => m.effectiveRole !== "muted" && m.enabled)
+              .map((m) => ({
+                projectKey: m.memberProjectKey,
+                label: `回流 [${m.dirName}]`,
+              })),
+          ]
+        : [],
+    [project.displayName, project.members, project.projectKey, project.topology],
+  );
 
   const resolveDefaultTargetKey = (cand: CandidateItemDto): string => {
     const manual = targetByCandidateId[cand.id];
@@ -103,23 +200,44 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
     return project.projectKey;
   };
 
-  const runSearch = async (text: string, type = kindFilter) => {
-    setBusyId("search");
-    setActionError(null);
-    try {
-      const res = await rpc.call("searchMemory", {
-        projectKey: project.projectKey,
-        query: text,
-        limit: 50,
-        ...(type !== "all" ? { type } : {}),
-      });
-      setSearchResults(res.results);
-      setSearchStrategy(res.strategy);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
+  const countByKind = useMemo(() => {
+    const counts: Record<string, number> = { all: memories.length };
+    for (const m of memories) {
+      counts[m.type] = (counts[m.type] ?? 0) + 1;
     }
+    return counts;
+  }, [memories]);
+
+  const shownMemories = useMemo(() => {
+    if (searchResults !== null) return searchResults;
+    return kindFilter === "all"
+      ? memories
+      : memories.filter((m) => m.type === kindFilter);
+  }, [kindFilter, memories, searchResults]);
+
+  const totalPendingCount = Math.max(
+    project.pendingCandidateCount,
+    pendingCandidates.length,
+  );
+
+  const allPendingSelected =
+    pendingCandidates.length > 0 &&
+    selectedIds.length === pendingCandidates.length;
+
+  const toggleSelectAll = (checked: boolean) => {
+    setSelectedIds(checked ? pendingCandidates.map((c) => c.id) : []);
+  };
+
+  const toggleSelectOne = (id: string, checked: boolean) => {
+    setSelectedIds((prev) =>
+      checked ? [...new Set([...prev, id])] : prev.filter((x) => x !== id),
+    );
+  };
+
+  const startInlineEdit = (cand: CandidateItemDto) => {
+    setInlineEditId(cand.id);
+    setEditTitle(cand.title);
+    setEditContent(cand.content);
   };
 
   const handleResolveCandidate = async (
@@ -130,7 +248,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
     targetProjectKey?: string,
   ) => {
     setBusyId(candidateId);
-    setActionError(null);
+    setFeedback(null);
     try {
       await rpc.call("resolveCandidate", {
         projectKey: project.projectKey,
@@ -142,10 +260,63 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
           ? { targetProjectKey }
           : {}),
       });
-      setEditingCandidate(null);
+      if (inlineEditId === candidateId) setInlineEditId(null);
+      setSelectedIds((prev) => prev.filter((id) => id !== candidateId));
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleBatchResolve = async (
+    action: "approve_memory" | "promote_overlay" | "reject",
+  ) => {
+    if (selectedIds.length === 0) return;
+    setBusyId(`batch:${action}`);
+    setFeedback(null);
+    try {
+      const res = await rpc.call("batchResolveCandidates", {
+        projectKey: project.projectKey,
+        candidateIds: selectedIds,
+        action,
+      });
+      setSelectedIds([]);
+      setFeedback({
+        tone: "ok",
+        text: `已批量处理 ${res.resolvedCount} 条候选${res.failedIds.length > 0 ? `（${res.failedIds.length} 条跳过）` : ""}`,
+      });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleClearAllPending = async () => {
+    setBusyId("clear-pending");
+    setFeedback(null);
+    try {
+      const res = await rpc.call("clearPendingCandidates", {
+        projectKey: project.projectKey,
+      });
+      setClearAllOpen(false);
+      setSelectedIds([]);
+      setFeedback({ tone: "ok", text: `已忽略 ${res.clearedCount} 条待审候选` });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyId(null);
     }
@@ -154,7 +325,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const handleCreateMemory = async () => {
     if (!newContent.trim()) return;
     setBusyId("create");
-    setActionError(null);
+    setFeedback(null);
     try {
       await rpc.call("addMemory", {
         projectKey: project.projectKey,
@@ -164,11 +335,95 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
         scene: "workbench-manual",
       });
       setNewContent("");
-      setAddOpen(false);
+      setQuickAddOpen(false);
       setSearchResults(null);
+      setFeedback({ tone: "ok", text: "已写入外置工作记忆，下一回合自动注入" });
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openEditMemory = (mem: MemoryItemDto) => {
+    setEditingMemory(mem);
+    setEditMemContent(mem.content);
+    setEditMemType(mem.type);
+    setEditMemPriority(mem.priority);
+  };
+
+  const handleSaveMemoryEdit = async () => {
+    if (!editingMemory || !editMemContent.trim()) return;
+    setBusyId(editingMemory.id);
+    setFeedback(null);
+    try {
+      await rpc.call("updateMemory", {
+        projectKey: project.projectKey,
+        id: editingMemory.id,
+        content: editMemContent.trim(),
+        type: editMemType,
+        priority: editMemPriority,
+      });
+      setEditingMemory(null);
+      setFeedback({ tone: "ok", text: "已更新工作记忆" });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePromoteMemory = async (
+    mem: MemoryItemDto,
+    target: "overlay" | "wiki",
+  ) => {
+    setBusyId(mem.id);
+    setFeedback(null);
+    try {
+      const res = await rpc.call("promoteMemory", {
+        projectKey: project.projectKey,
+        id: mem.id,
+        target,
+      });
+      setFeedback({ tone: "ok", text: res.detail });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleArchiveMemory = async (mem: MemoryItemDto) => {
+    setBusyId(mem.id);
+    setFeedback(null);
+    try {
+      await rpc.call("updateMemoryStatus", {
+        projectKey: project.projectKey,
+        id: mem.id,
+        status: "archived",
+      });
+      setSearchResults((prev) =>
+        prev ? prev.filter((item) => item.id !== mem.id) : null,
+      );
+      setFeedback({ tone: "ok", text: "已归档该条记忆（不再注入对话上下文）" });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyId(null);
     }
@@ -177,7 +432,7 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
   const handleDeleteMemory = async () => {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
-    setActionError(null);
+    setFeedback(null);
     try {
       await rpc.call("updateMemoryStatus", {
         projectKey: project.projectKey,
@@ -190,489 +445,772 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
       );
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleClearAllPending = async () => {
-    setBusyId("clear-pending");
-    setActionError(null);
-    try {
-      await rpc.call("clearPendingCandidates", {
-        projectKey: project.projectKey,
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
       });
-      setClearAllOpen(false);
-      onRefresh();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
   };
-
-  const shownMemories =
-    searchResults ??
-    (kindFilter === "all"
-      ? memories
-      : memories.filter((m) => m.type === kindFilter));
 
   return (
     <div className="space-y-4">
-      {actionError ? (
-        <Alert variant="destructive">
-          <Icon name="AlertCircle" className="size-4" />
-          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+      {feedback ? (
+        <Alert variant={feedback.tone === "error" ? "destructive" : "default"}>
+          <Icon
+            name={feedback.tone === "error" ? "AlertCircle" : "Check"}
+            className="size-4"
+          />
+          <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+            <span>{feedback.text}</span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-5 shrink-0"
+              onClick={() => setFeedback(null)}
+              aria-label="关闭提示"
+            >
+              <Icon name="X" className="size-3" />
+            </Button>
+          </AlertDescription>
         </Alert>
       ) : null}
-      {/* Pending Candidates Queue */}
+
+      {/* Section 1: Pending Candidate Triage Queue (with Multi-Select Batch & Inline Edit) */}
       <Card>
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">
-                Pending Candidates 待审队列 ({pendingCandidates.length})
+            <div className="flex items-center gap-2">
+              {pendingCandidates.length > 0 ? (
+                <Checkbox
+                  checked={allPendingSelected}
+                  onCheckedChange={(v) => toggleSelectAll(Boolean(v))}
+                  aria-label="全选待审候选"
+                />
+              ) : null}
+              <CardTitle className="text-sm font-semibold">
+                待审候选队列
+                <span className="evolve-tabular ml-1.5 text-xs font-normal text-muted-foreground">
+                  ({totalPendingCount}
+                  {totalPendingCount > pendingCandidates.length
+                    ? ` · 当前显示最新 ${pendingCandidates.length} 条`
+                    : ""}
+                  )
+                </span>
               </CardTitle>
-              <CardDescription className="text-xs">
-                审阅确定性捕获与上游 Closeout 抽取候选项，决定写入工作记忆、升格为规则 Overlay 或沉淀至 Wiki
-              </CardDescription>
             </div>
-            {pendingCandidates.length >= 2 ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busyId === "clear-pending"}
-                onClick={() => setClearAllOpen(true)}
-              >
-                全部忽略 ({pendingCandidates.length})
-              </Button>
-            ) : null}
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-2.5">
-          {pendingCandidates.length === 0 ? (
-            <EmptyState
-              icon="Check"
-              message="待审队列已清空。"
-            />
-          ) : (
-            pendingCandidates.map((cand) => (
-              <div
-                key={cand.id}
-                className="space-y-2 rounded-md border border-border p-3"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline">{cand.kind}</Badge>
-                      <Pill variant="secondary" size="sm">
-                        {cand.source}
-                      </Pill>
-                    </div>
-                    <div className="font-medium text-sm text-foreground break-words">
-                      {cand.title}
-                    </div>
-                  </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedIds.length > 0 ? (
+                <>
                   <Button
                     size="sm"
-                    variant="ghost"
-                    className="shrink-0"
-                    onClick={() => {
-                      setEditingCandidate(cand);
-                      setEditTitle(cand.title);
-                      setEditContent(cand.content);
-                    }}
+                    className="h-7 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() => void handleBatchResolve("approve_memory")}
                   >
-                    编辑后审批
-                  </Button>
-                </div>
-                <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                  {cand.content}
-                </p>
-                {cand.evidence ? (
-                  <p className="font-mono text-[11px] text-muted-foreground/80">
-                    依据: {cand.evidence}
-                  </p>
-                ) : null}
-                {promotionTargets.length > 1 ? (
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
-                    <span className="text-muted-foreground">沉淀目标:</span>
-                    <Select
-                      value={resolveDefaultTargetKey(cand)}
-                      onValueChange={(val) =>
-                        setTargetByCandidateId((prev) => ({
-                          ...prev,
-                          [cand.id]: val,
-                        }))
-                      }
-                    >
-                      <SelectTrigger className="h-7 w-64 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent data-bb-plugin="evolve">
-                        {promotionTargets.map((t) => (
-                          <SelectItem key={t.projectKey} value={t.projectKey} className="text-xs">
-                            {t.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : null}
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Button
-                    size="sm"
-                    disabled={busyId === cand.id}
-                    onClick={() =>
-                      handleResolveCandidate(
-                        cand.id,
-                        "approve_memory",
-                        undefined,
-                        undefined,
-                        resolveDefaultTargetKey(cand),
-                      )
-                    }
-                  >
-                    批准入记忆
+                    批量入记忆 ({selectedIds.length})
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={busyId === cand.id}
-                    onClick={() =>
-                      handleResolveCandidate(
-                        cand.id,
-                        "promote_overlay",
-                        undefined,
-                        undefined,
-                        resolveDefaultTargetKey(cand),
-                      )
-                    }
+                    className="h-7 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() => void handleBatchResolve("promote_overlay")}
                   >
-                    升格 Rule Overlay
+                    批量升格规则
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busyId === cand.id}
-                    onClick={() =>
-                      handleResolveCandidate(
-                        cand.id,
-                        "promote_wiki",
-                        undefined,
-                        undefined,
-                        resolveDefaultTargetKey(cand),
-                      )
-                    }
+                    className="h-7 text-xs"
+                    disabled={busyId !== null}
+                    onClick={() => void handleBatchResolve("reject")}
                   >
-                    沉淀到 Wiki
+                    批量忽略
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busyId === cand.id}
-                    onClick={() => handleResolveCandidate(cand.id, "reject")}
-                  >
-                    忽略
-                  </Button>
+                </>
+              ) : pendingCandidates.length >= 2 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-muted-foreground"
+                  disabled={busyId !== null}
+                  onClick={() => setClearAllOpen(true)}
+                >
+                  全部忽略
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-2">
+          {pendingCandidates.length === 0 ? (
+            <EmptyState icon="Check" message="待审队列已清空。" />
+          ) : (
+            pendingCandidates.map((cand) => {
+              const kindMeta = getKindMeta(cand.kind);
+              const isSelected = selectedIds.includes(cand.id);
+              const isEditing = inlineEditId === cand.id;
+              return (
+                <div
+                  key={cand.id}
+                  className={
+                    isSelected
+                      ? "space-y-2 rounded-md border border-primary/50 bg-accent/25 p-3 transition-colors"
+                      : "space-y-2 rounded-md border border-border p-3 transition-colors"
+                  }
+                >
+                  {isEditing ? (
+                    <div className="space-y-2.5">
+                      <Input
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        placeholder="候选标题..."
+                        className="h-8 text-xs font-medium"
+                      />
+                      <Textarea
+                        rows={3}
+                        value={editContent}
+                        onChange={(e) => setEditContent(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            void handleResolveCandidate(
+                              cand.id,
+                              "approve_memory",
+                              editTitle,
+                              editContent,
+                              resolveDefaultTargetKey(cand),
+                            );
+                          }
+                        }}
+                        className="text-xs"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {promotionTargets.length > 1 ? (
+                          <Select
+                            value={resolveDefaultTargetKey(cand)}
+                            onValueChange={(val) =>
+                              setTargetByCandidateId((prev) => ({
+                                ...prev,
+                                [cand.id]: val,
+                              }))
+                            }
+                          >
+                            <SelectTrigger className="h-7 w-48 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent data-bb-plugin="evolve">
+                              {promotionTargets.map((t) => (
+                                <SelectItem
+                                  key={t.projectKey}
+                                  value={t.projectKey}
+                                  className="text-xs"
+                                >
+                                  {t.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            ⌘+Enter 快速批准入记忆
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => setInlineEditId(null)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "promote_wiki",
+                                editTitle,
+                                editContent,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            沉淀 Wiki
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "promote_overlay",
+                                editTitle,
+                                editContent,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            升格规则
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "approve_memory",
+                                editTitle,
+                                editContent,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            批准入记忆
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-start gap-2.5">
+                        <Checkbox
+                          checked={isSelected}
+                          onCheckedChange={(v) =>
+                            toggleSelectOne(cand.id, Boolean(v))
+                          }
+                          aria-label={`选择候选 ${cand.title}`}
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={`px-1.5 py-0 text-[10px] ${kindMeta.badgeClass}`}
+                            >
+                              {kindMeta.shortLabel}
+                            </Badge>
+                            <span className="break-words text-sm font-medium text-foreground">
+                              {cand.title}
+                            </span>
+                            <span className="text-[10px] text-muted-foreground">
+                              {formatRelativeTime(cand.createdAt)}
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                            {cand.content}
+                          </p>
+                          {cand.evidence ? (
+                            <div className="truncate font-mono text-[10px] text-muted-foreground/80">
+                              依据: {cand.evidence}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {cand.threadId ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-1.5 text-[11px] text-muted-foreground"
+                              onClick={() => {
+                                if (cand.threadId) {
+                                  navigate.toThread(cand.threadId, { split: true });
+                                }
+                              }}
+                            >
+                              <Icon name="ExternalLink" className="mr-1 size-3" />
+                              原线程
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => startInlineEdit(cand)}
+                          >
+                            <Icon name="Edit" className="mr-1 size-3" />
+                            编辑
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "approve_memory",
+                                undefined,
+                                undefined,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            批准入记忆
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "promote_overlay",
+                                undefined,
+                                undefined,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            升格规则
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(
+                                cand.id,
+                                "promote_wiki",
+                                undefined,
+                                undefined,
+                                resolveDefaultTargetKey(cand),
+                              )
+                            }
+                          >
+                            沉淀 Wiki
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs text-muted-foreground"
+                            disabled={busyId === cand.id}
+                            onClick={() =>
+                              void handleResolveCandidate(cand.id, "reject")
+                            }
+                          >
+                            忽略
+                          </Button>
+                        </div>
+
+                        {promotionTargets.length > 1 ? (
+                          <Select
+                            value={resolveDefaultTargetKey(cand)}
+                            onValueChange={(val) =>
+                              setTargetByCandidateId((prev) => ({
+                                ...prev,
+                                [cand.id]: val,
+                              }))
+                            }
+                          >
+                            <SelectTrigger className="h-7 w-44 text-[11px]">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent data-bb-plugin="evolve">
+                              {promotionTargets.map((t) => (
+                                <SelectItem
+                                  key={t.projectKey}
+                                  value={t.projectKey}
+                                  className="text-xs"
+                                >
+                                  {t.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : null}
+                      </div>
+                    </>
+                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
+
+          {/* Collapsible Resolved History Audit */}
+          {resolvedCandidates.length > 0 ? (
+            <Collapsible
+              open={resolvedHistoryOpen}
+              onOpenChange={setResolvedHistoryOpen}
+              className="pt-1"
+            >
+              <CollapsibleTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-full justify-between px-2 text-xs text-muted-foreground"
+                >
+                  <span>已处理历史 ({resolvedCandidates.length})</span>
+                  <Icon
+                    name={resolvedHistoryOpen ? "ChevronDown" : "ChevronRight"}
+                    className="size-3.5"
+                  />
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-1.5 space-y-1">
+                {resolvedCandidates.slice(0, 12).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground"
+                  >
+                    <span className="truncate">{item.title}</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                        {item.status === "approved_memory"
+                          ? "已入记忆"
+                          : item.status === "promoted_overlay"
+                            ? "已升格规则"
+                            : item.status === "promoted_wiki"
+                              ? "已入 Wiki"
+                              : "已忽略"}
+                      </Badge>
+                      <span className="text-[10px]">
+                        {formatRelativeTime(item.resolvedAt ?? item.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </CollapsibleContent>
+            </Collapsible>
+          ) : null}
         </CardContent>
       </Card>
 
-      {/* Working Memory Explorer */}
+      {/* Section 2: Working Memory Explorer (Live Debounced Search + Inline Quick Add + Edit/Promote/Archive) */}
       <Card>
-        <CardHeader className="pb-2">
+        <CardHeader className="space-y-2.5 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">
-                工作记忆浏览器 (上游 MemoryStore + jieba FTS)
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-sm font-semibold">
+                工作记忆 ({shownMemories.length})
               </CardTitle>
-              <CardDescription className="text-xs">
-                存储于外置 <code className="font-mono">.evolve/memory.db</code>
-                {searchStrategy ? ` · 检索策略: ${searchStrategy}` : ""}
-              </CardDescription>
+              {searchStrategy ? (
+                <Pill variant="outline" size="sm">
+                  {searchStrategy}
+                </Pill>
+              ) : null}
             </div>
-            <Button size="sm" onClick={() => setAddOpen(true)}>
-              <Icon name="Plus" className="mr-1 size-3.5" />
-              新增记忆
+            <Button
+              size="sm"
+              variant={quickAddOpen ? "secondary" : "default"}
+              className="h-7 text-xs"
+              onClick={() => setQuickAddOpen((v) => !v)}
+            >
+              <Icon
+                name={quickAddOpen ? "X" : "Plus"}
+                className="mr-1 size-3.5"
+              />
+              {quickAddOpen ? "收起录入" : "快速记一条"}
             </Button>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void runSearch(query);
-              }}
-              placeholder="输入关键词调用上游 MemoryStore.search（支持中文分词）..."
-              className="max-w-md flex-1"
-            />
-            <Select
-              value={kindFilter}
-              onValueChange={(value) => {
-                setKindFilter(value);
-                if (searchResults !== null) {
-                  void runSearch(query, value);
-                }
-              }}
-            >
-              <SelectTrigger className="w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="evolve">
-                <SelectItem value="all">全部类型</SelectItem>
-                <SelectItem value="constraint">constraint</SelectItem>
-                <SelectItem value="decision">decision</SelectItem>
-                <SelectItem value="pitfall">pitfall</SelectItem>
-                <SelectItem value="preference">preference</SelectItem>
-                <SelectItem value="fact">fact</SelectItem>
-              </SelectContent>
-            </Select>
-            <Button
-              variant="secondary"
-              disabled={busyId === "search"}
-              onClick={() => runSearch(query)}
-            >
-              <Icon name="Search" className="mr-1 size-3.5" />
-              检索
-            </Button>
-            {searchResults !== null ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQuery("");
-                  setSearchResults(null);
-                  setSearchStrategy(null);
+          {/* Inline Quick Add Bar (Zero-Modal Fast Capture) */}
+          {quickAddOpen ? (
+            <div className="space-y-2 rounded-md border border-border bg-muted/25 p-3">
+              <Textarea
+                rows={2}
+                value={newContent}
+                onChange={(e) => setNewContent(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    void handleCreateMemory();
+                  }
                 }}
-              >
-                清除检索
-              </Button>
-            ) : null}
+                placeholder="输入本项目长期约束、架构结论或踩坑经验（⌘+Enter 直接保存）..."
+                className="text-xs"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={newType} onValueChange={setNewType}>
+                    <SelectTrigger className="h-7 w-36 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="evolve">
+                      <SelectItem value="constraint">强约束 (constraint)</SelectItem>
+                      <SelectItem value="decision">架构决策 (decision)</SelectItem>
+                      <SelectItem value="pitfall">踩坑避险 (pitfall)</SelectItem>
+                      <SelectItem value="preference">工程偏好 (preference)</SelectItem>
+                      <SelectItem value="fact">项目事实 (fact)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="evolve-tabular">P{newPriority}</span>
+                    <div className="w-24">
+                      <Slider
+                        min={1}
+                        max={10}
+                        step={1}
+                        value={[newPriority]}
+                        onValueChange={(v) => setNewPriority(v[0] ?? 8)}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  className="h-7 text-xs"
+                  disabled={busyId === "create" || !newContent.trim()}
+                  onClick={() => void handleCreateMemory()}
+                >
+                  {busyId === "create" ? "保存中..." : "保存到外置库"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Live Search + Kind Filter Chips */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex-1 sm:max-w-md">
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="实时检索工作记忆（支持中文分词）..."
+                className="h-8 pr-7 text-xs"
+              />
+              {searching ? (
+                <Icon
+                  name="Loading"
+                  className="absolute right-2 top-2 size-4 animate-spin text-muted-foreground"
+                />
+              ) : query ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setQuery("")}
+                  aria-label="清空检索"
+                  className="absolute right-1 top-1 size-6 text-muted-foreground"
+                >
+                  <Icon name="X" className="size-3" />
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {MEMORY_KINDS.map((k) => {
+                const active = kindFilter === k;
+                const count = countByKind[k] ?? 0;
+                const label = k === "all" ? "全部" : getKindMeta(k).shortLabel;
+                return (
+                  <Button
+                    key={k}
+                    size="sm"
+                    variant={active ? "secondary" : "ghost"}
+                    onClick={() => setKindFilter(k)}
+                    className="h-7 px-2 text-xs font-normal"
+                  >
+                    {label}
+                    {count > 0 ? (
+                      <span className="evolve-tabular ml-1 text-[10px] text-muted-foreground">
+                        {count}
+                      </span>
+                    ) : null}
+                  </Button>
+                );
+              })}
+            </div>
           </div>
         </CardHeader>
 
         <CardContent className="space-y-2">
           {shownMemories.length === 0 ? (
-            <EmptyState icon="Layers" message="暂无匹配的工作记忆记录。" />
+            <EmptyState
+              icon="Layers"
+              message={
+                query.trim()
+                  ? `未找到匹配「${query.trim()}」的工作记忆。`
+                  : "暂无工作记忆记录。"
+              }
+            />
           ) : (
-            shownMemories.map((mem) => (
-              <div
-                key={mem.id}
-                className="flex items-start justify-between gap-3 rounded-md border border-border/80 p-3 text-xs"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline">{mem.type}</Badge>
-                    <Pill variant="secondary" size="sm">
-                      P{mem.priority}
-                    </Pill>
-                    {typeof mem.score === "number" ? (
-                      <span className="evolve-text-info font-mono text-[11px]">
-                        score {mem.score.toFixed(3)}
+            shownMemories.map((mem) => {
+              const kindMeta = getKindMeta(mem.type);
+              const isHighlighted = initialHighlightId === mem.id;
+              return (
+                <div
+                  key={mem.id}
+                  className={
+                    isHighlighted
+                      ? "evolve-surface-info group flex items-start justify-between gap-3 rounded-md border p-3 text-xs"
+                      : "group flex items-start justify-between gap-3 rounded-md border border-border/80 p-3 text-xs transition-colors hover:border-border"
+                  }
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={`px-1.5 py-0 text-[10px] ${kindMeta.badgeClass}`}
+                      >
+                        {kindMeta.shortLabel}
+                      </Badge>
+                      <Pill variant="secondary" size="sm">
+                        P{mem.priority}
+                      </Pill>
+                      {typeof mem.score === "number" ? (
+                        <span className="evolve-text-info evolve-tabular font-mono text-[10px]">
+                          匹配 {mem.score.toFixed(2)}
+                        </span>
+                      ) : null}
+                      <span
+                        className="text-[11px] text-muted-foreground"
+                        title={mem.updatedAt}
+                      >
+                        {formatRelativeTime(mem.updatedAt)}
                       </span>
-                    ) : null}
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {mem.id}
-                    </span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                      {mem.content}
+                    </p>
                   </div>
-                  <p className="whitespace-pre-wrap text-sm text-foreground">
-                    {mem.content}
-                  </p>
-                  <div className="text-[11px] text-muted-foreground">
-                    场景: {mem.scene} · 更新于 {mem.updatedAt}
+
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-7 text-muted-foreground"
+                      onClick={() => openEditMemory(mem)}
+                      aria-label="编辑记忆"
+                    >
+                      <Icon name="Edit" className="size-3.5" />
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-muted-foreground"
+                          disabled={busyId === mem.id}
+                          aria-label="更多操作"
+                        >
+                          <Icon name="MoreHorizontal" className="size-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" data-bb-plugin="evolve">
+                        <DropdownMenuItem
+                          onClick={() => void handlePromoteMemory(mem, "overlay")}
+                        >
+                          <Icon name="SlidersHorizontal" className="mr-2 size-3.5" />
+                          升格为 Rule Overlay
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => void handlePromoteMemory(mem, "wiki")}
+                        >
+                          <Icon name="FileText" className="mr-2 size-3.5" />
+                          沉淀为 Wiki 条目
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            void copyToClipboard(mem.content).then((ok) => {
+                              if (ok) {
+                                setFeedback({ tone: "ok", text: "已复制记忆内容" });
+                              }
+                            });
+                          }}
+                        >
+                          <Icon name="Copy" className="mr-2 size-3.5" />
+                          复制正文
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => void handleArchiveMemory(mem)}
+                        >
+                          <Icon name="Archive" className="mr-2 size-3.5" />
+                          归档（暂停注入）
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          className="text-destructive focus:text-destructive"
+                          onClick={() => setDeleteTarget(mem)}
+                        >
+                          <Icon name="Trash2" className="mr-2 size-3.5" />
+                          永久删除
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </div>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
-                  onClick={() => setDeleteTarget(mem)}
-                  aria-label="删除记忆"
-                >
-                  <Icon name="Trash2" className="size-3.5" />
-                </Button>
-              </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>
 
-      {/* Add Memory Dialog */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      {/* Edit Existing Memory Dialog */}
+      <Dialog
+        open={editingMemory !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingMemory(null);
+        }}
+      >
         <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
-            <DialogTitle>写入外置工作记忆</DialogTitle>
+            <DialogTitle>编辑工作记忆</DialogTitle>
             <DialogDescription>
-              直接通过上游 <code className="font-mono">MemoryStore.put</code> 写入外置库，不修改业务项目文件。
+              修改后直接更新外置 MemoryStore 并刷新下回合上下文快照。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>记忆分类</Label>
-                <Select value={newType} onValueChange={setNewType}>
+                <Label>分类</Label>
+                <Select value={editMemType} onValueChange={setEditMemType}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent data-bb-plugin="evolve">
-                    <SelectItem value="constraint">constraint (强约束)</SelectItem>
-                    <SelectItem value="decision">decision (架构决策)</SelectItem>
-                    <SelectItem value="pitfall">pitfall (踩坑避险)</SelectItem>
-                    <SelectItem value="preference">preference (工程偏好)</SelectItem>
-                    <SelectItem value="fact">fact (项目事实)</SelectItem>
+                    <SelectItem value="constraint">强约束 (constraint)</SelectItem>
+                    <SelectItem value="decision">架构决策 (decision)</SelectItem>
+                    <SelectItem value="pitfall">踩坑避险 (pitfall)</SelectItem>
+                    <SelectItem value="preference">工程偏好 (preference)</SelectItem>
+                    <SelectItem value="fact">项目事实 (fact)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>优先级 ({newPriority})</Label>
+                <Label>优先级 (P{editMemPriority})</Label>
                 <Slider
                   min={1}
                   max={10}
                   step={1}
-                  value={[newPriority]}
-                  onValueChange={(val) => setNewPriority(val[0] ?? 7)}
+                  value={[editMemPriority]}
+                  onValueChange={(v) => setEditMemPriority(v[0] ?? 7)}
                   className="pt-2"
                 />
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label>记忆内容</Label>
+              <Label>正文内容</Label>
               <Textarea
                 rows={4}
-                value={newContent}
-                onChange={(e) => setNewContent(e.target.value)}
-                placeholder="例如：本仓鉴权统一走 middleware/session-guard，禁止在路由内手动解析 Cookie..."
+                value={editMemContent}
+                onChange={(e) => setEditMemContent(e.target.value)}
               />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>
+            <Button variant="outline" onClick={() => setEditingMemory(null)}>
               取消
             </Button>
             <Button
-              disabled={busyId === "create" || !newContent.trim()}
-              onClick={handleCreateMemory}
+              disabled={busyId !== null || !editMemContent.trim()}
+              onClick={() => void handleSaveMemoryEdit()}
             >
-              保存到外置记忆库
+              保存修改
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit & Resolve Candidate Dialog */}
-      <Dialog
-        open={editingCandidate !== null}
-        onOpenChange={(open) => {
-          if (!open) setEditingCandidate(null);
-        }}
-      >
-        <DialogContent data-bb-plugin="evolve">
-          <DialogHeader>
-            <DialogTitle>编辑并审批候选知识</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 py-2">
-            <div className="space-y-1.5">
-              <Label>标题</Label>
-              <Input
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>内容</Label>
-              <Textarea
-                rows={5}
-                value={editContent}
-                onChange={(e) => setEditContent(e.target.value)}
-              />
-            </div>
-            {editingCandidate && promotionTargets.length > 1 ? (
-              <div className="space-y-1.5">
-                <Label>写入目标仓库 / 工作区</Label>
-                <Select
-                  value={resolveDefaultTargetKey(editingCandidate)}
-                  onValueChange={(val) =>
-                    setTargetByCandidateId((prev) => ({
-                      ...prev,
-                      [editingCandidate.id]: val,
-                    }))
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="evolve">
-                    {promotionTargets.map((t) => (
-                      <SelectItem key={t.projectKey} value={t.projectKey}>
-                        {t.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : null}
-          </div>
-          <DialogFooter className="flex-wrap gap-2">
-            <Button
-              variant="outline"
-              onClick={() => setEditingCandidate(null)}
-            >
-              取消
-            </Button>
-            {editingCandidate ? (
-              <>
-                <Button
-                  variant="secondary"
-                  disabled={busyId === editingCandidate.id}
-                  onClick={() =>
-                    handleResolveCandidate(
-                      editingCandidate.id,
-                      "promote_overlay",
-                      editTitle,
-                      editContent,
-                      resolveDefaultTargetKey(editingCandidate),
-                    )
-                  }
-                >
-                  升格 Overlay
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busyId === editingCandidate.id}
-                  onClick={() =>
-                    handleResolveCandidate(
-                      editingCandidate.id,
-                      "promote_wiki",
-                      editTitle,
-                      editContent,
-                      resolveDefaultTargetKey(editingCandidate),
-                    )
-                  }
-                >
-                  沉淀 Wiki
-                </Button>
-                <Button
-                  disabled={busyId === editingCandidate.id}
-                  onClick={() =>
-                    handleResolveCandidate(
-                      editingCandidate.id,
-                      "approve_memory",
-                      editTitle,
-                      editContent,
-                      resolveDefaultTargetKey(editingCandidate),
-                    )
-                  }
-                >
-                  批准入记忆
-                </Button>
-              </>
-            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -693,12 +1231,9 @@ export function MemoryView({ detail, onRefresh }: MemoryViewProps) {
         />
       </ConfirmDeleteDialog>
 
-      <ConfirmDeleteDialog
-        open={clearAllOpen}
-        onOpenChange={setClearAllOpen}
-      >
+      <ConfirmDeleteDialog open={clearAllOpen} onOpenChange={setClearAllOpen}>
         <ConfirmDeleteDialogContent
-          title={`确认全部忽略 ${pendingCandidates.length} 条待审候选？`}
+          title={`确认全部忽略 ${totalPendingCount} 条待审候选？`}
           description="全部忽略后，这些候选项将移出待审队列且后续不会因同一对话再次重复捕获。"
           confirmLabel="确认全部忽略"
           pending={busyId === "clear-pending"}

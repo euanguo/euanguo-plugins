@@ -6,7 +6,7 @@ Under `evolve-session/1.0`, `--amend` updates an open Session through the fenced
 
 ## 1. Capability and Snapshot
 
-1. Read the Evolve capability receipt (`evolve capabilities`) and retain the Session ID and current revision.
+1. Inspect the active Session state via `evolve session get --session {session_id}` (and verify CLI subcommand flags with `evolve session --help` / `evolve run --help` when needed), retaining the Session ID and current revision.
 2. List open Evolve Sessions via `evolve session list --status open [--query <text>]` (never select a Session via historical memory similarity) and resolve exactly one compatible Session:
    - If `0` compatible open Sessions match: stop and report that there is no open Session to amend (offer to open a new Session instead).
    - If `>1` compatible open Sessions match: ask the user to select the target `session_id`.

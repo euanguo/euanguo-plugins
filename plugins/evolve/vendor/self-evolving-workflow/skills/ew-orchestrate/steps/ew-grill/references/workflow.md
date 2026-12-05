@@ -24,7 +24,7 @@ Model decisions as a **design tree** and walk `3` (`shallow`), `5` (`standard`),
 - **Batch the frontier in one round**: in interactive mode, ask all settled frontier questions together via `ask_question` (or host equivalent), numbered (`Q1`, `Q2`, ...) with concrete `file:line` context and a recommended answer (`-> <recommendation>`), worded so `"yes"` accepts the recommendation.
 - Under `-y`, resolve each frontier branch directly from codebase evidence, recording `source: code-grounded` and explicit assumptions.
 - Challenge any contradiction with prior answers or `file:line` reality on the spot, then recompute the frontier for the next round.
-- **Throwaway prototype escalation**: when a state-model, logic, or UI-layout branch cannot be settled on paper, recommend invoking `ew-prototype` to validate a runnable throwaway prototype before locking the design.
+- **Prototype gate escalation (`ew-prototype`)**: when an architecture/stack choice, core state-model Spike, or visual UI layout branch cannot be settled on paper, recommend chaining `ew-prototype` (`arch` or `frontend` track) before locking the design.
 
 ## Step 4: Synthesis, Context Package & Seal
 

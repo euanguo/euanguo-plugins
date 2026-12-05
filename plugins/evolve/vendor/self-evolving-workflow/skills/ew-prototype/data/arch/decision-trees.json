@@ -1,0 +1,129 @@
+{
+  "schema_version": "arch-decision-trees/1.0",
+  "pre_gate_questions": [
+    {
+      "id": "problem_solved",
+      "question": "What SPECIFIC scaling, coupling, correctness, or latency problem does this architecture/pattern solve?"
+    },
+    {
+      "id": "simpler_alternative",
+      "question": "What is the simplest alternative that preserves the primary quality scenarios without premature abstraction?"
+    },
+    {
+      "id": "deferred_complexity",
+      "question": "Can we isolate a clean seam behind a modular interface now and defer distributed/split infrastructure until real bottleneck evidence arrives?"
+    }
+  ],
+  "decision_trees": [
+    {
+      "id": "topology-granularity",
+      "name": "System Topology & Service Granularity",
+      "branches": [
+        {
+          "condition": "Independent deployment/scaling per subsystem AND clear domain data ownership AND team operates multiple deployments cleanly",
+          "recommend": "Separately Deployed Services / Microservices",
+          "validate": "Require non-overlapping authoritative data stores, explicit failure isolation, and async/saga coordination plan before splitting.",
+          "fallback": "Modular Monolith with strict module interfaces and separate deployable worker processes."
+        },
+        {
+          "condition": "Shared deployment lifecycle OR unclear boundaries OR small/medium engineering team",
+          "recommend": "Modular Monolith",
+          "validate": "Enforce single-direction module dependencies via deterministic boundary checks (`evolve code` / import lint) and clear data ownership per module.",
+          "fallback": "Layered or Vertical-Slice Monolith."
+        },
+        {
+          "condition": "Compute-heavy / batch / scientific solver pipelines decoupled from interactive control plane",
+          "recommend": "Control Plane + Isolated Worker / Solver Pipeline (Local IPC, Queue, or DAG Scheduler)",
+          "validate": "Prototype IPC payload size, checkpoint recovery, and cancellation latency via Runnable Spike before committing.",
+          "fallback": "In-process worker pool with bounded memory."
+        }
+      ]
+    },
+    {
+      "id": "cross-platform-client",
+      "name": "Desktop & Multi-Platform Client Sharing",
+      "branches": [
+        {
+          "condition": "Deep OS integration, strict startup/RAM budget, GPU/CAD/3D viewport or native toolkit look required",
+          "recommend": "Rust/Tauri (Web UI + Native Core) OR Native/Qt/WPF/WinUI",
+          "validate": "Run Spike measuring binary size, cold start, memory footprint, and accessibility/screen-reader integration on target OS.",
+          "fallback": "Hybrid thin host shell with Web/Canvas surface."
+        },
+        {
+          "condition": "Web + Desktop parity prioritized, fast iteration, team strong in TypeScript",
+          "recommend": "Tauri + Web SPA/SSR OR Electron + TypeScript",
+          "validate": "Verify IPC serialization cost for large payloads (e.g., scientific meshes/datasets) and sandbox isolation.",
+          "fallback": "Tauri with Rust native command bridge for heavy I/O."
+        }
+      ]
+    },
+    {
+      "id": "data-access-domain",
+      "name": "Data Access & Domain Modeling Complexity",
+      "branches": [
+        {
+          "condition": "Complex business invariants, multi-entity rules, multiple persistence engines likely to swap",
+          "recommend": "Hexagonal (Ports & Adapters) + Selective DDD Aggregates",
+          "validate": "Deletion Test: confirm removing a port/repository would scatter driver logic across domain callers.",
+          "fallback": "Domain service module + direct query builders."
+        },
+        {
+          "condition": "Straightforward CRUD / workflow state transitions with single DB",
+          "recommend": "Transaction Script / Vertical Slice + Direct ORM or Typed SQL",
+          "validate": "Keep DB transactions atomic and avoid speculative repository wrappers.",
+          "fallback": "Add explicit storage port only at the boundary that actually changes."
+        }
+      ]
+    },
+    {
+      "id": "realtime-consistency",
+      "name": "Real-time & Consistency Strategy",
+      "branches": [
+        {
+          "condition": "High concurrency multi-step workflows, async workers, or multi-user live state",
+          "recommend": "Event-Driven / Outbox / Broker + Idempotent Consumers",
+          "validate": "Specify authority, ordering, duplicate handling, retries, dead-letter queue, and eventual consistency UX.",
+          "fallback": "Transactional outbox polling in single SQLite/PostgreSQL DB."
+        },
+        {
+          "condition": "Strict immediate consistency, low-latency request/response",
+          "recommend": "Synchronous Request/Response (REST / tRPC / gRPC / IPC) + ACID DB Transactions",
+          "validate": "Define explicit timeouts, circuit breakers, and rollback paths.",
+          "fallback": "SSE/WebSocket progress stream over synchronous command submission."
+        }
+      ]
+    }
+  ],
+  "anti_patterns": [
+    {
+      "pattern": "Microservices",
+      "anti_pattern": "Premature network splitting before domain boundaries stabilize",
+      "simpler_alternative": "Modular Monolith with enforceable import boundaries",
+      "red_flag": "Shared database across services or distributed locks for every request"
+    },
+    {
+      "pattern": "Clean / Hexagonal",
+      "anti_pattern": "Pass-through shallow abstractions and boilerplate DTO mapping everywhere",
+      "simpler_alternative": "Deep modules behind minimal narrow interfaces (Ousterhout Depth)",
+      "red_flag": "Interface and implementation have 1:1 method signatures with zero complexity hidden"
+    },
+    {
+      "pattern": "Event Sourcing / CQRS",
+      "anti_pattern": "Full event-sourced architecture only to track basic history",
+      "simpler_alternative": "State tables + append-only immutable audit log (NDJSON / SQLite events)",
+      "red_flag": "No replay requirement or projection rebuild use case exists"
+    },
+    {
+      "pattern": "Repository Pattern",
+      "anti_pattern": "Thin ORM wrappers hiding expressive SQL queries for simple CRUD",
+      "simpler_alternative": "Direct typed SQL / Prisma / Drizzle queries inside vertical slice",
+      "red_flag": "N+1 queries or inability to use joins/CTEs because repository interface forbids it"
+    },
+    {
+      "pattern": "Desktop / Scientific IPC",
+      "anti_pattern": "Serializing multi-megabyte scientific arrays/meshes through JSON RPC on every frame",
+      "simpler_alternative": "Shared binary buffer, Arrow IPC, memory-mapped file handle, or Rust/C++ native viewport",
+      "red_flag": "UI main thread stalls > 16ms during solver telemetry or viewport updates"
+    }
+  ]
+}

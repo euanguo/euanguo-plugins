@@ -75,7 +75,7 @@ evolve --root <project> session review <session-id> --no-llm
 根据 `kb candidates route` 返回的 `route` 执行交接：
 - **`deterministic-check`**：不写 Wiki 或修改 Skill；由实际工程任务落实为代码、测试、Lint 或 Hook，并保留复现和验证证据。
 - 后续 Run 的知识使用反馈遵循 `evolve skill workflows show session-run`，在 Run 封存前写入既有知识回执；不将检索命中视为采纳。
-- **`skill-design` / `skill-addition`**：统一交由 Agent 执行的 **`workflow-evolve`**（新建或结构重构遵循 `ew-skill-design` 封装规范），先基于候选证据、`evolve history` 与 `memory.db` 给出《自进化策略》（Skill 修改或创建），经用户确认后实施并用 `evolve skill validate` 校验；若需使用离线自动化回放状态机，可继续按 `evolve skill design task/run/review/replay/apply` 或 `skills/workflow-evolve/scripts/evolve-loop.mjs` 执行。
+- **`skill-design` / `skill-addition`**：统一交由 Agent 执行的 **`workflow-evolve`**（新建或结构重构遵循 `ew-skill-design` 封装规范），先基于候选证据、`evolve history` 与 `memory.db` 给出《自进化策略》（Skill 修改或创建），经用户确认后实施并用 `evolve skill validate` 校验；若需使用离线自动化回放状态机，可继续按 `evolve skill design task/run/review/replay/apply` 或解析 `<workflow-evolve-base>/scripts/evolve-loop.mjs` 执行。
 
 ### 5. Verify（回读确认）
 

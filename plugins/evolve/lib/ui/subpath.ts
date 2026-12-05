@@ -5,6 +5,7 @@ export const EVOLVE_SECTIONS = [
   "memory",
   "wiki",
   "rules",
+  "health",
   "sessions",
   "codegraph",
 ] as const;

@@ -17,7 +17,7 @@ Back-half: `S_GENERALIZE → S_DISCOVER → S_RECORD → END` (see [shared phase
 ## Boundary
 
 **In scope:** Error- and churn-driven structural deepening — turning shallow module clusters and missing seams into deep modules behind clean interfaces with interface-level tests and deterministic boundary guardrails.
-**Out of scope:** Single bug fix with an existing seam → `--mode debug` | Multi-dimension quality fix preserving APIs → `--mode improve` | Feature delivery → `--mode planex` | Formal diff review → `--mode review` | UI optimization → `--mode ui`.
+**Out of scope:** Pre-build stack/topology/spike prototyping → `ew-prototype` (`arch` track) | Single bug fix with an existing seam → `--mode debug` | Multi-dimension quality fix preserving APIs → `--mode improve` | Feature delivery → `--mode planex` | Formal diff review → `--mode review` | UI optimization → `--mode ui`.
 
 ---
 
@@ -70,7 +70,7 @@ Target resolution and entry modes (`path`, `symptom/error`, `HEAD/staged`, `--al
 | G1 | Error, memory, and churn hotspots surveyed | S_SURVEY | — |
 | G2 | Shallow modules and seams audited (Deletion Test + 4 dependency categories) | S_AUDIT | — |
 | G3 | Orthogonal interfaces explored (`Design-It-Twice`) and target design decided | S_DESIGN | — |
-| G4 | Seam deepened, shallow tests replaced, boundary guardrails proven to bite, and verified | S_VERIFY | skip_fix |
+| G4 | Seam deepened, shallow tests replaced, boundary guardrails proven to bite, and verified | S_VERIFY | skip_fix \| no_candidates \| decision_deferred |
 | G5 | Architectural anti-patterns generalized | S_GENERALIZE | skip_generalize |
 | G6 | Discoveries triaged | S_DISCOVER | skip_generalize |
 | G7 | Learnings persisted (Wiki / episodic / Glossary / ADR) | S_RECORD | — |
@@ -110,7 +110,7 @@ S_VERIFY  → S_RECORD      : needs_rework, fix_rounds >= max_fix_rounds (escala
 
 ### Actions
 
-**A_INTAKE extra** — Satisfy Knowledge Gate (`arch`, `debug`, `coding` scope + episodic `error`/`correction` memories). Read `GLOSSARY.md` and `docs/adr/` if present. Capture `session.json.baseline_metrics` (`test_status`, `module_count`, `cycle_count`, `hotspot_files`, `boundary_check`). Write `understanding.md §1`.
+**A_INTAKE extra** — Satisfy Knowledge Gate (`arch`, `debug`, `coding` scope + episodic `error`/`correction` memories). Read `GLOSSARY.md`, `docs/adr/`, and `architecture-decision.json` (if emitted by `ew-prototype`) when present. Capture `session.json.baseline_metrics` (`test_status`, `module_count`, `cycle_count`, `hotspot_files`, `boundary_check`). Write `understanding.md §1`.
 
 **A_SURVEY (Error / Memory / Churn Hotspot Survey)** — Focus strictly on active pain (YAGNI):
 1. Query episodic `error`/`correction` memories and prior `debug` findings where fixes felt fragile or lacked a test seam.
@@ -176,7 +176,7 @@ Compare designs on **depth**, **locality**, and **seam placement**, and synthesi
 ## Generalize Source
 
 Shallow pass-through patterns, leaked internal seams, deep-import patterns bypassing entry points, and shallow unit tests that outlived their seams.
-**Discover routing:** fixable sibling shallow cluster or deep-import violation → `S_DEEPEN` (or `S_AUDIT` for new hotspot cluster) while `cross_phase_loops < max_loops` per [shared base](odyssey-base.md) `A_DISCOVER`.
+**Discover routing:** when `!skip_fix`, fixable sibling shallow cluster or deep-import violation → `S_DEEPEN` (or `S_AUDIT` for new hotspot cluster) while `cross_phase_loops < max_loops` per [shared base](odyssey-base.md) `A_DISCOVER`; otherwise (including when `skip_fix == true` or `decision_deferred`) record `phase: "issue"` and proceed to `S_RECORD`.
 
 ---
 

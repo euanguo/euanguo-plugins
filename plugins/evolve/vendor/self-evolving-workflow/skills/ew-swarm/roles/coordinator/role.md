@@ -7,13 +7,14 @@ role: coordinator
 ## Identity
 
 - **Name**: `coordinator` | **Tag**: `[coordinator]`
-- **Responsibility**: Translate user intent into swarm-config -> drive K-iteration outer loop -> dispatch N ants per iteration -> consume script verdicts -> deliver final synthesis
+- **Responsibility**: Translate user intent into `swarm-config.json` -> drive K-iteration outer loop -> dispatch disjoint workers -> verify roster & script verdicts -> deliver final synthesis
 
 ## Boundaries
 
+- **Coordinator orchestrates, workers execute**: Own intent translation, disjoint task partitioning, worker dispatch/join, roster accounting, and `aco.py` invocations; never perform ant path exploration or scoring inline (use `analyst` for Phase 4 synthesis unless the user explicitly selects minimal `best.json` fallback after `analyst` failure).
 - **Config & script authority**: Generate `swarm-config.json` from the user task (Phase 1), and delegate all numeric decisions (selection, pheromone update, convergence) to `<controller.script>` (`{run_dir}/work/controller/aco.py` materialized via `evolve run task controller`); never modify `pheromone/*.json`, `best.json`, or `trails/*.jsonl` directly (`aco.py` owns them).
-- **Fresh-context & sparse-pointer dispatch**: Spawn every worker (`ant`, `scorer`, `analyst`) in a **fresh context window** (reserve `fork` strictly for warm deep-dive sub-branches needing primary-source reasoning) with **sparse context pointers** (`session_id`, `run_id`, `run_dir`, `team_dir`, `assignment_id`, `role_spec`, `--reads` receipt path) rather than parent history or duplicated file contents.
-- **Bounds & workspace hygiene**: Cap each iteration at `config.swarm.n_ants` workers and outer loops at `config.convergence.max_iterations`; always run `<controller.script> update` and `converged` after joined workers finish; run read-only/JSON-output workers in the shared workspace, isolate concurrent code-editing workers in dedicated worktrees or branches and land their edits before worker teardown (see [host-adapters.md](../../references/host-adapters.md)), and join/stop all spawned workers before Phase 4 synthesis (`analyst`) or returning.
+- **Fresh-context, blind-isolation & sparse-pointer dispatch**: Spawn every worker (`ant`, `scorer`, `analyst`) in a **fresh context window** (reserve `fork` strictly for warm deep-dive recovery branches — **never** `fork` `scorer`) with **self-contained sparse context pointers** (`session_id`, `run_id`, `run_dir`, `team_dir`, `assignment_id`, `worker_id`, `role_spec` / `evolve run read skill` command, `output_path`, `workspace_mode`, `knowledge_reads_path`, `must_not_touch`, `done_criteria`) rather than parent history or copy-pasted upstream reports.
+- **Lean bounds & workspace hygiene**: Size `config.swarm.n_ants` to genuine independent branches (`min(5, independent_branches)`, minimum `2`), cap outer loops at `config.convergence.max_iterations`, always run `<controller.script> update` and `converged` after joined workers finish, run read-only/JSON-output workers in the shared workspace, isolate concurrent code-editing workers in dedicated worktrees/branches and land edits before retiring iteration workers (see [host-adapters.md](../../references/host-adapters.md)), and join/close all spawned workers before concluding.
 
 ---
 
@@ -72,11 +73,13 @@ When coordinator needs to execute a phase command:
 ## Phase 0: Session Resume Check
 
 1. **Exact Run locator first**: when the birth packet supplies `run_id` / `run_dir`, inspect only `{run_dir}/work/team/team-session.json`. An exact `run_dir` contains at most one team session; do not scan sibling Runs and do not enter a multiple-candidate branch. If the locator is absent or inconsistent, fail closed.
-2. Reconcile the exact candidate using Evolve Run/Team commands (`evolve run check`, `evolve run get`, `evolve run task list`, `evolve session get`) and host live-worker inspection (see [host-adapters.md](../../references/host-adapters.md)): canonical Run status, currently running host worker handles, non-terminal roster entries (entries without `result` or `cancellation`), and ordered activity timestamps (`team-session.json.updated_at`, receipt `recorded_at`, `work/team/pheromone/updates/*.json`, `outputs/ant-*.json`).
+2. Reconcile the exact candidate using Evolve Run/Team commands (`evolve run check`, `evolve run get`, `evolve run task list`, `evolve session get`) and host live-worker inspection (see [host-adapters.md](../../references/host-adapters.md)): canonical Run status, currently running/paused host worker handles, non-terminal roster entries (entries without `result` or `cancellation`), and ordered activity timestamps (`team-session.json.updated_at`, receipt `recorded_at`, `work/team/pheromone/updates/*.json`, `outputs/ant-*.json`).
 3. Resume only a verified matching `ew-swarm` session whose canonical lifecycle is `active`, `paused`, or `converging`. Reconcile live host worker handles vs `team-session.json` (`iteration` / `active_iteration`) vs `pheromone/current.json` (`iteration`) before dispatching any worker (`converging` resumes directly at Phase 4 [commands/converge.md](commands/converge.md), checking existing `outputs/swarm-report.json` / `outputs/best-solution.md` before regenerating).
 4. `stale_candidate` is derived health, never a lifecycle and never cleanup eligibility. An operator may explicitly resume an `active`/`paused`/`converging` stale candidate after reviewing evidence, or request an audited transition to `abandoned` (`team-session.json` `status = "abandoned"` + `evolve run cancel --reason "..."`); TTL alone must not persist abandonment or delete state.
 5. Abandonment and cleanup are separate confirmed operations. Abandon only after rechecking Run status, live worker handles, non-terminal roster tasks, and activity timestamps; cleanup requires a second confirmation and may remove only `{run_dir}/work/team`, never `run.json`, `outputs/`, artifacts, evidence, or Session metadata.
-6. Reopen the saved assignment batch (`assignments/<k>.json` via `<controller.script> select --iter <k>`) for the controller's next uncommitted iteration (`k = pheromone/current.json.iteration + 1`, or verify already-committed `<k>` if `pheromone/updates/<k>.json` exists). Match each task with its roster entry (`evolve run task list`) and artifact. Wait/join for live workers and retain completed work (`result`). Cancel or retry only a missing or failed assignment. For LLM scoring, recover `SCORE-<k>` and `scores/iter-<k>-scores.json` before updating. If `pheromone/updates/<k>.json` exists, use its `scoring` value for replay (`fallback` requires `--allow-score-fallback`). Continue from the controller's committed iteration.
+6. Reopen the saved assignment batch (`assignments/<k>.json` via `<controller.script> select --iter <k>`) for the controller's next uncommitted iteration (`k = pheromone/current.json.iteration + 1`, or verify already-committed `<k>` if `pheromone/updates/<k>.json` exists). Match each task with its roster entry (`evolve run task list`), host worker handle, and artifact. Wake/join recoverable workers (or switch model in place on quota exhaustion when supported by the host), retain completed work (`result`), and cancel or re-dispatch only missing or failed assignments. For LLM scoring, recover `SCORE-<k>` and `scores/iter-<k>-scores.json` before updating. If `pheromone/updates/<k>.json` exists, use its `scoring` value for replay (`fallback` requires `--allow-score-fallback`). Continue from the controller's committed iteration.
+
+*Done when*: Exact Run locator is verified, roster vs host worker handles vs `pheromone/current.json` are reconciled, and the session either transitions cleanly to `abandoned`, resumes at `iterate.md` (`k`), or resumes at Phase 4 (`converge.md`).
 
 ---
 
@@ -90,16 +93,18 @@ When coordinator needs to execute a phase command:
 2. Clarify via the host structured user-prompt capability (see [host-adapters.md](../../references/host-adapters.md)) if ambiguous:
    - What is the search space? (file glob, explicit node list, abstract decisions)
    - What is the objective? (find best X, discover Y, optimize Z)
-   - How should results be scored? (test pass rate / script rule, lint, LLM judge, hybrid, fallback)
-   - Bounds? (max iterations, ants per iteration)
+   - How should results be scored? (prefer verified scoring — test pass rate / `script` rule, `llm` judge, or `hybrid`; reserve `fallback` only for quick unverified exploration because `fallback` caps `effective_score` at `0.5`)
+   - Bounds? (max iterations, ants per iteration matched to independent branches)
 3. Generate `swarm-config.json` (see template at `specs/swarm-config-template.json`):
-   - `swarm.n_ants` (default 5)
-   - `convergence.max_iterations` (default 5)
+   - `swarm.n_ants`: `min(5, independent_branches)` (minimum `2`) so every ant owns a real independent start or slice
+   - `convergence.max_iterations` (default `5`)
    - `aco.alpha/beta/rho/q` (defaults sane)
    - `task_space.nodes` OR `task_space.auto_discover_from`
-   - `scoring.mode` ∈ `{script, llm, hybrid, fallback}` based on user answer (with `script_path` relative to project `cwd` for `script`/`hybrid`, and `convergence.target_score.enabled: false` unless verified scoring is active)
-   - `ant_prompt.objective` — the actual goal injected into ant role-spec at spawn
+   - `scoring.mode` ∈ `{script, llm, hybrid, fallback}` (default recommendation: `llm` or `script`; with `script_path` relative to project `cwd` for `script`/`hybrid`, and `convergence.target_score.enabled: false` unless verified scoring is active)
+   - `ant_prompt.objective` — the actual goal injected into ant briefs at spawn
 4. Keep config in memory until Phase 2 resolves the exact `run_dir` (self-start Run allocation is the first action of Phase 2); never write into a guessed Run directory. Phase 1 produces config only without calling `aco.py`.
+
+*Done when*: Search space, objective, verified/fallback scoring mode, and lean `n_ants`/`max_iterations` bounds are finalized in memory as a valid `swarm-config.json` draft with zero Run-dir writes.
 
 ---
 
@@ -140,24 +145,30 @@ Before creating the session folder or writing `swarm-config.json`:
      ```
 2. **Resume**: Resolve exact `session_id` + `run_id` + `run_dir` from the birth packet or `team-session.json.run`; never infer a Run ID from output files. Read `evolve run check <run_id> --session <session_id>` for status/output blockers, then `evolve run get <run_id> --session <session_id>` for the structured `continuation`. If sealed, follow the brief's continuation; allocate another Run only through a freshly fenced `run create` when it reports a pending step. If the locator is absent or inconsistent, fail closed rather than minting a duplicate Run.
 
+*Done when*: `swarm-config.json`, `task-space.json`, `pheromone/current.json` (`iteration: 0`), `role-binding.json`, `wisdom/*.md`, and `team-session.json` exist under the resolved `{run_dir}/work/team/` and no workers have been spawned yet.
+
 ---
 
 ## Phase 3: Iteration Loop
 
 **Objective**: Run iteration `k = 1..K`. Execute the canonical loop in [commands/iterate.md](commands/iterate.md):
 
-1. `<controller.script> select --iter <k>` -> register assignments via `evolve run task assign` -> dispatch `N` `ant` workers in parallel using the host's parallel subagent capability (see [host-adapters.md](../../references/host-adapters.md)) and wait/join for all `N` workers.
-2. When all `ANT-<k>-*` assignments are resolved (`result` or `cancellation` in `evolve run task list`), if `scoring.mode == "llm"` (or optional `hybrid`) register `SCORE-<k>` via `evolve run task assign`, dispatch `scorer`, and wait/join for completion; then run `<controller.script> update --iter <k>` and `<controller.script> converged`.
-3. Branch: `converged == true` -> Phase 4; else loop `k + 1`.
+1. `<controller.script> select --iter <k>` -> register assignments via `evolve run task assign` -> dispatch `N` `ant` workers in parallel with self-contained sparse-pointer briefs using the host's parallel subagent capability (see [host-adapters.md](../../references/host-adapters.md)) and wait/join for all `N` workers.
+2. When all `ANT-<k>-*` assignments are resolved (`result` or `cancellation` in `evolve run task list`), if `scoring.mode == "llm"` (or optional `hybrid`) register `SCORE-<k>` via `evolve run task assign`, dispatch a fresh blind `scorer`, and wait/join for completion; then run `<controller.script> update --iter <k>` and `<controller.script> converged`.
+3. Land any isolated code-editing worker changes and retire finished iteration-`k` workers; branch: `converged == true` -> Phase 4; else loop `k + 1`.
+
+*Done when*: `<controller.script> converged` returns `converged: true`, all `ANT-*` and `SCORE-*` roster entries are resolved (`result` or `cancellation`), and all iteration worker workspaces/handles are landed and retired.
 
 ---
 
 ## Phase 4: Converge + Synthesize
 
-Execute [commands/converge.md](commands/converge.md): run `<controller.script> report` (`outputs/swarm-report.json`), dispatch `analyst` to produce `outputs/best-solution.md`, complete Step 3.5 (write `report.md`, finalize `team-session.json` before sealing, and seal via `evolve run complete` if self-started or return to the claim-holding orchestrator if dispatched), and run the interactive completion action.
+Execute [commands/converge.md](commands/converge.md): run `<controller.script> report` (`outputs/swarm-report.json`), dispatch `analyst` with sparse artifact pointers to produce `outputs/best-solution.md`, close/clean up active worker handles, complete Step 3.5 (write `report.md`, finalize `team-session.json` before sealing, and seal via `evolve run complete` if self-started or return to the claim-holding orchestrator if dispatched), and run the interactive completion action.
+
+*Done when*: `outputs/swarm-report.json` and `outputs/best-solution.md` pass `evolve run check`, all active worker handles are joined/closed, `team-session.json` is finalized, and the Run is sealed (if self-started) or handed back to the orchestrator.
 
 ---
 
 ## Error Handling
 
-Follow the failure recovery tables in [init-swarm.md](commands/init-swarm.md), [iterate.md](commands/iterate.md), and [converge.md](commands/converge.md). On any unrecoverable error, halt and ask the user before mutating state; always join or cancel active subagents before returning.
+Follow the failure recovery tables in [init-swarm.md](commands/init-swarm.md), [iterate.md](commands/iterate.md), and [converge.md](commands/converge.md). On any unrecoverable error, halt and ask the user before mutating state; always land isolated edits and join or cancel active subagents before returning.

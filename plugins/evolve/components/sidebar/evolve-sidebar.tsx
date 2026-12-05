@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
-import { type PluginNavPanelProps, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  type PluginNavPanelProps,
+  useBbNavigate,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@bb-ui/collapsible";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -16,8 +15,12 @@ import { ScrollArea } from "@bb-ui/scroll-area";
 import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-ui/tooltip";
-import { TruncateStart } from "@bb-ui/truncate-start";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
 import type {
   ProjectSummary,
@@ -38,19 +41,6 @@ function roleShortLabel(role: WorkspaceMemberRole): string {
   return "隐";
 }
 
-const SECTION_ITEMS: readonly {
-  readonly id: EvolveSection;
-  readonly label: string;
-  readonly icon: string;
-}[] = [
-  { id: "overview", label: "总览 Overview", icon: "GridView" },
-  { id: "memory", label: "记忆 & 待审", icon: "Layers" },
-  { id: "wiki", label: "外置 Wiki", icon: "FileText" },
-  { id: "rules", label: "规则 & Skills", icon: "SlidersHorizontal" },
-  { id: "sessions", label: "主题 Sessions", icon: "ListTodo" },
-  { id: "codegraph", label: "CodeGraph", icon: "Code" },
-];
-
 export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   const { data, loading, refresh } = useEvolveDashboard();
   const rpc = useRpc<EvolveRpcContract>();
@@ -59,6 +49,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
   const [filter, setFilter] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [showDisabled, setShowDisabled] = useState(false);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -66,6 +57,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
     () => (data?.projects ?? []).filter((p) => !p.isImplicitMember),
     [data?.projects],
   );
+
   const allProjects = useMemo(() => {
     if (!route.projectKey) return topLevelProjects;
     const selectedImplicit = (data?.projects ?? []).find(
@@ -75,15 +67,41 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
       ? [selectedImplicit, ...topLevelProjects]
       : topLevelProjects;
   }, [data?.projects, route.projectKey, topLevelProjects]);
-  const enabledProjects = topLevelProjects.filter((p) => p.enabled);
+
+  const enabledProjects = useMemo(
+    () => topLevelProjects.filter((p) => p.enabled),
+    [topLevelProjects],
+  );
   const disabledCount = topLevelProjects.length - enabledProjects.length;
-  const visibleBase = showDisabled
-    ? allProjects
-    : allProjects.filter(
-        (p) => p.enabled || p.projectKey === route.projectKey,
-      );
+  const projectsWithPending = useMemo(
+    () => enabledProjects.filter((p) => p.pendingCandidateCount > 0),
+    [enabledProjects],
+  );
+  const totalPending = data?.totalPendingCandidates ?? 0;
+
   const activeProjectKey =
-    route.projectKey ?? enabledProjects[0]?.projectKey ?? topLevelProjects[0]?.projectKey ?? null;
+    route.projectKey ??
+    enabledProjects[0]?.projectKey ??
+    topLevelProjects[0]?.projectKey ??
+    null;
+
+  const visibleBase = useMemo(() => {
+    let base = showDisabled
+      ? allProjects
+      : allProjects.filter(
+          (p) => p.enabled || p.projectKey === route.projectKey,
+        );
+    if (onlyPending) {
+      base = base.filter((p) => p.pendingCandidateCount > 0);
+    }
+    return [...base].sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      if (a.pendingCandidateCount !== b.pendingCandidateCount) {
+        return b.pendingCandidateCount - a.pendingCandidateCount;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [allProjects, onlyPending, route.projectKey, showDisabled]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -116,6 +134,12 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
     [filtered],
   );
 
+  const navigateTo = (projectKey: string, section: EvolveSection) => {
+    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
+      subPath: formatEvolveSubPath(projectKey, section),
+    });
+  };
+
   const handleToggleProject = async (projectKey: string, enabled: boolean) => {
     setTogglingKey(projectKey);
     setActionError(null);
@@ -142,52 +166,53 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
     }
   };
 
-  const navigateTo = (projectKey: string, section: EvolveSection) => {
-    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
-      subPath: formatEvolveSubPath(projectKey, section),
-    });
+  const handleJumpFirstPending = () => {
+    const first = projectsWithPending[0];
+    if (!first) return;
+    navigateTo(first.projectKey, "memory");
   };
 
-  const renderProjectCard = (proj: ProjectSummary) => {
+  const renderProjectRow = (proj: ProjectSummary) => {
     const isSelected = proj.projectKey === activeProjectKey;
     const isComposite = proj.topology === "composite-workspace";
+    const metaSummary = [
+      proj.memoryCount > 0 ? `${proj.memoryCount} 记忆` : null,
+      proj.wikiCount > 0 ? `${proj.wikiCount} Wiki` : null,
+      proj.activeOverlayCount > 0 ? `${proj.activeOverlayCount} 规则` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     return (
-      <Collapsible
+      <div
         key={proj.projectKey}
-        open={isSelected}
-        onOpenChange={(open) => {
-          if (open) navigateTo(proj.projectKey, route.section);
-        }}
+        className={
+          isSelected
+            ? "rounded-md border border-border bg-accent/50 transition-colors"
+            : "rounded-md border border-transparent transition-colors hover:bg-accent/25"
+        }
       >
-        <div
-          className={
-            isSelected
-              ? "rounded-md border border-border bg-accent/40 p-1"
-              : "rounded-md p-1 hover:bg-accent/25"
-          }
-        >
-          <CollapsibleTrigger asChild>
-            <Button
-              variant="ghost"
-              onClick={() => navigateTo(proj.projectKey, route.section)}
-              className="h-auto w-full justify-between gap-1.5 px-1.5 py-1 text-left font-normal"
-            >
+        <div className="flex items-start gap-1.5 px-1.5 py-1.5">
+          <Button
+            variant="ghost"
+            onClick={() => navigateTo(proj.projectKey, route.section)}
+            className="h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 px-0.5 py-0.5 text-left font-normal hover:bg-transparent"
+          >
+            <div className="flex w-full items-center justify-between gap-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <Icon
-                  name={isSelected ? "ChevronDown" : "ChevronRight"}
-                  className="size-3 shrink-0 text-muted-foreground"
+                  name={isComposite ? "Layers" : "FolderGit"}
+                  className={
+                    isSelected
+                      ? "size-3.5 shrink-0 text-primary"
+                      : "size-3.5 shrink-0 text-muted-foreground"
+                  }
                 />
-                {isComposite ? (
-                  <Icon
-                    name="Layers"
-                    className="size-3 shrink-0 text-primary"
-                  />
-                ) : null}
                 <span
                   className={
                     proj.enabled
-                      ? "truncate font-medium text-foreground"
-                      : "truncate font-medium text-muted-foreground line-through"
+                      ? "truncate text-xs font-medium text-foreground"
+                      : "truncate text-xs font-medium text-muted-foreground"
                   }
                 >
                   {proj.displayName}
@@ -195,107 +220,100 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {!proj.enabled ? (
-                  <Badge
-                    variant="secondary"
-                    className="px-1 py-0 text-[10px]"
-                  >
+                  <Badge variant="secondary" className="px-1 py-0 text-[10px]">
                     关
                   </Badge>
-                ) : proj.pendingCandidateCount > 0 ? (
-                  <Badge
-                    variant="outline"
-                    className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
-                  >
-                    {proj.pendingCandidateCount}
-                  </Badge>
                 ) : null}
-                <Pill variant="outline" size="sm">
+                <span className="evolve-tabular text-[10px] text-muted-foreground">
                   {isComposite
                     ? `${proj.members.length}仓`
                     : `${proj.worktrees.length}wt`}
-                </Pill>
+                </span>
               </div>
-            </Button>
-          </CollapsibleTrigger>
+            </div>
+            <div className="flex w-full items-center justify-between gap-1 pl-5 text-[10px] text-muted-foreground">
+              <span className="truncate">
+                {metaSummary || "尚未沉淀知识"}
+              </span>
+              {proj.openSessionCount > 0 ? (
+                <span className="evolve-text-info shrink-0">
+                  {proj.openSessionCount} 会话
+                </span>
+              ) : null}
+            </div>
+          </Button>
 
-          <CollapsibleContent className="mt-1 space-y-0.5 pl-2">
-            {SECTION_ITEMS.map((sec) => {
-              const secActive = isSelected && route.section === sec.id;
-              return (
+          {proj.enabled && proj.pendingCandidateCount > 0 ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
                 <Button
-                  key={sec.id}
-                  variant={secActive ? "secondary" : "ghost"}
-                  onClick={() => navigateTo(proj.projectKey, sec.id)}
-                  className="h-auto w-full justify-between px-2 py-1 text-left text-xs font-normal"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => navigateTo(proj.projectKey, "memory")}
+                  aria-label={`进入 ${proj.displayName} 待审队列 (${proj.pendingCandidateCount})`}
+                  className="evolve-badge-warning evolve-tabular mt-0.5 h-5 min-w-5 shrink-0 rounded px-1.5 text-[10px] font-semibold hover:opacity-90"
                 >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <Icon name={sec.icon} className="size-3 shrink-0" />
-                    <span className="truncate">{sec.label}</span>
-                  </span>
-                  {sec.id === "memory" && proj.pendingCandidateCount > 0 ? (
-                    <span className="evolve-text-warning text-[10px] font-semibold">
-                      {proj.pendingCandidateCount}
-                    </span>
-                  ) : null}
-                  {sec.id === "wiki" && proj.wikiCount > 0 ? (
-                    <span className="text-[10px] text-muted-foreground">
-                      {proj.wikiCount}
-                    </span>
-                  ) : null}
+                  {proj.pendingCandidateCount}
                 </Button>
-              );
-            })}
+              </TooltipTrigger>
+              <TooltipContent>点击直达待审候选 ({proj.pendingCandidateCount})</TooltipContent>
+            </Tooltip>
+          ) : null}
+        </div>
 
+        {/* Selected Project Compact Context Bar: Members / Worktrees + Activation Toggle */}
+        {isSelected ? (
+          <div className="space-y-1.5 border-t border-border/60 px-2 py-1.5">
             {isComposite && proj.members.length > 0 ? (
-              <div className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5 pl-1">
-                <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                  挂载成员仓 ({proj.members.length})
+              <div className="space-y-1">
+                <div className="text-[10px] font-medium text-muted-foreground">
+                  联邦成员仓（点击进入）
                 </div>
-                {proj.members.slice(0, 6).map((m) => (
-                  <div
-                    key={m.dirName}
-                    className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground"
-                    title={`${m.memberDisplayName} (${m.memberPath})`}
-                  >
-                    <div className="flex min-w-0 items-center gap-1">
-                      <Icon name="FolderGit" className="size-3 shrink-0" />
-                      <span className="truncate font-mono text-[10px] text-foreground/90">
+                <div className="flex flex-wrap gap-1">
+                  {proj.members.slice(0, 8).map((m) => (
+                    <Button
+                      key={m.dirName}
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigateTo(m.memberProjectKey, "overview")}
+                      className="h-5 gap-1 px-1.5 font-mono text-[10px] font-normal"
+                    >
+                      <span
+                        className="max-w-[96px] truncate"
+                        title={`${m.memberDisplayName} (${m.memberPath})`}
+                      >
                         {m.dirName}
                       </span>
-                    </div>
-                    <Pill variant="outline" size="sm">
-                      {roleShortLabel(m.effectiveRole)}
-                    </Pill>
-                  </div>
-                ))}
+                      <span className="text-muted-foreground">
+                        {roleShortLabel(m.effectiveRole)}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
               </div>
             ) : !isComposite && proj.worktrees.length > 0 ? (
-              <div className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5 pl-1">
-                <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                  感知 Worktrees ({proj.worktrees.length})
-                </div>
-                {proj.worktrees.slice(0, 5).map((wt) => (
-                  <div
-                    key={wt.worktreeKey}
-                    className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground"
-                    title={wt.path}
-                  >
-                    <div className="flex min-w-0 items-center gap-1">
-                      <Icon name="GitBranch" className="size-3 shrink-0" />
-                      <span className="truncate font-mono text-[10px] text-foreground/90">
-                        {wt.branch ?? "HEAD"}
-                      </span>
-                    </div>
-                    <TruncateStart className="max-w-[90px] text-[10px] opacity-75">
-                      {wt.path}
-                    </TruncateStart>
-                  </div>
+              <div className="flex flex-wrap gap-1">
+                {proj.worktrees.slice(0, 4).map((wt) => (
+                  <span key={wt.worktreeKey} title={wt.path}>
+                    <Pill
+                      variant={wt.isMainWorktree ? "secondary" : "outline"}
+                      size="sm"
+                      className="max-w-[140px] truncate font-mono text-[10px]"
+                    >
+                      {wt.branch ?? "HEAD"}
+                    </Pill>
+                  </span>
                 ))}
+                {proj.worktrees.length > 4 ? (
+                  <Pill variant="outline" size="sm" className="text-[10px]">
+                    +{proj.worktrees.length - 4}
+                  </Pill>
+                ) : null}
               </div>
             ) : null}
 
-            <div className="mt-1.5 flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px] text-muted-foreground">
-              <span>在本项目启用</span>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>{proj.enabled ? "已在此项目开启" : "当前已暂停"}</span>
               <Switch
                 checked={proj.enabled}
                 disabled={togglingKey === proj.projectKey}
@@ -305,24 +323,32 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                 }
               />
             </div>
-          </CollapsibleContent>
-        </div>
-      </Collapsible>
+          </div>
+        ) : null}
+      </div>
     );
   };
 
   return (
     <TooltipProvider>
       <div
-        className="flex flex-col gap-2 px-2 py-2 text-xs"
+        className="flex h-full min-h-0 flex-col gap-1.5 text-xs"
         data-bb-plugin="evolve"
+        data-evolve-sidebar=""
       >
-        <div className="flex items-center justify-between gap-1.5 px-1">
-          <div className="flex items-center gap-1.5 min-w-0">
+        {/* Sidebar Header */}
+        <div className="flex items-center justify-between gap-1.5 px-2 pt-2">
+          <div className="flex min-w-0 items-center gap-1.5">
             <EvolveMarkGlyph className="size-3.5 shrink-0 text-primary" />
             <span className="truncate font-semibold text-foreground">
-              Evolve 外置库
+              Evolve
             </span>
+            <Badge
+              variant="secondary"
+              className="evolve-tabular px-1 py-0 text-[10px] font-normal"
+            >
+              v{data?.diagnostics.upstreamVersion ?? "0.10.0"}
+            </Badge>
           </div>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -332,7 +358,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                 className="size-6 shrink-0"
                 disabled={syncing}
                 onClick={handleSync}
-                aria-label="同步 BB 项目与 Worktrees"
+                aria-label="扫描 BB 项目与 Worktrees"
               >
                 <Icon
                   name={syncing ? "Loading" : "FolderSync"}
@@ -344,18 +370,74 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
           </Tooltip>
         </div>
 
-        <div className="px-1">
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤项目 / 分支 / 路径..."
-            className="h-7 text-xs"
-          />
+        {/* Global Pending Inbox Shortcut */}
+        {totalPending > 0 ? (
+          <div className="px-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleJumpFirstPending}
+              className="evolve-surface-warning h-7 w-full justify-between px-2 text-[11px] font-medium"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <Icon name="Pin" className="evolve-text-warning size-3 shrink-0" />
+                <span className="truncate">
+                  待审收件箱 ({projectsWithPending.length} 项目)
+                </span>
+              </span>
+              <span className="evolve-text-warning evolve-tabular shrink-0 font-semibold">
+                {totalPending}
+              </span>
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Filter Input + Quick Pending Toggle */}
+        <div className="space-y-1.5 px-2">
+          <div className="relative">
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="过滤项目 / 分支 / 成员仓..."
+              className="h-7 pr-6 text-xs"
+            />
+            {filter ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setFilter("")}
+                aria-label="清空过滤"
+                className="absolute right-0.5 top-0.5 size-6 text-muted-foreground"
+              >
+                <Icon name="X" className="size-3" />
+              </Button>
+            ) : null}
+          </div>
+          {totalPending > 0 ? (
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant={!onlyPending ? "secondary" : "ghost"}
+                onClick={() => setOnlyPending(false)}
+                className="h-6 flex-1 px-1.5 text-[11px] font-normal"
+              >
+                全部 ({enabledProjects.length})
+              </Button>
+              <Button
+                size="sm"
+                variant={onlyPending ? "secondary" : "ghost"}
+                onClick={() => setOnlyPending(true)}
+                className="h-6 flex-1 px-1.5 text-[11px] font-normal"
+              >
+                仅看有待审 ({projectsWithPending.length})
+              </Button>
+            </div>
+          ) : null}
         </div>
 
         {actionError ? (
-          <Alert variant="destructive" className="mx-1 px-2 py-1.5">
-            <AlertDescription className="text-[11px] break-all">
+          <Alert variant="destructive" className="mx-2 px-2 py-1.5">
+            <AlertDescription className="break-all text-[11px]">
               {actionError}
             </AlertDescription>
           </Alert>
@@ -364,24 +446,28 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
         <Separator />
 
         <ScrollArea
-          className="min-h-0 flex-1"
+          className="min-h-0 w-full flex-1"
           viewportProps={{
-            className: "max-h-[calc(100dvh-13rem)] h-auto overscroll-contain",
+            className: "h-full max-h-[calc(100dvh-11rem)] overscroll-contain",
           }}
           data-evolve-scroll=""
         >
-          <div className="space-y-1.5 pr-1">
+          <div className="space-y-1 py-0.5 pl-2 pr-3">
             {loading && topLevelProjects.length === 0 ? (
               <div className="space-y-2 p-1">
-                <Skeleton className="h-7 w-full" />
-                <Skeleton className="h-7 w-full" />
-                <Skeleton className="h-7 w-4/5" />
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-4/5" />
               </div>
             ) : filtered.length === 0 ? (
               <EmptyStatePanel className="mx-1 py-4 text-xs">
-                {topLevelProjects.length > 0 && enabledProjects.length === 0 && !showDisabled
-                  ? "所有项目当前均已关闭 Evolve；可点击下方“显示未开启”勾选开启。"
-                  : "未找到匹配项目。打开任意项目对话或点击上方同步。"}
+                {onlyPending
+                  ? "当前没有含待审候选的项目。"
+                  : topLevelProjects.length > 0 &&
+                      enabledProjects.length === 0 &&
+                      !showDisabled
+                    ? "所有项目当前均已关闭；点击下方“未开启”可快速恢复。"
+                    : "未找到匹配项目。打开任意项目对话或点击上方扫描。"}
               </EmptyStatePanel>
             ) : compositeProjects.length > 0 ? (
               <div className="space-y-2">
@@ -389,25 +475,25 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
                   <div className="px-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                     多仓工作区 ({compositeProjects.length})
                   </div>
-                  {compositeProjects.map(renderProjectCard)}
+                  {compositeProjects.map(renderProjectRow)}
                 </div>
                 {standaloneProjects.length > 0 ? (
                   <div className="space-y-1 border-t border-border/60 pt-1.5">
                     <div className="px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                       代码仓与目录 ({standaloneProjects.length})
                     </div>
-                    {standaloneProjects.map(renderProjectCard)}
+                    {standaloneProjects.map(renderProjectRow)}
                   </div>
                 ) : null}
               </div>
             ) : (
-              filtered.map(renderProjectCard)
+              filtered.map(renderProjectRow)
             )}
           </div>
         </ScrollArea>
 
         <Separator />
-        <div className="flex items-center justify-between gap-1 px-1 text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between gap-1 px-2 pb-1.5 pt-0.5 text-[11px] text-muted-foreground">
           {disabledCount > 0 ? (
             <Button
               size="sm"
@@ -415,14 +501,14 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
               className="h-6 px-1.5 text-[11px]"
               onClick={() => setShowDisabled((v) => !v)}
             >
-              {showDisabled ? "隐藏未开启" : `未开启 (${disabledCount})`}
+              {showDisabled ? "隐藏未开启" : `显示未开启 (${disabledCount})`}
             </Button>
           ) : (
-            <span>已开启 {enabledProjects.length} 个项目</span>
+            <span className="evolve-tabular">
+              已开启 {enabledProjects.length} 项目
+            </span>
           )}
-          <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-            v{data?.diagnostics.upstreamVersion ?? "0.8.3"}
-          </Badge>
+          <span className="text-[10px] opacity-75">外置 0 侵入</span>
         </div>
       </div>
     </TooltipProvider>

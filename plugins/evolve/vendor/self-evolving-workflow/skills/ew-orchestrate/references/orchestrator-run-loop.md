@@ -4,7 +4,7 @@ Use the bundled `evolve` CLI (in this source checkout, run `node dist/workflow-c
 
 ## Start and Dispatch
 
-1. **Install & validate**: Run `evolve skill install` (`--scope project --yes` for project setup), **commit Skill packages to Git `HEAD`** so Runs bind cleanly (for **pre-Git bootstrap** in a directory without `.git` or `HEAD`, run `git init`, `evolve skill install --scope project --yes`, and create the initial commit with installed Skill packages before `evolve session create`), list docs via `evolve skill workflows`, and validate contracts via `evolve skill validate <command>`.
+1. **Install & validate**: Run `evolve skill install` (`--scope project --yes` for project setup), **commit Skill packages to Git `HEAD`** so Runs bind cleanly (for **pre-Git bootstrap** in a directory without `.git` or `HEAD`, run `git init`, `evolve skill install --scope project --yes`, and create the initial commit with installed Skill packages before `evolve session create`), list docs via `evolve skill workflows`, and validate contracts via `evolve skill validate <command>` once after Skill edits or during preflight (avoid redundant validation before every Run step on an unchanged `HEAD`).
 2. **Open Session & chain**:
    - Argument-free chain: `evolve session create "<objective>" --id <session> [--definition-of-done "<text>"] [--boundary-contract '<json>'] [--goals '<json>'] [--auto] [--goal-mode] --chain "ew-analyze,ew-plan,ew-execute,ew-verify"`.
    - Step with args / retries / gates: `evolve session step add --session <session> --step-id <id> --command <command> [--arg "<val>" ...] [--retry-max <n>] [--goal-ref <id>] [--stage <name>] [--decision-ref <id>] [--after-step <id>]` (pass `-`-prefixed values as `--arg=VALUE`).

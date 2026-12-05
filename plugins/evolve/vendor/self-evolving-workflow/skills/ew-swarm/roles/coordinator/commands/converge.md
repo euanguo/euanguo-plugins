@@ -27,7 +27,25 @@ Save the complete stdout JSON, including `_meta`, to `{run_dir}/outputs/swarm-re
 
 ### Step 2: Dispatch analyst worker
 
-Dispatch an `analyst` worker via the host parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)) — note `analyst` produces `.md`, so it does **not** enter the `.json`-only `evolve run task` roster. Instruct it to read `roles/analyst/role.md` (`evolve run read skill <run-id> roles/analyst/role.md --from SKILL.md --session <canonical-session-id>` in a Run), pass `run_dir`, `team_dir`, `outputs/swarm-report.json`, `work/team/best.json`, `work/team/trails/*.jsonl`, and `<config.ant_prompt.objective>` to synthesize `outputs/best-solution.md`, and wait/join for completion.
+Dispatch a fresh `analyst` worker via the host parallel subagent capability (see [host-adapters.md](../../../references/host-adapters.md)) — note `analyst` produces `.md`, so it does **not** enter the `.json`-only `evolve run task` roster. Pass only self-contained sparse pointers (never copy-paste `swarm-report.json` or trail contents into the prompt), and wait/join for completion:
+
+```text
+## Role Assignment
+role: analyst
+role_spec: roles/analyst/role.md
+role_read_cmd: evolve run read skill <run-id> roles/analyst/role.md --from SKILL.md --session <canonical-session-id>
+run_dir: <run_dir>
+team_dir: {run_dir}/work/team
+objective: <config.ant_prompt.objective>
+inputs:
+  - {run_dir}/outputs/swarm-report.json
+  - {run_dir}/work/team/best.json
+  - {run_dir}/work/team/trails/*.jsonl
+  - {run_dir}/outputs/<best_ant_id_lower>.json
+output_path: {run_dir}/outputs/best-solution.md
+must_not_touch: best.json, trails/, pheromone/, outputs/swarm-report.json, outputs/ant-*.json, team-session.json
+done_criteria: Synthesize best-solution.md with swarm-best-solution/1.0 YAML frontmatter, cross-checked against best.json and trails/*.jsonl
+```
 
 ### Step 3: Verify analyst deliverable & preflight
 
@@ -40,6 +58,7 @@ If missing -> ask user via host structured user-prompt capability (see [host-ada
 ```text
   +- Run lifecycle completion:
   |   - Read session_id and run_id from team-session.json.run
+  |   - Land any remaining isolated worker edits and close/join active worker handles per host-adapters.md
   |   - Write {run_dir}/report.md with frontmatter (verdict/summary/constraints/decisions/concerns; constraints/decisions = {text,status} objects, id auto-derived)
   |   - Before requesting completion, merge-write team status="completed", converged_at=<iso8601>, convergence_reason=<triggered_by>, preserving run; log the final state_update now. If preflight/completion is blocked, leave it unsealed and merge-write status="paused" with the blocker.
   |   - If self-started, run `evolve run complete <run_id> --session <session-id> --actor <actor> --expected-orchestration-revision <rev> --expected-run-revision <rev> --summary "<summary>" --verdict done` (and `evolve session complete --session <session-id> --actor <actor> --expected-orchestration-revision <rev>` when the chain is terminal; follow `evolve skill workflows show session-run`); if orchestrator-dispatched, do NOT seal here — return control and deliverables to the claim-holding orchestrator.
@@ -48,7 +67,7 @@ If missing -> ask user via host structured user-prompt capability (see [host-ada
 
 ### Step 4: Build completion summary
 
-```
+```text
 [coordinator] ============================================
 [coordinator] SWARM CONVERGED
 [coordinator]
@@ -83,7 +102,7 @@ The final team state and state_update were written before completion in Step 3.5
 ### Step 6: Completion action (interactive)
 
 Ask the user via host structured user-prompt capability (see [host-adapters.md](../../../references/host-adapters.md)) to choose one of:
-- **Archive & Finalize (Recommended)** — Close/join active worker handles; output final summary; preserve the sealed Run directory and evidence without deleting files.
+- **Archive & Finalize (Recommended)** — Close/join active worker handles (and emit host terminal `[done]` summary if applicable); output final summary; preserve the sealed Run directory and evidence without deleting files.
 - **Keep Active** — Keep team available for read-only inspection; follow-up work requires a fresh Run.
 - **Export Best Solution** — Prompt for target path, copy `best-solution.md` + `best.json`, then Archive & Finalize.
 - **Run Another Round** — Prompt for additional `K`, then follow the fresh-Run handoff below (never reset or iterate in the completed Run).
@@ -94,6 +113,8 @@ Ask the user via host structured user-prompt capability (see [host-adapters.md](
 | Keep Active | Keep the live team for read-only inspection; output fresh-Run follow-up instructions; do not change completed team state |
 | Export Best Solution | Ask target path; copy best-solution.md + best.json; then Archive & Finalize |
 | Run Another Round | Ask additional K; follow the fresh-Run handoff below; never reset or iterate in the completed Run |
+
+*Done when*: `outputs/swarm-report.json` and `outputs/best-solution.md` exist and pass `evolve run check`, active workers are closed cleanly, `team-session.json` is finalized, Run completion is handled per ownership, and the user's chosen completion action finishes.
 
 ### Fresh-Run handoff for another round
 

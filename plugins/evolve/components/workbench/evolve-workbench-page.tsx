@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type PluginNavPanelProps,
   useBbNavigate,
@@ -15,10 +15,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-ui/dialog";
-import { EmptyStatePanel } from "@bb-ui/empty-state";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
+import { EmptyState, EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Pill } from "@bb-ui/pill";
 import { RenameDialog, useNameValidation } from "@bb-ui/rename-dialog";
+import { ScrollArea } from "@bb-ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -32,6 +41,12 @@ import {
   useEvolveDashboard,
   useEvolveProjectDetail,
 } from "../../hooks/use-evolve-data.ts";
+import type {
+  CodeSymbolHitDto,
+  MemoryItemDto,
+  WikiPageSummaryDto,
+} from "../../lib/schemas/evolve.ts";
+import { getKindMeta } from "../../lib/ui/format.ts";
 import {
   EVOLVE_PANEL_PATH,
   type EvolveSection,
@@ -41,6 +56,7 @@ import {
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ProjectActivationManager } from "../settings/project-activation-manager.tsx";
 import { CodegraphView } from "./codegraph-view.tsx";
+import { HealthView } from "./health-view.tsx";
 import { MemoryView } from "./memory-view.tsx";
 import { OverviewView } from "./overview-view.tsx";
 import { RulesSkillsView } from "./rules-skills-view.tsx";
@@ -75,16 +91,103 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Cross-tab focus handoff (e.g. HealthView lint target -> WikiView / MemoryView)
+  const [focusedWikiId, setFocusedWikiId] = useState<string | null>(null);
+  const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(null);
+  const [focusedCodeQuery, setFocusedCodeQuery] = useState<string | null>(null);
+
+  // Unified Command Search (Cmd/Ctrl+K)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchHits, setSearchHits] = useState<{
+    memories: MemoryItemDto[];
+    wiki: WikiPageSummaryDto[];
+    code: CodeSymbolHitDto[];
+  } | null>(null);
+
   const renameValidation = useNameValidation({
     emptyMessage: "显示名称不能为空",
     maxLength: { limit: 80, message: "显示名称最多 80 个字符" },
   });
+
+  // Keyboard shortcut Cmd/Ctrl+K inside Evolve workbench
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (!activeProjectKey) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeProjectKey]);
+
+  // Debounced unified search when dialog is open
+  useEffect(() => {
+    if (!searchOpen || !activeProjectKey) return;
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchHits(null);
+      setSearching(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSearching(true);
+      void rpc
+        .call("quickRecallUnified", {
+          projectKey: activeProjectKey,
+          query: trimmed,
+          limit: 6,
+        })
+        .then((res) => setSearchHits(res))
+        .catch(() => setSearchHits({ memories: [], wiki: [], code: [] }))
+        .finally(() => setSearching(false));
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [activeProjectKey, rpc, searchOpen, searchQuery]);
 
   const diagnostics = dashboard.data?.diagnostics;
   const settings = dashboard.data?.settings;
   const switcherProjects = allProjects.filter(
     (p) => (!p.isImplicitMember && p.enabled) || p.projectKey === activeProjectKey,
   );
+
+  const setProject = (projectKey: string) => {
+    setActionError(null);
+    setFocusedWikiId(null);
+    setFocusedMemoryId(null);
+    setFocusedCodeQuery(null);
+    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
+      subPath: formatEvolveSubPath(projectKey, route.section),
+    });
+  };
+
+  const setSection = (section: EvolveSection) => {
+    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
+      subPath: formatEvolveSubPath(activeProjectKey, section),
+    });
+  };
+
+  const navigateToWikiPage = (pageId: string) => {
+    setFocusedWikiId(pageId);
+    setSection("wiki");
+  };
+
+  const navigateToMemoryItem = (memoryId: string) => {
+    setFocusedMemoryId(memoryId);
+    setSection("memory");
+  };
+
+  const navigateToCodeSymbol = (symbolName: string) => {
+    setFocusedCodeQuery(symbolName);
+    setSection("codegraph");
+  };
 
   const handleToggleCurrentProject = async (enabled: boolean) => {
     if (!activeProjectKey) return;
@@ -102,19 +205,6 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
     } finally {
       setEnablingCurrent(false);
     }
-  };
-
-  const setProject = (projectKey: string) => {
-    setActionError(null);
-    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
-      subPath: formatEvolveSubPath(projectKey, route.section),
-    });
-  };
-
-  const setSection = (section: EvolveSection) => {
-    navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
-      subPath: formatEvolveSubPath(activeProjectKey, section),
-    });
   };
 
   const handleSetupRuntime = async () => {
@@ -182,57 +272,50 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
     }
   };
 
+  const currentProject = detailState.data?.project ?? null;
+  const totalSearchHits =
+    (searchHits?.memories.length ?? 0) +
+    (searchHits?.wiki.length ?? 0) +
+    (searchHits?.code.length ?? 0);
+
   return (
     <div
       className="h-full min-h-0 w-full overflow-y-auto overflow-x-hidden"
       data-bb-plugin="evolve"
     >
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 lg:p-6">
-        {/* Top Workbench Bar */}
-        <div className="flex flex-col gap-3 border-b border-border pb-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-lg font-semibold text-foreground">
-                {detailState.data?.project.displayName ?? "Evolve 无侵入知识与工作流引擎"}
-              </h1>
-              {detailState.data?.project ? (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-6 shrink-0"
-                  aria-label="重命名显示名称"
-                  onClick={handleOpenRename}
-                >
-                  <Icon name="Edit" className="size-3.5 text-muted-foreground" />
-                </Button>
-              ) : null}
-              {detailState.data?.project.topology === "composite-workspace" ? (
-                <Badge variant="outline" className="evolve-badge-info border-0">
-                  <Icon name="Layers" className="mr-1 size-3" />
-                  多仓联邦 ({detailState.data.project.members.length} 仓)
-                </Badge>
-              ) : null}
-              <Badge className="evolve-badge-success border-0">
-                <Icon name="Lock" className="mr-1 size-3" />
-                零侵入外置库
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 p-3 sm:p-4 lg:p-5">
+        {/* Compact Single-Row Command Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="truncate text-base font-semibold text-foreground sm:text-lg">
+              {currentProject?.displayName ?? "Evolve"}
+            </h1>
+            {currentProject?.topology === "composite-workspace" ? (
+              <Badge
+                variant="outline"
+                className="evolve-badge-info shrink-0 border-0 text-[11px]"
+              >
+                <Icon name="Layers" className="mr-1 size-3" />
+                {currentProject.members.length} 仓联邦
               </Badge>
-              {diagnostics ? (
-                <Badge variant="outline" className="font-mono text-[11px]">
-                  {diagnostics.upstreamName}@{diagnostics.upstreamVersion}
-                </Badge>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              内置并桥接上游 self-evolving-workflow，同一项目与全部 Git Worktrees 共享外置 Memory / Wiki / Rule Overlays / Sessions / CodeGraph
-            </p>
+            ) : null}
+            {detailState.refreshing || dashboard.refreshing ? (
+              <Icon
+                name="Loading"
+                className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+              />
+            ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {switcherProjects.length > 0 && activeProjectKey ? (
               <Select value={activeProjectKey} onValueChange={setProject}>
-                <SelectTrigger className="h-8 w-full min-w-[180px] text-xs sm:w-52">
+                <SelectTrigger className="h-8 w-44 text-xs sm:w-52">
                   <div className="flex min-w-0 items-center gap-1.5 truncate">
-                    <Icon name="FolderGit" className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon
+                      name="FolderGit"
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
                     <span className="truncate">
                       <SelectValue placeholder="切换项目" />
                     </span>
@@ -240,236 +323,508 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
                   {switcherProjects.map((p) => (
-                    <SelectItem key={p.projectKey} value={p.projectKey} className="text-xs">
+                    <SelectItem
+                      key={p.projectKey}
+                      value={p.projectKey}
+                      className="text-xs"
+                    >
                       {p.displayName} (
                       {p.topology === "composite-workspace"
-                        ? `${p.members.length} 仓`
+                        ? `${p.members.length}仓`
                         : `${p.worktrees.length}wt`}
-                      {p.enabled ? "" : " · 已关闭"})
+                      {p.enabled ? "" : " · 关"})
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             ) : null}
+
+            {activeProjectKey ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1.5 text-xs"
+                onClick={() => setSearchOpen(true)}
+              >
+                <Icon name="Search" className="size-3.5" />
+                <span>全局检索</span>
+                <kbd className="hidden rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground sm:inline">
+                  ⌘K
+                </kbd>
+              </Button>
+            ) : null}
+
             <Button
               size="sm"
               variant="outline"
+              className="h-8 text-xs"
               onClick={() => setScopeOpen(true)}
             >
               <Icon name="SlidersHorizontal" className="mr-1 size-3.5" />
-              开启项目 ({enabledProjects.length}/{topLevelProjects.length})
+              项目 ({enabledProjects.length}/{topLevelProjects.length})
             </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={syncing}
-              onClick={handleSyncProjects}
-            >
-              <Icon
-                name={syncing ? "Loading" : "FolderSync"}
-                className={syncing ? "mr-1 size-3.5 animate-spin" : "mr-1 size-3.5"}
-              />
-              扫描 Worktrees
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                dashboard.refresh();
-                detailState.refresh();
-              }}
-            >
-              <Icon name="Clock" className="mr-1 size-3.5" />
-              刷新状态
-            </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon"
+                  variant="outline"
+                  className="size-8"
+                  aria-label="更多操作"
+                >
+                  <Icon name="MoreHorizontal" className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" data-bb-plugin="evolve">
+                <DropdownMenuItem
+                  disabled={syncing}
+                  onClick={() => void handleSyncProjects()}
+                >
+                  <Icon
+                    name={syncing ? "Loading" : "FolderSync"}
+                    className={
+                      syncing
+                        ? "mr-2 size-3.5 animate-spin"
+                        : "mr-2 size-3.5"
+                    }
+                  />
+                  扫描项目与 Worktrees
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    dashboard.refresh();
+                    detailState.refresh();
+                  }}
+                >
+                  <Icon name="RotateCcw" className="mr-2 size-3.5" />
+                  刷新当前状态
+                </DropdownMenuItem>
+                {currentProject ? (
+                  <>
+                    <DropdownMenuItem onClick={handleOpenRename}>
+                      <Icon name="Edit" className="mr-2 size-3.5" />
+                      重命名显示名称
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={enablingCurrent}
+                      onClick={() =>
+                        void handleToggleCurrentProject(!currentProject.enabled)
+                      }
+                    >
+                      <Icon name="Pin" className="mr-2 size-3.5" />
+                      {currentProject.enabled
+                        ? "在本项目暂停 Evolve"
+                        : "在本项目开启 Evolve"}
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={settingUp}
+                  onClick={() => void handleSetupRuntime()}
+                >
+                  <Icon name="Code" className="mr-2 size-3.5" />
+                  {settingUp ? "安装原生运行时中..." : "安装 / 修复原生运行时"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
         {/* Project Disabled Banner */}
-        {detailState.data && !detailState.data.project.enabled ? (
+        {currentProject && !currentProject.enabled ? (
           <Alert>
             <Icon name="Info" className="size-4" />
-            <AlertTitle>本项目当前未开启 Evolve</AlertTitle>
+            <AlertTitle className="text-xs">本项目当前未开启 Evolve</AlertTitle>
             <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>
-                Agent 上下文与工具注入、Closeout 自动捕获均已暂停，也不会占用默认侧栏列表。
+                Agent 上下文与工具注入、Closeout 自动捕获均已暂停，外置历史数据安全保留。
               </span>
               <Button
                 size="sm"
+                className="h-7 text-xs"
                 disabled={enablingCurrent}
                 onClick={() => void handleToggleCurrentProject(true)}
               >
-                {enablingCurrent ? "开启中..." : "在本项目开启 Evolve"}
+                {enablingCurrent ? "开启中..." : "立即开启"}
               </Button>
             </AlertDescription>
           </Alert>
         ) : null}
 
-      {/* Upstream Native Binary Health Banner */}
-      {diagnostics && (!diagnostics.upstreamLoaded || !diagnostics.codegraphAvailable) ? (
-        <Alert>
-          <Icon name="AlertTriangle" className="size-4" />
-          <AlertTitle>
-            {!diagnostics.upstreamLoaded
-              ? "检测到上游原生分词依赖尚未初始化（--omit=optional 环境）"
-              : "宿主机 CodeGraph 原生库待安装（Memory / Wiki / Rules 已就绪）"}
-          </AlertTitle>
-          <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span>
-              点击右侧按钮可将 <code className="font-mono">@node-rs/jieba</code> 与{" "}
-              <code className="font-mono">@colbymchenry/codegraph</code> 原生包安装到 BB 插件私有目录中（绝不写入业务仓库）。
-            </span>
-            <Button
-              size="sm"
-              disabled={settingUp}
-              onClick={handleSetupRuntime}
-            >
-              {settingUp ? "安装中..." : "一键安装原生运行时"}
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {/* Error State (never swallow RPC failures as empty screen) */}
-      {dashboard.error || detailState.error || actionError ? (
-        <Alert variant="destructive">
-          <Icon name="AlertCircle" className="size-4" />
-          <AlertTitle>Evolve 操作或数据加载失败</AlertTitle>
-          <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="break-all">
-              {actionError ?? detailState.error ?? dashboard.error}
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setActionError(null);
-                dashboard.refresh();
-                detailState.refresh();
-              }}
-            >
-              重试加载
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {/* Main Content */}
-      {dashboard.loading && !dashboard.data ? (
-        <div className="space-y-3">
-          <Skeleton className="h-10 w-96" />
-          <Skeleton className="h-44 w-full" />
-        </div>
-      ) : !activeProjectKey ? (
-        <EmptyStatePanel className="py-12">
-          <div className="mx-auto max-w-md space-y-3 text-center">
-            <p className="text-sm font-medium text-foreground">
-              {topLevelProjects.length > 0
-                ? "当前没有开启 Evolve 的项目"
-                : "尚未发现已绑定的 BB 项目"}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {topLevelProjects.length > 0
-                ? `已检测到 ${topLevelProjects.length} 个 BB 项目，请勾选需要开启 Evolve 的项目；其余项目将保持静默并从侧栏隐藏。`
-                : "点击上方“扫描 Worktrees”或打开任意项目线程，Evolve 将在不改动项目任何文件的前提下建立外置知识库。"}
-            </p>
-            {topLevelProjects.length > 0 ? (
-              <Button size="sm" onClick={() => setScopeOpen(true)}>
-                选择要开启的项目 ({topLevelProjects.length})
+        {/* Upstream Native Binary Health Banner */}
+        {diagnostics &&
+        (!diagnostics.upstreamLoaded || !diagnostics.codegraphAvailable) ? (
+          <Alert>
+            <Icon name="AlertTriangle" className="size-4" />
+            <AlertTitle className="text-xs">
+              {!diagnostics.upstreamLoaded
+                ? "检测到上游原生分词依赖尚未初始化"
+                : "宿主机 CodeGraph 原生库待初始化（记忆/Wiki/规则已就绪）"}
+            </AlertTitle>
+            <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                将在 BB 插件私有目录中安装原生依赖，绝不写入业务仓库。
+              </span>
+              <Button
+                size="sm"
+                className="h-7 text-xs"
+                disabled={settingUp}
+                onClick={() => void handleSetupRuntime()}
+              >
+                {settingUp ? "安装中..." : "一键安装"}
               </Button>
-            ) : (
-              <Button size="sm" onClick={handleSyncProjects} disabled={syncing}>
-                立即扫描并建立外置库
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {/* Error Banner */}
+        {dashboard.error || detailState.error || actionError ? (
+          <Alert variant="destructive">
+            <Icon name="AlertCircle" className="size-4" />
+            <AlertTitle className="text-xs">Evolve 操作或数据加载失败</AlertTitle>
+            <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="break-all">
+                {actionError ?? detailState.error ?? dashboard.error}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => {
+                  setActionError(null);
+                  dashboard.refresh();
+                  detailState.refresh();
+                }}
+              >
+                重试
               </Button>
-            )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {/* Main Workspace */}
+        {dashboard.loading && !dashboard.data ? (
+          <div className="space-y-3">
+            <Skeleton className="h-9 w-96" />
+            <Skeleton className="h-44 w-full" />
           </div>
-        </EmptyStatePanel>
-      ) : detailState.loading && !detailState.data ? (
-        <div className="space-y-3">
-          <Skeleton className="h-10 w-96" />
-          <Skeleton className="h-48 w-full" />
-        </div>
-      ) : detailState.data ? (
-        <Tabs
-          value={route.section}
-          onValueChange={(val) => setSection(val as EvolveSection)}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 sm:w-fit">
-            <TabsTrigger value="overview">总览</TabsTrigger>
-            <TabsTrigger value="memory">
-              记忆 & 待审
-              {detailState.data.pendingCandidates.length > 0
-                ? ` (${detailState.data.pendingCandidates.length})`
-                : ""}
-            </TabsTrigger>
-            <TabsTrigger value="wiki">
-              外置 Wiki ({detailState.data.wikiPages.length})
-            </TabsTrigger>
-            <TabsTrigger value="rules">
-              规则 & Skills ({detailState.data.overlays.length})
-            </TabsTrigger>
-            <TabsTrigger value="sessions">
-              Sessions ({detailState.data.sessions.length})
-            </TabsTrigger>
-            <TabsTrigger value="codegraph">CodeGraph</TabsTrigger>
-          </TabsList>
+        ) : !activeProjectKey ? (
+          <EmptyStatePanel className="py-12">
+            <div className="mx-auto max-w-md space-y-3 text-center">
+              <p className="text-sm font-medium text-foreground">
+                {topLevelProjects.length > 0
+                  ? "当前没有开启 Evolve 的项目"
+                  : "尚未发现已绑定的 BB 项目"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {topLevelProjects.length > 0
+                  ? `已检测到 ${topLevelProjects.length} 个项目，选择需要开启的项目即可启用外置知识库。`
+                  : "点击下方按钮扫描 BB 项目与 Worktrees，Evolve 将在不改动业务仓任何文件的前提下初始化外置库。"}
+              </p>
+              {topLevelProjects.length > 0 ? (
+                <Button size="sm" onClick={() => setScopeOpen(true)}>
+                  选择要开启的项目 ({topLevelProjects.length})
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => void handleSyncProjects()}
+                  disabled={syncing}
+                >
+                  立即扫描项目
+                </Button>
+              )}
+            </div>
+          </EmptyStatePanel>
+        ) : detailState.loading && !detailState.data ? (
+          <div className="space-y-3">
+            <Skeleton className="h-9 w-96" />
+            <Skeleton className="h-48 w-full" />
+          </div>
+        ) : detailState.data ? (
+          <Tabs
+            value={route.section}
+            onValueChange={(val) => setSection(val as EvolveSection)}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 sm:w-fit">
+              <TabsTrigger value="overview" className="text-xs">
+                总览
+              </TabsTrigger>
+              <TabsTrigger value="memory" className="gap-1.5 text-xs">
+                <span>待审 & 记忆</span>
+                {detailState.data.pendingCandidates.length > 0 ? (
+                  <Badge
+                    variant="outline"
+                    className="evolve-badge-warning evolve-tabular border-0 px-1.5 py-0 text-[10px]"
+                  >
+                    {detailState.data.pendingCandidates.length}
+                  </Badge>
+                ) : (
+                  <span className="evolve-tabular text-[10px] text-muted-foreground">
+                    {detailState.data.memories.length}
+                  </span>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="wiki" className="gap-1.5 text-xs">
+                <span>Wiki</span>
+                <span className="evolve-tabular text-[10px] text-muted-foreground">
+                  {detailState.data.wikiPages.length}
+                </span>
+                {detailState.data.pendingWikiChangesCount > 0 ? (
+                  <Badge
+                    variant="outline"
+                    className="evolve-badge-warning evolve-tabular border-0 px-1 py-0 text-[10px]"
+                  >
+                    +{detailState.data.pendingWikiChangesCount}
+                  </Badge>
+                ) : null}
+              </TabsTrigger>
+              <TabsTrigger value="rules" className="gap-1.5 text-xs">
+                <span>规则 & 技能</span>
+                <span className="evolve-tabular text-[10px] text-muted-foreground">
+                  {detailState.data.project.activeOverlayCount}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="health" className="gap-1.5 text-xs">
+                <span>洞察 & 导出</span>
+                {detailState.data.unresolvedConflictsCount > 0 ? (
+                  <Badge
+                    variant="outline"
+                    className="evolve-badge-danger evolve-tabular border-0 px-1.5 py-0 text-[10px]"
+                  >
+                    {detailState.data.unresolvedConflictsCount}
+                  </Badge>
+                ) : null}
+              </TabsTrigger>
+              <TabsTrigger value="sessions" className="gap-1.5 text-xs">
+                <span>Sessions</span>
+                <span className="evolve-tabular text-[10px] text-muted-foreground">
+                  {detailState.data.sessions.length}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="codegraph" className="text-xs">
+                CodeGraph
+              </TabsTrigger>
+            </TabsList>
 
-          <TabsContent value="overview" className="mt-4">
-            <OverviewView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              onNavigateSection={setSection}
-              onSelectProject={setProject}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
+            <TabsContent value="overview" className="mt-3">
+              <OverviewView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                onNavigateSection={setSection}
+                onSelectProject={setProject}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
 
-          <TabsContent value="memory" className="mt-4">
-            <MemoryView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
+            <TabsContent value="memory" className="mt-3">
+              <MemoryView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                initialHighlightId={focusedMemoryId}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
 
-          <TabsContent value="wiki" className="mt-4">
-            <WikiView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
+            <TabsContent value="wiki" className="mt-3">
+              <WikiView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                initialPageId={focusedWikiId}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
 
-          <TabsContent value="rules" className="mt-4">
-            <RulesSkillsView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
+            <TabsContent value="rules" className="mt-3">
+              <RulesSkillsView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
 
-          <TabsContent value="sessions" className="mt-4">
-            <SessionsView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
+            <TabsContent value="health" className="mt-3">
+              <HealthView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                onNavigateWiki={navigateToWikiPage}
+                onNavigateMemory={navigateToMemoryItem}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
 
-          <TabsContent value="codegraph" className="mt-4">
-            <CodegraphView
-              key={detailState.data.project.projectKey}
-              detail={detailState.data}
-              codegraphAvailable={diagnostics?.codegraphAvailable ?? false}
-              codegraphError={diagnostics?.codegraphError ?? null}
-              onRefresh={detailState.refresh}
-            />
-          </TabsContent>
-        </Tabs>
-      ) : null}
+            <TabsContent value="sessions" className="mt-3">
+              <SessionsView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
+
+            <TabsContent value="codegraph" className="mt-3">
+              <CodegraphView
+                key={detailState.data.project.projectKey}
+                detail={detailState.data}
+                codegraphAvailable={diagnostics?.codegraphAvailable ?? false}
+                codegraphError={diagnostics?.codegraphError ?? null}
+                initialQuery={focusedCodeQuery}
+                onRefresh={detailState.refresh}
+              />
+            </TabsContent>
+          </Tabs>
+        ) : null}
       </div>
 
+      {/* Unified Cross-Source Search Dialog (Cmd+K) */}
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent className="max-w-xl" data-bb-plugin="evolve">
+          <DialogHeader>
+            <DialogTitle className="text-sm">
+              跨源检索 · {currentProject?.displayName ?? "当前项目"}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              同时检索工作记忆、外置 Wiki 与 CodeGraph 符号，点击直达对应视图
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="relative">
+              <Input
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="输入关键词、约束概念或函数符号名..."
+                className="h-9 pr-8 text-xs"
+              />
+              {searching ? (
+                <Icon
+                  name="Loading"
+                  className="absolute right-2.5 top-2.5 size-4 animate-spin text-muted-foreground"
+                />
+              ) : null}
+            </div>
+
+            <ScrollArea
+              viewportProps={{
+                className: "max-h-80 h-auto overscroll-contain",
+              }}
+            >
+              {!searchQuery.trim() ? (
+                <EmptyState
+                  icon="Search"
+                  message="输入关键词开始实时跨源检索。"
+                />
+              ) : searchHits && totalSearchHits === 0 && !searching ? (
+                <EmptyState
+                  icon="Search"
+                  message={`未找到与「${searchQuery.trim()}」相关的记忆、Wiki 或符号。`}
+                />
+              ) : searchHits ? (
+                <div className="space-y-3 pr-3">
+                  {searchHits.wiki.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        Wiki 条目 ({searchHits.wiki.length})
+                      </div>
+                      {searchHits.wiki.map((w) => (
+                        <Button
+                          key={w.id}
+                          variant="ghost"
+                          onClick={() => {
+                            setSearchOpen(false);
+                            navigateToWikiPage(w.id);
+                          }}
+                          className="h-auto w-full flex-col items-start gap-0.5 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {w.title}
+                            </span>
+                            <Pill variant="outline" size="sm">
+                              {w.type}
+                            </Pill>
+                          </div>
+                          <span className="line-clamp-1 text-[11px] text-muted-foreground">
+                            {w.snippet}
+                          </span>
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {searchHits.memories.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        工作记忆 ({searchHits.memories.length})
+                      </div>
+                      {searchHits.memories.map((m) => (
+                        <Button
+                          key={m.id}
+                          variant="ghost"
+                          onClick={() => {
+                            setSearchOpen(false);
+                            navigateToMemoryItem(m.id);
+                          }}
+                          className="h-auto w-full flex-col items-start gap-0.5 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={`px-1.5 py-0 text-[10px] ${getKindMeta(m.type).badgeClass}`}
+                            >
+                              {getKindMeta(m.type).shortLabel}
+                            </Badge>
+                            <Pill variant="secondary" size="sm">
+                              P{m.priority}
+                            </Pill>
+                          </div>
+                          <span className="line-clamp-2 text-xs text-foreground">
+                            {m.content}
+                          </span>
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {searchHits.code.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        CodeGraph 符号 ({searchHits.code.length})
+                      </div>
+                      {searchHits.code.map((c) => (
+                        <Button
+                          key={`${c.sourceProjectKey ?? "local"}:${c.id}`}
+                          variant="ghost"
+                          onClick={() => {
+                            setSearchOpen(false);
+                            navigateToCodeSymbol(c.name);
+                          }}
+                          className="h-auto w-full items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-mono text-xs font-medium text-foreground">
+                              {c.name}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-muted-foreground">
+                              {c.filePath}:{c.startLine}
+                            </div>
+                          </div>
+                          <Pill variant="outline" size="sm">
+                            {c.kind}
+                          </Pill>
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </ScrollArea>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Project Scope Dialog */}
       <Dialog open={scopeOpen} onOpenChange={setScopeOpen}>
         <DialogContent className="max-w-xl" data-bb-plugin="evolve">
           <DialogHeader>
@@ -492,6 +847,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
         </DialogContent>
       </Dialog>
 
+      {/* Rename Project Display Name Dialog */}
       <RenameDialog
         open={renameOpen}
         onOpenChange={(open) => {
@@ -529,7 +885,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               ) : null}
             </div>
             <DialogFooter className="gap-2 sm:justify-between">
-              {detailState.data?.project.customDisplayName ? (
+              {currentProject?.customDisplayName ? (
                 <Button
                   size="sm"
                   variant="ghost"

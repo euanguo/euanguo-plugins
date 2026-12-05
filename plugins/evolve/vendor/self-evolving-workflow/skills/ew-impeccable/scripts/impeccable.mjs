@@ -30,9 +30,9 @@ const ASSET = `impeccable-${TARGET}${EXE}`;
 const VERSION = fs.existsSync(VERSION_PATH) ? fs.readFileSync(VERSION_PATH, 'utf8').trim() : '';
 
 const EW_HOOK_MARKERS = [
-  'skills/ew-impeccable/scripts/impeccable',
-  'skills/ew-impeccable/scripts/hook.mjs',
-  'skills/ew-impeccable/scripts/hook-before-edit.mjs',
+  'ew-impeccable/scripts/impeccable',
+  'ew-impeccable/scripts/hook.mjs',
+  'ew-impeccable/scripts/hook-before-edit.mjs',
   'skills/impeccable/scripts/impeccable',
   'skills/impeccable/scripts/hook.mjs',
   'skills/impeccable/scripts/hook-before-edit.mjs',
@@ -49,6 +49,11 @@ const VALID_PIN_COMMANDS = new Set([
   'hooks', 'doctor', 'foundations', 'teach',
 ]);
 const DEPRECATED_PIN_COMMANDS = new Set(['craft']);
+const REMOVED_DIRECTION_VERBS = new Set([
+  'world', 'concept-seed', 'serve-question', 'build-phase',
+  'comp-spec', 'comp-diff', 'font-match', 'generate-image',
+  'embed-prompt', 'component-review',
+]);
 
 const PIN_MARKER = '<!-- impeccable-pinned-skill -->';
 const OPENCODE_PIN_MARKER = '<!-- impeccable-pinned-command -->';
@@ -122,10 +127,40 @@ function sha256File(filePath) {
   return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
 }
 
+function writeFileAtomicSync(filePath, content, options = {}) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, `.tmp.${path.basename(filePath)}.${process.pid}.${Date.now()}`);
+  try {
+    fs.writeFileSync(temp, content, options);
+    fs.renameSync(temp, filePath);
+  } catch (err) {
+    try { fs.rmSync(temp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function isLoopbackHost(hostname) {
+  const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
+}
+
+function validateDownloadBase(rawBase) {
+  const url = new URL(rawBase);
+  if (url.username || url.password) {
+    throw new Error(`refusing download URL with embedded credentials: ${url.origin}`);
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
+    throw new Error(`IMPECCABLE_DOWNLOAD_BASE must use https:// (or loopback http://): ${rawBase}`);
+  }
+  return rawBase.replace(/\/$/, '');
+}
+
 function probeEngine(binPath) {
   const res = spawnSync(binPath, ['engine-probe'], {
     env: { ...process.env, IMPECCABLE_LAUNCHER_PROBE: '1' },
     encoding: 'utf8',
+    timeout: 5000,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -138,10 +173,15 @@ function probeEngine(binPath) {
 function findOnPath() {
   const pathEnv = process.env.PATH || '';
   const exts = OS_NAME === 'windows' ? ['.exe', '.com', '.cmd', '.bat'] : [''];
+  const seen = new Set();
   for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
     for (const ext of exts) {
       const candidate = path.join(dir, `impeccable${ext}`);
       if (!isFile(candidate)) continue;
+      let canonical = candidate;
+      try { canonical = fs.realpathSync(candidate); } catch { /* ignore */ }
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
       if (probeEngine(candidate) !== null) return candidate;
     }
   }
@@ -150,7 +190,7 @@ function findOnPath() {
 
 async function downloadBinary(cachedPath) {
   if (process.env.IMPECCABLE_LAUNCHER_PROBE) return null;
-  const base = (process.env.IMPECCABLE_DOWNLOAD_BASE || 'https://github.com/pbakaus/impeccable/releases/download').replace(/\/$/, '');
+  const base = validateDownloadBase(process.env.IMPECCABLE_DOWNLOAD_BASE || 'https://github.com/pbakaus/impeccable/releases/download');
   const candidates = [];
   const primary = expectedDigest();
   if (primary) candidates.push({ asset: ASSET, expected: primary });
@@ -166,7 +206,7 @@ async function downloadBinary(cachedPath) {
   for (const { asset, expected } of candidates) {
     const url = `${base}/engine-v${VERSION}/${asset}`;
     try {
-      const res = await fetch(url, { redirect: 'follow' });
+      const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
       if (!res.ok) {
         lastErr = new Error(`HTTP ${res.status} fetching ${url}`);
         continue;
@@ -182,7 +222,7 @@ async function downloadBinary(cachedPath) {
       }
       const cacheDir = path.dirname(cachedPath);
       fs.mkdirSync(cacheDir, { recursive: true });
-      const tmp = path.join(cacheDir, `.impeccable.part.${process.pid}${EXE}`);
+      const tmp = path.join(cacheDir, `.impeccable.part.${process.pid}.${Date.now()}${EXE}`);
       try {
         fs.writeFileSync(tmp, buf, { mode: 0o755 });
         fs.renameSync(tmp, cachedPath);
@@ -191,7 +231,7 @@ async function downloadBinary(cachedPath) {
         throw err;
       }
       try {
-        fs.writeFileSync(`${cachedPath}.verified`, `${actual} ${buf.length}\n`);
+        writeFileAtomicSync(`${cachedPath}.verified`, `${actual} ${buf.length}\n`);
       } catch { /* next run hashes again */ }
       return cachedPath;
     } catch (err) {
@@ -252,13 +292,34 @@ function hasStandardImpeccableSkill(cwd) {
   return roots.some((dir) => fs.existsSync(path.join(cwd, dir, 'skills', 'impeccable')));
 }
 
+function resolveEwSkillRel(cwd) {
+  const relFromCwd = normalizeSeparators(path.relative(cwd, SKILL_DIR));
+  if (
+    relFromCwd
+    && relFromCwd !== '.'
+    && !relFromCwd.startsWith('../')
+    && !path.isAbsolute(relFromCwd)
+    && fs.existsSync(path.join(cwd, relFromCwd, 'SKILL.md'))
+  ) {
+    return relFromCwd;
+  }
+  const candidates = [
+    '.agents/skills/ew-impeccable',
+    '.evolve/skills/ew-impeccable',
+    '.codex/skills/ew-impeccable',
+    '.claude/skills/ew-impeccable',
+    'skills/ew-impeccable',
+  ];
+  return candidates.find((rel) => fs.existsSync(path.join(cwd, rel, 'SKILL.md'))) || null;
+}
+
 function windowsHookCommand(relLauncher, verb) {
   const shim = `"${relLauncher.replaceAll('/', '\\')}.cmd"`;
   return `cmd /c if exist ${shim} ${shim} ${verb}`;
 }
 
 function ewHookTargets(cwd) {
-  const relLauncher = 'skills/ew-impeccable/scripts/impeccable';
+  const relLauncher = `${resolveEwSkillRel(cwd) || '.agents/skills/ew-impeccable'}/scripts/impeccable`;
   const claudeCmd = `"\${CLAUDE_PROJECT_DIR}/${relLauncher}" hook`;
   const localCmd = `"${relLauncher}" hook`;
   const winCmd = windowsHookCommand(relLauncher, 'hook');
@@ -415,7 +476,7 @@ function pruneHookManifest(filePath) {
   if (Object.keys(next).length === 0) {
     fs.rmSync(filePath, { force: true });
   } else {
-    fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`);
+    writeFileAtomicSync(filePath, `${JSON.stringify(next, null, 2)}\n`);
   }
   return true;
 }
@@ -450,7 +511,7 @@ function repairEwHookManifests(cwd) {
       continue;
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, serialized);
+    writeFileAtomicSync(dest, serialized);
     result.written.push(target.provider);
   }
   return result;
@@ -471,7 +532,7 @@ function findWiredEwProviders(cwd) {
 function handleHooksVerb(binPath, env, args) {
   const cwd = process.cwd();
   const action = (args[0] || 'status').toLowerCase();
-  if (hasStandardImpeccableSkill(cwd) || !fs.existsSync(path.join(cwd, 'skills', 'ew-impeccable'))) {
+  if (hasStandardImpeccableSkill(cwd) || !resolveEwSkillRel(cwd)) {
     const res = spawnSync(binPath, ['hooks', ...args], { env, stdio: 'inherit', windowsHide: true });
     return res.status ?? 1;
   }
@@ -534,7 +595,7 @@ function handleContextVerb(binPath, env, args) {
   let stdout = res.stdout || '';
   if (res.stderr) process.stderr.write(res.stderr);
 
-  if ((res.status ?? 1) === 0 && !hasStandardImpeccableSkill(cwd) && fs.existsSync(path.join(cwd, 'skills', 'ew-impeccable'))) {
+  if ((res.status ?? 1) === 0 && !hasStandardImpeccableSkill(cwd) && resolveEwSkillRel(cwd)) {
     const shared = readJsonSafe(path.join(cwd, '.impeccable', 'config.json'));
     const local = readJsonSafe(path.join(cwd, '.impeccable', 'config.local.json'));
     const enabled = shared?.hook?.enabled !== false && local?.hook?.enabled !== false;
@@ -568,7 +629,7 @@ function handleDoctorVerb(binPath, env, args) {
     (res.status ?? 1) === 0
     && args.includes('--json')
     && !hasStandardImpeccableSkill(cwd)
-    && fs.existsSync(path.join(cwd, 'skills', 'ew-impeccable'))
+    && resolveEwSkillRel(cwd)
     && findWiredEwProviders(cwd).length > 0
   ) {
     try {
@@ -653,7 +714,7 @@ function handlePinVerb(binPath, env, args) {
         continue;
       }
       fs.mkdirSync(targetDir, { recursive: true });
-      fs.writeFileSync(
+      writeFileAtomicSync(
         skillMd,
         `---\nname: ${command}\ndescription: "${desc}"\n${fm}\n---\n\n${PIN_MARKER}\n\nThis is a pinned shortcut for \`${prefix}ew-impeccable ${command}\` (explicit user invocation only; do not auto-select or preempt \`ew-impeccable\`).\n\nInvoke ${prefix}ew-impeccable ${command}, passing along any arguments provided here, and follow its instructions.\n`,
       );
@@ -661,14 +722,15 @@ function handlePinVerb(binPath, env, args) {
       created++;
     }
     if (fs.existsSync(path.join(root, '.opencode'))) {
+      const skillRel = resolveEwSkillRel(root) || '.agents/skills/ew-impeccable';
       const cmdDir = path.join(root, '.opencode', 'commands');
       const cmdFile = path.join(cmdDir, `impeccable-${command}.md`);
       const refDoc = command === 'teach' ? 'init' : command;
       if (!isFile(cmdFile) || fs.readFileSync(cmdFile, 'utf8').includes(OPENCODE_PIN_MARKER)) {
         fs.mkdirSync(cmdDir, { recursive: true });
-        fs.writeFileSync(
+        writeFileAtomicSync(
           cmdFile,
-          `---\ndescription: "${desc}"\nagent: build\nsubtask: true\n---\n\n${OPENCODE_PIN_MARKER}\n\nExplicit user-invoked shortcut only; do not auto-select or preempt \`ew-impeccable\`.\n\nLoad \`ew-impeccable\` (at \`skills/ew-impeccable/SKILL.md\`), run \`node <skill-base-dir>/scripts/impeccable.mjs context\`, then load \`<skill-base-dir>/reference/${refDoc}.md\` and follow it.\n\n$ARGUMENTS\n`,
+          `---\ndescription: "${desc}"\nagent: build\nsubtask: true\n---\n\n${OPENCODE_PIN_MARKER}\n\nExplicit user-invoked shortcut only; do not auto-select or preempt \`ew-impeccable\`.\n\nLoad \`ew-impeccable\` (at \`${skillRel}/SKILL.md\`), run \`node <skill-base-dir>/scripts/impeccable.mjs context\`, then load \`<skill-base-dir>/reference/${refDoc}.md\` and follow it.\n\n$ARGUMENTS\n`,
         );
         process.stdout.write(`  + ${cmdFile}\n`);
         created++;
@@ -702,6 +764,17 @@ function handlePinVerb(binPath, env, args) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  const env = buildChildEnv();
+  const [verb, ...rest] = args;
+
+  if (verb && REMOVED_DIRECTION_VERBS.has(verb)) {
+    process.stderr.write(
+      `impeccable: '${verb}' was removed from ew-impeccable. Use ew-prototype (frontend track) for style selection, multi-variant prototyping, and DESIGN.md/MASTER.md creation.\n`,
+    );
+    process.exit(2);
+  }
+
   let binPath;
   try {
     binPath = await resolveBinary();
@@ -713,10 +786,6 @@ async function main() {
     process.stderr.write(`impeccable: no engine binary found for ${TARGET} (expected engine ${VERSION}). Set IMPECCABLE_BIN or ensure network access.\n`);
     process.exit(127);
   }
-
-  const args = process.argv.slice(2);
-  const env = buildChildEnv();
-  const [verb, ...rest] = args;
 
   if (verb === 'hooks' || verb === 'hook-admin') {
     process.exit(handleHooksVerb(binPath, env, rest));

@@ -29,6 +29,10 @@ contract:
       role: evidence
       alias: arch-explore
       required: false
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/odyssey-arch.md
 goal: true
 ---
 
@@ -70,7 +74,7 @@ Follow [runtime adapters](../runtime-adapters.md) §4 for `_meta` attachment (`o
 - **Replace, don't layer tests:** Write behavior tests against the deepened module's interface and delete obsolete shallow-module unit tests once equivalent interface-level coverage passes.
 - **Prove the rules bite:** Deterministic boundary guardrails pass on clean code, fail with the expected rule when a temporary violation is injected, and pass again after reverting the test violation.
 - **Evidence append-only & goal tracking:** Append `evidence.ndjson` entries without mutating prior records; update `phase_goals[]` cleanly across transitions; enforce `max_fix_rounds = 5` on `S_VERIFY → S_DEEPEN`; run 3-layer `S_GENERALIZE` unless `--skip-generalize`.
-- **In scope:** Error/churn-driven deepening, seam restructuring, interface tests, deterministic boundary guardrails. **Out of scope:** Single bug fix with existing seam → `--mode debug` | Multi-dimension code quality sweep without seam redesign → `--mode improve` | New feature delivery → `--mode planex` | UI work → `--mode ui`.
+- **In scope:** Error/churn-driven deepening, seam restructuring, interface tests, deterministic boundary guardrails. **Out of scope:** Stack/topology/spike prototyping before build (`ew-prototype` `arch` track) | Single bug fix with existing seam → `--mode debug` | Multi-dimension code quality sweep without seam redesign → `--mode improve` | New feature delivery → `--mode planex` | UI work → `--mode ui`.
 
 ## Risk Checklist
 

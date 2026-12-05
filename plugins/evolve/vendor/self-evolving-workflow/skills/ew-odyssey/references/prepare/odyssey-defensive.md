@@ -29,6 +29,11 @@ contract:
       role: evidence
       alias: defensive-anchors
       required: false
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/audit-artifacts.md
+  - references/odyssey-defensive.md
 goal: true
 ---
 

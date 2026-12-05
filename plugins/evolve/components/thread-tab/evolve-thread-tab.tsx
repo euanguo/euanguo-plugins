@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type ExperimentalThreadTabProps,
   experimental_useTabVisible as useTabVisible,
@@ -10,18 +10,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@bb-ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@bb-ui/collapsible";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -35,15 +23,27 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import { useEvolveThreadContext } from "../../hooks/use-evolve-data.ts";
-import type { MemoryItemDto } from "../../lib/schemas/evolve.ts";
+import type {
+  CodeSymbolHitDto,
+  MemoryItemDto,
+  WikiPageSummaryDto,
+} from "../../lib/schemas/evolve.ts";
+import {
+  codegraphStatusLabel,
+  copyToClipboard,
+  formatRelativeTime,
+  getKindMeta,
+} from "../../lib/ui/format.ts";
 import { EVOLVE_PANEL_PATH, formatEvolveSubPath } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { EvolveMarkGlyph } from "../ui/evolve-icon.tsx";
+
+type ThreadCompanionTab = "recall" | "triage" | "context";
 
 export function EvolveThreadTab({
   threadId,
@@ -60,23 +60,72 @@ export function EvolveThreadTab({
     enabled: visible,
   });
 
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<ThreadCompanionTab>("recall");
   const [recallQuery, setRecallQuery] = useState("");
-  const [recallHits, setRecallHits] = useState<MemoryItemDto[]>([]);
+  const [unifiedHits, setUnifiedHits] = useState<{
+    memories: MemoryItemDto[];
+    wiki: WikiPageSummaryDto[];
+    code: CodeSymbolHitDto[];
+  } | null>(null);
   const [searching, setSearching] = useState(false);
 
+  const [quickTarget, setQuickTarget] = useState<"memory" | "overlay">("memory");
   const [quickKind, setQuickKind] = useState("constraint");
+  const [quickTitle, setQuickTitle] = useState("");
   const [quickNote, setQuickNote] = useState("");
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
 
   const snap = ctx.data;
+  const budgetChars = snap?.budgetChars ?? 10_000;
   const budgetPct = snap
-    ? Math.min(100, Math.round((snap.injectedChars / 10_000) * 100))
+    ? Math.min(100, Math.round((snap.injectedChars / Math.max(1, budgetChars)) * 100))
     : 0;
 
+  // Debounced unified recall (Memory + Wiki + CodeGraph)
+  useEffect(() => {
+    const projectKey = snap?.projectKey;
+    if (!projectKey) return;
+    const trimmed = recallQuery.trim();
+    if (!trimmed) {
+      setUnifiedHits(null);
+      setSearching(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSearching(true);
+      void rpc
+        .call("quickRecallUnified", {
+          projectKey,
+          worktreeKey: snap.worktreeKey,
+          query: trimmed,
+          limit: 6,
+        })
+        .then((res) => setUnifiedHits(res))
+        .catch((err) => {
+          setStatusNote({
+            tone: "error",
+            text: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => setSearching(false));
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [recallQuery, rpc, snap?.projectKey, snap?.worktreeKey]);
+
   const handleOpenWorkbench = (
-    section: "overview" | "memory" | "wiki" | "rules" | "sessions" | "codegraph" = "overview",
+    section:
+      | "overview"
+      | "memory"
+      | "wiki"
+      | "rules"
+      | "health"
+      | "sessions"
+      | "codegraph" = "overview",
   ) => {
     navigate.toPluginPanel(EVOLVE_PANEL_PATH, {
       subPath: formatEvolveSubPath(snap?.projectKey ?? null, section),
@@ -91,32 +140,21 @@ export function EvolveThreadTab({
         threadId,
         forceModel: true,
       });
-      setStatusNote(
-        `已完成 Closeout 提炼：新增 ${res.candidates.length} 个候选条目`,
-      );
+      setStatusNote({
+        tone: "ok",
+        text: `Closeout 完成：新增 ${res.candidates.length} 条待审候选`,
+      });
+      if (res.candidates.length > 0) {
+        setActiveTab("triage");
+      }
       ctx.refresh();
     } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+      setStatusNote({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyAction(null);
-    }
-  };
-
-  const handleSearch = async () => {
-    if (!snap?.projectKey || !recallQuery.trim()) return;
-    setSearching(true);
-    setStatusNote(null);
-    try {
-      const res = await rpc.call("searchMemory", {
-        projectKey: snap.projectKey,
-        query: recallQuery.trim(),
-        limit: 8,
-      });
-      setRecallHits(res.results);
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSearching(false);
     }
   };
 
@@ -125,19 +163,66 @@ export function EvolveThreadTab({
     setBusyAction("record");
     setStatusNote(null);
     try {
-      await rpc.call("addMemory", {
-        projectKey: snap.projectKey,
-        content: quickNote.trim(),
-        type: quickKind,
-        priority: quickKind === "constraint" || quickKind === "pitfall" ? 9 : 7,
-        scene: "thread-tab",
-        session: threadId,
-      });
+      if (quickTarget === "overlay") {
+        await rpc.call("upsertOverlay", {
+          projectKey: snap.projectKey,
+          title:
+            quickTitle.trim() || quickNote.trim().slice(0, 48),
+          content: quickNote.trim(),
+          enabled: true,
+          priority: 80,
+        });
+        setStatusNote({
+          tone: "ok",
+          text: "已写入项目 Rule Overlay（下轮立即强注入）",
+        });
+      } else {
+        await rpc.call("addMemory", {
+          projectKey: snap.projectKey,
+          content: quickNote.trim(),
+          type: quickKind,
+          priority:
+            quickKind === "constraint" || quickKind === "pitfall" ? 9 : 7,
+          scene: "thread-tab",
+          session: threadId,
+        });
+        setStatusNote({
+          tone: "ok",
+          text: "已写入外置工作记忆（下轮生效）",
+        });
+      }
+      setQuickTitle("");
       setQuickNote("");
-      setStatusNote("已写入项目外置 MemoryStore（下轮自动生效）");
       ctx.refresh();
     } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+      setStatusNote({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInlineCandidate = async (
+    candidateId: string,
+    action: "approve_memory" | "promote_overlay" | "reject",
+  ) => {
+    if (!snap?.projectKey) return;
+    setBusyAction(candidateId);
+    setStatusNote(null);
+    try {
+      await rpc.call("resolveCandidate", {
+        projectKey: snap.projectKey,
+        candidateId,
+        action,
+      });
+      ctx.refresh();
+    } catch (err) {
+      setStatusNote({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -147,143 +232,514 @@ export function EvolveThreadTab({
     try {
       composer.insert(text, { at: "end", block: true });
       composer.focus();
-      setStatusNote("已插入当前线程输入框");
+      setStatusNote({ tone: "ok", text: "已插入当前对话输入框" });
     } catch {
-      setStatusNote("未能访问当前输入框");
+      void copyToClipboard(text).then((ok) => {
+        setStatusNote({
+          tone: ok ? "ok" : "error",
+          text: ok ? "无法直接插入，已复制到剪贴板" : "未能访问当前输入框",
+        });
+      });
     }
   };
 
+  const pendingList = snap?.pendingCandidateItems ?? [];
+
   return (
-    <ScrollArea className="h-full" data-bb-plugin="evolve">
-      <div className="space-y-3 p-3 text-xs">
-        {/* Project & Worktree Identity Banner */}
-        <Card>
-          <CardHeader className="space-y-1 p-3 pb-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <EvolveMarkGlyph className="size-3.5 shrink-0 text-primary" />
-                <CardTitle className="truncate text-sm">
-                  {snap?.projectName ?? "识别当前项目中..."}
-                </CardTitle>
-              </div>
-              <Badge className="evolve-badge-success border-0 px-1.5 py-0 text-[10px]">
-                0 侵入
-              </Badge>
-            </div>
-            {snap ? (
-              <CardDescription className="space-y-1 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1">
-                  <Pill variant="outline" size="sm">
-                    {snap.topology === "composite-workspace"
-                      ? `多仓 · ${snap.federatedMembers.length} 仓`
-                      : snap.worktreeBranch ?? "HEAD"}
-                  </Pill>
-                  {snap.codegraphStatus ? (
-                    <Pill variant="secondary" size="sm">
-                      {`CG: ${snap.codegraphStatus}`}
-                    </Pill>
-                  ) : null}
-                  {snap.pendingCandidates > 0 ? (
-                    <Badge
-                      variant="outline"
-                      className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
-                    >
-                      {snap.pendingCandidates} 待审
-                    </Badge>
-                  ) : null}
-                </div>
-                {snap.worktreePath ? (
-                  <TruncateStart className="font-mono text-[10px] opacity-80">
-                    {snap.worktreePath}
-                  </TruncateStart>
-                ) : null}
-              </CardDescription>
-            ) : null}
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-1.5 p-3 pt-0">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => handleOpenWorkbench("overview")}
-            >
-              打开左栏工作台
-            </Button>
+    <div
+      className="flex h-full min-h-0 flex-col text-xs"
+      data-bb-plugin="evolve"
+    >
+      {/* Sticky Compact Identity Header */}
+      <div className="shrink-0 space-y-2 border-b border-border bg-card/50 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <EvolveMarkGlyph className="size-3.5 shrink-0 text-primary" />
+            <span className="truncate text-sm font-semibold text-foreground">
+              {snap?.projectName ?? "识别项目中..."}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
             <Button
               size="sm"
               variant="secondary"
-              disabled={busyAction !== null}
-              onClick={handleCloseoutNow}
+              className="h-6 px-2 text-[11px]"
+              disabled={busyAction !== null || !snap?.projectEnabled}
+              onClick={() => void handleCloseoutNow()}
             >
-              <Icon name="Pin" className="mr-1 size-3" />
-              {busyAction === "closeout" ? "提炼中..." : "立即提炼 Closeout"}
+              <Icon
+                name={busyAction === "closeout" ? "Loading" : "Pin"}
+                className={
+                  busyAction === "closeout"
+                    ? "mr-1 size-3 animate-spin"
+                    : "mr-1 size-3"
+                }
+              />
+              {busyAction === "closeout" ? "提炼中" : "提炼"}
             </Button>
-          </CardContent>
-        </Card>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-6"
+              aria-label="打开完整 Evolve 工作台"
+              onClick={() => handleOpenWorkbench("overview")}
+            >
+              <Icon name="ExternalLink" className="size-3.5" />
+            </Button>
+          </div>
+        </div>
 
-        {/* Status Note & Project Disabled Notice */}
-        {snap && !snap.projectEnabled ? (
-          <Alert>
-            <Icon name="Info" className="size-3.5" />
-            <AlertTitle className="text-xs">本项目当前未开启 Evolve</AlertTitle>
-            <AlertDescription className="mt-1 space-y-2 text-[11px]">
-              <p>已跳过上下文注入、工具暴露与 Closeout 自动捕获。</p>
-              <Button
-                size="sm"
-                disabled={busyAction !== null}
-                onClick={async () => {
-                  if (!snap.projectKey) return;
-                  setBusyAction("enable");
-                  setStatusNote(null);
-                  try {
-                    await rpc.call("setProjectActivation", {
-                      projectKey: snap.projectKey,
-                      enabled: true,
-                    });
-                    ctx.refresh();
-                  } catch (err) {
-                    setStatusNote(err instanceof Error ? err.message : String(err));
-                  } finally {
-                    setBusyAction(null);
-                  }
-                }}
-              >
-                {busyAction === "enable" ? "开启中..." : "在本项目开启 Evolve"}
-              </Button>
-            </AlertDescription>
-          </Alert>
+        {snap ? (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-1">
+                <Pill variant="outline" size="sm">
+                  {snap.topology === "composite-workspace"
+                    ? `多仓 · ${snap.federatedMembers.length}仓`
+                    : snap.worktreeBranch ?? "HEAD"}
+                </Pill>
+                {snap.codegraphStatus ? (
+                  <Pill variant="secondary" size="sm">
+                    CG: {codegraphStatusLabel(snap.codegraphStatus)}
+                  </Pill>
+                ) : null}
+              </div>
+              <span className="evolve-tabular font-mono">
+                {snap.injectedChars}/{budgetChars}
+              </span>
+            </div>
+            <Progress value={budgetPct} className="h-1" />
+          </div>
         ) : null}
 
         {statusNote ? (
-          <Alert>
-            <Icon name="Info" className="size-3.5" />
-            <AlertDescription className="text-[11px]">{statusNote}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {ctx.loading && !snap ? (
-          <div className="space-y-2">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-24 w-full" />
+          <div
+            className={
+              statusNote.tone === "error"
+                ? "flex items-center justify-between gap-1.5 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+                : "evolve-surface-info flex items-center justify-between gap-1.5 rounded border px-2 py-1 text-[11px] text-foreground"
+            }
+          >
+            <span className="truncate">{statusNote.text}</span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-4 shrink-0"
+              onClick={() => setStatusNote(null)}
+              aria-label="关闭状态提示"
+            >
+              <Icon name="X" className="size-3" />
+            </Button>
           </div>
-        ) : snap ? (
-          <>
-            {/* Live Context Preview ("What Agent Sees") */}
-            <Card>
-              <CardHeader className="p-3 pb-2">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-xs font-semibold">
-                    当前线程上下文注入透视
-                  </CardTitle>
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {snap.injectedChars} chars
-                  </span>
+        ) : null}
+      </div>
+
+      {/* Main Companion Body */}
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportProps={{ className: "h-full overscroll-contain" }}
+      >
+        <div className="space-y-3 py-3 pl-3 pr-3.5">
+          {ctx.loading && !snap ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-28 w-full" />
+            </div>
+          ) : snap && !snap.projectEnabled ? (
+            <Alert>
+              <Icon name="Info" className="size-3.5" />
+              <AlertTitle className="text-xs">本项目当前未开启 Evolve</AlertTitle>
+              <AlertDescription className="mt-1 space-y-2 text-[11px]">
+                <p>已暂停上下文注入、工具暴露与 Closeout 自动捕获。</p>
+                <Button
+                  size="sm"
+                  className="h-7 text-xs"
+                  disabled={busyAction !== null}
+                  onClick={async () => {
+                    if (!snap.projectKey) return;
+                    setBusyAction("enable");
+                    try {
+                      await rpc.call("setProjectActivation", {
+                        projectKey: snap.projectKey,
+                        enabled: true,
+                      });
+                      ctx.refresh();
+                    } catch (err) {
+                      setStatusNote({
+                        tone: "error",
+                        text: err instanceof Error ? err.message : String(err),
+                      });
+                    } finally {
+                      setBusyAction(null);
+                    }
+                  }}
+                >
+                  {busyAction === "enable" ? "开启中..." : "在本项目开启 Evolve"}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : snap ? (
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => setActiveTab(v as ThreadCompanionTab)}
+              className="space-y-2.5"
+            >
+              <TabsList className="grid h-8 w-full grid-cols-3">
+                <TabsTrigger value="recall" className="text-[11px]">
+                  检索 & 快记
+                </TabsTrigger>
+                <TabsTrigger value="triage" className="gap-1 text-[11px]">
+                  <span>待审</span>
+                  {snap.pendingCandidates > 0 ? (
+                    <Badge
+                      variant="outline"
+                      className="evolve-badge-warning evolve-tabular border-0 px-1 py-0 text-[10px]"
+                    >
+                      {snap.pendingCandidates}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+                <TabsTrigger value="context" className="text-[11px]">
+                  注入透视
+                </TabsTrigger>
+              </TabsList>
+
+              {/* Tab 1: Unified Recall (Memory + Wiki + CodeGraph) + Fast Capture */}
+              <TabsContent value="recall" className="mt-0 space-y-3">
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Input
+                      value={recallQuery}
+                      onChange={(e) => setRecallQuery(e.target.value)}
+                      placeholder="跨源查记忆 / Wiki / 代码符号..."
+                      className="h-8 pr-7 text-xs"
+                    />
+                    {searching ? (
+                      <Icon
+                        name="Loading"
+                        className="absolute right-2 top-2 size-3.5 animate-spin text-muted-foreground"
+                      />
+                    ) : recallQuery ? (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="absolute right-1 top-1 size-6 text-muted-foreground"
+                        onClick={() => setRecallQuery("")}
+                        aria-label="清空搜索"
+                      >
+                        <Icon name="X" className="size-3" />
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  {unifiedHits ? (
+                    <div className="space-y-2">
+                      {unifiedHits.wiki.length === 0 &&
+                      unifiedHits.memories.length === 0 &&
+                      unifiedHits.code.length === 0 ? (
+                        <EmptyState
+                          icon="Search"
+                          message="未命中相关记忆、Wiki 或符号。"
+                        />
+                      ) : (
+                        <>
+                          {unifiedHits.wiki.map((w) => (
+                            <div
+                              key={`w:${w.id}`}
+                              className="space-y-1 rounded-md border border-border/80 p-2"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <Badge
+                                  variant="outline"
+                                  className="evolve-badge-info border-0 px-1 py-0 text-[10px]"
+                                >
+                                  Wiki · {w.type}
+                                </Badge>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-5 px-1.5 text-[10px]"
+                                  onClick={() =>
+                                    insertIntoChat(
+                                      `[Wiki: ${w.title}] ${w.snippet}`,
+                                    )
+                                  }
+                                >
+                                  插入
+                                </Button>
+                              </div>
+                              <div className="font-medium text-foreground">
+                                {w.title}
+                              </div>
+                              <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                                {w.snippet}
+                              </p>
+                            </div>
+                          ))}
+
+                          {unifiedHits.memories.map((m) => (
+                            <div
+                              key={`m:${m.id}`}
+                              className="space-y-1 rounded-md border border-border/80 p-2"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <Badge
+                                  variant="outline"
+                                  className={`px-1 py-0 text-[10px] ${getKindMeta(m.type).badgeClass}`}
+                                >
+                                  {getKindMeta(m.type).shortLabel}
+                                </Badge>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-5 px-1.5 text-[10px]"
+                                  onClick={() => insertIntoChat(m.content)}
+                                >
+                                  插入
+                                </Button>
+                              </div>
+                              <p className="line-clamp-3 text-[11px] text-foreground/90">
+                                {m.content}
+                              </p>
+                            </div>
+                          ))}
+
+                          {unifiedHits.code.map((c) => (
+                            <div
+                              key={`c:${c.id}`}
+                              className="flex items-center justify-between gap-1.5 rounded-md border border-border/80 p-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-mono text-[11px] font-medium text-foreground">
+                                  {c.name}
+                                </div>
+                                <div className="truncate font-mono text-[10px] text-muted-foreground">
+                                  {c.filePath}:{c.startLine}
+                                </div>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-5 shrink-0 px-1.5 text-[10px]"
+                                onClick={() =>
+                                  insertIntoChat(
+                                    `${c.name} (${c.filePath}:${c.startLine})`,
+                                  )
+                                }
+                              >
+                                插入
+                              </Button>
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  ) : snap.topConstraints.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-medium text-muted-foreground">
+                        当前高优记忆（点击插入对话）
+                      </div>
+                      {snap.topConstraints.slice(0, 4).map((hit) => (
+                        <div
+                          key={hit.id}
+                          className="rounded-md border border-border/80 p-2"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <Badge
+                              variant="outline"
+                              className={`px-1 py-0 text-[10px] ${getKindMeta(hit.type).badgeClass}`}
+                            >
+                              {getKindMeta(hit.type).shortLabel}
+                            </Badge>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 text-[10px]"
+                              onClick={() => insertIntoChat(hit.content)}
+                            >
+                              插入输入框
+                            </Button>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-foreground/90">
+                            {hit.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
-                <Progress value={budgetPct} className="h-1.5" />
-              </CardHeader>
-              <CardContent className="space-y-2 p-3 pt-0">
+
+                {/* Inline Fast Capture (Memory OR Rule Overlay, Cmd+Enter to Save) */}
+                <div className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-medium text-foreground">随手记一条</span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant={quickTarget === "memory" ? "secondary" : "ghost"}
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={() => setQuickTarget("memory")}
+                      >
+                        存记忆
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={quickTarget === "overlay" ? "secondary" : "ghost"}
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={() => setQuickTarget("overlay")}
+                      >
+                        存规则
+                      </Button>
+                    </div>
+                  </div>
+
+                  {quickTarget === "memory" ? (
+                    <Select value={quickKind} onValueChange={setQuickKind}>
+                      <SelectTrigger className="h-7 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent data-bb-plugin="evolve">
+                        <SelectItem value="constraint">强约束 (constraint)</SelectItem>
+                        <SelectItem value="decision">架构决策 (decision)</SelectItem>
+                        <SelectItem value="pitfall">踩坑避险 (pitfall)</SelectItem>
+                        <SelectItem value="fact">项目事实 (fact)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      value={quickTitle}
+                      onChange={(e) => setQuickTitle(e.target.value)}
+                      placeholder="规则标题（可选）..."
+                      className="h-7 text-xs"
+                    />
+                  )}
+
+                  <Textarea
+                    rows={2}
+                    value={quickNote}
+                    onChange={(e) => setQuickNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        void handleQuickRecord();
+                      }
+                    }}
+                    placeholder="写下要长期记住的约定或避坑（⌘+Enter 保存）..."
+                    className="text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    className="h-7 w-full text-xs"
+                    disabled={
+                      busyAction !== null ||
+                      !snap.projectKey ||
+                      !quickNote.trim()
+                    }
+                    onClick={() => void handleQuickRecord()}
+                  >
+                    {busyAction === "record"
+                      ? "保存中..."
+                      : quickTarget === "overlay"
+                        ? "保存为 Rule Overlay"
+                        : "保存到外置记忆"}
+                  </Button>
+                </div>
+              </TabsContent>
+
+              {/* Tab 2: In-Place Pending Candidate Triage (Zero Context Switch!) */}
+              <TabsContent value="triage" className="mt-0 space-y-2">
+                {pendingList.length === 0 ? (
+                  <EmptyState
+                    icon="Check"
+                    message="当前项目暂无待审候选；点击顶部「提炼」可立即分析本线程对话。"
+                  />
+                ) : (
+                  <>
+                    {pendingList.map((cand) => {
+                      const kindMeta = getKindMeta(cand.kind);
+                      return (
+                        <div
+                          key={cand.id}
+                          className="space-y-1.5 rounded-md border border-border p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={`px-1 py-0 text-[10px] ${kindMeta.badgeClass}`}
+                            >
+                              {kindMeta.shortLabel}
+                            </Badge>
+                            <span className="text-[10px] text-muted-foreground">
+                              {formatRelativeTime(cand.createdAt)}
+                            </span>
+                          </div>
+                          <div className="font-medium text-foreground">
+                            {cand.title}
+                          </div>
+                          <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
+                            {cand.content}
+                          </p>
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            <Button
+                              size="sm"
+                              className="h-6 px-2 text-[11px]"
+                              disabled={busyAction === cand.id}
+                              onClick={() =>
+                                void handleInlineCandidate(
+                                  cand.id,
+                                  "approve_memory",
+                                )
+                              }
+                            >
+                              入记忆
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-6 px-2 text-[11px]"
+                              disabled={busyAction === cand.id}
+                              onClick={() =>
+                                void handleInlineCandidate(
+                                  cand.id,
+                                  "promote_overlay",
+                                )
+                              }
+                            >
+                              升规则
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[11px] text-muted-foreground"
+                              disabled={busyAction === cand.id}
+                              onClick={() =>
+                                void handleInlineCandidate(cand.id, "reject")
+                              }
+                            >
+                              忽略
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {snap.pendingCandidates > pendingList.length ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 w-full text-xs"
+                        onClick={() => handleOpenWorkbench("memory")}
+                      >
+                        在工作台批量处理全部 {snap.pendingCandidates} 条
+                      </Button>
+                    ) : null}
+                  </>
+                )}
+              </TabsContent>
+
+              {/* Tab 3: Live Context Transparency ("What Agent Sees") */}
+              <TabsContent value="context" className="mt-0 space-y-3">
                 <div className="flex flex-wrap gap-1">
                   <Pill variant="outline" size="sm">
-                    {`${snap.activeOverlays.length} 规则 Overlay`}
+                    {`${snap.activeOverlays.length} 规则`}
                   </Pill>
                   <Pill variant="outline" size="sm">
                     {`${snap.topConstraints.length} 高优记忆`}
@@ -295,7 +751,7 @@ export function EvolveThreadTab({
 
                 {snap.topology === "composite-workspace" &&
                 snap.federatedMembers.length > 0 ? (
-                  <div className="flex flex-wrap gap-1 pt-0.5">
+                  <div className="flex flex-wrap gap-1">
                     {snap.federatedMembers.map((m) => (
                       <Pill
                         key={m.memberProjectKey}
@@ -308,171 +764,72 @@ export function EvolveThreadTab({
                         {!m.enabled
                           ? "未启用"
                           : m.effectiveRole === "primary"
-                            ? `主 (${m.injectedOverlayCount} 规则)`
+                            ? `主(${m.injectedOverlayCount})`
                             : "参考"}
                       </Pill>
                     ))}
                   </div>
                 ) : null}
 
-                <Collapsible
-                  open={instructionsOpen}
-                  onOpenChange={setInstructionsOpen}
-                >
-                  <CollapsibleTrigger asChild>
+                {snap.worktreePath ? (
+                  <TruncateStart className="font-mono text-[10px] text-muted-foreground">
+                    {snap.worktreePath}
+                  </TruncateStart>
+                ) : null}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      本回合注入给模型的指令
+                    </span>
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 w-full justify-between px-2 text-[11px]"
+                      className="h-5 px-1.5 text-[10px]"
+                      onClick={() =>
+                        void copyToClipboard(snap.injectedInstructions).then(
+                          (ok) => {
+                            if (ok) {
+                              setStatusNote({
+                                tone: "ok",
+                                text: "已复制注入指令快照",
+                              });
+                            }
+                          },
+                        )
+                      }
                     >
-                      <span>查看实际注入给模型的指令摘要</span>
-                      <Icon
-                        name={instructionsOpen ? "ChevronDown" : "ChevronRight"}
-                        className="size-3"
-                      />
+                      复制
                     </Button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="mt-1">
-                    <div className="max-h-56 overflow-auto rounded border border-border bg-muted/40 p-2 text-[11px] leading-relaxed">
-                      <Markdown content={snap.injectedInstructions} />
-                    </div>
-                  </CollapsibleContent>
-                </Collapsible>
-              </CardContent>
-            </Card>
-
-            {/* Quick Recall & Insert into Composer */}
-            <Card>
-              <CardHeader className="p-3 pb-2">
-                <CardTitle className="text-xs font-semibold">
-                  随手检索 & 插入对话
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 p-3 pt-0">
-                <div className="flex gap-1.5">
-                  <Input
-                    value={recallQuery}
-                    onChange={(e) => setRecallQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleSearch();
-                    }}
-                    placeholder="检索记忆 / 约束..."
-                    className="h-7 text-xs"
-                  />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-7"
-                    disabled={searching || !snap.projectKey || !recallQuery.trim()}
-                    onClick={handleSearch}
-                  >
-                    查
-                  </Button>
+                  </div>
+                  <div className="max-h-64 overflow-auto rounded-md border border-border bg-muted/35 p-2 text-[11px] leading-relaxed">
+                    <Markdown content={snap.injectedInstructions} />
+                  </div>
                 </div>
 
-                {(recallHits.length > 0 ? recallHits : snap.topConstraints.slice(0, 4)).length === 0 ? (
-                  <EmptyState
-                    icon="Layers"
-                    message="暂无该项目记忆。"
-                  />
-                ) : (
-                  <div className="space-y-1.5">
-                    {(recallHits.length > 0
-                      ? recallHits
-                      : snap.topConstraints.slice(0, 4)
-                    ).map((hit) => (
+                {snap.recentCaptures.length > 0 ? (
+                  <div className="space-y-1 border-t border-border pt-2">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      本线程 Closeout 捕获记录
+                    </div>
+                    {snap.recentCaptures.slice(0, 4).map((cap) => (
                       <div
-                        key={hit.id}
-                        className="rounded border border-border/80 p-2 text-[11px]"
+                        key={cap.id}
+                        className="flex items-center justify-between gap-2 rounded border border-border/70 px-2 py-1 text-[11px]"
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                            {hit.type}
-                          </Badge>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-5 px-1.5 text-[10px]"
-                            onClick={() => insertIntoChat(hit.content)}
-                          >
-                            插入输入框
-                          </Button>
-                        </div>
-                        <p className="mt-1 line-clamp-3 text-foreground/90">
-                          {hit.content}
-                        </p>
+                        <span className="truncate">{cap.summary}</span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {formatRelativeTime(cap.createdAt)}
+                        </span>
                       </div>
                     ))}
                   </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Quick Record */}
-            <Card>
-              <CardHeader className="p-3 pb-2">
-                <CardTitle className="text-xs font-semibold">
-                  随手记一条到外置库
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 p-3 pt-0">
-                <Select value={quickKind} onValueChange={setQuickKind}>
-                  <SelectTrigger className="h-7 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="evolve">
-                    <SelectItem value="constraint">constraint (强约束)</SelectItem>
-                    <SelectItem value="decision">decision (决策)</SelectItem>
-                    <SelectItem value="pitfall">pitfall (避坑)</SelectItem>
-                    <SelectItem value="fact">fact (事实)</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Textarea
-                  rows={2}
-                  value={quickNote}
-                  onChange={(e) => setQuickNote(e.target.value)}
-                  placeholder="写下本项目要记住的约束、结论或踩坑..."
-                  className="text-xs"
-                />
-                <Button
-                  size="sm"
-                  className="w-full"
-                  disabled={
-                    busyAction !== null || !snap.projectKey || !quickNote.trim()
-                  }
-                  onClick={handleQuickRecord}
-                >
-                  记录到外置 MemoryStore
-                </Button>
-              </CardContent>
-            </Card>
-
-            {snap.recentCaptures.length > 0 ? (
-              <>
-                <Separator />
-                <div className="space-y-1">
-                  <div className="text-[11px] font-medium text-muted-foreground">
-                    本线程 Closeout 捕获记录
-                  </div>
-                  {snap.recentCaptures.slice(0, 3).map((cap) => (
-                    <div
-                      key={cap.id}
-                      className="flex items-center justify-between rounded border border-border/70 px-2 py-1 text-[11px]"
-                    >
-                      <span className="truncate">{cap.summary}</span>
-                      {cap.candidateCount > 0 ? (
-                        <Badge variant="secondary" className="px-1 py-0 text-[10px]">
-                          +{cap.candidateCount}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : null}
-          </>
-        ) : null}
-      </div>
-    </ScrollArea>
+                ) : null}
+              </TabsContent>
+            </Tabs>
+          ) : null}
+        </div>
+      </ScrollArea>
+    </div>
   );
 }

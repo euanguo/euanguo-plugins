@@ -25,8 +25,8 @@ export function EvolveContextCardRow({
   const trailingParts = [
     `${data.activeOverlays.length} 规则`,
     `${data.topConstraints.length} 记忆`,
-    data.pendingCandidates > 0 ? `${data.pendingCandidates} 待审` : "0 侵入",
-  ];
+    data.pendingCandidates > 0 ? `${data.pendingCandidates} 待审` : null,
+  ].filter(Boolean);
 
   return (
     <ThreadContextCardRow

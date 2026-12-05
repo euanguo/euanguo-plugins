@@ -1,8 +1,8 @@
 # BB Evolve (`bb-plugin-evolve`)
 
-**Zero-intrusion BB plugin edition of [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.8.3`).**
+**Zero-intrusion BB plugin edition of [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.10.0`).**
 
-BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (MemoryStore hybrid search, Markdown Wiki, KnowledgeStore, Topic Sessions, WorkflowStore skill commit pinning, Closeout extraction, CodeGraph AST graph, and bundled `ew-*` skills) directly inside [BB](https://getbb.app) **without ever writing a single file into your target business repositories or worktrees**.
+BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (MemoryStore hybrid search, Markdown Wiki, KnowledgeStore, SHA-256 Wiki Diff governance, Knowledge Telemetry & Conflicts ledger, Knowledge Export, Topic Sessions, WorkflowStore skill commit pinning, Closeout extraction, CodeGraph AST graph, and bundled `ew-*` skills) directly inside [BB](https://getbb.app) **without ever writing a single file into your target business repositories or worktrees**.
 
 ## Zero-Intrusion Guarantees
 
@@ -16,18 +16,18 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 ## Features & Surfaces
 
 - **Left Sidebar & Workbench (`navPanel` + `experimental_sidebar` + `experimental_useBadge`)**:
-  - Tree browser of all BB projects, worktrees, pending candidate badges, and quick navigation.
-  - Six full views powered by `@bb-ui/*`: **Overview**, **Memory & Candidates**, **Wiki**, **Rules & Skills**, **Sessions**, and **CodeGraph**.
-  - Responsive desktop & mobile layout with in-page project switching (`<Select>`), wrapped tabs, and full-page scroll.
+  - Compact single-click project list with global pending-inbox shortcut, "仅看有待审" filter, clickable pending badge jump, composite member drilldown chips, and selected-project activation switch.
+  - Compact Command Bar with `⌘K` unified cross-source search (`Memory` + `Wiki` + `CodeGraph`) and seven focused views powered by `@bb-ui/*`: **Overview**, **Memory & Candidates** (multi-select batch resolve, inline edit, promote to Overlay/Wiki, split-pane source thread jump), **Wiki** (Master-Detail with inline edit, SHA-256 `propose → experimental_Diff → apply` governance, and outlinks/backlinks navigation), **Rules & Skills** (authoritative backend injection preview & searchable bilingual skills), **Health & Export** (`v0.10.0` Telemetry query hotspots/zero-hit gaps, P0/P1/P2 Lint click-to-navigate, Wiki Diff & Conflict adjudication, and external `<evolveRoot>/exports/` export), **Sessions**, and **CodeGraph** (interactive Callers/Callees drilldown trail).
+  - Responsive desktop & mobile layout with SWR client caching, in-page project switching (`<Select>`), wrapped tabs, and full-page scroll.
 - **Thread Right Panel (`experimental_tab`) & Context Row (`experimental_threadContextCardRow`)**:
-  - Live *"What Agent Sees"* injection preview (`bb.agents.configure` envelope, budget progress, active Rule Overlays, top constraints).
-  - Cross-engine quick recall (`Memory` + `Wiki` + `CodeGraph`) with one-click insert into Composer, quick manual memory capture, and on-demand Closeout extraction.
+  - Sticky compact header with real `contextBudgetChars` progress bar and 3-tab companion: **检索 & 快记** (unified Memory + Wiki + CodeGraph recall with one-click Composer insert, plus Memory/Overlay quick capture), **待审** (in-place candidate approval/rejection), and **注入透视** (*"What Agent Sees"*).
+  - On-demand Closeout extraction directly from the thread panel.
 - **Settings & Cascading Model Picker (`settingsSection` + dedicated `evolve-mark` footer button)**:
   - Cascading BB Provider / Model / Reasoning Level dropdowns sourced live from BB's installed provider registry and model catalog (`experimental_useProviders()` + `sdk.providers.models()`), forwarded to Closeout extraction threads.
-  - Per-project opt-in / opt-out management, runtime capability diagnostics, and one-click navigation back to the Evolve Workbench.
+  - Commit-on-release Sliders (`onValueCommit`), per-project opt-in / opt-out management, runtime capability matrix (`Telemetry`, `Export`, `WikiDiff`, `CodeGraph`, etc.), and one-click navigation back to the Evolve Workbench.
 - **Agent Tools (`evolve_*`) & Bundled Skills**:
   - Native tools: `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, `evolve_closeout`.
-  - Bundled upstream skills: `ew-orchestrate`, `ew-knowledge`, `ew-odyssey`, `ew-swarm`, `ew-impeccable`, `ew-prototype`, `ew-skill-design`, `workflow-evolve`, plus BB bridge guide `evolve`.
+  - Bundled upstream skills: `ew-orchestrate`, `ew-knowledge`, `ew-knowledge-curate`, `ew-odyssey`, `ew-swarm`, `ew-impeccable`, `ew-prototype`, `ew-skill-design`, `workflow-evolve`, plus BB bridge guide `evolve`.
 - **CLI**:
   - `bb evolve status [--json]`
   - `bb evolve sync`

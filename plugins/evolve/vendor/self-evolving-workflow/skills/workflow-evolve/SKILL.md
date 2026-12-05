@@ -71,7 +71,7 @@ Apply the approved strategy directly in the workspace while preserving package c
    - Verify the fix/new workflow with targeted regression checks or an isolated verification subagent against concrete failing & passing scenarios.
 3. **Close the loop**:
    - Record the verified evolution via `evolve kb add "..." --kind episodic --type verified_fix --evidence <anchor>`.
-   - Acknowledge handled reminders (`evolve kb reminders ack <id>` (only the exact handled reminder; never acknowledge all by default)) and sync evolved or new project Skills to host directories (`evolve skill sync [--scope project|user] [--host codex|claude|agy|all]`).
+   - Acknowledge handled reminders (`evolve kb reminders ack <id>` (only the exact handled reminder; never acknowledge all by default)) and sync evolved or new project Skills to host directories (`evolve skill sync [--scope project|user] [--host codex|claude|agy|all]`, auto-detecting `.evolve/skills/`, `.agents/skills/`, or `skills/` and marking them `project_sync` so `evolve update` preserves them).
 - *Done when*: Static validation and verification checks pass, and verification state + any remaining follow-ups are recorded.
 
 ## Optional Offline Replay Harness

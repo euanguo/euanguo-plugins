@@ -30,8 +30,11 @@
   { "id": "ew-odyssey-arch", "path": "skills/ew-odyssey/references/odyssey-arch.md" },
   { "id": "ew-impeccable", "path": "skills/ew-impeccable/SKILL.md" },
   { "id": "ew-prototype", "path": "skills/ew-prototype/SKILL.md" },
+  { "id": "ew-prototype-arch", "path": "skills/ew-prototype/playbooks/architecture.md" },
+  { "id": "ew-prototype-frontend", "path": "skills/ew-prototype/playbooks/frontend.md" },
   { "id": "ew-swarm", "path": "skills/ew-swarm/specs/swarm-protocol.md" },
   { "id": "ew-knowledge", "path": "skills/ew-knowledge/SKILL.md" },
+  { "id": "ew-knowledge-curate", "path": "skills/ew-knowledge-curate/SKILL.md" },
   { "id": "ew-skill-design", "path": "skills/ew-skill-design/references/package-contract.md" },
   { "id": "workflow-evolve", "path": "skills/workflow-evolve/SKILL.md" }
 ]

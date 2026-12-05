@@ -4,7 +4,10 @@ import {
   captureRecordSchema,
   codeNeighborSchema,
   codeSymbolHitSchema,
+  effectiveInjectionPreviewSchema,
   evolveSettingsSchema,
+  knowledgeConflictSchema,
+  knowledgeHealthSnapshotSchema,
   memoryItemSchema,
   projectActivationModeSchema,
   projectSummarySchema,
@@ -12,6 +15,7 @@ import {
   runtimeDiagnosticsSchema,
   skillItemSchema,
   threadContextSnapshotSchema,
+  wikiChangeItemSchema,
   wikiPageDetailSchema,
   wikiPageSummarySchema,
   workflowSessionSchema,
@@ -56,6 +60,9 @@ export const evolveRpcContract = defineRpcContract({
       skills: z.array(skillItemSchema),
       sessions: z.array(workflowSessionSchema),
       captures: z.array(captureRecordSchema),
+      effectivePreview: effectiveInjectionPreviewSchema,
+      pendingWikiChangesCount: z.number().int().nonnegative(),
+      unresolvedConflictsCount: z.number().int().nonnegative(),
     }),
     experimental_retryable: true,
   },
@@ -96,6 +103,51 @@ export const evolveRpcContract = defineRpcContract({
     }),
     output: z.object({
       ok: z.boolean(),
+    }),
+  },
+
+  updateMemory: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string(),
+      content: z.string().min(1).optional(),
+      type: z.string().min(1).optional(),
+      priority: z.number().int().min(1).max(10).optional(),
+      status: z.enum(["active", "archived"]).optional(),
+    }),
+    output: z.object({
+      record: memoryItemSchema.nullable(),
+    }),
+  },
+
+  promoteMemory: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string(),
+      target: z.enum(["overlay", "wiki"]),
+      title: z.string().min(1).optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      detail: z.string(),
+    }),
+  },
+
+  batchResolveCandidates: {
+    input: z.object({
+      projectKey: z.string(),
+      candidateIds: z.array(z.string().min(1)).min(1).max(100),
+      action: z.enum([
+        "approve_memory",
+        "promote_overlay",
+        "promote_wiki",
+        "reject",
+      ]),
+      targetProjectKey: z.string().optional(),
+    }),
+    output: z.object({
+      resolvedCount: z.number().int().nonnegative(),
+      failedIds: z.array(z.string()),
     }),
   },
 
@@ -185,6 +237,71 @@ export const evolveRpcContract = defineRpcContract({
     }),
   },
 
+  proposeWikiChange: {
+    input: z.object({
+      projectKey: z.string(),
+      operation: z.enum(["create", "update", "promote", "retire"]),
+      entry: z.string().min(1),
+      title: z.string().optional(),
+      mode: z.enum(["reference", "constraint"]).optional(),
+      body: z.string().optional(),
+      evidence: z.array(z.string()).default(["manual:bb-workbench"]),
+    }),
+    output: z.object({
+      change: wikiChangeItemSchema,
+    }),
+  },
+
+  applyWikiChange: {
+    input: z.object({
+      projectKey: z.string(),
+      changeId: z.string().min(1),
+      expectedBaselineSha256: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      change: wikiChangeItemSchema,
+      replayed: z.boolean(),
+    }),
+  },
+
+  getKnowledgeHealth: {
+    input: z.object({
+      projectKey: z.string(),
+      syncLint: z.boolean().default(false),
+    }),
+    output: knowledgeHealthSnapshotSchema,
+    experimental_retryable: true,
+  },
+
+  resolveConflict: {
+    input: z.object({
+      projectKey: z.string(),
+      conflictId: z.string().min(1),
+      status: z.enum(["resolved_superseded", "resolved_merged", "dismissed"]),
+      rationale: z.string().optional(),
+    }),
+    output: z.object({
+      conflict: knowledgeConflictSchema,
+    }),
+  },
+
+  exportKnowledge: {
+    input: z.object({
+      projectKey: z.string(),
+      target: z.string().default("json"),
+      dryRun: z.boolean().default(true),
+      includeDeprecated: z.boolean().default(false),
+    }),
+    output: z.object({
+      dryRun: z.boolean(),
+      target: z.string(),
+      outputPath: z.string().nullable(),
+      entryCount: z.number().int().nonnegative(),
+      summary: z.string(),
+      previewText: z.string(),
+    }),
+  },
+
   upsertOverlay: {
     input: z.object({
       projectKey: z.string(),
@@ -222,6 +339,32 @@ export const evolveRpcContract = defineRpcContract({
     output: z.object({
       session: workflowSessionSchema,
     }),
+  },
+
+  completeSession: {
+    input: z.object({
+      projectKey: z.string(),
+      sessionId: z.string().min(1),
+      reason: z.string().optional(),
+    }),
+    output: z.object({
+      session: workflowSessionSchema,
+    }),
+  },
+
+  quickRecallUnified: {
+    input: z.object({
+      projectKey: z.string(),
+      query: z.string().min(1),
+      worktreeKey: z.string().nullable().optional(),
+      limit: z.number().int().min(1).max(20).default(8),
+    }),
+    output: z.object({
+      memories: z.array(memoryItemSchema),
+      wiki: z.array(wikiPageSummarySchema),
+      code: z.array(codeSymbolHitSchema),
+    }),
+    experimental_retryable: true,
   },
 
   indexCodegraph: {

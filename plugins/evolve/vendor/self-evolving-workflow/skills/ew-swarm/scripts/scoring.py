@@ -46,8 +46,17 @@ class ScriptScorer(BaseScorer):
     Returns a value in [0.0, 1.0].
     """
 
-    def __init__(self, rule_path: Path):
-        spec = importlib.util.spec_from_file_location("user_score_rule", rule_path)
+    def __init__(self, rule_path: Path, allowed_root: Optional[Path] = None):
+        if rule_path.is_symlink():
+            raise ValueError(f"scoring script must not be a symlink: {rule_path}")
+        resolved = rule_path.resolve()
+        if resolved.suffix != ".py" or not resolved.is_file():
+            raise ValueError(f"scoring script must be an existing .py file: {rule_path}")
+        if allowed_root is not None:
+            base = allowed_root.resolve()
+            if not resolved.is_relative_to(base):
+                raise ValueError(f"scoring script escapes allowed root ({base}): {rule_path}")
+        spec = importlib.util.spec_from_file_location("user_score_rule", resolved)
         if spec is None or spec.loader is None:
             raise ValueError(f"cannot load scoring rule from {rule_path}")
         self.module = importlib.util.module_from_spec(spec)

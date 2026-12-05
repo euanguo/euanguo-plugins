@@ -1,0 +1,229 @@
+{
+  "schema_version": "tech-matrices/1.0",
+  "note": "Baseline heuristic starter scores (0-100) for architecture comparison via stack-eval.mjs. Always adjust weights and override scores with measured Spike benchmarks or project constraints.",
+  "criteria": [
+    "performance",
+    "scalability",
+    "developer_experience",
+    "ecosystem",
+    "learning_curve",
+    "documentation",
+    "community_support",
+    "enterprise_readiness"
+  ],
+  "default_weights": {
+    "performance": 15,
+    "scalability": 15,
+    "developer_experience": 20,
+    "ecosystem": 15,
+    "learning_curve": 10,
+    "documentation": 10,
+    "community_support": 10,
+    "enterprise_readiness": 5
+  },
+  "domains": {
+    "desktop": {
+      "label": "Desktop & Engineering Application Shell",
+      "recommended_uipro_stacks": ["react", "shadcn", "html-tailwind", "pyside6-qss", "wpf", "winui", "avalonia"],
+      "candidates": [
+        {
+          "name": "Tauri + Rust + Web UI",
+          "uipro_stack": "react",
+          "scores": { "performance": 90, "scalability": 82, "developer_experience": 78, "ecosystem": 76, "learning_curve": 62, "documentation": 82, "community_support": 80, "enterprise_readiness": 76 },
+          "best_for": "Low memory/bundle footprint, Rust native solver/CLI bindings, modern custom UI via Web stack",
+          "avoid_when": "Strict requirement for native OS accessibility controls or complex 3D CAD viewport without WebGPU/native embedding",
+          "spike_check": "Measure IPC latency & binary throughput between Rust core and WebView under large payloads"
+        },
+        {
+          "name": "Qt (C++20 / PySide6)",
+          "uipro_stack": "pyside6-qss",
+          "scores": { "performance": 92, "scalability": 88, "developer_experience": 70, "ecosystem": 85, "learning_curve": 60, "documentation": 86, "community_support": 82, "enterprise_readiness": 90 },
+          "best_for": "Heavy engineering/CAE/MDO desktop apps, OpenGL/Vulkan viewports, deep C++/Python solver integration",
+          "avoid_when": "Team wants rapid web-style UI iteration without QSS/QML quirks or LGPL/commercial license friction",
+          "spike_check": "Verify PySide6/C++ worker thread -> QWidget/QML signal update throughput and QSS DPI scaling"
+        },
+        {
+          "name": ".NET 8+ (WPF / WinUI 3 / Avalonia)",
+          "uipro_stack": "wpf",
+          "scores": { "performance": 86, "scalability": 84, "developer_experience": 82, "ecosystem": 84, "learning_curve": 74, "documentation": 88, "community_support": 78, "enterprise_readiness": 94 },
+          "best_for": "Windows engineering enterprise software, complex data grids, docking workspaces, C++/CLI interop",
+          "avoid_when": "Primary target is macOS/Linux without Avalonia cross-platform trade-offs",
+          "spike_check": "Validate VirtualizingStackPanel/DataGrid frame rate at 50k+ rows & native interop overhead"
+        },
+        {
+          "name": "Electron + TypeScript",
+          "uipro_stack": "react",
+          "scores": { "performance": 68, "scalability": 80, "developer_experience": 90, "ecosystem": 95, "learning_curve": 88, "documentation": 90, "community_support": 94, "enterprise_readiness": 86 },
+          "best_for": "Cross-OS deterministic Chromium rendering, rich web dev ecosystem, complex rich-text/canvas IDEs",
+          "avoid_when": "Strict idle RAM (<150MB) or installer size (<30MB) requirements",
+          "spike_check": "Measure main/renderer memory under target dataset & worker-thread blocking time"
+        }
+      ]
+    },
+    "scientific": {
+      "label": "Scientific Computing & MDO Engineering Kernel",
+      "recommended_uipro_stacks": ["pyside6-qss", "react", "threejs"],
+      "candidates": [
+        {
+          "name": "Python Orchestration + Rust/C++ Native Kernels (PyO3/pybind11)",
+          "scores": { "performance": 92, "scalability": 90, "developer_experience": 84, "ecosystem": 94, "learning_curve": 68, "documentation": 84, "community_support": 88, "enterprise_readiness": 85 },
+          "best_for": "MDO optimization loops, OpenMDAO/SciPy ecosystems paired with high-speed native solvers",
+          "avoid_when": "Zero tolerance for multi-language build toolchains",
+          "spike_check": "Benchmark FFI boundary marshalling cost on representative mesh/tensor size and zero-copy buffer sharing"
+        },
+        {
+          "name": "Pure Python + NumPy/Numba/Polars/Arrow",
+          "scores": { "performance": 74, "scalability": 78, "developer_experience": 94, "ecosystem": 98, "learning_curve": 92, "documentation": 92, "community_support": 96, "enterprise_readiness": 80 },
+          "best_for": "Rapid algorithm prototyping, vectorized workflows, rich SciPy/ML ecosystem integration",
+          "avoid_when": "Irregular branching scalar loops or hard real-time deterministic execution",
+          "spike_check": "Profile peak RSS memory and GIL contention under concurrent solver runs"
+        },
+        {
+          "name": "C++20 Core + CLI/gRPC Worker + Arrow/HDF5",
+          "scores": { "performance": 98, "scalability": 92, "developer_experience": 60, "ecosystem": 82, "learning_curve": 50, "documentation": 78, "community_support": 80, "enterprise_readiness": 94 },
+          "best_for": "HPC CFD/FEA kernels, deterministic memory arenas, MPI/OpenMP cluster execution",
+          "avoid_when": "Frequent schema/workflow UI churn requiring dynamic reflection",
+          "spike_check": "Test crash recovery, checkpoint reload latency, and ABI portability"
+        },
+        {
+          "name": "Rust Core + Rayon/Arrow + WASM/Node Bridge",
+          "scores": { "performance": 95, "scalability": 88, "developer_experience": 76, "ecosystem": 74, "learning_curve": 58, "documentation": 84, "community_support": 82, "enterprise_readiness": 84 },
+          "best_for": "Memory-safe parallel computation, embedded solver engines inside Tauri/Node/WebAssembly",
+          "avoid_when": "Must call legacy Fortran/MATLAB proprietary binaries directly without C ABI shims",
+          "spike_check": "Verify numerical convergence parity vs reference solver and WASM/N-API throughput"
+        }
+      ]
+    },
+    "agent": {
+      "label": "AI Agent & Workflow Orchestration Platform",
+      "recommended_uipro_stacks": ["react", "nextjs", "shadcn"],
+      "candidates": [
+        {
+          "name": "Deterministic Session/Run FSM + Event Log + Tool Sandbox",
+          "scores": { "performance": 88, "scalability": 86, "developer_experience": 82, "ecosystem": 80, "learning_curve": 76, "documentation": 84, "community_support": 78, "enterprise_readiness": 92 },
+          "best_for": "Auditable multi-step coding/research workflows, resumable checkpoints, strict tool/permission gates",
+          "avoid_when": "Single-turn open-ended Q&A chatbots needing no replay or state recovery",
+          "spike_check": "Verify crash/resume idempotency and revision-fenced state mutations under retry"
+        },
+        {
+          "name": "DAG / Stateful Graph Orchestrator (TypeScript/Python)",
+          "scores": { "performance": 82, "scalability": 90, "developer_experience": 86, "ecosystem": 88, "learning_curve": 78, "documentation": 86, "community_support": 88, "enterprise_readiness": 84 },
+          "best_for": "Parallel fan-out/fan-in pipelines, branching eval workflows, observable node state",
+          "avoid_when": "Workflow topology changes dynamically on every user utterance",
+          "spike_check": "Test streaming token propagation, cancellation cleanup of child subagents, and cycle guards"
+        },
+        {
+          "name": "Autonomous ReAct / Single-Loop Tool Harness",
+          "scores": { "performance": 85, "scalability": 72, "developer_experience": 94, "ecosystem": 92, "learning_curve": 92, "documentation": 88, "community_support": 94, "enterprise_readiness": 68 },
+          "best_for": "Exploratory coding assistants, ad-hoc research, fast MVP agents",
+          "avoid_when": "Compliance, deterministic artifact schemas, or strict multi-stage human approval gates required",
+          "spike_check": "Measure context bloat, loop-stall detection, and tool failure recovery behavior"
+        }
+      ]
+    },
+    "database": {
+      "label": "Primary Data & Analytical Storage",
+      "candidates": [
+        {
+          "name": "PostgreSQL (+ pgvector / JSONB / Timescale)",
+          "scores": { "performance": 86, "scalability": 88, "developer_experience": 84, "ecosystem": 96, "learning_curve": 78, "documentation": 95, "community_support": 96, "enterprise_readiness": 96 },
+          "best_for": "Multi-user SaaS, ACID transactions, relational + JSONB + vector hybrid queries",
+          "avoid_when": "Single-desktop local-first zero-install runtime",
+          "spike_check": "Benchmark target query p99 latency & connection pool behavior"
+        },
+        {
+          "name": "SQLite (WAL + FTS5 + node:sqlite)",
+          "scores": { "performance": 92, "scalability": 62, "developer_experience": 92, "ecosystem": 90, "learning_curve": 92, "documentation": 94, "community_support": 92, "enterprise_readiness": 84 },
+          "best_for": "Local-first desktop apps, embedded workflow state, CLI tools, zero-ops single-node services",
+          "avoid_when": "High-concurrency multi-host distributed write scaling",
+          "spike_check": "Verify WAL mode write-lock contention & backup consistency under concurrent workers"
+        },
+        {
+          "name": "DuckDB (+ Parquet / Arrow)",
+          "scores": { "performance": 95, "scalability": 80, "developer_experience": 88, "ecosystem": 82, "learning_curve": 84, "documentation": 88, "community_support": 84, "enterprise_readiness": 78 },
+          "best_for": "MDO engineering telemetry, local OLAP analytics, multi-GB Parquet/CSV post-processing",
+          "avoid_when": "High-frequency row-level OLTP point updates",
+          "spike_check": "Test out-of-core memory spill behavior and Parquet partition pruning speed"
+        },
+        {
+          "name": "MongoDB",
+          "scores": { "performance": 80, "scalability": 92, "developer_experience": 86, "ecosystem": 88, "learning_curve": 84, "documentation": 88, "community_support": 86, "enterprise_readiness": 84 },
+          "best_for": "Rapidly evolving polymorphic documents with horizontal sharding requirements",
+          "avoid_when": "Deep relational joins or cross-entity normalized integrity invariants",
+          "spike_check": "Validate index selectivity & multi-document transaction latency"
+        }
+      ]
+    },
+    "frontend": {
+      "label": "Web & Interactive Frontend Runtime",
+      "recommended_uipro_stacks": ["react", "nextjs", "vue", "svelte", "astro", "shadcn", "html-tailwind"],
+      "candidates": [
+        {
+          "name": "React 19 + TypeScript + Vite",
+          "uipro_stack": "react",
+          "scores": { "performance": 82, "scalability": 90, "developer_experience": 88, "ecosystem": 98, "learning_curve": 78, "documentation": 94, "community_support": 98, "enterprise_readiness": 94 },
+          "best_for": "Interactive SPAs, desktop WebView apps (Tauri/Electron), complex dashboards, shadcn/ui ecosystems",
+          "avoid_when": "Public SEO content sites requiring zero-JS initial payloads",
+          "spike_check": "Test large-table virtualization and state selector re-render budget"
+        },
+        {
+          "name": "Next.js 16 (App Router / SSR + RSC)",
+          "uipro_stack": "nextjs",
+          "scores": { "performance": 86, "scalability": 92, "developer_experience": 84, "ecosystem": 95, "learning_curve": 70, "documentation": 90, "community_support": 94, "enterprise_readiness": 92 },
+          "best_for": "Full-stack SaaS web apps needing SSR, SEO, auth/middleware routing, and edge caching",
+          "avoid_when": "Pure embedded static bundles inside desktop/CLI tools",
+          "spike_check": "Verify RSC hydration boundary & cache invalidation complexity"
+        },
+        {
+          "name": "Svelte 5 / SvelteKit",
+          "uipro_stack": "svelte",
+          "scores": { "performance": 92, "scalability": 82, "developer_experience": 92, "ecosystem": 76, "learning_curve": 88, "documentation": 88, "community_support": 80, "enterprise_readiness": 74 },
+          "best_for": "High frame-rate interactive visualizers, small bundle tools, clean reactive runes ergonomics",
+          "avoid_when": "Organization depends heavily on React-only third-party enterprise grid/diagram packages",
+          "spike_check": "Confirm required third-party component bindings & SSR compatibility"
+        },
+        {
+          "name": "Vue 3 + Nuxt 4 / Nuxt UI",
+          "uipro_stack": "vue",
+          "scores": { "performance": 86, "scalability": 86, "developer_experience": 90, "ecosystem": 86, "learning_curve": 86, "documentation": 92, "community_support": 88, "enterprise_readiness": 84 },
+          "best_for": "Balanced SPA/SSR enterprise apps with clear SFC template separation",
+          "avoid_when": "Team lacks Vue expertise and relies on React-specific libraries",
+          "spike_check": "Validate Pinia state persistence and UI kit theme customization"
+        }
+      ]
+    },
+    "backend": {
+      "label": "API & Control-Plane Service Runtime",
+      "candidates": [
+        {
+          "name": "Node.js 22+ / TypeScript (Fastify / Hono)",
+          "scores": { "performance": 82, "scalability": 84, "developer_experience": 92, "ecosystem": 95, "learning_curve": 88, "documentation": 90, "community_support": 94, "enterprise_readiness": 86 },
+          "best_for": "Full-stack TypeScript teams, BFF/API gateways, MCP/Agent tooling, streaming SSE/WebSockets",
+          "avoid_when": "CPU-bound numerical kernels in the API process itself",
+          "spike_check": "Verify worker_threads offloading or subprocess management for CPU tasks"
+        },
+        {
+          "name": "Python 3.11+ (FastAPI / Pydantic)",
+          "scores": { "performance": 74, "scalability": 80, "developer_experience": 90, "ecosystem": 96, "learning_curve": 90, "documentation": 92, "community_support": 96, "enterprise_readiness": 84 },
+          "best_for": "ML/AI model serving, scientific workflow backends, rapid data-pipeline APIs",
+          "avoid_when": "Ultra-high concurrency low-latency network proxies",
+          "spike_check": "Confirm async DB driver & heavy sync compute delegation to task queue"
+        },
+        {
+          "name": "Go (Gin / Echo / net/http)",
+          "scores": { "performance": 92, "scalability": 94, "developer_experience": 82, "ecosystem": 86, "learning_curve": 84, "documentation": 90, "community_support": 90, "enterprise_readiness": 92 },
+          "best_for": "High-throughput microservices, CLI daemons, cloud infrastructure & job runners",
+          "avoid_when": "Heavy shared domain validation code already written in TypeScript",
+          "spike_check": "Measure gRPC/HTTP memory stability under target goroutine fan-out"
+        },
+        {
+          "name": "Rust (Axum / Tokio)",
+          "scores": { "performance": 98, "scalability": 94, "developer_experience": 68, "ecosystem": 76, "learning_curve": 54, "documentation": 84, "community_support": 84, "enterprise_readiness": 84 },
+          "best_for": "Ultra-low latency core services, sandbox runtimes, memory-constrained edge/desktop cores",
+          "avoid_when": "CRUD business APIs changing weekly under tight deadlines",
+          "spike_check": "Verify compile-time budget & async trait complexity across team"
+        }
+      ]
+    }
+  }
+}

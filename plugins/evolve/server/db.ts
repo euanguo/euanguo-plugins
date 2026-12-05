@@ -611,7 +611,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
 
     listCandidates(args?: {
       readonly projectKey?: string;
-      readonly status?: CandidateItemDto["status"] | "all";
+      readonly status?: CandidateItemDto["status"] | "all" | "resolved";
       readonly limit?: number;
     }): CandidateItemDto[] {
       const clauses: string[] = [];
@@ -620,17 +620,23 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         clauses.push("project_key = ?");
         params.push(args.projectKey);
       }
-      if (args?.status && args.status !== "all") {
+      if (args?.status === "resolved") {
+        clauses.push("status != 'pending'");
+      } else if (args?.status && args.status !== "all") {
         clauses.push("status = ?");
         params.push(args.status);
       }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const orderBy =
+        args?.status === "resolved"
+          ? "COALESCE(resolved_at, created_at) DESC"
+          : "created_at DESC";
       const limit = args?.limit ?? 100;
       params.push(limit);
 
       const rows = db
         .prepare(
-          `SELECT * FROM evolve_candidates ${where} ORDER BY created_at DESC LIMIT ?`,
+          `SELECT * FROM evolve_candidates ${where} ORDER BY ${orderBy} LIMIT ?`,
         )
         .all(...params) as Array<{
         id: string;

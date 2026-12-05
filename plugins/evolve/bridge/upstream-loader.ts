@@ -11,6 +11,7 @@ import type * as IndexMod from "../vendor/self-evolving-workflow/dist/index.js";
 import type * as KbMod from "../vendor/self-evolving-workflow/dist/kb.js";
 import type * as MemoryMod from "../vendor/self-evolving-workflow/dist/memory.js";
 import type * as WikiMod from "../vendor/self-evolving-workflow/dist/wiki.js";
+import type * as WikiChangeMod from "../vendor/self-evolving-workflow/dist/wiki-change.js";
 import type * as WorkflowRuntimeMod from "../vendor/self-evolving-workflow/dist/workflow-runtime.js";
 import type * as WorkflowSkillsMod from "../vendor/self-evolving-workflow/dist/workflow-skills.js";
 
@@ -32,12 +33,37 @@ export interface UpstreamCapabilities {
   readonly workflowRuntime: boolean;
   readonly workflowSkills: boolean;
   readonly knowledgeLint: boolean;
+  readonly knowledgeTelemetry: boolean;
+  readonly knowledgeExport: boolean;
+  readonly wikiChange: boolean;
   readonly codegraphEntrypointPresent: boolean;
 }
 
 export interface KnowledgeLintAdapter {
   readonly lintKnowledge: typeof IndexMod.lintKnowledge;
   readonly renderKbLintCompact: typeof IndexMod.renderKbLintCompact;
+}
+
+export interface KnowledgeTelemetryAdapter {
+  readonly computeKnowledgeAnalytics: typeof IndexMod.computeKnowledgeAnalytics;
+  readonly listConflicts: typeof IndexMod.listConflicts;
+  readonly resolveConflictById: typeof IndexMod.resolveConflictById;
+  readonly getKnowledgeLineage: typeof IndexMod.getKnowledgeLineage;
+  readonly listLineageEdges: typeof IndexMod.listLineageEdges;
+  readonly syncLintConflicts: typeof IndexMod.syncLintConflicts;
+  readonly recordQueryAndHits: typeof IndexMod.recordQueryAndHits;
+}
+
+export interface KnowledgeExportAdapter {
+  readonly buildKnowledgeExportBundle: typeof IndexMod.buildKnowledgeExportBundle;
+  readonly runKnowledgeExport: typeof IndexMod.runKnowledgeExport;
+  readonly discoverExporterAdapters: typeof IndexMod.discoverExporterAdapters;
+}
+
+export interface WikiChangeAdapter {
+  readonly listWikiChanges: typeof WikiChangeMod.listWikiChanges;
+  readonly proposeWikiChange: typeof WikiChangeMod.proposeWikiChange;
+  readonly applyWikiChange: typeof WikiChangeMod.applyWikiChange;
 }
 
 export interface UpstreamCoreBundle {
@@ -52,6 +78,9 @@ export interface UpstreamCoreBundle {
   readonly workflowRuntime: typeof WorkflowRuntimeMod | null;
   readonly workflowSkills: typeof WorkflowSkillsMod | null;
   readonly knowledgeLint: KnowledgeLintAdapter | null;
+  readonly knowledgeTelemetry: KnowledgeTelemetryAdapter | null;
+  readonly knowledgeExport: KnowledgeExportAdapter | null;
+  readonly wikiChange: WikiChangeAdapter | null;
 }
 
 export interface UpstreamProbeReport {
@@ -77,10 +106,16 @@ interface VendorPackageJson {
 const DEFAULT_METADATA: UpstreamMetadata = {
   name: "self-evolving-workflow",
   repository: "https://github.com/catlog22/self-evolving-workflow",
-  version: "0.8.3",
+  version: "0.10.0",
   commit: "unknown",
   license: "MIT",
 };
+
+const MCP_ONLY_UPSTREAM_DEPS = new Set([
+  "@modelcontextprotocol/ext-apps",
+  "@modelcontextprotocol/sdk",
+  "zod",
+]);
 
 const cachedCoreByRoot = new Map<string, Promise<UpstreamCoreBundle>>();
 
@@ -391,6 +426,9 @@ export function loadUpstreamCore(args: {
       workflowRuntime,
       workflowSkills,
       knowledgeLintRaw,
+      knowledgeTelemetryRaw,
+      knowledgeExportRaw,
+      wikiChangeRaw,
     ] = await Promise.all([
       importFirstCandidate<typeof IndexMod>(
         resolveEntryCandidates(activeVendorRoot, vendorPkg, {
@@ -447,6 +485,46 @@ export function loadUpstreamCore(args: {
         }),
         (m) => hasFunctions(m, ["lintKnowledge", "renderKbLintCompact"]),
       ),
+      importFirstCandidate<KnowledgeTelemetryAdapter>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: [".", "./knowledge-telemetry"],
+          fallbackRelPaths: ["dist/index.js", "dist/knowledge-telemetry.js"],
+        }),
+        (m) =>
+          hasFunctions(m, [
+            "computeKnowledgeAnalytics",
+            "listConflicts",
+            "resolveConflictById",
+            "getKnowledgeLineage",
+            "listLineageEdges",
+            "syncLintConflicts",
+            "recordQueryAndHits",
+          ]),
+      ),
+      importFirstCandidate<KnowledgeExportAdapter>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: [".", "./knowledge-export"],
+          fallbackRelPaths: ["dist/index.js", "dist/knowledge-export.js"],
+        }),
+        (m) =>
+          hasFunctions(m, [
+            "buildKnowledgeExportBundle",
+            "runKnowledgeExport",
+            "discoverExporterAdapters",
+          ]),
+      ),
+      importFirstCandidate<WikiChangeAdapter>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./wiki-change", "."],
+          fallbackRelPaths: ["dist/wiki-change.js", "dist/index.js"],
+        }),
+        (m) =>
+          hasFunctions(m, [
+            "listWikiChanges",
+            "proposeWikiChange",
+            "applyWikiChange",
+          ]),
+      ),
     ]);
 
     const memoryMod =
@@ -496,6 +574,44 @@ export function loadUpstreamCore(args: {
           }
         : null);
 
+    const knowledgeTelemetry: KnowledgeTelemetryAdapter | null =
+      knowledgeTelemetryRaw ??
+      (indexMod &&
+      hasFunctions(indexMod as unknown as Record<string, unknown>, [
+        "computeKnowledgeAnalytics",
+        "listConflicts",
+        "resolveConflictById",
+        "getKnowledgeLineage",
+        "listLineageEdges",
+        "syncLintConflicts",
+        "recordQueryAndHits",
+      ])
+        ? {
+            computeKnowledgeAnalytics: indexMod.computeKnowledgeAnalytics,
+            listConflicts: indexMod.listConflicts,
+            resolveConflictById: indexMod.resolveConflictById,
+            getKnowledgeLineage: indexMod.getKnowledgeLineage,
+            listLineageEdges: indexMod.listLineageEdges,
+            syncLintConflicts: indexMod.syncLintConflicts,
+            recordQueryAndHits: indexMod.recordQueryAndHits,
+          }
+        : null);
+
+    const knowledgeExport: KnowledgeExportAdapter | null =
+      knowledgeExportRaw ??
+      (indexMod &&
+      hasFunctions(indexMod as unknown as Record<string, unknown>, [
+        "buildKnowledgeExportBundle",
+        "runKnowledgeExport",
+        "discoverExporterAdapters",
+      ])
+        ? {
+            buildKnowledgeExportBundle: indexMod.buildKnowledgeExportBundle,
+            runKnowledgeExport: indexMod.runKnowledgeExport,
+            discoverExporterAdapters: indexMod.discoverExporterAdapters,
+          }
+        : null);
+
     const codeCandidates = resolveEntryCandidates(activeVendorRoot, vendorPkg, {
       exportKeys: ["./code", "."],
       fallbackRelPaths: ["dist/code.js", "dist/index.js"],
@@ -509,6 +625,9 @@ export function loadUpstreamCore(args: {
       workflowRuntime: workflowRuntime !== null,
       workflowSkills: workflowSkills !== null,
       knowledgeLint: knowledgeLint !== null,
+      knowledgeTelemetry: knowledgeTelemetry !== null,
+      knowledgeExport: knowledgeExport !== null,
+      wikiChange: wikiChangeRaw !== null,
       codegraphEntrypointPresent: codeCandidates.length > 0,
     };
 
@@ -524,6 +643,9 @@ export function loadUpstreamCore(args: {
       workflowRuntime,
       workflowSkills,
       knowledgeLint,
+      knowledgeTelemetry,
+      knowledgeExport,
+      wikiChange: wikiChangeRaw,
     };
   })().catch((error) => {
     cachedCoreByRoot.delete(cacheKey);
@@ -605,7 +727,13 @@ export async function installNativeRuntimeOverlay(args: {
   };
 
   if (bundledVendor && bundledPkg) {
-    if (bundledPkg.dependencies) deps = bundledPkg.dependencies;
+    if (bundledPkg.dependencies) {
+      deps = Object.fromEntries(
+        Object.entries(bundledPkg.dependencies).filter(
+          ([depName]) => !MCP_ONLY_UPSTREAM_DEPS.has(depName),
+        ),
+      );
+    }
     const vendorCopy = path.join(runtimeDir, "vendor", "self-evolving-workflow");
     rmSync(vendorCopy, { recursive: true, force: true });
     cpSync(bundledVendor, vendorCopy, { recursive: true });

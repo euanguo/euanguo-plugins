@@ -104,7 +104,7 @@ S_REPORT     → S_GENERALIZE  : report produced, !skip_generalize
 S_REPORT     → S_RECORD      : report produced, skip_generalize
 ```
 
-Discover routes: sibling module with same defensive anti-pattern → S_SCAN (re-scan expanded scope, `cross_phase_loops < max_loops`; after S_REPORT, re-run S_GENERALIZE only on new findings per [shared base](odyssey-base.md) `A_DISCOVER`); newly discovered critical propagation chain → evidence phase=decision, recommend `--mode improve`.
+Discover routes: sibling module with same defensive anti-pattern → increment `cross_phase_loops++` and re-enter `S_SCAN` (expanded read-only scan, updating `outputs/anchors.json` if new anchors are needed, while `cross_phase_loops < max_loops`; propagate through `S_REPORT`, then re-run `S_GENERALIZE` only on new findings per [shared base](odyssey-base.md) `A_DISCOVER`, else log `issue` and advance to `S_RECORD`); newly discovered critical propagation chain → evidence phase=decision, recommend `--mode improve`.
 
 ---
 

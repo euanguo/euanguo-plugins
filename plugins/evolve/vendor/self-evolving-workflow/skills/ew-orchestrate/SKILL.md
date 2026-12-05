@@ -77,7 +77,7 @@ S_CLASSIFY:
   -> S_RUN_LOOP  WHEN existing compatible open Session found (reuse via `session step add` + `run create` when continuing the same topic)
   -> S_FALLBACK  WHEN confidence < 60 or target/intent remains ambiguous
   -> S_DECOMPOSE -> S_CREATE WHEN --goal/--auto long-chain OR broad/cross-boundary (`>= 3` coupled modules or cross-package interfaces or `>= 2` open scope/constraint/DoD questions) OR explicit multi-phase pipeline requested
-  -> S_CREATE    WHEN explicit typed step/gate requested (e.g. `analyze`/`plan`/`review`/`verify`/`test`/`blueprint`/`brainstorm`/`grill`, bound `current-plan` for `ew-execute`, tracked issue `--gaps` needing DAG, or UI design/polish routing to `ew-impeccable`)
+  -> S_CREATE    WHEN explicit typed step/gate requested (e.g. `analyze`/`plan`/`review`/`verify`/`test`/`blueprint`/`brainstorm`/`grill`/`prototype`, bound `current-plan` for `ew-execute`, tracked issue `--gaps` needing DAG, or UI design/polish routing to `ew-prototype` / `ew-impeccable`)
   -> S_COMPANION WHEN non-trivial single-concern deliverable/source change or verifiable fix warrants durable Run tracking without typed handoff or decision gate — file count irrelevant (references/companion-route.md)
 
 S_AMEND:

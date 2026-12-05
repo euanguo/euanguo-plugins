@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import {
   EVOLVE_CANDIDATE_CHANNEL,
@@ -9,8 +9,10 @@ import {
 import type {
   CandidateItemDto,
   CaptureRecordDto,
+  EffectiveInjectionPreviewDto,
   EvolveRuntimeDiagnosticsDto,
   EvolveSettingsDto,
+  KnowledgeHealthSnapshotDto,
   MemoryItemDto,
   ProjectSummary,
   RuleOverlayDto,
@@ -42,23 +44,55 @@ export interface ProjectDetailData {
   skills: SkillItemDto[];
   sessions: WorkflowSessionDto[];
   captures: CaptureRecordDto[];
+  effectivePreview: EffectiveInjectionPreviewDto;
+  pendingWikiChangesCount: number;
+  unresolvedConflictsCount: number;
+}
+
+const MAX_PROJECT_CACHE = 12;
+let dashboardCache: DashboardData | null = null;
+const projectDetailCache = new Map<string, ProjectDetailData>();
+const healthCache = new Map<string, KnowledgeHealthSnapshotDto>();
+
+function putBoundedCache<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_PROJECT_CACHE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
+  }
 }
 
 export function useEvolveDashboard() {
   const rpc = useRpc<EvolveRpcContract>();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<DashboardData | null>(() => dashboardCache);
+  const [loading, setLoading] = useState(() => dashboardCache === null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    if (dashboardCache) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const result = await rpc.call("getDashboard", {});
+      if (seq !== seqRef.current) return;
+      dashboardCache = result;
       setData(result);
       setError(null);
     } catch (err) {
+      if (seq !== seqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === seqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [rpc]);
 
@@ -75,40 +109,70 @@ export function useEvolveDashboard() {
   useCoalescedRealtime(EVOLVE_CODEGRAPH_CHANNEL, refresh);
   useRetryingRead(error, refresh, loading);
 
-  return { data, loading, error, refresh };
+  return { data, loading, refreshing, error, refresh };
 }
 
 export function useEvolveProjectDetail(projectKey: string | null) {
   const rpc = useRpc<EvolveRpcContract>();
-  const [data, setData] = useState<ProjectDetailData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<ProjectDetailData | null>(() =>
+    projectKey ? (projectDetailCache.get(projectKey) ?? null) : null,
+  );
+  const [loading, setLoading] = useState(() =>
+    Boolean(projectKey && !projectDetailCache.has(projectKey)),
+  );
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const load = useCallback(async () => {
-    if (!projectKey) {
-      setData(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const result = await rpc.call("getProjectDetail", { projectKey });
-      setData(result);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [projectKey, rpc]);
+  const load = useCallback(
+    async (key: string | null) => {
+      const seq = ++seqRef.current;
+      if (!key) {
+        setData(null);
+        setLoading(false);
+        setRefreshing(false);
+        setError(null);
+        return;
+      }
+
+      const cached = projectDetailCache.get(key) ?? null;
+      if (cached) {
+        setData(cached);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        // Clear previous project immediately so stale actions can never hit the wrong project.
+        setData(null);
+        setLoading(true);
+        setRefreshing(false);
+      }
+
+      try {
+        const result = await rpc.call("getProjectDetail", { projectKey: key });
+        if (seq !== seqRef.current) return;
+        putBoundedCache(projectDetailCache, key, result);
+        setData(result);
+        setError(null);
+      } catch (err) {
+        if (seq !== seqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq === seqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [rpc],
+  );
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(projectKey);
+  }, [load, projectKey]);
 
   const refresh = useCallback(() => {
-    void load();
-  }, [load]);
+    void load(projectKey);
+  }, [load, projectKey]);
 
   useCoalescedRealtime(EVOLVE_STATE_CHANNEL, refresh);
   useCoalescedRealtime(EVOLVE_CANDIDATE_CHANNEL, refresh);
@@ -116,7 +180,74 @@ export function useEvolveProjectDetail(projectKey: string | null) {
   useCoalescedRealtime(EVOLVE_SESSION_CHANNEL, refresh);
   useRetryingRead(error, refresh, loading);
 
-  return { data, loading, error, refresh };
+  return { data, loading, refreshing, error, refresh };
+}
+
+export function useEvolveKnowledgeHealth(
+  projectKey: string | null,
+  enabled = true,
+) {
+  const rpc = useRpc<EvolveRpcContract>();
+  const [data, setData] = useState<KnowledgeHealthSnapshotDto | null>(() =>
+    projectKey ? (healthCache.get(projectKey) ?? null) : null,
+  );
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  const load = useCallback(
+    async (syncLint = false) => {
+      const seq = ++seqRef.current;
+      if (!enabled || !projectKey) return;
+      const cached = healthCache.get(projectKey) ?? null;
+      if (cached && !syncLint) {
+        setData(cached);
+      }
+      setLoading(true);
+      try {
+        const res = await rpc.call("getKnowledgeHealth", {
+          projectKey,
+          syncLint,
+        });
+        if (seq !== seqRef.current) return;
+        putBoundedCache(healthCache, projectKey, res);
+        setData(res);
+        setError(null);
+      } catch (err) {
+        if (seq !== seqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq === seqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [enabled, projectKey, rpc],
+  );
+
+  useEffect(() => {
+    if (!projectKey) {
+      setData(null);
+      return;
+    }
+    const cached = healthCache.get(projectKey) ?? null;
+    setData(cached);
+    if (enabled) {
+      void load(false);
+    }
+  }, [enabled, load, projectKey]);
+
+  const refresh = useCallback(() => {
+    void load(false);
+  }, [load]);
+
+  const syncLintAndRefresh = useCallback(() => {
+    return load(true);
+  }, [load]);
+
+  useCoalescedRealtime(EVOLVE_STATE_CHANNEL, refresh);
+
+  return { data, loading, error, refresh, syncLintAndRefresh };
 }
 
 export function useEvolveThreadContext(input: {
@@ -129,12 +260,20 @@ export function useEvolveThreadContext(input: {
   const rpc = useRpc<EvolveRpcContract>();
   const [data, setData] = useState<ThreadContextSnapshotDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const enabled = input.enabled ?? true;
+  const seqRef = useRef(0);
+  const hasDataRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!enabled || !input.threadId) return;
-    setLoading(true);
+    const seq = ++seqRef.current;
+    if (hasDataRef.current) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const res = await rpc.call("getThreadContext", {
         threadId: input.threadId,
@@ -142,12 +281,18 @@ export function useEvolveThreadContext(input: {
         environmentPath: input.environmentPath ?? null,
         projectId: input.projectId ?? null,
       });
+      if (seq !== seqRef.current) return;
+      hasDataRef.current = true;
       setData(res);
       setError(null);
     } catch (err) {
+      if (seq !== seqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === seqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [
     enabled,
@@ -159,6 +304,8 @@ export function useEvolveThreadContext(input: {
   ]);
 
   useEffect(() => {
+    hasDataRef.current = false;
+    setData(null);
     void load();
   }, [load]);
 
@@ -171,5 +318,5 @@ export function useEvolveThreadContext(input: {
   useCoalescedRealtime(EVOLVE_CODEGRAPH_CHANNEL, refresh);
   useRetryingRead(error, refresh, loading);
 
-  return { data, loading, error, refresh };
+  return { data, loading, refreshing, error, refresh };
 }

@@ -1,0 +1,3484 @@
+[
+  {
+    "slug": "agentic",
+    "name": "Agentic",
+    "description": "Conversational AI-first interface with minimal controls, clear outcomes, and delegated task flows for agentic workflows.",
+    "brand": "The agentic design style emphasizes conversational interactions, clear outcomes, and minimal controls, allowing users to delegate tasks to AI instead of manually managing complex workflows.",
+    "foundations": "- Visual style: modern, bold\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Playfair Display, display=Playfair Display, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: surface/subtle layers | Tokens: primary=#FF5701, secondary=#F6F6F1, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional, action-oriented, low-jargon",
+    "overview": "Conversational AI-first interface with minimal controls, clear outcomes, and delegated task flows for agentic workflows.",
+    "tokens": {
+      "colors": {
+        "primary": "#FF5701",
+        "secondary": "#F6F6F1",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Playfair Display",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Playfair Display",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "agentic",
+      "name": "Agentic",
+      "skillPath": "skills/agentic/SKILL.md",
+      "designPath": "skills/agentic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "ant",
+    "name": "Ant",
+    "description": "Structured, enterprise-focused design system emphasizing clarity, consistency, and efficiency for data-dense web applications.",
+    "brand": "Ant Design follows a structured, enterprise-focused design system that emphasizes clarity, consistency, and efficiency in complex web applications.",
+    "foundations": "- Visual style: data-dense, enterprise\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Plus Jakarta Sans, display=Plus Jakarta Sans, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#1677ff, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional, action-oriented, low-jargon",
+    "overview": "Structured, enterprise-focused design system emphasizing clarity, consistency, and efficiency for data-dense web applications.",
+    "tokens": {
+      "colors": {
+        "primary": "#1677ff",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Plus Jakarta Sans",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Plus Jakarta Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "ant",
+      "name": "Ant",
+      "skillPath": "skills/ant/SKILL.md",
+      "designPath": "skills/ant/DESIGN.md"
+    }
+  },
+  {
+    "slug": "artistic",
+    "name": "Artistic",
+    "description": "High-contrast, expressive style with creative typography and bold color choices for visually striking interfaces.",
+    "brand": "",
+    "foundations": "- Visual style: high-contrast, artistic\n- Typography scale: 12/14/16/18/24/30/36 | Fonts: primary=Limelight, display=Limelight, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, professional, action-oriented",
+    "overview": "High-contrast, expressive style with creative typography and bold color choices for visually striking interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Limelight",
+          "fontSize": "2.25rem"
+        },
+        "body-md": {
+          "fontFamily": "Limelight",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/18/24/30/36",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "artistic",
+      "name": "Artistic",
+      "skillPath": "skills/artistic/SKILL.md",
+      "designPath": "skills/artistic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "basic",
+    "name": "Basic",
+    "description": "Print-inspired visual language for books, magazines, and reports with editorial grids and expressive typography.",
+    "brand": "Basic design style defines the visual language of books, magazines, and reports, ranging from clean minimalism to ornate, expressive, or retro aesthetics",
+    "foundations": "- Visual style: modern, editorial\n- Typography scale: desktop-first expressive scale | Fonts: primary=Nunito, display=Oswald, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#A855F7, secondary=#0A1829, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#0A1829\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, professional",
+    "overview": "Print-inspired visual language for books, magazines, and reports with editorial grids and expressive typography.",
+    "tokens": {
+      "colors": {
+        "primary": "#A855F7",
+        "secondary": "#0A1829",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#0A1829",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Oswald",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Nunito",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "basic",
+      "name": "Basic",
+      "skillPath": "skills/basic/SKILL.md",
+      "designPath": "skills/basic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "bento",
+    "name": "Bento",
+    "description": "Modular grid layout with card-like blocks, clear hierarchy, soft spacing, and subtle visual contrast for organized, scannable interfaces.",
+    "brand": "The bento box style is an innovative design approach that uses a grid layout to present content in visually appealing blocks of varying sizes.",
+    "foundations": "- Visual style: modern, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#FAD4C0, secondary=#80A1C1, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFF5E6, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Modular grid layout with card-like blocks, clear hierarchy, soft spacing, and subtle visual contrast for organized, scannable interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#FAD4C0",
+        "secondary": "#80A1C1",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFF5E6",
+        "text": "#111827",
+        "neutral": "#FFF5E6"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "bento",
+      "name": "Bento",
+      "skillPath": "skills/bento/SKILL.md",
+      "designPath": "skills/bento/DESIGN.md"
+    }
+  },
+  {
+    "slug": "bold",
+    "name": "Bold",
+    "description": "Strong visual presence with heavyweight typography, high-contrast colors, and commanding layouts.",
+    "brand": "",
+    "foundations": "- Visual style: bold\n- Typography scale: desktop-first expressive scale | Fonts: primary=Archivo Black, display=Archivo Black, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary | Tokens: primary=#0077BC, secondary=#009866, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#111111, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "friendly, professional",
+    "overview": "Strong visual presence with heavyweight typography, high-contrast colors, and commanding layouts.",
+    "tokens": {
+      "colors": {
+        "primary": "#0077BC",
+        "secondary": "#009866",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#111111",
+        "text": "#111827",
+        "neutral": "#111111"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Archivo Black",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Archivo Black",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "bold",
+      "name": "Bold",
+      "skillPath": "skills/bold/SKILL.md",
+      "designPath": "skills/bold/DESIGN.md"
+    }
+  },
+  {
+    "slug": "brutalism",
+    "name": "Brutalism",
+    "description": "Raw, anti-design aesthetic inspired by concrete architecture with unadorned elements, jarring layouts, and functional minimalism.",
+    "brand": "a bold, \"anti-design\" style inspired by 1950s raw concrete architecture, prioritizing functional, unadorned, and often jarring aesthetics over polished, conventional design.",
+    "foundations": "- Visual style: bold\n- Typography scale: desktop-first expressive scale | Fonts: primary=Darker Grotesque, display=Darker Grotesque, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#DD614C, secondary=#DAA144, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Raw, anti-design aesthetic inspired by concrete architecture with unadorned elements, jarring layouts, and functional minimalism.",
+    "tokens": {
+      "colors": {
+        "primary": "#DD614C",
+        "secondary": "#DAA144",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Darker Grotesque",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Darker Grotesque",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "brutalism",
+      "name": "Brutalism",
+      "skillPath": "skills/brutalism/SKILL.md",
+      "designPath": "skills/brutalism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "cafe",
+    "name": "Cafe",
+    "description": "Cozy cafe-inspired interface with warm tones, soft typography, and clean layouts for a relaxed browsing experience.",
+    "brand": "A cozy café-inspired interface that blends warm tones, soft typography, and clean layouts to create a relaxed browsing experience",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: desktop-first expressive scale | Fonts: primary=Poppins, display=Poppins, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#5D4432, secondary=#E9E3DD, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#F9F7F5, text=#3E2B1E\n- Spacing scale: 2/4/8/12/16/24/32/48",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Cozy cafe-inspired interface with warm tones, soft typography, and clean layouts for a relaxed browsing experience.",
+    "tokens": {
+      "colors": {
+        "primary": "#5D4432",
+        "secondary": "#E9E3DD",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#F9F7F5",
+        "text": "#3E2B1E",
+        "neutral": "#F9F7F5"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Poppins",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Poppins",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "2px",
+        "md": "4px",
+        "sourceScale": "2/4/8/12/16/24/32/48"
+      }
+    },
+    "index_meta": {
+      "slug": "cafe",
+      "name": "Cafe",
+      "skillPath": "skills/cafe/SKILL.md",
+      "designPath": "skills/cafe/DESIGN.md"
+    }
+  },
+  {
+    "slug": "claude",
+    "name": "Claude",
+    "description": "A research-journal aesthetic printed on warm stone — authoritative, editorial, almost achromatic. Pages live on warm ivory parchment (never pure white), with near-black slate as the dominant ink.",
+    "brand": "A research-journal aesthetic printed on warm stone — authoritative, editorial, almost achromatic. Pages live on warm ivory parchment (never pure white), with near-black slate as the dominant ink. The chromatic budget is intentionally tiny: a single earthy clay accent held in reserve, deployed sparingly. Typography pairs a tight grotesque (Anthropic Sans) for UI chrome with a serif at display scale (Anthropic Serif) reserved for inverted dark feature cards. Emphasis comes from typography and underlines — never from color or glow. Surfaces use hard-edged contrast, zero shadows, and an alternating ivory ↔ near-black rhythm. Buttons are flat with 0px corners; the only signature curvature is the asymmetric flat-top/rounded-bottom on the primary CTA.",
+    "foundations": "- Visual style: modern, minimal, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Anthropic Sans, display=Anthropic Sans, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#141413, secondary=#FAF9F6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Research-journal aesthetic on warm stone with near-black ink, restrained earthy accents, and editorially strict contrast.",
+    "tokens": {
+      "colors": {
+        "primary": "#141413",
+        "secondary": "#FAF9F6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Anthropic Sans",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Anthropic Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "claude",
+      "name": "Claude",
+      "skillPath": "skills/claude/SKILL.md",
+      "designPath": "skills/claude/DESIGN.md"
+    }
+  },
+  {
+    "slug": "claymorphism",
+    "name": "Claymorphism",
+    "description": "Soft, rounded 3D-like shapes mimicking malleable clay with playful, puffy elements and colorful surfaces.",
+    "brand": "a modern UI trend characterized by soft, rounded, 3D-like, \"puffy\" shapes that mimic malleable, colorful clay.",
+    "foundations": "- Visual style: modern, high-contrast, playful\n- Typography scale: desktop-first expressive scale | Fonts: primary=Montserrat, display=Poppins, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#FFFFFF, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#1C398E\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Soft, rounded 3D-like shapes mimicking malleable clay with playful, puffy elements and colorful surfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#FFFFFF",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#1C398E",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Poppins",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Montserrat",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "claymorphism",
+      "name": "Claymorphism",
+      "skillPath": "skills/claymorphism/SKILL.md",
+      "designPath": "skills/claymorphism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "clean",
+    "name": "Clean",
+    "description": "Simplicity-focused design with ample whitespace, legible typography, and a limited color palette to reduce visual clutter.",
+    "brand": "Clean design style focuses on simplicity, minimalism, and high usability, using ample whitespace, legible typography, and limited color palettes to reduce visual clutter",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Roboto, display=Poppins, mono=Inconsolata | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "clear, friendly",
+    "overview": "Simplicity-focused design with ample whitespace, legible typography, and a limited color palette to reduce visual clutter.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Poppins",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Roboto",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Inconsolata",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "clean",
+      "name": "Clean",
+      "skillPath": "skills/clean/SKILL.md",
+      "designPath": "skills/clean/DESIGN.md"
+    }
+  },
+  {
+    "slug": "codex",
+    "name": "Codex",
+    "description": "A radically minimal, blank-canvas interface built as a pure edge-to-edge surface, with almost no color and typography carrying the visual weight. Black serves as the only filled color, the only divider, and the sole surface tone cards.",
+    "brand": "A radically minimal, blank-canvas interface built as a pure edge-to-edge surface, with almost no color and typography carrying the visual weight. Black serves as the only filled color, the only divider, and the sole surface tone for cards layered above the page. All interactive elements use pill-shaped geometry to create a soft, conversational feel, while image-based cards apply a precise radius that adds a subtle, near-flat contrast. There are no shadows, no gradients in the UI, and no decorative illustrations—color appears only through editorial photography.",
+    "foundations": "- Visual style: modern, minimal, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Open Sans, display=Open Sans, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#000000, secondary=#ffffff, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Radically minimal blank-canvas interface where black carries structure and typography drives hierarchy.",
+    "tokens": {
+      "colors": {
+        "primary": "#000000",
+        "secondary": "#FFFFFF",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Open Sans",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Open Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "codex",
+      "name": "Codex",
+      "skillPath": "skills/codex/SKILL.md",
+      "designPath": "skills/codex/DESIGN.md"
+    }
+  },
+  {
+    "slug": "colorful",
+    "name": "Colorful",
+    "description": "Vibrant, high-contrast palettes and gradients for engaging, memorable, and modern user experiences.",
+    "brand": "Colorful UI/UX design uses vibrant, high-contrast palettes and gradients to create engaging, memorable, and modern user experiences",
+    "foundations": "- Visual style: high-contrast, playful, premium\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Vibrant, high-contrast palettes and gradients for engaging, memorable, and modern user experiences.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "colorful",
+      "name": "Colorful",
+      "skillPath": "skills/colorful/SKILL.md",
+      "designPath": "skills/colorful/DESIGN.md"
+    }
+  },
+  {
+    "slug": "contemporary",
+    "name": "Contemporary",
+    "description": "Current-era minimalist design with bento grids, dark mode support, and high-performance accessible layouts.",
+    "brand": "Contemporary UI/UX design focuses on, minimalist, accessible, and high-performance, featuring Bento grids, dark mode, and, AI-powered personalization",
+    "foundations": "- Visual style: modern, minimal, bold, playful\n- Typography scale: desktop-first expressive scale | Fonts: primary=Jost, display=Jost, mono=Overpass Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral | Tokens: primary=#C800DF, secondary=#E60076, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: comfortable density mode",
+    "writing_tone": "concise, confident, helpful, friendly, professional",
+    "overview": "Current-era minimalist design with bento grids, dark mode support, and high-performance accessible layouts.",
+    "tokens": {
+      "colors": {
+        "primary": "#C800DF",
+        "secondary": "#E60076",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Jost",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Jost",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Overpass Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "comfortable density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "contemporary",
+      "name": "Contemporary",
+      "skillPath": "skills/contemporary/SKILL.md",
+      "designPath": "skills/contemporary/DESIGN.md"
+    }
+  },
+  {
+    "slug": "corporate",
+    "name": "Corporate",
+    "description": "Professional, brand-aligned design with structured grids, minimalist layouts, and consistent enterprise patterns.",
+    "brand": "Corporate UI/UX design focuses on professionalism, consistency, and brand alignment, typically featuring minimalist layouts, structured grids, and, in 2026, AI-driven personalization",
+    "foundations": "- Visual style: enterprise, premium\n- Typography scale: desktop-first expressive scale | Fonts: primary=Open Sans, display=Poppins, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful, clear, professional, action-oriented, low-jargon",
+    "overview": "Professional, brand-aligned design with structured grids, minimalist layouts, and consistent enterprise patterns.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Poppins",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Open Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "corporate",
+      "name": "Corporate",
+      "skillPath": "skills/corporate/SKILL.md",
+      "designPath": "skills/corporate/DESIGN.md"
+    }
+  },
+  {
+    "slug": "cosmic",
+    "name": "Cosmic",
+    "description": "Futuristic sci-fi aesthetic with dark themes, vibrant neon accents, and immersive spatial elements.",
+    "brand": "Cosmic UI/UX design is a futuristic, sci-fi-inspired style characterized by dark themes, vibrant neon accents, and immersive, spatial elements",
+    "foundations": "- Visual style: playful, premium\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Audiowide, display=Audiowide, mono=JetBrains Mono | weights=400\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Futuristic sci-fi aesthetic with dark themes, vibrant neon accents, and immersive spatial elements.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Audiowide",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Audiowide",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "400"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "cosmic",
+      "name": "Cosmic",
+      "skillPath": "skills/cosmic/SKILL.md",
+      "designPath": "skills/cosmic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "creative",
+    "name": "Creative",
+    "description": "Playful, character-driven design with expressive typography and bold graphics for landing pages and creative projects.",
+    "brand": "cerative style for landing  pages",
+    "foundations": "- Visual style: playful\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Bangers, display=Bangers, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Playful, character-driven design with expressive typography and bold graphics for landing pages and creative projects.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Bangers",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Bangers",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "creative",
+      "name": "Creative",
+      "skillPath": "skills/creative/SKILL.md",
+      "designPath": "skills/creative/DESIGN.md"
+    }
+  },
+  {
+    "slug": "dithered",
+    "name": "Dithered",
+    "description": "Dot-pattern rendering technique that simulates shades with a limited palette for nostalgic, retro, high-contrast visuals.",
+    "brand": "Dithered Is a technique that uses patterns of dots to simulate shades and colors with a limited palette within modern digital interfaces to create nostalgic, retro, or high-contrast, artistic visual styles",
+    "foundations": "- Visual style: modern, minimal\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Open Sans, display=Space Grotesk, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Dot-pattern rendering technique that simulates shades with a limited palette for nostalgic, retro, high-contrast visuals.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Grotesk",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Open Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "dithered",
+      "name": "Dithered",
+      "skillPath": "skills/dithered/SKILL.md",
+      "designPath": "skills/dithered/DESIGN.md"
+    }
+  },
+  {
+    "slug": "doodle",
+    "name": "Doodle",
+    "description": "Hand-drawn, sketch-like style with doodles, handwritten fonts, and imperfect lines for a playful, informal feel.",
+    "brand": "a creative, playful, and informal style that utilizes doodles, sketches, handwritten fonts, and imperfect lines to foster emotional connection and a raw, artistic feel",
+    "foundations": "- Visual style: playful\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Delius Swash Caps, display=Delius Swash Caps, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#49B6E5, secondary=#263D5B, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Hand-drawn, sketch-like style with doodles, handwritten fonts, and imperfect lines for a playful, informal feel.",
+    "tokens": {
+      "colors": {
+        "primary": "#49B6E5",
+        "secondary": "#263D5B",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Delius Swash Caps",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Delius Swash Caps",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "doodle",
+      "name": "Doodle",
+      "skillPath": "skills/doodle/SKILL.md",
+      "designPath": "skills/doodle/DESIGN.md"
+    }
+  },
+  {
+    "slug": "dramatic",
+    "name": "Dramatic",
+    "description": "High-contrast, theatrical design with bold layouts, immersive visuals, and unconventional compositions that command attention.",
+    "brand": "Dramatic design style is a trend characterized by high-contrast visuals, bold, unconventional layouts, and immersive, theatrical experiences designed to grab user attention.",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Outfit, display=Outfit, mono=JetBrains Mono | weights=400, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#8B5CF6, secondary=#F43F5E, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#09090B, text=#FAFAFA\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "High-contrast, theatrical design with bold layouts, immersive visuals, and unconventional compositions that command attention.",
+    "tokens": {
+      "colors": {
+        "primary": "#8B5CF6",
+        "secondary": "#F43F5E",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#09090B",
+        "text": "#FAFAFA",
+        "neutral": "#09090B"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Outfit",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Outfit",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "400, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "dramatic",
+      "name": "Dramatic",
+      "skillPath": "skills/dramatic/SKILL.md",
+      "designPath": "skills/dramatic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "editorial",
+    "name": "Editorial",
+    "description": "Magazine-inspired editorial layout with refined serif typography, structured grids, and elegant reading experiences.",
+    "brand": "",
+    "foundations": "- Visual style: modern, editorial\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Gelasio, display=Gelasio, mono=Ubuntu Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success | Tokens: primary=#111111, secondary=#f1f1f1, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional, action-oriented, low-jargon",
+    "overview": "Magazine-inspired editorial layout with refined serif typography, structured grids, and elegant reading experiences.",
+    "tokens": {
+      "colors": {
+        "primary": "#111111",
+        "secondary": "#f1f1f1",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Gelasio",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Gelasio",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Ubuntu Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "editorial",
+      "name": "Editorial",
+      "skillPath": "skills/editorial/SKILL.md",
+      "designPath": "skills/editorial/DESIGN.md"
+    }
+  },
+  {
+    "slug": "enterprise",
+    "name": "Enterprise",
+    "description": "Dark-themed cloud-platform aesthetic with modular grids, glass-like panels, and strong data hierarchy for productivity dashboards.",
+    "brand": "Enterprise design emphasizes grids, modular components, and strong visual hierarchy to present complex data in a clear and accessible way. The interface is built for productivity, enabling users to monitor, analyze, and interact with information efficiently.",
+    "foundations": "- Visual style: modern, clean, cloud-platform aesthetic (Heroku/Vercel/GitHub inspired), dark theme, subtle gradients, soft shadows, glass-like panels, rounded components\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=IBM Plex Sans, display=IBM Plex Sans, mono=IBM Plex Sans | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#0C5CAB, secondary=#0a4a8a, success=#10b981, warning=#f59e0b, danger=#ef4444, surface=#09090b, text=#fafafa\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional, action-oriented, low-jargon",
+    "overview": "Dark-themed cloud-platform aesthetic with modular grids, glass-like panels, and strong data hierarchy for productivity dashboards.",
+    "tokens": {
+      "colors": {
+        "primary": "#0C5CAB",
+        "secondary": "#0a4a8a",
+        "success": "#10b981",
+        "warning": "#f59e0b",
+        "danger": "#ef4444",
+        "surface": "#09090b",
+        "text": "#fafafa",
+        "neutral": "#09090b"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "IBM Plex Sans",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "IBM Plex Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Sans",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "enterprise",
+      "name": "Enterprise",
+      "skillPath": "skills/enterprise/SKILL.md",
+      "designPath": "skills/enterprise/DESIGN.md"
+    }
+  },
+  {
+    "slug": "expressive",
+    "name": "Expressive",
+    "description": "Vibrant, personality-driven design with bold colors, playful graphics, and dynamic layouts that balance creativity with structure.",
+    "brand": "A vibrant and visually engaging design style that uses bold colors, playful graphics, and dynamic layouts to create a strong personality. It emphasizes creativity and energy while maintaining clear structure and modern UI patterns.",
+    "foundations": "- Visual style: modern, playful\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=IBM Plex Mono, display=IBM Plex Mono, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#db2777, secondary=#2563eb, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Vibrant, personality-driven design with bold colors, playful graphics, and dynamic layouts that balance creativity with structure.",
+    "tokens": {
+      "colors": {
+        "primary": "#db2777",
+        "secondary": "#2563eb",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "expressive",
+      "name": "Expressive",
+      "skillPath": "skills/expressive/SKILL.md",
+      "designPath": "skills/expressive/DESIGN.md"
+    }
+  },
+  {
+    "slug": "fantasy",
+    "name": "Fantasy",
+    "description": "Game-inspired fantasy aesthetic with bold, premium visuals, rich color palettes, and immersive thematic elements.",
+    "brand": "the best game in the world",
+    "foundations": "- Visual style: bold, premium\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=New Rocker, display=New Rocker, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, success, warning, danger, info | Tokens: primary=#0250CC, secondary=#FDC800, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Game-inspired fantasy aesthetic with bold, premium visuals, rich color palettes, and immersive thematic elements.",
+    "tokens": {
+      "colors": {
+        "primary": "#0250CC",
+        "secondary": "#FDC800",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "New Rocker",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "New Rocker",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "fantasy",
+      "name": "Fantasy",
+      "skillPath": "skills/fantasy/SKILL.md",
+      "designPath": "skills/fantasy/DESIGN.md"
+    }
+  },
+  {
+    "slug": "fiction",
+    "name": "Fiction",
+    "description": "A playful, energetic, cartoonesque interface inspired by friendly children's-book illustrations — warm cream backgrounds, big bold custom display typography, saturated brand color blocks, thick black outlines, generously rounded shapes",
+    "brand": "A playful, energetic, cartoonesque interface inspired by friendly children's-book illustrations — warm cream backgrounds, big bold custom display typography, saturated brand color blocks, thick black outlines, generously rounded shapes, flat surfaces with almost no shadows, and decorative hand-drawn-feeling illustrations in every section.",
+    "foundations": "- Visual style: playful\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Cossette Texte, display=Cossette Texte, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#222222, secondary=#FFE9CE, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Playful, storybook-inspired interface with warm surfaces, chunky outlines, and expressive display typography.",
+    "tokens": {
+      "colors": {
+        "primary": "#222222",
+        "secondary": "#FFE9CE",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Cossette Texte",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Cossette Texte",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "fiction",
+      "name": "Fiction",
+      "skillPath": "skills/fiction/SKILL.md",
+      "designPath": "skills/fiction/DESIGN.md"
+    }
+  },
+  {
+    "slug": "flat",
+    "name": "Flat",
+    "description": "Two-dimensional minimalist style with vibrant colors, clean typography, and no 3D effects for fast, user-friendly interfaces.",
+    "brand": "a minimalist style characterized by two-dimensional elements, vibrant colors, and clean typography, focusing on functionality over ornamentation. By removing 3D effects like shadows, gradients, and textures, this style improves loading speeds and responsiveness, offering a clean, user-friendly interface that adheres to modern web standards.",
+    "foundations": "- Visual style: minimal, enterprise\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#F2673C, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional",
+    "overview": "Two-dimensional minimalist style with vibrant colors, clean typography, and no 3D effects for fast, user-friendly interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#F2673C",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "flat",
+      "name": "Flat",
+      "skillPath": "skills/flat/SKILL.md",
+      "designPath": "skills/flat/DESIGN.md"
+    }
+  },
+  {
+    "slug": "friendly",
+    "name": "Friendly",
+    "description": "Approachable, intuitive design with rounded elements, ample whitespace, and soft pastel color palettes.",
+    "brand": "Friendly UI/UX design focuses on creating approachable, intuitive, and engaging experiences through, rounded elements, ample whitespace, and, soft, pastel, color, palettes",
+    "foundations": "- Visual style: bold, playful, premium\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Noto Serif Display, display=Noto Serif Display, mono=Space Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral | Tokens: primary=#F2D9DC, secondary=#D9F2D8, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: compact density mode",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Approachable, intuitive design with rounded elements, ample whitespace, and soft pastel color palettes.",
+    "tokens": {
+      "colors": {
+        "primary": "#F2D9DC",
+        "secondary": "#D9F2D8",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Noto Serif Display",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Noto Serif Display",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Space Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "compact density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "friendly",
+      "name": "Friendly",
+      "skillPath": "skills/friendly/SKILL.md",
+      "designPath": "skills/friendly/DESIGN.md"
+    }
+  },
+  {
+    "slug": "futuristic",
+    "name": "Futuristic",
+    "description": "Forward-looking design with tech-inspired typography, modern layouts, and a sleek, innovation-driven aesthetic.",
+    "brand": "",
+    "foundations": "- Visual style: modern\n- Typography scale: desktop-first expressive scale | Fonts: primary=Roboto, display=Audiowide, mono=Anonymous Pro | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Forward-looking design with tech-inspired typography, modern layouts, and a sleek, innovation-driven aesthetic.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Audiowide",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Roboto",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Anonymous Pro",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "futuristic",
+      "name": "Futuristic",
+      "skillPath": "skills/futuristic/SKILL.md",
+      "designPath": "skills/futuristic/DESIGN.md"
+    }
+  },
+  {
+    "slug": "geometric",
+    "name": "Geometric",
+    "description": "Geometric, structured design with clean typography, neutral colors, precise shapes, and intuitive layouts that stay out of the way.",
+    "brand": "",
+    "foundations": "- Visual style: geometric, structured, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Geometric, structured design with clean typography, neutral colors, precise shapes, and intuitive layouts that stay out of the way.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "geometric",
+      "name": "Geometric",
+      "skillPath": "skills/geometric/SKILL.md",
+      "designPath": "skills/geometric/DESIGN.md"
+    }
+  },
+  {
+    "slug": "glassmorphism",
+    "name": "Glassmorphism",
+    "description": "Frosted glass effect with translucent layers, subtle blur, and luminous borders for depth and modern elegance.",
+    "brand": "provide fast, reliable communication for individuals, teams, and communities while maintaining a clean interface and high performance across desktop environments.",
+    "foundations": "- Visual style: clean, high-contrast, bold, enterprise, liquidglass effect, glassmorphism\n- Typography scale: mobile-first compact scale | Fonts: primary=Plus Jakarta Sans, display=Plus Jakarta Sans, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger, info, surface/subtle layers | Tokens: primary=#1856FF, secondary=#3A344E, success=#07CA6B, warning=#E89558, danger=#EA2143, surface=#FFFFFF, text=#141414\n- Spacing scale: comfortable density mode\n\n- bento cards",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional",
+    "overview": "Frosted glass effect with translucent layers, subtle blur, and luminous borders for depth and modern elegance.",
+    "tokens": {
+      "colors": {
+        "primary": "#1856FF",
+        "secondary": "#3A344E",
+        "success": "#07CA6B",
+        "warning": "#E89558",
+        "danger": "#EA2143",
+        "surface": "#FFFFFF",
+        "text": "#141414",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Plus Jakarta Sans",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Plus Jakarta Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "mobile-first compact scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "comfortable density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "glassmorphism",
+      "name": "Glassmorphism",
+      "skillPath": "skills/glassmorphism/SKILL.md",
+      "designPath": "skills/glassmorphism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "gradient",
+    "name": "Gradient",
+    "description": "Smooth color transitions and gradient-rich surfaces for modern, playful interfaces with visual depth.",
+    "brand": "Gradient design style",
+    "foundations": "- Visual style: modern, playful\n- Typography scale: 12/14/16/18/24/30/36 | Fonts: primary=Montserrat, display=Space Grotesk, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#990FFA, secondary=#E60076, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Smooth color transitions and gradient-rich surfaces for modern, playful interfaces with visual depth.",
+    "tokens": {
+      "colors": {
+        "primary": "#990FFA",
+        "secondary": "#E60076",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Grotesk",
+          "fontSize": "2.25rem"
+        },
+        "body-md": {
+          "fontFamily": "Montserrat",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/18/24/30/36",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "gradient",
+      "name": "Gradient",
+      "skillPath": "skills/gradient/SKILL.md",
+      "designPath": "skills/gradient/DESIGN.md"
+    }
+  },
+  {
+    "slug": "immersive",
+    "name": "Immersive",
+    "description": "An immersive, interactive, exhibit-style interface that blends storytelling, animation, and gamified elements to create a playful, experience-driven journey. The entire app sits on a single continuous brand-colored canvas (deep green)",
+    "brand": "An immersive, interactive, exhibit-style interface that blends storytelling, animation, and gamified elements to create a playful, experience-driven journey. The entire app sits on a single continuous brand-colored canvas (deep green) — there is no alternation between section backgrounds. Crisp white cards with thick black borders, hard offset block shadows, and oversized condensed display typography (Oswald) punch off that canvas. Buttons are skewed white blocks with hard black shadows that grow on hover, like posters or arcade signs reacting to the player. Decorative geometric blocks in brand-tertiary (cobalt blue) and brand-quaternary (hot pink) layer behind cards to add depth without breaking the brand-color continuity. The result feels less like browsing a website and more like exploring a digital exhibit.",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Oswald, sans-serif, display=Oswald, sans-serif, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#00592B, secondary=#0023D1, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Exhibit-style interface that blends storytelling and game-like interaction on a continuous deep-green canvas.",
+    "tokens": {
+      "colors": {
+        "primary": "#00592B",
+        "secondary": "#0023D1",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Oswald",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Oswald",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "immersive",
+      "name": "Immersive",
+      "skillPath": "skills/immersive/SKILL.md",
+      "designPath": "skills/immersive/DESIGN.md"
+    }
+  },
+  {
+    "slug": "impeccable",
+    "name": "Impeccable",
+    "description": "A modern, graphic, editorial-poster aesthetic — warm and confident — built on alternating cream and burnt orange sections, an amber brand color.",
+    "brand": "A modern, graphic, editorial-poster aesthetic — warm and confident — built on alternating cream and burnt orange sections, an amber brand color.",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Chakra Petch, display=Chakra Petch, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#CC8800, secondary=#C55221, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Graphic editorial-poster aesthetic with warm cream and burnt-orange rhythm plus a sharp amber accent.",
+    "tokens": {
+      "colors": {
+        "primary": "#CC8800",
+        "secondary": "#C55221",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Chakra Petch",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Chakra Petch",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "impeccable",
+      "name": "Impeccable",
+      "skillPath": "skills/impeccable/SKILL.md",
+      "designPath": "skills/impeccable/DESIGN.md"
+    }
+  },
+  {
+    "slug": "levels",
+    "name": "Levels",
+    "description": "Conversion-focused design that removes friction and guides users toward action through clarity, trust, and speed.",
+    "brand": "Levels design focuses on removing friction, building trust, and guiding users toward a specific action through clarity, psychology, and speed",
+    "foundations": "- Visual style: modern, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#27272A, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Conversion-focused design that removes friction and guides users toward action through clarity, trust, and speed.",
+    "tokens": {
+      "colors": {
+        "primary": "#27272A",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "levels",
+      "name": "Levels",
+      "skillPath": "skills/levels/SKILL.md",
+      "designPath": "skills/levels/DESIGN.md"
+    }
+  },
+  {
+    "slug": "lingo",
+    "name": "Lingo",
+    "description": "Playful, minimal design with bright colors, rounded shapes, tactile 3D borders, and friendly illustrations for approachable interfaces.",
+    "brand": "Lingo is a duolingo inspired design style that combines minimal layouts with bright colors, rounded shapes, and friendly illustrations to create an engaging and approachable interface. It focuses on clarity and simplicity while adding personality that makes the product feel welcoming and interactive.",
+    "foundations": "- Visual style: bold, playful\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Nunito, display=Nunito, mono=JetBrains Mono | weights=400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#58cc02, secondary=#ce82ff, success=#58cc02, warning=#ffc800, danger=#ff4b4b, surface=#FFFFFF, text=#3c3c3c\n- Shadows: tactile 3D-like bottom borders (e.g., border-b-4) or soft drop shadows for interactive elements\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Playful, minimal design with bright colors, rounded shapes, tactile 3D borders, and friendly illustrations for approachable interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#58cc02",
+        "secondary": "#ce82ff",
+        "success": "#58cc02",
+        "warning": "#ffc800",
+        "danger": "#ff4b4b",
+        "surface": "#FFFFFF",
+        "text": "#3c3c3c",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Nunito",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Nunito",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "lingo",
+      "name": "Lingo",
+      "skillPath": "skills/lingo/SKILL.md",
+      "designPath": "skills/lingo/DESIGN.md"
+    }
+  },
+  {
+    "slug": "material",
+    "name": "Material",
+    "description": "Google's Material Design with layered surfaces, dynamic theming, built-in motion, and responsive cross-platform patterns.",
+    "brand": "UX (user experience) designers use it to create visually consistent, intuitive, and responsive digital experiences. With built-in motion, layering, and dynamic theming, Material Design helps teams deliver accessible, high-quality UIs (user interfaces) across devices and platforms.",
+    "foundations": "- Visual style: modern, minimal, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Roboto, mono=Fira Code | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#6442D6, secondary=#C8B3FD, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Google's Material Design with layered surfaces, dynamic theming, built-in motion, and responsive cross-platform patterns.",
+    "tokens": {
+      "colors": {
+        "primary": "#6442D6",
+        "secondary": "#C8B3FD",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Roboto",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Fira Code",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "material",
+      "name": "Material",
+      "skillPath": "skills/material/SKILL.md",
+      "designPath": "skills/material/DESIGN.md"
+    }
+  },
+  {
+    "slug": "matrix",
+    "name": "Matrix",
+    "description": "A cyber-slick, dark-only Matrix-inspired interface defined by minimalist fashion, high-tech digital elements",
+    "brand": "A cyber-slick, dark-only Matrix-inspired interface defined by minimalist fashion, high-tech digital elements, monospaced typography, and a single deep monochromatic surface. The aesthetic borrows from order-book exchanges and terminal interfaces: ultra-dense layouts, mono numerics, hairline borders, near-square 2px corners, a single brand-green accent that drives every interaction, and a flat dark surface across every section.",
+    "foundations": "- Visual style: high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Space Mono, display=Space Mono, mono=Space Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#2DB58A, secondary=#0B0C14, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful, clear, friendly",
+    "overview": "Dark cyber-terminal visual language with mono typography, dense data layouts, and one green interaction accent.",
+    "tokens": {
+      "colors": {
+        "primary": "#2DB58A",
+        "secondary": "#0B0C14",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Mono",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Space Mono",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Space Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "matrix",
+      "name": "Matrix",
+      "skillPath": "skills/matrix/SKILL.md",
+      "designPath": "skills/matrix/DESIGN.md"
+    }
+  },
+  {
+    "slug": "minimal",
+    "name": "Minimal",
+    "description": "Stripped-back design emphasizing whitespace, clean typography, and restrained color for maximum clarity and focus.",
+    "brand": "",
+    "foundations": "- Visual style: minimal, clean, bold\n- Typography scale: desktop-first expressive scale | Fonts: primary=Open Sans, display=Inter, mono=Inconsolata | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#0C0C09, secondary=#312C85, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#F4F4F1, text=#0C0C09\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Stripped-back design emphasizing whitespace, clean typography, and restrained color for maximum clarity and focus.",
+    "tokens": {
+      "colors": {
+        "primary": "#0C0C09",
+        "secondary": "#312C85",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#F4F4F1",
+        "text": "#0C0C09",
+        "neutral": "#F4F4F1"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Open Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Inconsolata",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "minimal",
+      "name": "Minimal",
+      "skillPath": "skills/minimal/SKILL.md",
+      "designPath": "skills/minimal/DESIGN.md"
+    }
+  },
+  {
+    "slug": "modern",
+    "name": "Modern",
+    "description": "Contemporary editorial style with serif typography, minimal palettes, and clean layouts for polished digital products.",
+    "brand": "Ship software peacefully",
+    "foundations": "- Visual style: modern, minimal, clean, editorial\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=IBM Plex Serif, display=IBM Plex Serif, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary | Tokens: primary=#553F83, secondary=#111111, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#553F83, text=#ffffff\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Contemporary editorial style with serif typography, minimal palettes, and clean layouts for polished digital products.",
+    "tokens": {
+      "colors": {
+        "primary": "#553F83",
+        "secondary": "#111111",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#553F83",
+        "text": "#ffffff",
+        "neutral": "#553F83"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "IBM Plex Serif",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "IBM Plex Serif",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "modern",
+      "name": "Modern",
+      "skillPath": "skills/modern/SKILL.md",
+      "designPath": "skills/modern/DESIGN.md"
+    }
+  },
+  {
+    "slug": "mono",
+    "name": "Mono",
+    "description": "Monospace-driven, matrix-inspired design with high-contrast elements, compact density, and a hacker-chic aesthetic.",
+    "brand": "Join the private club where people are building, monetizing, and marketing products with AI.",
+    "foundations": "- Visual style: minimal, clean, high-contrast, playful, matrix\n- Typography scale: desktop-first expressive scale | Fonts: primary=Space Mono, display=Space Mono, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, success, warning, danger, info | Tokens: primary=#37F712, secondary=#00A6F4, success=#00A63D, warning=#FE9900, danger=#FF2157, surface=#E7E5E4, text=#78716B\n- Spacing scale: compact density mode",
+    "writing_tone": "concise, confident, helpful, clear, friendly",
+    "overview": "Monospace-driven, matrix-inspired design with high-contrast elements, compact density, and a hacker-chic aesthetic.",
+    "tokens": {
+      "colors": {
+        "primary": "#37F712",
+        "secondary": "#00A6F4",
+        "success": "#00A63D",
+        "warning": "#FE9900",
+        "danger": "#FF2157",
+        "surface": "#E7E5E4",
+        "text": "#78716B",
+        "neutral": "#E7E5E4"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Mono",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Space Mono",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "compact density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "mono",
+      "name": "Mono",
+      "skillPath": "skills/mono/SKILL.md",
+      "designPath": "skills/mono/DESIGN.md"
+    }
+  },
+  {
+    "slug": "neobrutalism",
+    "name": "Neobrutalism",
+    "description": "Modern take on brutalism with bold borders, vivid accent colors, and raw, high-contrast layouts on warm surfaces.",
+    "brand": "",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 13/15/17/21/27/35 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#FDC800, secondary=#432DD7, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FBFBF9, text=#1C293C\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Modern take on brutalism with bold borders, vivid accent colors, and raw, high-contrast layouts on warm surfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#FDC800",
+        "secondary": "#432DD7",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FBFBF9",
+        "text": "#1C293C",
+        "neutral": "#FBFBF9"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2.1875rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "0.9375rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.8125rem"
+        },
+        "sourceScale": "13/15/17/21/27/35",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "neobrutalism",
+      "name": "Neobrutalism",
+      "skillPath": "skills/neobrutalism/SKILL.md",
+      "designPath": "skills/neobrutalism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "neon",
+    "name": "Neon",
+    "description": "Electric neon glow effects with high-contrast color pairings for bold, attention-grabbing interfaces.",
+    "brand": "Neon high contrast design",
+    "foundations": "- Visual style: high-contrast\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Roboto, display=STIX Two Text, mono=Source Code Pro | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary | Tokens: primary=#BBF351, secondary=#00BCFF, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Electric neon glow effects with high-contrast color pairings for bold, attention-grabbing interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#BBF351",
+        "secondary": "#00BCFF",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "STIX Two Text",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Roboto",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Source Code Pro",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "neon",
+      "name": "Neon",
+      "skillPath": "skills/neon/SKILL.md",
+      "designPath": "skills/neon/DESIGN.md"
+    }
+  },
+  {
+    "slug": "neumorphism",
+    "name": "Neumorphism",
+    "description": "Soft, extruded UI elements with inner and outer shadows on monochromatic surfaces for a tactile, embedded look.",
+    "brand": "Join the private club where people are building, monetizing, and marketing products with AI.",
+    "foundations": "- Visual style: minimal, clean, high-contrast, playful, matrix\n- Typography scale: desktop-first expressive scale | Fonts: primary=Space Mono, display=Space Mono, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, success, warning, danger, info | Tokens: primary=#006666, secondary=#F1F2F5, success=#00A63D, warning=#FE9900, danger=#FF2157, surface=#E7E5E4, text=#1E2938\n- Spacing scale: compact density mode",
+    "writing_tone": "concise, confident, helpful, clear, friendly",
+    "overview": "Soft, extruded UI elements with inner and outer shadows on monochromatic surfaces for a tactile, embedded look.",
+    "tokens": {
+      "colors": {
+        "primary": "#006666",
+        "secondary": "#F1F2F5",
+        "success": "#00A63D",
+        "warning": "#FE9900",
+        "danger": "#FF2157",
+        "surface": "#E7E5E4",
+        "text": "#1E2938",
+        "neutral": "#E7E5E4"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Mono",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Space Mono",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "compact density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "neumorphism",
+      "name": "Neumorphism",
+      "skillPath": "skills/neumorphism/SKILL.md",
+      "designPath": "skills/neumorphism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "pacman",
+    "name": "Pacman",
+    "description": "Retro arcade-inspired design with pixel fonts, dotted borders, playful high-contrast colors, and 8-bit game aesthetics.",
+    "brand": "Dive into the legendary arcade adventure of Pac‑Man, where quick reflexes and smart moves help you clear mazes and escape the ghosts.",
+    "foundations": "- Visual style: high-contrast, playful, dotted borders\n- Typography scale: desktop-first expressive scale | Fonts: primary=Press Start 2P, display=Press Start 2P, mono=Space Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, success, warning, danger, info, surface/subtle layers | Tokens: primary=#2A3FE5, secondary=#F4B9B0, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#000000, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "professional",
+    "overview": "Retro arcade-inspired design with pixel fonts, dotted borders, playful high-contrast colors, and 8-bit game aesthetics.",
+    "tokens": {
+      "colors": {
+        "primary": "#2A3FE5",
+        "secondary": "#F4B9B0",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#000000",
+        "text": "#111827",
+        "neutral": "#000000"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Press Start 2P",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Press Start 2P",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Space Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "pacman",
+      "name": "Pacman",
+      "skillPath": "skills/pacman/SKILL.md",
+      "designPath": "skills/pacman/DESIGN.md"
+    }
+  },
+  {
+    "slug": "paper",
+    "name": "Paper",
+    "description": "Paper-textured, print-inspired design with minimal colors, clean serif/sans typography, and tactile surface qualities.",
+    "brand": "Paper design style",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Roboto, display=Montserrat, mono=PT Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#111111, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Paper-textured, print-inspired design with minimal colors, clean serif/sans typography, and tactile surface qualities.",
+    "tokens": {
+      "colors": {
+        "primary": "#111111",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Montserrat",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Roboto",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "PT Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "paper",
+      "name": "Paper",
+      "skillPath": "skills/paper/SKILL.md",
+      "designPath": "skills/paper/DESIGN.md"
+    }
+  },
+  {
+    "slug": "perspective",
+    "name": "Perspective",
+    "description": "Spatial depth design with isometric views, vanishing points, and layered elements that guide attention through 3D-like realism.",
+    "brand": "This style moves beyond flat design by employing techniques like isometric views, vanishing points, and layered elements to guide the user's attention and create a sense of realism or \"spatial\" depth.",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Poppins, display=Oswald, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#00BD7D, secondary=#00BD7D, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Spatial depth design with isometric views, vanishing points, and layered elements that guide attention through 3D-like realism.",
+    "tokens": {
+      "colors": {
+        "primary": "#00BD7D",
+        "secondary": "#00BD7D",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Oswald",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Poppins",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "perspective",
+      "name": "Perspective",
+      "skillPath": "skills/perspective/SKILL.md",
+      "designPath": "skills/perspective/DESIGN.md"
+    }
+  },
+  {
+    "slug": "power",
+    "name": "Power",
+    "description": "High-end dark aesthetic with bold headings, monochromatic palette, and premium feel for premium brand experiences.",
+    "brand": "",
+    "foundations": "- Visual style: modern, bold, big headings\n- Typography scale: desktop-first expressive scale | Fonts: primary=Oswald, display=Oswald, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary | Tokens: primary=#FAFAFA, secondary=#FAFAFA, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#000000, text=#ffffff\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "High-end dark aesthetic with bold headings, monochromatic palette, and premium feel for premium brand experiences.",
+    "tokens": {
+      "colors": {
+        "primary": "#FAFAFA",
+        "secondary": "#FAFAFA",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#000000",
+        "text": "#ffffff",
+        "neutral": "#000000"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Oswald",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Oswald",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "power",
+      "name": "Power",
+      "skillPath": "skills/power/SKILL.md",
+      "designPath": "skills/power/DESIGN.md"
+    }
+  },
+  {
+    "slug": "premium",
+    "name": "Premium",
+    "description": "Apple-inspired premium aesthetic with precise spacing, modern typography, and a refined, polished visual language.",
+    "brand": "Apple design style",
+    "foundations": "- Visual style: modern\n- Typography scale: 12/14/16/18/24/30/36 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Apple-inspired premium aesthetic with precise spacing, modern typography, and a refined, polished visual language.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2.25rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/18/24/30/36",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "premium",
+      "name": "Premium",
+      "skillPath": "skills/premium/SKILL.md",
+      "designPath": "skills/premium/DESIGN.md"
+    }
+  },
+  {
+    "slug": "professional",
+    "name": "Professional",
+    "description": "Polished, business-ready design with modern typography, structured layouts, and a trustworthy visual identity.",
+    "brand": "Electronics shop",
+    "foundations": "- Visual style: modern\n- Typography scale: mobile-first compact scale | Fonts: primary=Poppins, display=Poppins, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#FECE14, secondary=#000000, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Polished, business-ready design with modern typography, structured layouts, and a trustworthy visual identity.",
+    "tokens": {
+      "colors": {
+        "primary": "#FECE14",
+        "secondary": "#000000",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Poppins",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Poppins",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "mobile-first compact scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "professional",
+      "name": "Professional",
+      "skillPath": "skills/professional/SKILL.md",
+      "designPath": "skills/professional/DESIGN.md"
+    }
+  },
+  {
+    "slug": "pulse",
+    "name": "Pulse",
+    "description": "Dynamic, vibrant style with thick borders, geometric shapes, high-contrast colors, and expressive typography conveying motion and vitality.",
+    "brand": "Pulse design style embodies vibrant, dynamic, and bold aesthetics. It uses thick borders, striking geometric shapes, high-contrast colors (like vibrant oranges), and expressive typography to convey motion, vitality, and power.",
+    "foundations": "- Visual style: bold, geometric, vibrant, thick-bordered\n- Typography scale: 12/14/16/20/24/32/48 | Fonts: primary=Limelight, display=Limelight, mono=JetBrains Mono | weights=400\n- Color palette: primary, secondary, neutral | Tokens: primary=#EA580B, secondary=#F59E0B, background=#FFEDD5, surface=#FDBA74, text=#EA580C\n- Spacing scale: 4/8/12/16/24/32/48/64\n- Borders: Thick 4px borders are a signature element.",
+    "writing_tone": "punchy, dynamic, motivating, bold",
+    "overview": "Dynamic, vibrant style with thick borders, geometric shapes, high-contrast colors, and expressive typography conveying motion and vitality.",
+    "tokens": {
+      "colors": {
+        "primary": "#EA580B",
+        "secondary": "#F59E0B",
+        "background": "#FFEDD5",
+        "surface": "#FDBA74",
+        "text": "#EA580C",
+        "neutral": "#FDBA74"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Limelight",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Limelight",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32/48",
+        "weights": "400"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32/48/64"
+      }
+    },
+    "index_meta": {
+      "slug": "pulse",
+      "name": "Pulse",
+      "skillPath": "skills/pulse/SKILL.md",
+      "designPath": "skills/pulse/DESIGN.md"
+    }
+  },
+  {
+    "slug": "refined",
+    "name": "Refined",
+    "description": "Carefully curated, modern minimal style with elegant serif typography and understated, sophisticated palettes.",
+    "brand": "Refined design style",
+    "foundations": "- Visual style: modern, minimal\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Playfair Display, display=Playfair Display, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Carefully curated, modern minimal style with elegant serif typography and understated, sophisticated palettes.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Playfair Display",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Playfair Display",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "refined",
+      "name": "Refined",
+      "skillPath": "skills/refined/SKILL.md",
+      "designPath": "skills/refined/DESIGN.md"
+    }
+  },
+  {
+    "slug": "retro",
+    "name": "Retro",
+    "description": "Throwback design with vintage-inspired typography, high-contrast retro palettes, and nostalgic visual elements.",
+    "brand": "",
+    "foundations": "- Visual style: high-contrast, retro\n- Typography scale: desktop-first expressive scale | Fonts: primary=Macondo, display=Macondo, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Throwback design with vintage-inspired typography, high-contrast retro palettes, and nostalgic visual elements.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Macondo",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Macondo",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "retro",
+      "name": "Retro",
+      "skillPath": "skills/retro/SKILL.md",
+      "designPath": "skills/retro/DESIGN.md"
+    }
+  },
+  {
+    "slug": "riso",
+    "name": "Riso",
+    "description": "A playful, joyful, two-color risograph print aesthetic built on a single warm off-white paper surface running through every section",
+    "brand": "A playful, joyful, two-color risograph print aesthetic — built on a single warm off-white paper surface running through every section, a fluorescent brand pink reserved as the sole interaction driver, a deep federal-blue secondary carrying every heading and the signature offset print-shadow",
+    "foundations": "- Visual style: clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Space Grotesk, display=Space Grotesk, mono=Overpass Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary | Tokens: primary=#F237A1, secondary=#2C40A7, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Playful two-color risograph-inspired system with paper-like warmth, vivid pink actions, and bold blue structure.",
+    "tokens": {
+      "colors": {
+        "primary": "#F237A1",
+        "secondary": "#2C40A7",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Space Grotesk",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Space Grotesk",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Overpass Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "riso",
+      "name": "Riso",
+      "skillPath": "skills/riso/SKILL.md",
+      "designPath": "skills/riso/DESIGN.md"
+    }
+  },
+  {
+    "slug": "roku",
+    "name": "Roku",
+    "description": "App dashboard with purple-themed aesthetic, top-bar navigation, card-based layouts, and developer-first workflows.",
+    "brand": "A modern, Vercel/GitHub-inspired application dashboard designed for clarity, speed, and developer-first workflows. The interface focuses on simplicity and visual hierarchy, allowing teams to monitor, deploy, and manage applications effortlessly from a single control center. Features a top-bar only navigation (no sidebar) and a clean purple-themed aesthetic.",
+    "foundations": "- Visual style: modern, clean, high-contrast, glass-like panels, soft shadows, rounded components\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary (purple), neutral, success, warning, danger | Tokens: primary=#9333ea, secondary=#a855f7, success=#10b981, warning=#f59e0b, danger=#ef4444, surface=#FFFFFF, text=#09090b\n- Layout: Top-bar only navigation, structured grid layout, card-based content\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "App dashboard with purple-themed aesthetic, top-bar navigation, card-based layouts, and developer-first workflows.",
+    "tokens": {
+      "colors": {
+        "primary": "#9333ea",
+        "secondary": "#a855f7",
+        "success": "#10b981",
+        "warning": "#f59e0b",
+        "danger": "#ef4444",
+        "surface": "#FFFFFF",
+        "text": "#09090b",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "roku",
+      "name": "Roku",
+      "skillPath": "skills/roku/SKILL.md",
+      "designPath": "skills/roku/DESIGN.md"
+    }
+  },
+  {
+    "slug": "sega",
+    "name": "Sega",
+    "description": "A playful, arcade-inspired interface for games — built on the VT323 pixel typeface, hard-edged 0px corners, chunky pill buttons that physically press into solid offset blocks",
+    "brand": "A playful, arcade-inspired interface for games — built on the VT323 pixel typeface, hard-edged 0px corners, chunky pill buttons that physically press into solid offset blocks, and cards wrapped in rainbow-ringed brand shadows that read like cabinet trim.",
+    "foundations": "- Visual style: modern, playful\n- Typography scale: 13/15/17/21/27/35 | Fonts: primary=VT323, display=VT323, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#4502FF, secondary=#FFDA14, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Arcade-inspired game interface with pixel typography, hard edges, and physically punchy, offset-shadow controls.",
+    "tokens": {
+      "colors": {
+        "primary": "#4502FF",
+        "secondary": "#FFDA14",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "VT323",
+          "fontSize": "2.1875rem"
+        },
+        "body-md": {
+          "fontFamily": "VT323",
+          "fontSize": "0.9375rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.8125rem"
+        },
+        "sourceScale": "13/15/17/21/27/35",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "sega",
+      "name": "Sega",
+      "skillPath": "skills/sega/SKILL.md",
+      "designPath": "skills/sega/DESIGN.md"
+    }
+  },
+  {
+    "slug": "shadcn",
+    "name": "Shadcn",
+    "description": "Shadcn/ui-inspired design with minimal, clean components, monochrome palette, and utility-first patterns.",
+    "brand": "shadcn style design",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Geist, display=Geist, mono=Fira Code | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary | Tokens: primary=#000000, secondary=#111111, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Shadcn/ui-inspired design with minimal, clean components, monochrome palette, and utility-first patterns.",
+    "tokens": {
+      "colors": {
+        "primary": "#000000",
+        "secondary": "#111111",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Geist",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Geist",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Fira Code",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "shadcn",
+      "name": "Shadcn",
+      "skillPath": "skills/shadcn/SKILL.md",
+      "designPath": "skills/shadcn/DESIGN.md"
+    }
+  },
+  {
+    "slug": "sketch",
+    "name": "Sketch",
+    "description": "A friendly, hand-drawn sketch interface inspired by pencil illustrations on warm cream paper. Soft teal brand accents, hand-written display headings, rounded pill controls.",
+    "brand": "A friendly, hand-drawn sketch interface inspired by pencil illustrations on warm cream paper. Soft teal brand accents, hand-written display headings, rounded pill controls, dashed card outlines, and chunky offset \"pencil-drawn\" shadows give every surface a tactile, illustrated feel.",
+    "foundations": "- Visual style: modern, clean, high-contrast\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Delicious Handrawn, display=Delicious Handrawn, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#1DAD97, secondary=#F4EDE0, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Hand-drawn sketch aesthetic on warm paper with soft teal accents, dashed outlines, and tactile illustrated shadows.",
+    "tokens": {
+      "colors": {
+        "primary": "#1DAD97",
+        "secondary": "#F4EDE0",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Delicious Handrawn",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Delicious Handrawn",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "sketch",
+      "name": "Sketch",
+      "skillPath": "skills/sketch/SKILL.md",
+      "designPath": "skills/sketch/DESIGN.md"
+    }
+  },
+  {
+    "slug": "skeumorphism",
+    "name": "Skeumorphism",
+    "description": "Real-world mimicry with textured surfaces, 3D effects, and familiar physical metaphors for intuitive digital interfaces.",
+    "brand": "a UI/UX design approach that mimics real-world textures, materials, and 3D functionality to make digital interfaces intuitive, familiar, and relatable",
+    "foundations": "- Visual style: playful\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Roboto, display=Germania One, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#FA3C00, secondary=#F08321, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Real-world mimicry with textured surfaces, 3D effects, and familiar physical metaphors for intuitive digital interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#FA3C00",
+        "secondary": "#F08321",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Germania One",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Roboto",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "skeumorphism",
+      "name": "Skeumorphism",
+      "skillPath": "skills/skeumorphism/SKILL.md",
+      "designPath": "skills/skeumorphism/DESIGN.md"
+    }
+  },
+  {
+    "slug": "sleek",
+    "name": "Sleek",
+    "description": "Modern minimalist aesthetic with clean lines, intentional color palette, subtle interactions, and consistent spacing.",
+    "brand": "Sleek UI/UX design emphasizes a modern, minimalist aesthetic (\"less is more\") focused on clean lines, high functionality, and reduced cognitive load. Key elements include a limited, intentional color palette (e.g., the 60-30-10 rule), subtle, non-distracting interactions, and consistent spacing.",
+    "foundations": "- Visual style: modern, minimal, clean\n- Typography scale: desktop-first expressive scale | Fonts: primary=Inter, display=Inter, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Modern minimalist aesthetic with clean lines, intentional color palette, subtle interactions, and consistent spacing.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Inter",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "sleek",
+      "name": "Sleek",
+      "skillPath": "skills/sleek/SKILL.md",
+      "designPath": "skills/sleek/DESIGN.md"
+    }
+  },
+  {
+    "slug": "spacious",
+    "name": "Spacious",
+    "description": "Generous whitespace, consistent padding, and grid-based layouts for clean, readable, and breathing interfaces.",
+    "brand": "Spacious UI/UX design uses generous white space, consistent padding, and a 4- or 8-point grid system to create clean, readable, and intuitive interfaces",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: 12/14/16/18/24/30/36 | Fonts: primary=Open Sans, display=Montserrat, mono=IBM Plex Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 8pt baseline grid",
+    "writing_tone": "concise, confident, helpful, clear, friendly, professional, action-oriented, low-jargon",
+    "overview": "Generous whitespace, consistent padding, and grid-based layouts for clean, readable, and breathing interfaces.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Montserrat",
+          "fontSize": "2.25rem"
+        },
+        "body-md": {
+          "fontFamily": "Open Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/18/24/30/36",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "8pt baseline grid"
+      }
+    },
+    "index_meta": {
+      "slug": "spacious",
+      "name": "Spacious",
+      "skillPath": "skills/spacious/SKILL.md",
+      "designPath": "skills/spacious/DESIGN.md"
+    }
+  },
+  {
+    "slug": "square",
+    "name": "Square",
+    "description": "Graceful, refined aesthetic with delicate typography, minimal palettes, and polished layouts that exude sophistication.",
+    "brand": "",
+    "foundations": "- Visual style: minimal, clean\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Google Sans, display=Google Sans, mono=Anonymous Pro | weights=100, 200, 300, 400, 500, 600\n- Color palette: primary, secondary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Graceful, refined aesthetic with delicate typography, minimal palettes, and polished layouts that exude sophistication.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Google Sans",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Google Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Anonymous Pro",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "square",
+      "name": "Square",
+      "skillPath": "skills/square/SKILL.md",
+      "designPath": "skills/square/DESIGN.md"
+    }
+  },
+  {
+    "slug": "stitch",
+    "name": "Stitch",
+    "description": "Clean, high-contrast enterprise design for data-driven workflows with intuitive drag-and-drop patterns and structured layouts.",
+    "brand": "Everything you need – data, apps, and AI in an intuitive drag and drop interface to automate your workflows.",
+    "foundations": "- Visual style: clean, high-contrast, enterprise\n- Typography scale: desktop-first expressive scale | Fonts: primary=Ubuntu, display=Oswald, mono=Ubuntu Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, success, warning, danger | Tokens: primary=#072C2C, secondary=#FF5F03, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#EDEADE, text=#111827\n- Spacing scale: comfortable density mode\n\n- patterns\n- images",
+    "writing_tone": "confident, helpful, friendly, professional",
+    "overview": "Clean, high-contrast enterprise design for data-driven workflows with intuitive drag-and-drop patterns and structured layouts.",
+    "tokens": {
+      "colors": {
+        "primary": "#072C2C",
+        "secondary": "#FF5F03",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#EDEADE",
+        "text": "#111827",
+        "neutral": "#EDEADE"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Oswald",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Ubuntu",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Ubuntu Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "8px",
+        "md": "16px",
+        "sourceScale": "comfortable density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "stitch",
+      "name": "Stitch",
+      "skillPath": "skills/stitch/SKILL.md",
+      "designPath": "skills/stitch/DESIGN.md"
+    }
+  },
+  {
+    "slug": "storytelling",
+    "name": "Storytelling",
+    "description": "Narrative-driven design using visuals, copy, and interaction to guide users through engaging, emotionally resonant journeys.",
+    "brand": "a narrative techniques to create engaging, intuitive, and emotionally resonant digital experiences. It guides users through a cohesive journey using visuals, copy, and interaction, transforming functional interfaces into memorable experiences.",
+    "foundations": "- Visual style: playful\n- Typography scale: desktop-first expressive scale | Fonts: primary=Inter, display=Abril Fatface, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#3B82F6, secondary=#8B5CF6, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Narrative-driven design using visuals, copy, and interaction to guide users through engaging, emotionally resonant journeys.",
+    "tokens": {
+      "colors": {
+        "primary": "#3B82F6",
+        "secondary": "#8B5CF6",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Abril Fatface",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "storytelling",
+      "name": "Storytelling",
+      "skillPath": "skills/storytelling/SKILL.md",
+      "designPath": "skills/storytelling/DESIGN.md"
+    }
+  },
+  {
+    "slug": "terracotta",
+    "name": "Terracotta",
+    "description": "A sun-baked, clay-toned editorial interface built on warm cream surfaces, ink-brown headlines set in a display serif, and a single terracotta accent.",
+    "brand": "A sun-baked, clay-toned editorial interface built on warm cream surfaces, ink-brown headlines set in a display serif, and a single terracotta accent. Earthy, human, and content-first — tuned for long-form reading, blogs, storytelling, and editorial layouts where readability and visual rhythm matter.",
+    "foundations": "- Visual style: modern, clean, high-contrast, playful\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=DM Serif Display, display=DM Serif Display, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#C56A3C, secondary=#F3E9D8, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#111827\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Sun-baked, clay-toned editorial system with warm cream surfaces, serif headlines, and a single terracotta accent.",
+    "tokens": {
+      "colors": {
+        "primary": "#C56A3C",
+        "secondary": "#F3E9D8",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#111827",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "DM Serif Display",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "DM Serif Display",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "terracotta",
+      "name": "Terracotta",
+      "skillPath": "skills/terracotta/SKILL.md",
+      "designPath": "skills/terracotta/DESIGN.md"
+    }
+  },
+  {
+    "slug": "tetris",
+    "name": "Tetris",
+    "description": "Classic block-game inspired design with playful colors, bold display fonts, and compact, high-energy layouts.",
+    "brand": "the most iconic game of history",
+    "foundations": "- Visual style: high-contrast, playful, premium\n- Typography scale: desktop-first expressive scale | Fonts: primary=Bangers, display=Bangers, mono=JetBrains Mono | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, success, warning, danger, info | Tokens: primary=#1C202B, secondary=#7107E7, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#DFE7FF, text=#1C398E\n- Spacing scale: compact density mode",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Classic block-game inspired design with playful colors, bold display fonts, and compact, high-energy layouts.",
+    "tokens": {
+      "colors": {
+        "primary": "#1C202B",
+        "secondary": "#7107E7",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#DFE7FF",
+        "text": "#1C398E",
+        "neutral": "#DFE7FF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Bangers",
+          "fontSize": "3rem"
+        },
+        "body-md": {
+          "fontFamily": "Bangers",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "desktop-first expressive scale",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "compact density mode"
+      }
+    },
+    "index_meta": {
+      "slug": "tetris",
+      "name": "Tetris",
+      "skillPath": "skills/tetris/SKILL.md",
+      "designPath": "skills/tetris/DESIGN.md"
+    }
+  },
+  {
+    "slug": "vibrant",
+    "name": "Vibrant",
+    "description": "Lively, colorful design with bold playful typography, warm accents, and dynamic visual energy.",
+    "brand": "Vibrant style",
+    "foundations": "- Visual style: modern, clean, bold, playful\n- Typography scale: 14/16/18/24/32/40 | Fonts: primary=Noto Sans, display=Fascinate, mono=Fira Code | weights=100, 200, 300, 400, 500, 600, 700, 800, 900\n- Color palette: primary, secondary, neutral, success | Tokens: primary=#7C61D4, secondary=#EAAE87, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#FFFFFF, text=#2F281D\n- Spacing scale: 2/4/8/12/16/24/32/48",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "Lively, colorful design with bold playful typography, warm accents, and dynamic visual energy.",
+    "tokens": {
+      "colors": {
+        "primary": "#7C61D4",
+        "secondary": "#EAAE87",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#FFFFFF",
+        "text": "#2F281D",
+        "neutral": "#FFFFFF"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Fascinate",
+          "fontSize": "2.5rem"
+        },
+        "body-md": {
+          "fontFamily": "Noto Sans",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "Fira Code",
+          "fontSize": "0.875rem"
+        },
+        "sourceScale": "14/16/18/24/32/40",
+        "weights": "100, 200, 300, 400, 500, 600, 700, 800, 900"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "2px",
+        "md": "4px",
+        "sourceScale": "2/4/8/12/16/24/32/48"
+      }
+    },
+    "index_meta": {
+      "slug": "vibrant",
+      "name": "Vibrant",
+      "skillPath": "skills/vibrant/SKILL.md",
+      "designPath": "skills/vibrant/DESIGN.md"
+    }
+  },
+  {
+    "slug": "vintage",
+    "name": "Vintage",
+    "description": "1950s-1990s nostalgia with skeuomorphic touches, grainy textures, retro color palettes, and pixel-style typography.",
+    "brand": "Vintage design style revives aesthetics from the 1950s–1990s, blending nostalgia with modern functionality through skeuomorphic elements, grainy textures, and retro color palettes",
+    "foundations": "- Visual style: clean, vintage, retro\n- Typography scale: 12/14/16/20/24/32 | Fonts: primary=Silkscreen, display=Silkscreen, mono=JetBrains Mono | weights=400, 700\n- Color palette: primary, neutral, success, warning, danger | Tokens: primary=#008080, secondary=#C0C0C0, success=#16A34A, warning=#D97706, danger=#DC2626, surface=#C0C0C0, text=#000000\n- Spacing scale: 4/8/12/16/24/32",
+    "writing_tone": "concise, confident, helpful",
+    "overview": "1950s-1990s nostalgia with skeuomorphic touches, grainy textures, retro color palettes, and pixel-style typography.",
+    "tokens": {
+      "colors": {
+        "primary": "#008080",
+        "secondary": "#C0C0C0",
+        "success": "#16A34A",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "surface": "#C0C0C0",
+        "text": "#000000",
+        "neutral": "#C0C0C0"
+      },
+      "typography": {
+        "h1": {
+          "fontFamily": "Silkscreen",
+          "fontSize": "2rem"
+        },
+        "body-md": {
+          "fontFamily": "Silkscreen",
+          "fontSize": "1rem"
+        },
+        "label-caps": {
+          "fontFamily": "JetBrains Mono",
+          "fontSize": "0.75rem"
+        },
+        "sourceScale": "12/14/16/20/24/32",
+        "weights": "400, 700"
+      },
+      "rounded": {
+        "sm": "4px",
+        "md": "8px"
+      },
+      "spacing": {
+        "sm": "4px",
+        "md": "8px",
+        "sourceScale": "4/8/12/16/24/32"
+      }
+    },
+    "index_meta": {
+      "slug": "vintage",
+      "name": "Vintage",
+      "skillPath": "skills/vintage/SKILL.md",
+      "designPath": "skills/vintage/DESIGN.md"
+    }
+  }
+]

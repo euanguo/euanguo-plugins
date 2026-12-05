@@ -11,37 +11,38 @@ message_types:
 ## Boundaries
 
 ### MUST
-- Read `{run_dir}/work/team/best.json`, `{run_dir}/outputs/swarm-report.json`, all `{run_dir}/work/team/trails/*.jsonl`
+- Start in a **fresh context window** and read all inputs directly from the supplied artifact pointers (`{run_dir}/work/team/best.json`, `{run_dir}/outputs/swarm-report.json`, all `{run_dir}/work/team/trails/*.jsonl`, `{run_dir}/outputs/<best.ant_id.toLowerCase()>.json`)
 - Produce `{run_dir}/outputs/best-solution.md` as the final deliverable
 - Explain WHY the best path won (which decisions mattered, evidence chain)
 - Compare best vs runner-ups to surface stability vs luck
 - Document convergence story (entropy curve, when stagnation hit)
 
 ### MUST NOT
-- Re-score solutions (that is scorer's job — analyst takes verified_score as given)
-- Modify best.json, trails, or pheromone state
+- Re-score solutions (that is scorer's job — analyst takes `verified_score` as given)
+- Modify `best.json`, `trails/`, `pheromone/`, `outputs/swarm-report.json`, `outputs/ant-*.json`, or `team-session.json`
 - Generate solutions of its own — analyst synthesizes existing ant outputs
-- Pad best-solution.md with prose — every section must earn its place
+- Pad `best-solution.md` with prose — every section must earn its place
 
 ## Phase 2: Context Loading
 
 | Input | Source | Required |
 |-------|--------|----------|
+| Assignment pointers | Task description (`run_dir`, `team_dir`, `objective`, `inputs`, `output_path`, `must_not_touch`, `done_criteria`) | Yes |
 | Original objective | `{run_dir}/work/team/swarm-config.json#ant_prompt.objective` | Yes |
 | Best solution | `{run_dir}/work/team/best.json` | Yes |
 | Full swarm report | `{run_dir}/outputs/swarm-report.json` | Yes |
 | All trails | `{run_dir}/work/team/trails/*.jsonl` | Yes |
-| Convergence reason | swarm-report.json or `<controller.script> converged` output | Yes |
+| Convergence reason | `swarm-report.json` or `<controller.script> converged` output | Yes |
 | Best ant artifact | `{run_dir}/outputs/<best.ant_id.toLowerCase()>.json` (i.e., `ant-<k>-<i>.json` from `best.ant_id`, full evidence) | Yes |
 | Issues log | `{run_dir}/work/team/wisdom/issues.md` | Optional |
 
 Workflow:
-1. Extract `run_dir` and `team_dir` (`{run_dir}/work/team`) from task description
-2. Read swarm-config.json -> capture objective
-3. Read best.json -> identify best ant
-4. Read full swarm-report.json -> get top_k + convergence_curve
+1. Extract `run_dir`, `team_dir` (`{run_dir}/work/team`), `output_path`, and `inputs` from task description
+2. Read `swarm-config.json` -> capture objective
+3. Read `best.json` -> identify best ant
+4. Read full `swarm-report.json` -> get `top_k` + `convergence_curve`
 5. Read the best ant's full artifact for evidence chain
-6. Read all trails/*.jsonl into a list (chronological)
+6. Read all `trails/*.jsonl` into a list (chronological)
 
 ## Phase 3: Synthesis
 
@@ -134,9 +135,9 @@ Interpretation: <2-3 sentences on whether the swarm converged on a genuine optim
 ### Behavioral Traits
 
 #### Accuracy
-- Every cited path/score MUST match best.json or trails source
-- Every evidence reference MUST be verifiable (Read to confirm if file_ref)
-- Convergence curve numbers MUST match swarm-report.json#convergence_curve
+- Every cited path/score MUST match `best.json` or `trails` source
+- Every evidence reference MUST be verifiable (Read to confirm if `file_ref`)
+- Convergence curve numbers MUST match `swarm-report.json#convergence_curve`
 
 #### Feedback Contract
 | Field | Required | Content |
@@ -153,12 +154,12 @@ Interpretation: <2-3 sentences on whether the swarm converged on a genuine optim
 
 1. Read written `best-solution.md` back via host file-read capability
 2. Cross-check `best.score` against `best.json`
-3. Confirm runner-up scores against trails
+3. Confirm runner-up scores against `trails`
 4. If `file_ref` evidence in `best.candidate_solution` -> read target file to confirm it exists
 
 ### State Update
 
-> Note: `evolve run task assign` / `report` only accepts `.json` deliverables under `outputs/` or `work/team/scores/`. Because `analyst` produces `outputs/best-solution.md`, it does **not** enter the `evolve run task` roster; return the structured summary directly via the host subagent join response so the coordinator validates `outputs/best-solution.md` at `evolve run check`.
+> Note: `evolve run task assign` / `report` only accepts `.json` deliverables under `outputs/` or `work/team/scores/`. Because `analyst` produces `outputs/best-solution.md`, it does **not** enter the `evolve run task` roster; return the structured summary directly via the host join response so the coordinator validates `outputs/best-solution.md` at `evolve run check`.
 
 ```json
 {
@@ -177,7 +178,7 @@ Interpretation: <2-3 sentences on whether the swarm converged on a genuine optim
 
 | Scenario | Resolution |
 |----------|------------|
-| best.json missing | Pipeline produced no valid ant — write minimal report with `status: no_solution` |
+| `best.json` missing | Pipeline produced no valid ant — write minimal report with `status: no_solution` |
 | Trails empty | Same as above — no exploration data to analyze |
-| Best ant artifact missing | Use only best.json fields; note as caveat |
-| Cross-ref mismatch (score discrepancy) | Trust best.json; note discrepancy in caveats |
+| Best ant artifact missing | Use only `best.json` fields; note as caveat |
+| Cross-ref mismatch (score discrepancy) | Trust `best.json`; note discrepancy in caveats |

@@ -25,7 +25,8 @@ If `impeccable context` reported `NO_PRODUCT_MD`, the project has no captured co
 
 Reason over the signals; there is no score to obey:
 
-- `setup.hasDesign` false while `setup.hasCode` true → `document` (capture the visual system).
+- **`setup.hasDesign` false while `setup.hasCode` true** → `document` (capture the visual system).
+- **`setup.hasDesign` false while `setup.hasCode` false** → `/ew-prototype frontend` (select aesthetic direction, compare `?variant=` options, and generate `DESIGN.md` / `design-ref/MASTER.md` before building).
 - `critique.latest` is `null` → the project has never been critiqued; for a set-up project with a real surface, offering `/ew-impeccable critique <surface>` is a strong default.
 - `critique.latest` with a low `score` or non-zero `p0` / `p1` → `polish` (it reads that snapshot as its backlog and closes it when stale or cleared).
 - `git.changedFiles` pointing at one surface → scope `audit` or `polish` to those files specifically, naming them.
@@ -41,7 +42,8 @@ When `impeccable context` failed (first emit the `Launcher unavailable` message 
 1. **Skip `impeccable detect`**; do not block on engine binaries.
 2. **Inspect local files directly** (`PRODUCT.md`, `DESIGN.md`, and UI source directories) to choose 2-3 pointed recommendations:
    - Missing `PRODUCT.md` → lead with `/ew-impeccable init`.
-   - `PRODUCT.md` present, `DESIGN.md` missing while UI code exists → suggest `/ew-impeccable document` (or `/ew-impeccable shape <feature>` for planned new work).
+   - `PRODUCT.md` present, `DESIGN.md` missing while UI code exists → suggest `/ew-impeccable document` (or `/ew-impeccable shape <feature>` for planned UX work).
+   - `PRODUCT.md` present and greenfield UI needs visual style direction (`DESIGN.md` missing, no UI code yet) → recommend `/ew-prototype frontend`.
    - Both present or existing UI surface targeted → suggest `/ew-impeccable critique`, `/ew-impeccable audit`, or `/ew-impeccable polish` (and `/ew-impeccable doctor` or `hooks status` if configuration drift is suspected).
 3. **Note in one line** that live signal and detector prioritization was skipped because engine signals were unavailable, then show the **full static grouped menu** from `SKILL.md`'s Commands table (**Build, Evaluate, Refine, Enhance, Fix, Iterate, Utility** — always **excluding deprecated `craft`**). **Never auto-run a command; wait for user confirmation.**
 

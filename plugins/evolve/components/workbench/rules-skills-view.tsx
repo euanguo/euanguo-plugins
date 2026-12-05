@@ -27,20 +27,17 @@ import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
+import { Progress } from "@bb-ui/progress";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Slider } from "@bb-ui/slider";
 import { Switch } from "@bb-ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@bb-ui/table";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
 import type { RuleOverlayDto } from "../../lib/schemas/evolve.ts";
+import {
+  copyToClipboard,
+  splitBilingualDescription,
+} from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface RulesSkillsViewProps {
@@ -50,7 +47,11 @@ interface RulesSkillsViewProps {
 
 export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
-  const { project, overlays, skills } = detail;
+  const { project, overlays, skills, effectivePreview } = detail;
+
+  const [overlayFilter, setOverlayFilter] = useState("");
+  const [skillFilter, setSkillFilter] = useState("");
+  const [skillSourceFilter, setSkillSourceFilter] = useState<string>("all");
 
   const [editOpen, setEditOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -58,10 +59,53 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
   const [content, setContent] = useState("");
   const [priority, setPriority] = useState(70);
   const [scopePathsText, setScopePathsText] = useState("");
-  const [saving, setSaving] = useState(false);
+
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [lastCommit, setLastCommit] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RuleOverlayDto | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const budgetPct = Math.min(
+    100,
+    Math.round(
+      (effectivePreview.injectedChars / Math.max(1, effectivePreview.budgetChars)) *
+        100,
+    ),
+  );
+
+  const filteredOverlays = useMemo(() => {
+    const q = overlayFilter.trim().toLowerCase();
+    if (!q) return overlays;
+    return overlays.filter(
+      (ov) =>
+        ov.title.toLowerCase().includes(q) ||
+        ov.content.toLowerCase().includes(q) ||
+        ov.scopePaths.some((p) => p.toLowerCase().includes(q)),
+    );
+  }, [overlayFilter, overlays]);
+
+  const filteredSkills = useMemo(() => {
+    const q = skillFilter.trim().toLowerCase();
+    return skills.filter((sk) => {
+      if (skillSourceFilter !== "all" && sk.source !== skillSourceFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        sk.name.toLowerCase().includes(q) ||
+        sk.description.toLowerCase().includes(q)
+      );
+    });
+  }, [skillFilter, skillSourceFilter, skills]);
+
+  const handleCopy = async (key: string, text: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
+    }
+  };
 
   const openNew = () => {
     setEditingId(undefined);
@@ -83,7 +127,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
 
   const handleSave = async () => {
     if (!title.trim() || !content.trim()) return;
-    setSaving(true);
+    setBusyId("save");
     setActionError(null);
     try {
       const scopePaths = scopePathsText
@@ -104,12 +148,12 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setBusyId(null);
     }
   };
 
   const handleToggle = async (item: RuleOverlayDto, enabled: boolean) => {
-    setSaving(true);
+    setBusyId(item.id);
     setActionError(null);
     try {
       const res = await rpc.call("upsertOverlay", {
@@ -126,13 +170,37 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setBusyId(null);
+    }
+  };
+
+  const handleQuickPriority = async (item: RuleOverlayDto, nextPriority: number) => {
+    const clamped = Math.min(100, Math.max(0, nextPriority));
+    if (clamped === item.priority) return;
+    setBusyId(item.id);
+    setActionError(null);
+    try {
+      const res = await rpc.call("upsertOverlay", {
+        projectKey: project.projectKey,
+        id: item.id,
+        title: item.title,
+        content: item.content,
+        priority: clamped,
+        scopePaths: item.scopePaths,
+        enabled: item.enabled,
+      });
+      setLastCommit(res.commit);
+      onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
     }
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
-    setSaving(true);
+    setBusyId(deleteTarget.id);
     setActionError(null);
     try {
       await rpc.call("deleteOverlay", {
@@ -144,22 +212,9 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setBusyId(null);
     }
   };
-
-  const effectivePreview = useMemo(() => {
-    const active = overlays.filter((o) => o.enabled);
-    if (active.length === 0) {
-      return "（当前未启用 Project Rule Overlays，仅注入默认零侵入边界说明与工作记忆。）";
-    }
-    return active
-      .map(
-        (ov) =>
-          `- **[P${ov.priority}] ${ov.title}**${ov.scopePaths.length > 0 ? ` (scope: ${ov.scopePaths.join(", ")})` : ""}: ${ov.content}`,
-      )
-      .join("\n");
-  }, [overlays]);
 
   return (
     <div className="space-y-4">
@@ -169,202 +224,311 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
           <AlertDescription className="text-xs">{actionError}</AlertDescription>
         </Alert>
       ) : null}
+
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Rule Overlays Manager */}
-        <Card className="lg:col-span-7">
-          <CardHeader className="pb-2">
+        <Card className="min-w-0 lg:col-span-7">
+          <CardHeader className="space-y-2 pb-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-base">
-                  Project Rule Overlays ({overlays.length})
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-sm font-semibold">
+                  规则 Overlay ({project.activeOverlayCount}/{overlays.length})
                 </CardTitle>
-                <CardDescription className="text-xs">
-                  项目规则无侵入叠加上下文；每次变更提交到外置私有 Git 仓{" "}
-                  {lastCommit ? (
-                    <code className="font-mono text-[11px]">
-                      @{lastCommit.slice(0, 7)}
-                    </code>
-                  ) : null}
-                </CardDescription>
+                {lastCommit ? (
+                  <Pill variant="outline" size="sm" className="font-mono">
+                    @{lastCommit.slice(0, 7)}
+                  </Pill>
+                ) : null}
               </div>
-              <Button size="sm" onClick={openNew}>
+              <Button size="sm" className="h-7 text-xs" onClick={openNew}>
                 <Icon name="Plus" className="mr-1 size-3.5" />
-                新增规则 Overlay
+                新增规则
               </Button>
             </div>
+            {overlays.length > 3 ? (
+              <Input
+                value={overlayFilter}
+                onChange={(e) => setOverlayFilter(e.target.value)}
+                placeholder="过滤规则标题、内容或路径作用域..."
+                className="h-7 text-xs"
+              />
+            ) : null}
           </CardHeader>
-          <CardContent className="space-y-2.5">
-            {overlays.length === 0 ? (
+
+          <CardContent className="space-y-2">
+            {filteredOverlays.length === 0 ? (
               <EmptyState
                 icon="SlidersHorizontal"
-                message="暂无规则 Overlay；可新增一条规则，或从记忆候选一键升格。"
+                message={
+                  overlays.length > 0
+                    ? "未找到匹配的规则 Overlay。"
+                    : "暂无规则 Overlay；可新增一条强约束，或从待审候选中一键升格。"
+                }
               />
             ) : (
-              overlays.map((ov) => (
-                <div
-                  key={ov.id}
-                  className="space-y-2 rounded-md border border-border p-3 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Switch
-                        checked={ov.enabled}
-                        disabled={saving}
-                        onCheckedChange={(checked) => void handleToggle(ov, checked)}
-                      />
-                      <Pill variant="secondary" size="sm">
-                        P{ov.priority}
-                      </Pill>
-                      <span className="truncate text-sm font-medium">
-                        {ov.title}
-                      </span>
+              filteredOverlays.map((ov) => {
+                const rowBusy = busyId === ov.id;
+                return (
+                  <div
+                    key={ov.id}
+                    className={
+                      ov.enabled
+                        ? "space-y-1.5 rounded-md border border-border p-3 text-xs"
+                        : "space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-3 text-xs opacity-75"
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Switch
+                          checked={ov.enabled}
+                          disabled={rowBusy}
+                          aria-label={`启停规则 ${ov.title}`}
+                          onCheckedChange={(checked) =>
+                            void handleToggle(ov, checked)
+                          }
+                        />
+                        <div className="flex shrink-0 items-center gap-0.5 rounded border border-border px-1 py-0.5">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-4"
+                            disabled={rowBusy || ov.priority <= 0}
+                            aria-label="降低优先级"
+                            onClick={() =>
+                              void handleQuickPriority(ov, ov.priority - 10)
+                            }
+                          >
+                            <Icon name="ChevronDown" className="size-3" />
+                          </Button>
+                          <span className="evolve-tabular px-1 font-mono text-[10px] font-medium">
+                            P{ov.priority}
+                          </span>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-4"
+                            disabled={rowBusy || ov.priority >= 100}
+                            aria-label="提高优先级"
+                            onClick={() =>
+                              void handleQuickPriority(ov, ov.priority + 10)
+                            }
+                          >
+                            <Icon name="ChevronUp" className="size-3" />
+                          </Button>
+                        </div>
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {ov.title}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-muted-foreground"
+                          onClick={() => openEdit(ov)}
+                          aria-label="编辑规则"
+                        >
+                          <Icon name="Edit" className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-muted-foreground hover:text-destructive"
+                          onClick={() => setDeleteTarget(ov)}
+                          aria-label="删除规则"
+                        >
+                          <Icon name="Trash2" className="size-3.5" />
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => openEdit(ov)}
-                      >
-                        编辑
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-7 text-muted-foreground hover:text-destructive"
-                        onClick={() => setDeleteTarget(ov)}
-                        aria-label="删除规则"
-                      >
-                        <Icon name="Trash2" className="size-3.5" />
-                      </Button>
-                    </div>
+                    <p className="whitespace-pre-wrap pl-1 text-xs leading-relaxed text-muted-foreground">
+                      {ov.content}
+                    </p>
+                    {ov.scopePaths.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 pl-1">
+                        {ov.scopePaths.map((sp) => (
+                          <Pill key={sp} variant="outline" size="sm">
+                            {sp}
+                          </Pill>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                    {ov.content}
-                  </p>
-                  {ov.scopePaths.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {ov.scopePaths.map((sp) => (
-                        <Pill key={sp} variant="outline" size="sm">
-                          {sp}
-                        </Pill>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))
+                );
+              })
             )}
           </CardContent>
         </Card>
 
-        {/* Live Effective Injection Preview */}
-        <Card className="lg:col-span-5">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">
-              Effective Injection Preview
-            </CardTitle>
-            <CardDescription className="text-xs">
-              下回合经 <code className="font-mono">bb.agents.configure</code> 实时注入的规则正文
-            </CardDescription>
+        {/* Authoritative Effective Context Preview (Rendered from real backend runtime-context.ts) */}
+        <Card className="min-w-0 lg:col-span-5">
+          <CardHeader className="space-y-2 pb-2">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm font-semibold">
+                真实注入上下文预览
+              </CardTitle>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                onClick={() =>
+                  void handleCopy("preview", effectivePreview.instructions)
+                }
+              >
+                <Icon name="Copy" className="mr-1 size-3" />
+                {copiedKey === "preview" ? "已复制" : "复制"}
+              </Button>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span>
+                  {effectivePreview.activeOverlayCount} 规则 ·{" "}
+                  {effectivePreview.wikiConstraintCount} Wiki 约束 ·{" "}
+                  {effectivePreview.memoryCount} 记忆 ·{" "}
+                  {effectivePreview.openSessionCount} 会话
+                </span>
+                <span className="evolve-tabular font-mono">
+                  {effectivePreview.injectedChars} / {effectivePreview.budgetChars}
+                </span>
+              </div>
+              <Progress value={budgetPct} className="h-1.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <ScrollArea className="h-[320px] rounded-md border border-border bg-muted/40 p-3">
+            <ScrollArea
+              className="rounded-md border border-border bg-muted/30"
+              viewportProps={{
+                className: "max-h-[380px] h-auto overscroll-contain p-3",
+              }}
+            >
               <div className="prose prose-sm max-w-none text-xs text-foreground dark:prose-invert">
-                <Markdown content={effectivePreview} />
+                <Markdown content={effectivePreview.instructions} />
               </div>
             </ScrollArea>
           </CardContent>
         </Card>
       </div>
 
-      {/* Bundled Evolve Skills & Git Commit Pinning */}
+      {/* Bundled Evolve Skills Directory (Structured Bilingual Cards + Copy Command) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">
-            内置 Evolve Skills & 外置私有 Git 版本钉扎 ({skills.length})
-          </CardTitle>
-          <CardDescription className="text-xs">
-            直接内置上游 <code className="font-mono">self-evolving-workflow/skills</code> 与插件技能，并在外置 <code className="font-mono">evolveRoot</code> 私有 Git 仓维持 commit SHA 钉扎
-          </CardDescription>
+        <CardHeader className="space-y-2 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-semibold">
+                内置 Evolve Skills ({filteredSkills.length}/{skills.length})
+              </CardTitle>
+              <CardDescription className="text-xs">
+                随上游 v0.10.0 同步并钉扎于外置私有 Git 仓，点击即可复制斜杠触发指令
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                value={skillFilter}
+                onChange={(e) => setSkillFilter(e.target.value)}
+                placeholder="筛选技能名或用途..."
+                className="h-7 w-44 text-xs"
+              />
+              {[
+                { id: "all", label: "全部" },
+                { id: "upstream-bundled", label: "上游工作流" },
+                { id: "plugin-native", label: "插件原生" },
+              ].map((src) => (
+                <Button
+                  key={src.id}
+                  size="sm"
+                  variant={skillSourceFilter === src.id ? "secondary" : "ghost"}
+                  onClick={() => setSkillSourceFilter(src.id)}
+                  className="h-7 px-2 text-xs font-normal"
+                >
+                  {src.label}
+                </Button>
+              ))}
+            </div>
+          </div>
         </CardHeader>
-        <CardContent>
-          {/* Mobile Skill Cards */}
-          <div className="space-y-2 md:hidden">
-            {skills.map((sk) => (
-              <div
-                key={sk.name}
-                className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-mono font-medium text-foreground">
-                    {sk.name}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Badge
-                      variant={
-                        sk.source === "upstream-bundled" ? "secondary" : "outline"
-                      }
-                    >
-                      {sk.source}
-                    </Badge>
-                    {sk.boundCommit ? (
-                      <Pill variant="outline" size="sm">
-                        {sk.boundCommit.slice(0, 7)}
-                      </Pill>
-                    ) : null}
-                  </div>
-                </div>
-                <p className="line-clamp-2 text-[11px] text-muted-foreground">
-                  {sk.description}
-                </p>
-              </div>
-            ))}
-          </div>
 
-          {/* Desktop Table */}
-          <div className="hidden md:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Skill 名称</TableHead>
-                  <TableHead>来源</TableHead>
-                  <TableHead>外置 Git Pin Commit</TableHead>
-                  <TableHead>说明</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {skills.map((sk) => (
-                  <TableRow key={sk.name}>
-                    <TableCell className="whitespace-nowrap font-mono text-xs font-medium">
-                      {sk.name}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <Badge
-                        variant={
-                          sk.source === "upstream-bundled" ? "secondary" : "outline"
-                        }
-                      >
-                        {sk.source}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                      {sk.boundCommit ? sk.boundCommit.slice(0, 10) : "-"}
-                    </TableCell>
-                    <TableCell className="max-w-md truncate text-xs text-muted-foreground">
-                      {sk.description}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+        <CardContent>
+          {filteredSkills.length === 0 ? (
+            <EmptyState icon="Workflow" message="未找到匹配的 Skill。" />
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredSkills.map((sk) => {
+                const parsed = splitBilingualDescription(sk.description);
+                const triggerCmd = `/${sk.name}`;
+                return (
+                  <div
+                    key={sk.name}
+                    className="flex flex-col justify-between gap-2 rounded-md border border-border/90 p-3 text-xs transition-colors hover:border-foreground/30"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-semibold text-foreground">
+                              {sk.name}
+                            </span>
+                            {parsed.tag ? (
+                              <Badge
+                                variant="secondary"
+                                className="px-1.5 py-0 text-[10px]"
+                              >
+                                {parsed.tag}
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5 font-mono text-[10px]"
+                          onClick={() => void handleCopy(sk.name, triggerCmd)}
+                        >
+                          <Icon name="Copy" className="mr-1 size-3" />
+                          {copiedKey === sk.name ? "已复制" : triggerCmd}
+                        </Button>
+                      </div>
+                      <p className="text-xs leading-relaxed text-foreground/90">
+                        {parsed.zhSummary}
+                      </p>
+                      {parsed.enDetail ? (
+                        <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                          {parsed.enDetail}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-1.5 text-[10px] text-muted-foreground">
+                      <div className="flex items-center gap-1">
+                        {sk.disableModelInvocation ? (
+                          <Pill variant="outline" size="sm">
+                            需手动调用
+                          </Pill>
+                        ) : (
+                          <Pill variant="secondary" size="sm">
+                            自动/手动
+                          </Pill>
+                        )}
+                      </div>
+                      {sk.boundCommit ? (
+                        <span className="font-mono">
+                          pin {sk.boundCommit.slice(0, 7)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
 
+      {/* Edit / Create Overlay Dialog */}
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent data-bb-plugin="evolve">
           <DialogHeader>
             <DialogTitle>
-              {editingId ? "编辑 Project Rule Overlay" : "新增 Project Rule Overlay"}
+              {editingId ? "编辑 Rule Overlay" : "新增 Rule Overlay"}
             </DialogTitle>
             <DialogDescription>
               保存后同步写入外置 <code className="font-mono">overlays/RULES_OVERLAY.md</code> 并提交外置 Git。
@@ -381,7 +545,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>优先级 ({priority})</Label>
+                <Label>优先级 (P{priority})</Label>
                 <Slider
                   min={0}
                   max={100}
@@ -415,10 +579,10 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
               取消
             </Button>
             <Button
-              disabled={saving || !title.trim() || !content.trim()}
-              onClick={handleSave}
+              disabled={busyId === "save" || !title.trim() || !content.trim()}
+              onClick={() => void handleSave()}
             >
-              保存并提交 Overlay
+              {busyId === "save" ? "保存中..." : "保存并提交"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -434,7 +598,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
           title="确认删除此 Rule Overlay？"
           description={deleteTarget?.title ?? ""}
           confirmLabel="确认删除"
-          pending={saving}
+          pending={busyId === deleteTarget?.id}
           onConfirm={handleDelete}
           onCancel={() => setDeleteTarget(null)}
         />

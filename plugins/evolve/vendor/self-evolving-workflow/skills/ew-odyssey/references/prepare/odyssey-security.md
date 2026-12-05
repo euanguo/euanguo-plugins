@@ -23,6 +23,11 @@ contract:
       role: primary
       alias: security-understanding
       required: true
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/audit-artifacts.md
+  - references/odyssey-security.md
 goal: true
 ---
 

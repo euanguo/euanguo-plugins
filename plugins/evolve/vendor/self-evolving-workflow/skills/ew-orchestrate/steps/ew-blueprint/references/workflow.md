@@ -16,6 +16,7 @@
 4. **P3 Detailed PRD**:
    - Write `outputs/requirements/_index.md` (summary + MoSCoW table + traceability) plus `outputs/requirements/REQ-NNN-<slug>.md` and `NFR-<slug>.md` (matching `REQ-{slug}.md` / `NFR-{slug}.md` slots).
 5. **P4 Architecture**:
+   - Inherit settled `current-prototype` (`architecture_template_evidence[]` / workspace `architecture-decision.json` / `DESIGN.md`) when available without re-running blind stack selection; if critical stack tradeoffs or UI interaction flows remain ungrounded, flag an open escalation to run `ew-prototype` (`arch` or `frontend`) before execution.
    - Write `outputs/architecture/_index.md` (system boundaries, components, tech stack, data flow) plus `outputs/architecture/ADR-NNN-<slug>.md` (matching `ADR-{slug}.md`) reflecting active Wiki constraints.
 6. **P5 Epics & Stories**:
    - Write `outputs/epics/_index.md` (dependency map, MVP cut) and `outputs/epics/EPIC-NNN-<slug>.md` (matching `EPIC-{slug}.md`), deriving realistic slice sizes from P4.
@@ -29,4 +30,4 @@
 
 ## Wrap-up & Seal
 
-Write `{run_dir}/report.md` (`verdict: ready|ready_with_concerns|blocked|failed`, `next` proposing `ew-roadmap` or `ew-plan`) and seal or transition the Run per `evolve skill workflows show session-run` (`--gate phases-complete --gate readiness-passed`). Stage reusable architectural decisions in `report.md` frontmatter or `evolve kb add --kind episodic`; defer `ew-knowledge` closeout/`kb harvest` until after `evolve session complete`.
+Write `{run_dir}/report.md` (`verdict: ready|ready_with_concerns|blocked|failed`, `next` proposing `ew-prototype`, `ew-roadmap`, or `ew-plan`) and seal or transition the Run per `evolve skill workflows show session-run` (`--gate phases-complete --gate readiness-passed`). Stage reusable architectural decisions in `report.md` frontmatter or `evolve kb add --kind episodic`; defer `ew-knowledge` closeout/`kb harvest` until after `evolve session complete`.

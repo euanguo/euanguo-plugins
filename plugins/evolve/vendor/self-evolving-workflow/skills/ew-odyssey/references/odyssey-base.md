@@ -137,6 +137,7 @@ Before discovery or code search, satisfy the **Knowledge Gate** (`evolve skill w
 | Outcome | Recommended follow-up |
 |---|---|
 | Reusable patterns/rules ready for review | Follow `evolve skill workflows show ew-knowledge` after Session completion |
+| Pre-build stack/spike or blank UI direction unsettled | Route to `ew-prototype` (`arch` or `frontend` track via `/ew-prototype`) |
 | Independent second opinion needed | `evolve agent exec "<review prompt>" --to codex\|agy\|claude --mode analysis` |
 | Pending `phase=decision` items remain | Filter `evidence.ndjson` (`phase == "decision" && status == "pending"`) |
 | Backlog `phase=issue` items logged | Filter `evidence.ndjson` (`phase == "issue"`) |

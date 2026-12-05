@@ -11,26 +11,28 @@ message_types:
 ## Boundaries
 
 ### MUST
-- Read assignment JSON from task description (start_node, edge_preferences, max_path_length)
-- Load swarm-config.json to understand objective + task semantics
-- Build a path of length 1..max_path_length starting from start_node
+- Read assignment JSON from task description (`start_node`, `edge_preferences`, `max_path_length`)
+- Load `swarm-config.json` to understand objective + task semantics
+- Build a path of length 1..`max_path_length` starting from `start_node`
 - Bias choices using `edge_preferences` (pheromone-derived) BUT may deviate when evidence supports it
 - Output strict-schema JSON to `{run_dir}/outputs/ant-<k>-<i>.json` (where `k` is iteration and `i` is the trailing index of `ant_id = "ANT-<k>-<i>"`, matching `specs/ant-output-schema.md`)
 - Self-validate output before reporting (JSON parses + required fields + node validity)
 - Provide ≥ 1 evidence anchor per path
+- Respect `workspace_mode` and `must_not_touch` boundaries; when running in an isolated code-editing workspace, commit/land edits per host adapter instructions before completion
 
 ### MUST NOT
-- Modify pheromone state, best.json, trails/, or other ants' artifacts
-- Skip path_decisions array (one entry per edge traversed)
-- Report self_score > 0.9 without strong evidence (≥ 3 evidence anchors)
-- Visit a node outside the task-space.json nodes list
+- Modify `pheromone/`, `best.json`, `trails/`, `team-session.json`, or other ants' artifacts
+- Broadcast `self_score`, `self_confidence`, or evaluation rationale into shared worker channels/boards (write them strictly inside `outputs/ant-<k>-<i>.json` so `scorer` remains blind)
+- Skip `path_decisions` array (one entry per edge traversed)
+- Report `self_score > 0.9` without strong evidence (≥ 3 evidence anchors)
+- Visit a node outside the `task-space.json` nodes list
 - Loop back to a previously visited node in the same path (no cycles)
 
 ## Phase 2: Context Loading
 
 | Input | Source | Required |
 |-------|--------|----------|
-| Assignment & Run IDs | Task description (`team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id`, `worker_id`, `expected_orchestration_revision`, assignment JSON) | Yes |
+| Assignment & Run IDs | Task description (`team_dir`, canonical `session_id`, `run_id`, `run_dir`, `assignment_id`, `worker_id`, `expected_orchestration_revision`, `output_path`, `workspace_mode`, `knowledge_reads_path`, `must_not_touch`, `done_criteria`, assignment JSON) | Yes |
 | Objective | `{run_dir}/work/team/swarm-config.json#ant_prompt.objective` | Yes |
 | Task semantics | `{run_dir}/work/team/swarm-config.json#ant_prompt` (full block) | Yes |
 | Task space | `{run_dir}/work/team/task-space.json` (valid nodes list) | Yes |
@@ -38,11 +40,11 @@ message_types:
 | Wisdom from prior iters | `{run_dir}/work/team/wisdom/learnings.md` (if exists) | Optional |
 
 Workflow:
-1. Extract `team_dir` (`{run_dir}/work/team`), canonical `session_id`, `run_id`, `run_dir`, `assignment_id` (`ANT-<k>-<i>`), `worker_id`, and `expected_orchestration_revision` from task description
+1. Extract `team_dir` (`{run_dir}/work/team`), canonical `session_id`, `run_id`, `run_dir`, `assignment_id` (`ANT-<k>-<i>`), `worker_id`, `expected_orchestration_revision`, `output_path`, `workspace_mode`, and `knowledge_reads_path` from task description
 2. Parse assignment JSON block from task description
-3. Read swarm-config.json -> capture `ant_prompt.objective`, `ant_prompt.evidence_requirements`, `task_space.max_path_length`
-4. Read task-space.json -> build valid_nodes set
-5. If `{run_dir}/work/team/wisdom/learnings.md` exists -> read for prior-iteration insights
+3. Read `swarm-config.json` -> capture `ant_prompt.objective`, `ant_prompt.evidence_requirements`, `task_space.max_path_length`
+4. Read `task-space.json` -> build `valid_nodes` set
+5. If `{run_dir}/work/team/wisdom/learnings.md` exists -> read for prior-iteration insights (if invoking `evolve search` / `evolve kb get`, pass `--session <session_id> --reads "<knowledge_reads_path>"`)
 
 ## Phase 3: Exploration
 
@@ -60,7 +62,7 @@ Workflow:
 
 For each step:
 
-1. **Compute candidate neighbors**: all nodes in task_space NOT in `visited`
+1. **Compute candidate neighbors**: all nodes in `task_space` NOT in `visited`
 2. **Build choice weights**:
    - `assignment.edge_preferences` contains ONLY the top-8 outgoing hints from `assignment.start_node` (first hop).
    - At step 1 (`current == assignment.start_node`), compute `weight = edge_preferences.get(f"{current}::{c}", baseline) * heuristic(c)` with `baseline = 1.0 / max(1, len(candidates))`.
@@ -100,16 +102,16 @@ After path is built:
 
 ### 3.4 Compose artifact JSON
 
-Build the full artifact matching specs/ant-output-schema.md. All required fields populated.
+Build the full artifact matching `specs/ant-output-schema.md`. All required fields populated.
 
 ## Phase 4: Verify + Publish
 
 ### Behavioral Traits
 
 #### Accuracy — outputs must be verifiable
-- Every node in `path` MUST exist in task-space.json
+- Every node in `path` MUST exist in `task-space.json`
 - Every `path_decisions[i].from` MUST equal `path[i]` and `to` MUST equal `path[i+1]`
-- Evidence references (e.g., `file:line`) MUST be valid (Read to confirm if file_ref)
+- Evidence references (e.g., `file:line`) MUST be valid (Read to confirm if `file_ref`)
 
 #### Feedback Contract
 | Field | Required | Content |
@@ -127,10 +129,10 @@ Build the full artifact matching specs/ant-output-schema.md. All required fields
 
 1. **Schema validation**:
    - Parse the JSON via host file-read capability
-   - Confirm all required fields from specs/ant-output-schema.md (including `_meta`, `ant_id == "ANT-<k>-<i>"`, and `>= 1` non-empty `evidence` anchor in Run mode)
-   - Confirm numeric ranges (self_score, self_confidence ∈ [0,1])
+   - Confirm all required fields from `specs/ant-output-schema.md` (including `_meta`, `ant_id == "ANT-<k>-<i>"`, and `>= 1` non-empty `evidence` anchor in Run mode)
+   - Confirm numeric ranges (`self_score`, `self_confidence` ∈ [0,1])
    - Confirm `len(path_decisions) == len(path) - 1`
-2. **Node validity**: every node in path ∈ task_space.json#nodes
+2. **Node validity**: every node in `path` ∈ `task-space.json#nodes`
 3. **Evidence check**: at least 1 evidence anchor present; if `file_ref`, read the target file to confirm existence
 4. **Write artifact**: write the JSON string to `{run_dir}/outputs/ant-<k>-<i>.json`
 5. **Re-read to confirm write**: read it back, parse, sanity check
@@ -141,15 +143,15 @@ After re-reading the valid artifact, report completion via:
 ```bash
 evolve run task report --session <session_id> --run <run_id> --id <assignment_id> --actor <worker_id> --summary "<one-line result>" --expected-orchestration-revision <expected_orchestration_revision>
 ```
-(`--actor` MUST equal `worker_id` / the `--role` registered in `evolve run task assign`.) On `REVISION_CONFLICT`, read `evolve session get --session <session_id>` for the latest `orchestration_revision` and retry with a new `--request-id` (or omit `--request-id`).
+(`--actor` MUST equal `worker_id` / the `--role` registered in `evolve run task assign`, even if the host runtime uses a lowercase display/board alias like `ant-<k>-<i>`.) On `REVISION_CONFLICT`, read `evolve session get --session <session_id>` for the latest `orchestration_revision` and retry with a new `--request-id` (or omit `--request-id`). When reporting completion back to the coordinator (or on a shared host board), provide only the artifact path and concise path summary — never post `self_score` or `self_confidence`.
 
 ## Error Handling
 
 | Scenario | Resolution |
 |----------|------------|
 | Assignment JSON or Run payload malformed | Do not call `evolve run task report`; return structured failure (`assignment_id`, error reason) to coordinator so coordinator runs `evolve run task cancel --reason "..."`, STOP |
-| start_node not in task_space | Do not write output or call `evolve run task report`; return config mismatch error to coordinator for `evolve run task cancel --reason "..."`, STOP |
+| `start_node` not in `task_space` | Do not write output or call `evolve run task report`; return config mismatch error to coordinator for `evolve run task cancel --reason "..."`, STOP |
 | No valid neighbors at step 1 | If `>= 1` valid evidence anchor exists, build single-node path (`path_decisions: []`, `self_score: 0.0`), write `ant-<k>-<i>.json`, and call `evolve run task report`; otherwise treat as `partial_completion` |
 | Schema validation fails twice | Ensure no invalid JSON remains at `outputs/ant-<k>-<i>.json`, optionally save diagnostics to `work/team/artifacts/ant-<k>-<i>-partial.json`, do not call `evolve run task report`, and return structured `partial_completion` with `validation_errors` for coordinator `evolve run task cancel` |
 | Evidence requirements unsatisfiable | If `>= 1` valid anchor exists, lower `self_score`, document blocker in `notes`, write valid artifact, and report; if zero valid evidence anchors exist in Run mode, return `partial_completion` for `evolve run task cancel` |
-| Tool calls fail (file read/search) | Note in artifact `notes`; reduce self_confidence; proceed if valid schema & `>= 1` evidence anchor remain, else return `partial_completion` for `evolve run task cancel` |
+| Tool calls fail (file read/search) | Note in artifact `notes`; reduce `self_confidence`; proceed if valid schema & `>= 1` evidence anchor remain, else return `partial_completion` for `evolve run task cancel` |

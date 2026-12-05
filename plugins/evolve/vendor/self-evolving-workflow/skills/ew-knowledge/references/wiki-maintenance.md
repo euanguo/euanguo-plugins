@@ -13,6 +13,10 @@
 | 按范围列出约束 | `evolve kb list --kind constraint [--task <kind>] [--path <glob>] [--category <cat>]` | 解析对当前上下文生效的 `mode: constraint` 条目（按作用域特异度降序） |
 | 按范围查询参考 | `evolve kb search --kind reference "<query>" [--task <kind>] [--path <glob>] [--repository <uuid>]` | 解析活跃 `mode: reference` 条目 |
 | 精确读取条目、代码符号或批量序号 | `evolve kb get <id\|q-N:idx>... [--pick <n,...>] [--resolved]` | 支持短前缀、`q-N:idx`、`--pick` 批量读取及 CodeGraph 符号源码片段，返回规范完整 ID 与修订历史 |
+| 查询热点、健康度与缺口分析 | `evolve kb analytics [--since 7d\|30d] [--format compact]` | 汇总检索热点、零命中查询、高命中低阅读、负反馈与待晋升 Episodic 候选 |
+| 查看或裁决冲突台账 | `evolve kb conflicts [resolve <id> --status <...> --reason <...>]` | 列出 `kb add`/`lint`/`harvest`/`feedback` 持久化的冲突并支持状态闭环 |
+| 查看知识替换与晋升血缘 | `evolve kb lineage <id>` | 展示 `supersedes` / `superseded_by` / `merges` / `promotes_to` 完整关系链 |
+| 导出标准 IR 或同步到 Notion / Markdown | `evolve kb export [--target json\|markdown\|notion\|<plugin>] [--dry-run]` | 增量导出含遥测与血缘的完整知识包，支持 `.evolve/exporters/*.mjs` 扩展 |
 
 ## 定期 Wiki Lint（矛盾、孤立页与过期条目巡检）
 

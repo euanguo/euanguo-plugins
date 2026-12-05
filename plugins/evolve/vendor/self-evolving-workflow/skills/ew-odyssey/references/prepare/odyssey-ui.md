@@ -23,6 +23,10 @@ contract:
       role: primary
       alias: ui-understanding
       required: false
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/odyssey-ui.md
 goal: true
 ---
 
@@ -49,7 +53,7 @@ The six dimensions (default all, overridable via `--dimensions`): visual_hierarc
 
 Satisfy the Knowledge Gate per [shared base](../odyssey-base.md) §Phase Initialization & Pre-load (`evolve skill workflows show session-run` — `session-priors` when scope matches → `evolve search "<query>" --mode context` / `evolve kb get <id>` with CLI `--reads`) for `ui` and `coding` scope before searching code (`evolve code search "<target keywords>"` → component hierarchy, design system structure).
 
-- **Impeccable design context (mandatory before UI survey/edits)**: load `evolve skill workflows show ew-impeccable`, run `impeccable context` once (`node <impeccable-base>/scripts/impeccable.mjs context --target <target>` if available; on launcher failure, read existing `PRODUCT.md` and `DESIGN.md` directly without inventing missing context), and read `skills/ew-impeccable/reference/craft-floor.md` immediately before any UI edit in `S_FIX`.
+- **Impeccable design context (mandatory before UI survey/edits)**: load `evolve skill workflows show ew-impeccable`, resolve `<impeccable-base>` (`skills/ew-impeccable` or installed host dir `.agents/skills/ew-impeccable` / `.claude/skills/ew-impeccable` / `.codex/skills/ew-impeccable`), run `impeccable context` once (`node <impeccable-base>/scripts/impeccable.mjs context --target <target>` if available; on launcher failure or missing standalone package, note `W001` and read existing `PRODUCT.md` and `DESIGN.md` directly without inventing missing context), and read `<impeccable-base>/reference/craft-floor.md` immediately before any UI edit in `S_FIX`.
 - Design system scan: scan for design tokens, CSS variables, theme imports at survey phase — these inform the audit baseline.
 
 When prior UI sessions of the same target exist, check their audit results and diverge ideas first to avoid re-auditing already-addressed dimensions.
@@ -61,8 +65,8 @@ Follow [runtime adapters](../runtime-adapters.md) §4 for `_meta` attachment (`o
 ## Boundaries and Invariants
 
 - **Browser is truth (with fallback)** — rendered visual output in the browser at desktop & mobile breakpoints is the authoritative source of UI quality; when no browser/preview runtime is available, log `W001` and fall back to committed visual-regression fixtures and static DOM/CSS checks without fabricating rendered evidence.
-- **Impeccable guardrails before any UI edit** — honor `PRODUCT.md`, `DESIGN.md`, and the committed visual world from `impeccable context`; load `skills/ew-impeccable/reference/craft-floor.md` immediately before editing UI code in `S_FIX`.
-- **Single-pass vs campaign boundary** — single-pass UI design/audit/polish belongs to `ew-impeccable` (`evolve skill workflows show ew-impeccable`); multi-iteration UI campaigns use `ew-odyssey-ui`.
+- **Impeccable guardrails before any UI edit** — honor `PRODUCT.md` and `DESIGN.md` (emitted by `ew-prototype` or captured by `ew-impeccable document`) via `impeccable context`; load `<impeccable-base>/reference/craft-floor.md` (when `ew-impeccable` is installed, or via `evolve skill workflows show ew-impeccable`) immediately before editing UI code in `S_FIX`.
+- **Single-pass vs selection vs campaign boundary** — initial style/layout prototyping belongs to `ew-prototype`; single-pass contracted UI build/audit/polish belongs to `ew-impeccable` (`evolve skill workflows show ew-impeccable`); multi-iteration UI campaigns use `ew-odyssey-ui`.
 - **Diverge before converge** — the DIVERGE phase explicitly generates ideas beyond the audit defects. Polish (shadows, transitions, hover, feedback, skeleton loading) and delight (motion design, progressive disclosure, smart defaults, celebratory feedback) are separate from fixing audit findings.
 - **Decision gate narrow scope (overrides [shared base](../odyssey-base.md) §Execution Discipline #2)** — ONLY these qualify as decisions requiring user input: brand/style direction requiring human creative judgment | layout restructuring that significantly changes user flow | requires new design tokens or breaking component API. Everything else is actionable without user escalation.
 - **All dimensions mandatory** — all 6 dimensions (or `--dimensions` subset) must be audited with independent agents. Zero dimensions reviewed is BLOCKED, not a warning.

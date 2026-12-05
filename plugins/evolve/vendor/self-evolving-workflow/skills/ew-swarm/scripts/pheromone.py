@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -114,7 +117,23 @@ class PheromoneState:
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
+        fd, temporary = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
+                file.write(payload)
+                file.flush()
+                os.fsync(file.fileno())
+            for attempt in range(8):
+                try:
+                    os.replace(temporary, path)
+                    return
+                except PermissionError:
+                    if os.name != "nt" or attempt == 7:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     @classmethod
     def load(cls, path: Path) -> "PheromoneState":

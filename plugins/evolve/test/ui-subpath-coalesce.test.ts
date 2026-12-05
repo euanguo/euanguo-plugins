@@ -35,6 +35,10 @@ describe("evolve UI routing & realtime coalescing", () => {
       projectKey: null,
       section: "wiki",
     });
+    assert.deepEqual(parseEvolveSubPath("health"), {
+      projectKey: null,
+      section: "health",
+    });
     assert.equal(
       formatEvolveSubPath("acme-app-1234567890ab", "rules"),
       "acme-app-1234567890ab/rules",
@@ -95,6 +99,7 @@ describe("evolve UI routing & realtime coalescing", () => {
       "MemoryView",
       "WikiView",
       "RulesSkillsView",
+      "HealthView",
       "SessionsView",
       "CodegraphView",
     ]) {
@@ -103,5 +108,26 @@ describe("evolve UI routing & realtime coalescing", () => {
         new RegExp(`<${viewName}\\s+key=\\{detailState\\.data\\.project\\.projectKey\\}`, "u"),
       );
     }
+
+    const tonesCss = readFileSync(
+      path.join(componentsRoot, "ui", "semantic-tones.css"),
+      "utf8",
+    );
+    assert.match(
+      tonesCss,
+      /\[data-sidebar="content"\]:has\(\[data-evolve-sidebar\]\)/u,
+      "Evolve sidebar must take ownership of host sidebar padding and scrollport",
+    );
+    assert.match(
+      tonesCss,
+      /\[data-bb-plugin="evolve"\] \[data-radix-scroll-area-viewport\]/u,
+      "Evolve ScrollArea viewports must suppress native thin scrollbars and override display:table",
+    );
+    const sidebarSrc = readFileSync(
+      path.join(componentsRoot, "sidebar", "evolve-sidebar.tsx"),
+      "utf8",
+    );
+    assert.match(sidebarSrc, /data-evolve-sidebar=""/u);
+    assert.match(sidebarSrc, /pl-2 pr-3/u);
   });
 });

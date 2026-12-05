@@ -23,6 +23,10 @@ contract:
       role: primary
       alias: planex-understanding
       required: false
+required_links:
+  - references/odyssey-base.md
+  - references/runtime-adapters.md
+  - references/odyssey-planex.md
 goal: true
 ---
 
@@ -66,7 +70,7 @@ Satisfy the Knowledge Gate per [shared base](../odyssey-base.md) §Phase Initial
 
 - CLI executors: probe host `PATH` / config for supported `evolve agent exec --to` executables (`codex`, `agy`, `claude`); fall back to joined host subagents per [runtime adapters](../runtime-adapters.md) (`W006`) if none is available.
 
-When prior planex sessions of the same scope exist, check their acceptance criteria and plan to avoid duplicating work or re-implementing already-delivered features.
+When prior planex sessions of the same scope exist, check their acceptance criteria and plan to avoid duplicating work or re-implementing already-delivered features. Read settled workspace prototype contracts (`architecture-decision.json`, `docs/adr/ADR-*.md`, `DESIGN.md`, `PRODUCT.md`, `design-ref/MASTER.md`) when present; if a greenfield requirement rests on an unresolved tech-stack or visual-direction choice, recommend `ew-prototype` (`arch` or `frontend`) before executing code.
 
 ## Run Artifact Metadata
 
@@ -83,7 +87,7 @@ Follow [runtime adapters](../runtime-adapters.md) §4 for `_meta` attachment (`o
 - **Phase goal tracking** — mark each goal done/failed before transition; no silent skips.
 - **Generalize is mandatory** unless `skip_generalize == true`; prior-phase convergence is NOT a valid skip reason.
 - **Fix scope:** fixes target diagnosed gaps in specific failed criteria, not re-implementation. Targeted code fix, not wholesale rewrite.
-- **In scope:** Single requirement delivery loop. **Out of scope:** Multi-requirement orchestration → `/ew-orchestrate "<multi-requirement intent>"` | Deep debugging → `--mode debug` | Code review → `--mode review` | UI optimization → `--mode ui`.
+- **In scope:** Single requirement delivery loop. **Out of scope:** Pre-build stack/spike or UI direction prototyping → `ew-prototype` (`arch` / `frontend`) | Multi-requirement orchestration → `/ew-orchestrate "<multi-requirement intent>"` | Deep debugging → `--mode debug` | Code review → `--mode review` | UI optimization → `--mode ui`.
 
 ## Risk Checklist
 

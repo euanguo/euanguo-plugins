@@ -33,6 +33,7 @@ import {
 import { ProjectSyncIndexCache } from "../bridge/sync-index-cache.ts";
 import { loadUpstreamCore, resolvePluginRoot } from "../bridge/upstream-loader.ts";
 import { computeProjectIdentity } from "../lib/domain/project-identity.ts";
+import { buildUnifiedDiffPatch } from "../lib/ui/unified-diff.ts";
 import {
   createEvolveRepoStore,
   EVOLVE_MIGRATIONS,
@@ -189,7 +190,51 @@ describe("upstream embed & zero-intrusion external bridge", () => {
       upstream,
     });
     assert.equal(listedSkills.some((s) => s.name === "ew-orchestrate"), true);
+    assert.equal(listedSkills.some((s) => s.name === "ew-knowledge-curate"), true);
     assert.equal(listedSkills.some((s) => s.name === "evolve"), true);
+
+    // 5b. Verify v0.10.0 upstream capabilities: Telemetry, Export, and SHA-verified Wiki propose -> diff -> apply!
+    assert.equal(upstream.capabilities.knowledgeTelemetry, true);
+    assert.equal(upstream.capabilities.knowledgeExport, true);
+    assert.equal(upstream.capabilities.wikiChange, true);
+    assert.ok(upstream.wikiChange);
+    assert.ok(upstream.knowledgeTelemetry);
+    assert.ok(upstream.knowledgeExport);
+
+    const wikiInstance = new upstream.wiki.Wiki(evolveRoot);
+    const staged = upstream.wikiChange.proposeWikiChange(
+      wikiInstance,
+      {
+        operation: "create",
+        entry: "entries/v010-governance-check",
+        title: "v0.10.0 治理验证条目",
+        mode: "reference",
+        body: "通过 propose -> diff -> apply 落盘至外置 Wiki。",
+      },
+      ["test:external-bridge"],
+    );
+    const patch = buildUnifiedDiffPatch({
+      filePath: `wiki/${staged.entry}.md`,
+      before: staged.before,
+      after: staged.after,
+    });
+    assert.match(patch, /^\+\+\+ b\/wiki\/entries\/v010-governance-check\.md/mu);
+    const applied = upstream.wikiChange.applyWikiChange(wikiInstance, staged.id);
+    assert.equal(applied.state, "applied");
+
+    const analytics = upstream.knowledgeTelemetry.computeKnowledgeAnalytics({
+      root: evolveRoot,
+      scope: "project",
+      layers: [{ scope: "project", wiki: wikiInstance }],
+    });
+    assert.equal(analytics.schema_version, "evolve-kb-analytics/1.0");
+
+    const exportBundle = upstream.knowledgeExport.buildKnowledgeExportBundle({
+      root: evolveRoot,
+      scope: "project",
+      layers: [{ scope: "project", wiki: wikiInstance }],
+    });
+    assert.equal(exportBundle.entries.length >= 1, true);
 
     const skillPrefixes = JSON.parse(
       readFileSync(path.join(pluginRoot, "scripts", "skill-zh-prefixes.json"), "utf8"),

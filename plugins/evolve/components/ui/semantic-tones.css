@@ -31,10 +31,35 @@
   color: light-dark(#0369a1, #38bdf8);
 }
 
-/* Keep Evolve sidebar scrollport clean inside BB sidebar host */
+.evolve-text-danger {
+  color: light-dark(#b91c1c, #f87171);
+}
+
+.evolve-surface-warning {
+  background-color: light-dark(rgb(254 243 199 / 0.55), rgb(180 83 9 / 0.16));
+  border-color: light-dark(rgb(217 119 6 / 0.35), rgb(251 191 36 / 0.3));
+}
+
+.evolve-surface-info {
+  background-color: light-dark(rgb(224 242 254 / 0.55), rgb(3 105 161 / 0.16));
+  border-color: light-dark(rgb(2 132 199 / 0.35), rgb(56 189 248 / 0.3));
+}
+
+.evolve-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Evolve sidebar owns its exact edge padding & scrollport inside BB sidebar host */
+[data-sidebar="content"]:has([data-evolve-sidebar]),
 [data-sidebar="content"]:has([data-evolve-scroll]) {
-  overflow: hidden;
-  scrollbar-gutter: auto;
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+  padding: 0 !important;
+}
+
+[data-sidebar="content"]:has([data-evolve-sidebar]) *:has([data-evolve-sidebar]) {
+  padding: 0 !important;
+  min-height: 0;
 }
 
 [data-evolve-scroll] {
@@ -43,6 +68,82 @@
 
 [data-evolve-scroll]::-webkit-scrollbar {
   display: none;
+}
+
+/* Unified Evolve ScrollArea geometry & slim non-overlapping scrollbar */
+[data-bb-plugin="evolve"] [data-radix-scroll-area-viewport] {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+[data-bb-plugin="evolve"] [data-radix-scroll-area-viewport]::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+[data-bb-plugin="evolve"] [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="vertical"] {
+  width: 6px !important;
+  padding: 2px 1px !important;
+  border-left: 0 !important;
+  background: transparent !important;
+  transition: opacity 160ms ease, width 140ms ease;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="vertical"]:hover {
+  width: 7px !important;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="vertical"]
+  > div {
+  background-color: light-dark(
+    rgb(15 23 42 / 0.18),
+    rgb(255 255 255 / 0.16)
+  ) !important;
+  border-radius: 9999px;
+  transition: background-color 140ms ease;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="vertical"]:hover
+  > div {
+  background-color: light-dark(
+    rgb(15 23 42 / 0.36),
+    rgb(255 255 255 / 0.34)
+  ) !important;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="horizontal"] {
+  height: 6px !important;
+  padding: 1px 2px !important;
+  border-top: 0 !important;
+  background: transparent !important;
+}
+
+[data-bb-plugin="evolve"]
+  [data-radix-scroll-area-viewport]
+  ~ [data-orientation="horizontal"]
+  > div {
+  background-color: light-dark(
+    rgb(15 23 42 / 0.18),
+    rgb(255 255 255 / 0.16)
+  ) !important;
+  border-radius: 9999px;
 }
 
 /* Radix Popper wrapper stacking fix for scoped BB portals */

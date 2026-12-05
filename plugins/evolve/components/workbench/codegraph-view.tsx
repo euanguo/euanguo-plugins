@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_SourceCode as SourceCode,
   useRpc,
@@ -17,6 +17,7 @@ import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Pill } from "@bb-ui/pill";
+import { ScrollArea } from "@bb-ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -30,19 +31,34 @@ import type {
   CodeNeighborDto,
   CodeSymbolHitDto,
 } from "../../lib/schemas/evolve.ts";
+import {
+  codegraphStatusBadgeClass,
+  codegraphStatusLabel,
+  copyToClipboard,
+} from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
 interface CodegraphViewProps {
   readonly detail: ProjectDetailData;
   readonly codegraphAvailable: boolean;
   readonly codegraphError: string | null;
+  readonly initialQuery?: string | null;
   readonly onRefresh: () => void;
+}
+
+interface InspectedSymbolState {
+  readonly symbol: CodeSymbolHitDto & { content: string };
+  readonly neighbors: CodeNeighborDto[];
+  readonly direction: "callers" | "callees";
+  readonly projectKey: string;
+  readonly worktreeKey: string;
 }
 
 export function CodegraphView({
   detail,
   codegraphAvailable,
   codegraphError,
+  initialQuery,
   onRefresh,
 }: CodegraphViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
@@ -56,17 +72,14 @@ export function CodegraphView({
     worktrees[0]?.worktreeKey ?? "",
   );
   const [selectedMemberTarget, setSelectedMemberTarget] = useState<string>("all");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery ?? "");
   const [hits, setHits] = useState<CodeSymbolHitDto[]>([]);
-  const [selectedSymbol, setSelectedSymbol] = useState<{
-    symbol: CodeSymbolHitDto & { content: string };
-    neighbors: CodeNeighborDto[];
-    direction: "callers" | "callees";
-    projectKey: string;
-    worktreeKey: string;
-  } | null>(null);
+  const [trail, setTrail] = useState<InspectedSymbolState[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const currentSymbol = trail.at(-1) ?? null;
 
   useEffect(() => {
     const exists = worktrees.some((w) => w.worktreeKey === selectedWorktreeKey);
@@ -101,13 +114,102 @@ export function CodegraphView({
     (m) => m.codegraphStatus === "ready",
   ).length;
 
-  const handleIndex = async (mode: "sync" | "rebuild") => {
-    if (isComposite) {
-      if (!hasCompositeTargets) return;
-      setBusyAction(mode);
+  const executeSearch = useCallback(
+    async (searchText: string) => {
+      const trimmed = searchText.trim();
+      if (!trimmed) return;
+      if (isComposite && !hasCompositeTargets) return;
+      if (!isComposite && !activeWorktree) return;
+
+      setBusyAction("search");
       setActionError(null);
       try {
-        const res = selectedMember
+        const res = isComposite
+          ? selectedMember
+            ? await rpc.call("searchCodegraph", {
+                projectKey: selectedMember.memberProjectKey,
+                worktreeKey: selectedMember.memberWorktreeKey,
+                query: trimmed,
+                limit: 25,
+              })
+            : await rpc.call("searchCodegraph", {
+                projectKey: project.projectKey,
+                query: trimmed,
+                limit: 25,
+              })
+          : await rpc.call("searchCodegraph", {
+              projectKey: project.projectKey,
+              worktreeKey: activeWorktree?.worktreeKey,
+              query: trimmed,
+              limit: 25,
+            });
+        setHits(res.hits);
+        const first = res.hits[0];
+        if (first) {
+          const targetProjectKey =
+            first.sourceProjectKey ??
+            selectedMember?.memberProjectKey ??
+            project.projectKey;
+          const targetWorktreeKey =
+            first.sourceWorktreeKey ??
+            selectedMember?.memberWorktreeKey ??
+            activeWorktree?.worktreeKey;
+          if (targetWorktreeKey) {
+            const inspected = await rpc.call("inspectCodeSymbol", {
+              projectKey: targetProjectKey,
+              worktreeKey: targetWorktreeKey,
+              symbolId: first.id,
+              direction: "callees",
+            });
+            setTrail([
+              {
+                symbol: inspected.symbol,
+                neighbors: inspected.neighbors,
+                direction: "callees",
+                projectKey: targetProjectKey,
+                worktreeKey: targetWorktreeKey,
+              },
+            ]);
+          }
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      activeWorktree,
+      hasCompositeTargets,
+      isComposite,
+      project.projectKey,
+      rpc,
+      selectedMember,
+    ],
+  );
+
+  const lastInitialQueryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      initialQuery &&
+      codegraphAvailable &&
+      lastInitialQueryRef.current !== initialQuery
+    ) {
+      lastInitialQueryRef.current = initialQuery;
+      setQuery(initialQuery);
+      void executeSearch(initialQuery);
+    }
+  }, [codegraphAvailable, executeSearch, initialQuery]);
+
+  const handleIndex = async (mode: "sync" | "rebuild") => {
+    if (isComposite && !hasCompositeTargets) return;
+    const wt = activeWorktree;
+    if (!isComposite && !wt) return;
+    setBusyAction(mode);
+    setActionError(null);
+    try {
+      const res = isComposite
+        ? selectedMember
           ? await rpc.call("indexCodegraph", {
               projectKey: selectedMember.memberProjectKey,
               worktreeKey: selectedMember.memberWorktreeKey,
@@ -116,26 +218,12 @@ export function CodegraphView({
           : await rpc.call("indexCodegraph", {
               projectKey: project.projectKey,
               mode,
-            });
-        if (!res.ok && res.error) setActionError(res.error);
-        onRefresh();
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    if (!activeWorktree) return;
-    setBusyAction(mode);
-    setActionError(null);
-    try {
-      const res = await rpc.call("indexCodegraph", {
-        projectKey: project.projectKey,
-        worktreeKey: activeWorktree.worktreeKey,
-        mode,
-      });
+            })
+        : await rpc.call("indexCodegraph", {
+            projectKey: project.projectKey,
+            worktreeKey: wt?.worktreeKey,
+            mode,
+          });
       if (!res.ok && res.error) setActionError(res.error);
       onRefresh();
     } catch (err) {
@@ -146,11 +234,13 @@ export function CodegraphView({
   };
 
   const handleClean = async () => {
-    if (isComposite) {
-      if (!hasCompositeTargets) return;
-      setBusyAction("clean");
-      setActionError(null);
-      try {
+    if (isComposite && !hasCompositeTargets) return;
+    const wt = activeWorktree;
+    if (!isComposite && !wt) return;
+    setBusyAction("clean");
+    setActionError(null);
+    try {
+      if (isComposite) {
         const targets = selectedMember ? [selectedMember] : activeMembers;
         for (const m of targets) {
           await rpc.call("cleanCodegraph", {
@@ -158,74 +248,15 @@ export function CodegraphView({
             worktreeKey: m.memberWorktreeKey,
           });
         }
-        setHits([]);
-        setSelectedSymbol(null);
-        onRefresh();
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusyAction(null);
+      } else if (wt) {
+        await rpc.call("cleanCodegraph", {
+          projectKey: project.projectKey,
+          worktreeKey: wt.worktreeKey,
+        });
       }
-      return;
-    }
-
-    if (!activeWorktree) return;
-    setBusyAction("clean");
-    setActionError(null);
-    try {
-      await rpc.call("cleanCodegraph", {
-        projectKey: project.projectKey,
-        worktreeKey: activeWorktree.worktreeKey,
-      });
       setHits([]);
-      setSelectedSymbol(null);
+      setTrail([]);
       onRefresh();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleSearch = async () => {
-    if (!query.trim()) return;
-    if (isComposite) {
-      if (!hasCompositeTargets) return;
-      setBusyAction("search");
-      setActionError(null);
-      try {
-        const res = selectedMember
-          ? await rpc.call("searchCodegraph", {
-              projectKey: selectedMember.memberProjectKey,
-              worktreeKey: selectedMember.memberWorktreeKey,
-              query: query.trim(),
-              limit: 20,
-            })
-          : await rpc.call("searchCodegraph", {
-              projectKey: project.projectKey,
-              query: query.trim(),
-              limit: 20,
-            });
-        setHits(res.hits);
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    if (!activeWorktree) return;
-    setBusyAction("search");
-    setActionError(null);
-    try {
-      const res = await rpc.call("searchCodegraph", {
-        projectKey: project.projectKey,
-        worktreeKey: activeWorktree.worktreeKey,
-        query: query.trim(),
-        limit: 20,
-      });
-      setHits(res.hits);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -237,6 +268,7 @@ export function CodegraphView({
     symbolId: string,
     direction: "callers" | "callees",
     overrideTarget?: { projectKey: string; worktreeKey: string },
+    navMode: "push" | "replace" | "swap-dir" = "replace",
   ) => {
     const targetProjectKey =
       overrideTarget?.projectKey ??
@@ -257,12 +289,25 @@ export function CodegraphView({
         symbolId,
         direction,
       });
-      setSelectedSymbol({
+      const nextState: InspectedSymbolState = {
         symbol: res.symbol,
         neighbors: res.neighbors,
         direction,
         projectKey: targetProjectKey,
         worktreeKey: targetWorktreeKey,
+      };
+      setTrail((prev) => {
+        if (navMode === "push") {
+          const existingIdx = prev.findIndex((s) => s.symbol.id === symbolId);
+          if (existingIdx >= 0) {
+            return [...prev.slice(0, existingIdx), nextState];
+          }
+          return [...prev.slice(-7), nextState];
+        }
+        if (navMode === "swap-dir" && prev.length > 0) {
+          return [...prev.slice(0, -1), nextState];
+        }
+        return [nextState];
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -272,85 +317,123 @@ export function CodegraphView({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {!codegraphAvailable ? (
         <Alert variant="destructive">
           <Icon name="AlertTriangle" className="size-4" />
           <AlertTitle>宿主机 CodeGraph 原生二进制未就绪</AlertTitle>
           <AlertDescription className="text-xs">
-            当前环境缺少 <code className="font-mono">@colbymchenry/codegraph</code> 原生库（常见于{" "}
-            <code className="font-mono">--omit=optional</code> Git 安装）。请前往 BB 设置 → Evolve 点击“安装原生运行时”或执行{" "}
-            <code className="font-mono">bb evolve setup</code>。{codegraphError ? `详情: ${codegraphError}` : ""}
+            当前环境缺少 <code className="font-mono">@colbymchenry/codegraph</code> 原生库。可在顶栏安装运行时或执行{" "}
+            <code className="font-mono">bb evolve setup</code>。
+            {codegraphError ? ` 详情: ${codegraphError}` : ""}
           </AlertDescription>
         </Alert>
       ) : null}
 
       <Card>
-        <CardHeader className="pb-2">
+        <CardHeader className="space-y-2.5 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">
-                {isComposite
-                  ? "多仓联邦 CodeGraph 控制台"
-                  : "Worktree 外部沙盒 CodeGraph 控制台"}
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-sm font-semibold">
+                {isComposite ? "多仓联邦 CodeGraph" : "外部沙盒 CodeGraph"}
               </CardTitle>
-              <CardDescription className="text-xs">
-                {isComposite
-                  ? "按成员子仓各自复用对应的外部 symlink 沙盒建图与跨仓检索，绝不对非 Git 工作区根目录混杂建图。"
-                  : (
-                    <>
-                      索引与 <code className="font-mono">.codegraph/</code> 数据库隔离运行在 BB Host 沙盒目录中，绝不修改业务工作树与{" "}
-                      <code className="font-mono">.git/info/exclude</code>
-                    </>
+              {isComposite ? (
+                <Badge
+                  variant="outline"
+                  className={
+                    readyMembersCount > 0
+                      ? "evolve-badge-success border-0"
+                      : "evolve-badge-info border-0"
+                  }
+                >
+                  {readyMembersCount}/{activeMembers.length} 成员仓就绪
+                </Badge>
+              ) : activeWorktree ? (
+                <Badge
+                  variant="outline"
+                  className={codegraphStatusBadgeClass(
+                    activeWorktree.codegraphStatus,
                   )}
-              </CardDescription>
+                >
+                  {codegraphStatusLabel(activeWorktree.codegraphStatus)}
+                  {activeWorktree.codegraphNodeCount > 0
+                    ? ` · ${activeWorktree.codegraphFileCount} 文件 / ${activeWorktree.codegraphNodeCount} 符号`
+                    : ""}
+                </Badge>
+              ) : null}
             </div>
-            {isComposite ? (
-              <Badge
-                variant="outline"
-                className={
-                  readyMembersCount > 0
-                    ? "evolve-badge-success border-0"
-                    : "evolve-badge-info border-0"
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                className="h-7 text-xs"
+                disabled={
+                  (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                  !codegraphAvailable ||
+                  busyAction !== null
                 }
+                onClick={() => void handleIndex("sync")}
               >
-                {readyMembersCount}/{activeMembers.length} 成员仓已就绪
-              </Badge>
-            ) : activeWorktree ? (
-              <Badge
-                variant="outline"
-                className={
-                  activeWorktree.codegraphStatus === "ready"
-                    ? "evolve-badge-success border-0"
-                    : "evolve-badge-info border-0"
+                <Icon
+                  name={busyAction === "sync" ? "Loading" : "FolderSync"}
+                  className={
+                    busyAction === "sync"
+                      ? "mr-1 size-3 animate-spin"
+                      : "mr-1 size-3"
+                  }
+                />
+                {isComposite && !selectedMember ? "同步主仓索引" : "增量同步"}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-7 text-xs"
+                disabled={
+                  (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                  !codegraphAvailable ||
+                  busyAction !== null
                 }
+                onClick={() => void handleIndex("rebuild")}
               >
-                {activeWorktree.codegraphStatus} · {activeWorktree.codegraphFileCount} 文件 /{" "}
-                {activeWorktree.codegraphNodeCount} 符号
-              </Badge>
-            ) : null}
+                全量重建
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs text-muted-foreground"
+                disabled={
+                  (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                  busyAction !== null
+                }
+                onClick={() => void handleClean()}
+              >
+                清理沙盒
+              </Button>
+            </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          {/* Unified Target Picker + Symbol Search Row */}
+          <div className="flex flex-wrap items-center gap-2">
             {isComposite ? (
               <Select
                 value={selectedMemberTarget}
                 onValueChange={setSelectedMemberTarget}
               >
-                <SelectTrigger className="w-full sm:w-80">
+                <SelectTrigger className="h-8 w-full text-xs sm:w-64">
                   <SelectValue placeholder="选择成员仓..." />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
-                  <SelectItem value="all">
+                  <SelectItem value="all" className="text-xs">
                     全部成员仓联合 ({activeMembers.length} 仓)
                   </SelectItem>
                   {activeMembers.map((m) => (
                     <SelectItem
                       key={`${m.memberProjectKey}::${m.memberWorktreeKey}`}
                       value={`${m.memberProjectKey}::${m.memberWorktreeKey}`}
+                      className="text-xs"
                     >
-                      [{m.dirName}] {m.memberDisplayName}
-                      {m.branch ? ` · ${m.branch}` : ""} ({m.codegraphStatus})
+                      [{m.dirName}] {m.memberDisplayName} (
+                      {codegraphStatusLabel(m.codegraphStatus)})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -360,12 +443,16 @@ export function CodegraphView({
                 value={activeWorktree?.worktreeKey ?? ""}
                 onValueChange={setSelectedWorktreeKey}
               >
-                <SelectTrigger className="w-full sm:w-72">
+                <SelectTrigger className="h-8 w-full text-xs sm:w-64">
                   <SelectValue placeholder="选择 Worktree..." />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
                   {worktrees.map((wt) => (
-                    <SelectItem key={wt.worktreeKey} value={wt.worktreeKey}>
+                    <SelectItem
+                      key={wt.worktreeKey}
+                      value={wt.worktreeKey}
+                      className="text-xs"
+                    >
                       {wt.branch ?? "HEAD"} · {wt.path}
                     </SelectItem>
                   ))}
@@ -373,51 +460,50 @@ export function CodegraphView({
               </Select>
             )}
 
-            <Button
-              size="sm"
-              disabled={
-                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
-                !codegraphAvailable ||
-                busyAction !== null
-              }
-              onClick={() => handleIndex("sync")}
-            >
-              {isComposite && !selectedMember ? "同步全部主仓索引" : "增量同步索引"}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={
-                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
-                !codegraphAvailable ||
-                busyAction !== null
-              }
-              onClick={() => handleIndex("rebuild")}
-            >
-              全量重建
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
-                busyAction !== null
-              }
-              onClick={handleClean}
-            >
-              清理外部沙盒
-            </Button>
+            <div className="flex min-w-[220px] flex-1 gap-1.5">
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void executeSearch(query);
+                }}
+                placeholder="输入函数、类或接口符号名并回车..."
+                className="h-8 flex-1 text-xs"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-8 text-xs"
+                disabled={
+                  (isComposite ? !hasCompositeTargets : !activeWorktree) ||
+                  !codegraphAvailable ||
+                  !query.trim() ||
+                  busyAction === "search"
+                }
+                onClick={() => void executeSearch(query)}
+              >
+                <Icon
+                  name={busyAction === "search" ? "Loading" : "Search"}
+                  className={
+                    busyAction === "search"
+                      ? "mr-1 size-3.5 animate-spin"
+                      : "mr-1 size-3.5"
+                  }
+                />
+                搜索
+              </Button>
+            </div>
           </div>
 
           {!isComposite && activeWorktree ? (
-            <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-              <span>当前工作树:</span>
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span>沙盒目标:</span>
               <TruncateStart className="max-w-md font-mono">
                 {activeWorktree.path}
               </TruncateStart>
             </div>
           ) : selectedMember ? (
-            <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <span>成员仓路径 ({selectedMember.effectiveRole}):</span>
               <TruncateStart className="max-w-md font-mono">
                 {selectedMember.memberPath}
@@ -429,166 +515,253 @@ export function CodegraphView({
         <CardContent className="space-y-3">
           {actionError ? (
             <Alert variant="destructive">
-              <AlertTitle>CodeGraph 操作失败</AlertTitle>
+              <AlertTitle className="text-xs">CodeGraph 操作失败</AlertTitle>
               <AlertDescription className="text-xs">{actionError}</AlertDescription>
             </Alert>
           ) : null}
 
-          <div className="flex gap-2">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void handleSearch();
-              }}
-              placeholder="搜索函数、类、接口或模块符号..."
-              className="max-w-md flex-1"
-            />
-            <Button
-              variant="secondary"
-              disabled={
-                (isComposite ? !hasCompositeTargets : !activeWorktree) ||
-                !codegraphAvailable ||
-                !query.trim()
-              }
-              onClick={handleSearch}
-            >
-              <Icon name="Search" className="mr-1 size-3.5" />
-              搜索符号
-            </Button>
-          </div>
-
           <div className="grid gap-4 lg:grid-cols-12">
-            <div className="space-y-2 lg:col-span-5">
-              {hits.length === 0 ? (
-                <EmptyState
-                  icon="Code"
-                  message="构建索引后输入符号名称检索调用图。"
-                />
-              ) : (
-                hits.map((hit) => (
-                  <div
-                    key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
-                    className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono font-semibold text-foreground">
-                        {hit.name}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {hit.sourceRepo ? (
-                          <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                            {hit.sourceRepo}
-                          </Badge>
-                        ) : null}
-                        <Pill variant="outline" size="sm">
-                          {hit.kind}
-                        </Pill>
-                      </div>
-                    </div>
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      {hit.filePath}:{hit.startLine}
-                    </div>
-                    <div className="flex gap-1.5 pt-1">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          handleInspect(
-                            hit.id,
-                            "callers",
-                            hit.sourceProjectKey && hit.sourceWorktreeKey
-                              ? {
-                                  projectKey: hit.sourceProjectKey,
-                                  worktreeKey: hit.sourceWorktreeKey,
-                                }
-                              : undefined,
-                          )
-                        }
-                      >
-                        Callers
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          handleInspect(
-                            hit.id,
-                            "callees",
-                            hit.sourceProjectKey && hit.sourceWorktreeKey
-                              ? {
-                                  projectKey: hit.sourceProjectKey,
-                                  worktreeKey: hit.sourceWorktreeKey,
-                                }
-                              : undefined,
-                          )
-                        }
-                      >
-                        Callees
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              )}
+            {/* Click-to-Inspect Symbol Hit List */}
+            <div className="lg:col-span-5">
+              <ScrollArea
+                viewportProps={{
+                  className: "max-h-[calc(100dvh-22rem)] h-auto overscroll-contain",
+                }}
+              >
+                <div className="space-y-1.5 pr-3">
+                  {hits.length === 0 ? (
+                    <EmptyState
+                      icon="Code"
+                      message="构建索引后搜索符号，点击任意结果直接查看源码与调用链。"
+                    />
+                  ) : (
+                    hits.map((hit) => {
+                      const active = currentSymbol?.symbol.id === hit.id;
+                      const override =
+                        hit.sourceProjectKey && hit.sourceWorktreeKey
+                          ? {
+                              projectKey: hit.sourceProjectKey,
+                              worktreeKey: hit.sourceWorktreeKey,
+                            }
+                          : undefined;
+                      return (
+                        <Button
+                          key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
+                          variant={active ? "secondary" : "outline"}
+                          onClick={() =>
+                            void handleInspect(
+                              hit.id,
+                              currentSymbol?.direction ?? "callees",
+                              override,
+                              "replace",
+                            )
+                          }
+                          className="h-auto w-full flex-col items-stretch justify-start gap-1 p-2.5 text-left font-normal"
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate font-mono text-xs font-semibold text-foreground">
+                              {hit.name}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {hit.sourceRepo ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="px-1.5 py-0 text-[10px]"
+                                >
+                                  {hit.sourceRepo}
+                                </Badge>
+                              ) : null}
+                              <Pill variant="outline" size="sm">
+                                {hit.kind}
+                              </Pill>
+                            </div>
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                            {hit.filePath}:{hit.startLine}
+                          </div>
+                        </Button>
+                      );
+                    })
+                  )}
+                </div>
+              </ScrollArea>
             </div>
 
+            {/* Source & Call-Graph Inspector with Trail Breadcrumbs */}
             <div className="space-y-3 lg:col-span-7">
-              {selectedSymbol ? (
+              {currentSymbol ? (
                 <Card>
-                  <CardHeader className="pb-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="font-mono text-sm">
-                        {selectedSymbol.symbol.name}
-                      </CardTitle>
-                      <Badge variant="secondary">
-                        {selectedSymbol.direction} ({selectedSymbol.neighbors.length})
-                      </Badge>
+                  <CardHeader className="space-y-2 pb-2">
+                    {/* Call-Chain Breadcrumb Stack */}
+                    {trail.length > 1 ? (
+                      <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                        {trail.map((step, idx) => {
+                          const isLast = idx === trail.length - 1;
+                          return (
+                            <span
+                              key={step.symbol.id}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {idx > 0 ? (
+                                <Icon
+                                  name="ChevronRight"
+                                  className="size-3 text-muted-foreground"
+                                />
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant={isLast ? "secondary" : "ghost"}
+                                disabled={isLast}
+                                className="h-5 px-1.5 font-mono text-[10px]"
+                                onClick={() => setTrail((prev) => prev.slice(0, idx + 1))}
+                              >
+                                {step.symbol.name}
+                              </Button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <CardTitle className="truncate font-mono text-sm">
+                          {currentSymbol.symbol.name}
+                        </CardTitle>
+                        <CardDescription className="font-mono text-xs">
+                          {currentSymbol.symbol.filePath}:
+                          {currentSymbol.symbol.startLine}-
+                          {currentSymbol.symbol.endLine}
+                        </CardDescription>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          onClick={() =>
+                            void copyToClipboard(
+                              `${currentSymbol.symbol.filePath}:${currentSymbol.symbol.startLine}`,
+                            ).then((ok) => {
+                              if (ok) {
+                                setCopiedPath(true);
+                                setTimeout(() => setCopiedPath(false), 1500);
+                              }
+                            })
+                          }
+                        >
+                          <Icon name="Copy" className="mr-1 size-3" />
+                          {copiedPath ? "已复制" : "位置"}
+                        </Button>
+                        <div className="flex items-center rounded-md border border-border p-0.5">
+                          <Button
+                            size="sm"
+                            variant={
+                              currentSymbol.direction === "callers"
+                                ? "secondary"
+                                : "ghost"
+                            }
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              void handleInspect(
+                                currentSymbol.symbol.id,
+                                "callers",
+                                {
+                                  projectKey: currentSymbol.projectKey,
+                                  worktreeKey: currentSymbol.worktreeKey,
+                                },
+                                "swap-dir",
+                              )
+                            }
+                          >
+                            Callers
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={
+                              currentSymbol.direction === "callees"
+                                ? "secondary"
+                                : "ghost"
+                            }
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              void handleInspect(
+                                currentSymbol.symbol.id,
+                                "callees",
+                                {
+                                  projectKey: currentSymbol.projectKey,
+                                  worktreeKey: currentSymbol.worktreeKey,
+                                },
+                                "swap-dir",
+                              )
+                            }
+                          >
+                            Callees
+                          </Button>
+                        </div>
+                      </div>
                     </div>
-                    <CardDescription className="font-mono text-xs">
-                      {selectedSymbol.symbol.filePath}:{selectedSymbol.symbol.startLine}-
-                      {selectedSymbol.symbol.endLine}
-                    </CardDescription>
                   </CardHeader>
+
                   <CardContent className="space-y-3">
                     <div className="max-h-64 overflow-auto rounded border border-border">
                       <SourceCode
-                        content={selectedSymbol.symbol.content}
-                        path={selectedSymbol.symbol.filePath}
+                        content={currentSymbol.symbol.content}
+                        path={currentSymbol.symbol.filePath}
                       />
                     </div>
-                    {selectedSymbol.neighbors.length > 0 ? (
-                      <div className="space-y-1">
-                        <div className="text-xs font-medium text-muted-foreground">
-                          关联图谱节点:
-                        </div>
-                        {selectedSymbol.neighbors.map((n) => (
-                          <Button
-                            key={`${n.id}-${n.edgeKind}`}
-                            variant="outline"
-                            onClick={() =>
-                              handleInspect(n.id, selectedSymbol.direction, {
-                                projectKey: selectedSymbol.projectKey,
-                                worktreeKey: selectedSymbol.worktreeKey,
-                              })
-                            }
-                            className="h-auto w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-xs font-normal"
-                          >
-                            <span className="font-mono font-medium">
-                              {n.name}
-                            </span>
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
-                              {n.edgeKind} · {n.filePath}:{n.startLine}
-                            </span>
-                          </Button>
-                        ))}
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                        <span>
+                          {currentSymbol.direction === "callers"
+                            ? "上游调用方 (Callers)"
+                            : "下游被调用 (Callees)"}{" "}
+                          ({currentSymbol.neighbors.length})
+                        </span>
                       </div>
-                    ) : null}
+                      {currentSymbol.neighbors.length === 0 ? (
+                        <div className="rounded border border-dashed border-border px-3 py-3 text-center text-xs text-muted-foreground">
+                          未找到此方向的直接图谱邻居。
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {currentSymbol.neighbors.map((n) => (
+                            <Button
+                              key={`${n.id}-${n.edgeKind}`}
+                              variant="outline"
+                              onClick={() =>
+                                void handleInspect(
+                                  n.id,
+                                  currentSymbol.direction,
+                                  {
+                                    projectKey: currentSymbol.projectKey,
+                                    worktreeKey: currentSymbol.worktreeKey,
+                                  },
+                                  "push",
+                                )
+                              }
+                              className="h-auto w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-xs font-normal"
+                            >
+                              <span className="flex items-center gap-1.5 font-mono font-medium">
+                                <Icon name="ArrowRight" className="size-3 text-muted-foreground" />
+                                {n.name}
+                              </span>
+                              <span className="truncate font-mono text-[11px] text-muted-foreground">
+                                {n.edgeKind} · {n.filePath}:{n.startLine}
+                              </span>
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </CardContent>
                 </Card>
               ) : (
                 <EmptyState
                   icon="Code"
-                  message="选择左侧符号的 Callers 或 Callees 查看源码与调用边。"
+                  message="点击左侧符号即可预览源码，并在右侧直接切换 Callers / Callees 漫游调用链。"
                 />
               )}
             </div>

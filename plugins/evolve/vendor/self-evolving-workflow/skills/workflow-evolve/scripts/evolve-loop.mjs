@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = process.cwd();
@@ -46,7 +46,7 @@ if (!existsSync(memoryCli)) throw new Error(`Agent Memory CLI not found: ${memor
 process.env.AGENT_MEMORY_CLI = memoryCli;
 if (process.env.AGENT_MEMORY_DB) process.env.AGENT_MEMORY_DB = resolve(root, process.env.AGENT_MEMORY_DB);
 
-const skillEntry = entry.replaceAll('\\', '/').replace(`${root.replaceAll('\\', '/')}/`, '');
+const skillEntry = relative(root, entry).replaceAll('\\', '/');
 // 支持嵌套 Skill 包，例如 skills/ew-orchestrate/steps/ew-execute/SKILL.md。
 if (!/^skills\/(?:[a-z0-9]+(?:-[a-z0-9]+)*\/)+SKILL\.md$/i.test(skillEntry)) {
   throw new Error('--skill must point to skills/<id>/SKILL.md (nested step packages are allowed)');
@@ -89,10 +89,26 @@ const state = {
   bank: bankPath, bank_scenarios: scenarioSet.length - scenarios.length, rounds: [], status: 'running',
 };
 
+function writeFileAtomicSync(filePath, content) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const temp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    writeFileSync(temp, content, 'utf8');
+    renameSync(temp, filePath);
+  } catch (error) {
+    try { rmSync(temp, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
 function run(command, commandArgs, options = {}) {
+  if (typeof command !== 'string' || command.includes('\0') || commandArgs.some(arg => String(arg).includes('\0'))) {
+    throw new Error('Command arguments must not contain NUL bytes');
+  }
   const output = execFileSync(command, commandArgs, {
     cwd: options.cwd ?? root, env: { ...process.env, ...options.env }, encoding: 'utf8', windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'], input: options.input, timeout: options.timeout ?? 180_000,
+    maxBuffer: options.maxBuffer ?? 32 * 1024 * 1024,
   });
   return output.trim();
 }
@@ -137,11 +153,20 @@ function parseAgyResponse(output) {
   return JSON.parse(text.trim().replace(/^```json\s*/i, '').replace(/\s*```$/, ''));
 }
 
+let agyPromptSeq = 0;
+
 function askAgy(prompt) {
-  // 允许以 Node 脚本形式提供 Agy 替身（例如离线测试）。
+  // 允许以 Node 脚本形式提供 Agy 替身（例如离线测试）；超过 Windows argv 安全阈值时转存文件。
   const script = /\.[cm]?js$/i.test(agy) ? [resolve(root, agy)] : [];
+  let wirePrompt = prompt;
+  if (Buffer.byteLength(prompt, 'utf8') > 12_000) {
+    const payloadFile = join(outputDir, `agy-prompt-${++agyPromptSeq}.txt`);
+    writeFileAtomicSync(payloadFile, prompt);
+    const headerLines = prompt.split('\n').slice(0, 6).join('\n');
+    wirePrompt = `${headerLines}\nFull prompt payload exceeds CLI argv budget and was written to: ${payloadFile}\nRead ${payloadFile} before responding with strict JSON.`;
+  }
   const output = run(script.length ? process.execPath : agy,
-    [...script, '--mode', 'plan', '--output-format', 'text', `--print=${prompt}`], { timeout: 600_000 });
+    [...script, '--mode', 'plan', '--output-format', 'text', `--print=${wirePrompt}`], { timeout: 600_000 });
   return parseAgyResponse(output);
 }
 
@@ -193,7 +218,7 @@ function reviewHistory(roundDir) {
   const signals = Array.isArray(history?.signals) ? history.signals : [];
   const open = signals.filter(signal => !addressedSignals.has(signal.id));
   const reviewed = { ...history, signals: open, addressed_signals: signals.length - open.length };
-  writeFileSync(join(roundDir, 'history.json'), JSON.stringify(reviewed, null, 2) + '\n');
+  writeFileAtomicSync(join(roundDir, 'history.json'), JSON.stringify(reviewed, null, 2) + '\n');
   return { source, history: reviewed };
 }
 
@@ -256,7 +281,7 @@ function saveBank(passedScenarios, addressed, receipt) {
   ];
   bank.updated_at = at;
   mkdirSync(dirname(bankPath), { recursive: true });
-  writeFileSync(bankPath, JSON.stringify(bank, null, 2) + '\n');
+  writeFileAtomicSync(bankPath, JSON.stringify(bank, null, 2) + '\n');
 }
 
 try {
@@ -270,7 +295,7 @@ try {
     const base = git(['rev-parse', 'HEAD']);
     const baseline = scenarioSet.map(scenario => ({ id: scenario.id, expected: scenario.input?.expected,
       observation: runReplay(scenario, base) }));
-    writeFileSync(join(roundDir, 'baseline.json'), JSON.stringify(baseline, null, 2) + '\n');
+    writeFileAtomicSync(join(roundDir, 'baseline.json'), JSON.stringify(baseline, null, 2) + '\n');
     const regressions = baseline.filter(item => scenarioSet.find(scenario => scenario.id === item.id)?.baseline && !item.observation.passed);
     if (regressions.length) {
       state.rounds.push({ round, base, status: 'regression_detected', regressions });
@@ -296,9 +321,9 @@ try {
       break;
     }
     const learnings = evolve('skill', 'learnings', entry);
-    writeFileSync(join(roundDir, 'learnings.json'), JSON.stringify(learnings, null, 2) + '\n');
+    writeFileAtomicSync(join(roundDir, 'learnings.json'), JSON.stringify(learnings, null, 2) + '\n');
     const scenarioPath = join(roundDir, 'scenarios.json');
-    writeFileSync(scenarioPath, JSON.stringify(scenarioSet, null, 2) + '\n');
+    writeFileAtomicSync(scenarioPath, JSON.stringify(scenarioSet, null, 2) + '\n');
     // 讨论 → 草稿 → 回放失败时把具体原因回灌给下一次提案，直到耗尽重试次数。
     const feedback = [];
     let discussion;
@@ -307,8 +332,8 @@ try {
     let blockedByBloat = false;
     for (let attempt = 0; attempt <= maxRetries && !replay; attempt += 1) {
       discussion = validateDiscussion(promptForDiscussion(roundDir, baseline, history.history, discussion, feedback, learnings));
-      writeFileSync(join(roundDir, `agy-discussion-${attempt + 1}.json`), JSON.stringify(discussion, null, 2) + '\n');
-      writeFileSync(join(roundDir, 'agy-discussion.json'), JSON.stringify(discussion, null, 2) + '\n');
+      writeFileAtomicSync(join(roundDir, `agy-discussion-${attempt + 1}.json`), JSON.stringify(discussion, null, 2) + '\n');
+      writeFileAtomicSync(join(roundDir, 'agy-discussion.json'), JSON.stringify(discussion, null, 2) + '\n');
       if (!discussion.approved) {
         feedback.push({ attempt: attempt + 1, stage: 'discussion', reason: discussion.rationale ?? discussion.needs_revision ?? 'not approved' });
         continue;
@@ -320,12 +345,12 @@ try {
       }
       try {
         draft = createDraft(discussion);
-        writeFileSync(join(roundDir, 'draft.json'), JSON.stringify(draft, null, 2) + '\n');
+        writeFileAtomicSync(join(roundDir, 'draft.json'), JSON.stringify(draft, null, 2) + '\n');
         replay = evolve('skill', 'replay', join(roundDir, 'draft.json'), '--runner', runner, '--scenarios', scenarioPath);
       } catch (error) {
         const reason = failureText(error);
         feedback.push({ attempt: attempt + 1, stage: draft ? 'replay' : 'draft', reason });
-        writeFileSync(join(roundDir, `replay-error-${attempt + 1}.json`), JSON.stringify({ draft: draft?.id, reason }, null, 2) + '\n');
+        writeFileAtomicSync(join(roundDir, `replay-error-${attempt + 1}.json`), JSON.stringify({ draft: draft?.id, reason }, null, 2) + '\n');
         draft = undefined;
       }
     }
@@ -334,9 +359,9 @@ try {
       state.rounds.push({ round, base, status, retries: feedback.length, feedback, history: history.source });
       break;
     }
-    writeFileSync(join(roundDir, 'replay.json'), JSON.stringify(replay, null, 2) + '\n');
+    writeFileAtomicSync(join(roundDir, 'replay.json'), JSON.stringify(replay, null, 2) + '\n');
     const confirmation = validateConfirmation(promptForConfirmation(roundDir, discussion, replay));
-    writeFileSync(join(roundDir, 'agy-confirmation.json'), JSON.stringify(confirmation, null, 2) + '\n');
+    writeFileAtomicSync(join(roundDir, 'agy-confirmation.json'), JSON.stringify(confirmation, null, 2) + '\n');
     const result = { round, base, operation: discussion.operation, draft: draft.id, replay: replay.id, history: history.source,
       retries: feedback.length, agy: confirmation };
     if (!confirmation.approved) {
@@ -359,7 +384,7 @@ try {
       state.rounds.push({ ...result, status: 'confirmed_pending_apply' });
       break;
     }
-    writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+    writeFileAtomicSync(statePath, JSON.stringify(state, null, 2) + '\n');
   }
   const lastRound = state.rounds.at(-1);
   const finalStatus = lastRound?.status;
@@ -372,7 +397,7 @@ try {
   }
   state.finished_at = new Date().toISOString();
   state.state_sha256 = createHash('sha256').update(JSON.stringify(state)).digest('hex');
-  writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+  writeFileAtomicSync(statePath, JSON.stringify(state, null, 2) + '\n');
   const report = { output_dir: outputDir, ...state };
   const runDir = option('--run-dir', process.env.RUN_DIR);
   const reportPath = runDir ? join(runDir, 'outputs', 'evolution-report.json') : join(outputDir, 'evolution-report.json');
@@ -380,11 +405,11 @@ try {
   const artifact = runDir ? { ...report, _meta: {
     kind: 'workflow-evolution-report', schema: 'workflow-evolution/1.0', role: 'primary', alias: 'latest-workflow-evolution',
   } } : report;
-  writeFileSync(reportPath, JSON.stringify(artifact, null, 2) + '\n');
+  writeFileAtomicSync(reportPath, JSON.stringify(artifact, null, 2) + '\n');
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
   state.status = 'failed';
   state.error = error instanceof Error ? error.message : String(error);
-  writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+  writeFileAtomicSync(statePath, JSON.stringify(state, null, 2) + '\n');
   throw error;
 }

@@ -27,6 +27,7 @@ export default function register(bb: BbPluginApi): void {
     "evolve",
     "ew-orchestrate",
     "ew-knowledge",
+    "ew-knowledge-curate",
     "ew-odyssey",
     "ew-swarm",
     "ew-impeccable",
@@ -197,9 +198,19 @@ export default function register(bb: BbPluginApi): void {
       const ok = await service.updateMemoryStatus(input);
       return { ok };
     },
+    async updateMemory(input) {
+      const record = await service.updateMemory(input);
+      return { record };
+    },
+    async promoteMemory(input) {
+      return service.promoteMemory(input);
+    },
     async resolveCandidate(input) {
       const candidate = await service.resolveCandidate(input);
       return { candidate };
+    },
+    async batchResolveCandidates(input) {
+      return service.batchResolveCandidates(input);
     },
     async setWorkspaceMemberRole(input) {
       const members = await service.setWorkspaceMemberRole(input);
@@ -224,6 +235,23 @@ export default function register(bb: BbPluginApi): void {
     async rebuildWikiIndex(input) {
       return service.rebuildAndLintWiki(input.projectKey);
     },
+    async proposeWikiChange(input) {
+      const change = await service.proposeWikiChange(input);
+      return { change };
+    },
+    async applyWikiChange(input) {
+      return service.applyWikiChange(input);
+    },
+    async getKnowledgeHealth(input) {
+      return service.getKnowledgeHealth(input);
+    },
+    async resolveConflict(input) {
+      const conflict = await service.resolveConflict(input);
+      return { conflict };
+    },
+    async exportKnowledge(input) {
+      return service.exportKnowledge(input);
+    },
     async upsertOverlay(input) {
       return service.upsertRuleOverlay(input);
     },
@@ -233,6 +261,13 @@ export default function register(bb: BbPluginApi): void {
     async createSession(input) {
       const session = await service.createWorkflowSession(input);
       return { session };
+    },
+    async completeSession(input) {
+      const session = await service.completeWorkflowSession(input);
+      return { session };
+    },
+    async quickRecallUnified(input) {
+      return service.quickRecallUnified(input);
     },
     async indexCodegraph(input) {
       return service.indexCodegraph(input);
