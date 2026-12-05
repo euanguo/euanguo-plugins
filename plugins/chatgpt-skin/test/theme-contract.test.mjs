@@ -286,15 +286,29 @@ test("toast dismiss and tab-pill close glyphs stay centred", () => {
 
 test("tooltip styling is scoped to host or source portal hooks", () => {
   assert.doesNotMatch(css, /(?:^|\n)\[role=tooltip\]\s*\{/);
+  assert.doesNotMatch(css, /\.bb-app-shell\s+\[role=tooltip\]/);
+  assert.match(css, /\[data-radix-popper-content-wrapper\]\s+\[role=tooltip\]/);
   assert.match(css, /\[data-bb-portaled-overlay\]\[role=tooltip\]/);
   assert.match(css, /\[data-radix-tooltip-content\]/);
 });
 
-test("switch and checked checkbox styling covers both app shell and portaled overlays", () => {
-  assert.match(css, /\.bb-app-shell \[role=switch\],\s*\[data-bb-portaled-overlay\] \[role=switch\]/);
+test("switch and checked checkbox styling covers both app shell and portaled overlays without hitting non-Radix toggles", () => {
   assert.match(
     css,
-    /\.bb-app-shell \[role=switch\]\[data-state=checked\] > span,\s*\[data-bb-portaled-overlay\] \[role=switch\]\[data-state=checked\] > span/,
+    /\.bb-app-shell \[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\),\s*\[data-bb-portaled-overlay\]\s+\[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\)/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\)\s+> span:only-child/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell \[role=switch\]\[data-state=checked\] > span:only-child,\s*\[data-bb-portaled-overlay\] \[role=switch\]\[data-state=checked\] > span:only-child/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\[role=switch\]\s*(?:,\s*(?:\[data-bb-portaled-overlay\]|\[class)|\{|\s*> span(?!:only-child))/,
+    "unscoped [role=switch] rules break aria-checked-only plugin and genui toggles",
   );
   assert.match(
     css,
@@ -306,8 +320,10 @@ test("circular pill overrides reset superellipse corner shaping", () => {
   for (const selector of [
     ".bb-app-shell [data-promptbox] [data-promptbox-submit-action] {",
     ".bb-app-shell [data-promptbox] [data-promptbox-send-menu] {",
-    ".bb-app-shell [role=switch],",
-    ".bb-app-shell [role=switch] > span,",
+    ".bb-app-shell [role=switch]:is([data-state=checked], [data-state=unchecked]),",
+    "> span:only-child {",
+    'button[aria-label="Cancel enhancement"] {',
+    'button[aria-label^="Skills: "] {',
   ]) {
     const start = css.indexOf(selector);
     assert.notEqual(start, -1, `missing pill selector: ${selector}`);
@@ -316,6 +332,13 @@ test("circular pill overrides reset superellipse corner shaping", () => {
     assert.match(block, /border-radius:\s*9999px\s*!important;/);
     assert.match(block, /corner-shape:\s*round\s*!important;/);
   }
+});
+
+test("superellipse host fallback keeps zero specificity so circular pill overrides win", () => {
+  assert.match(
+    css,
+    /@supports \(corner-shape: superellipse\(1\.5\)\)[\s\S]*?:where\(\s*\.bb-app-shell \[class\*="rounded"\]/,
+  );
 });
 
 test("desktop send-menu wrapper keeps ChatGPT pill surface in active and disabled states", () => {

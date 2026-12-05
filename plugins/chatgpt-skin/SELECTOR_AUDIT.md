@@ -163,10 +163,19 @@ variant such as `text-destructive`.
   item is left structural; its `AppToastContent` child now gets the same 20px,
   hairline, soft-shadow, and blur treatment as other floating surfaces, with a
   matching clip radius for collapsed background toasts.
-- Extended `[role=switch]` and `[role="checkbox"][data-state="checked"]` rules
-  beyond `.bb-app-shell` to `[data-bb-portaled-overlay]` so switches and
-  checkboxes inside portaled popovers and dialogs (such as navigation/footer
-  customization popovers) receive consistent theme styling.
+- Extended `[role=switch]:is([data-state=checked], [data-state=unchecked])`
+  and `[role="checkbox"][data-state="checked"]` rules beyond `.bb-app-shell` to
+  `[data-bb-portaled-overlay]`, while strictly requiring `data-state` plus
+  `> span:only-child` on switches so custom `aria-checked`-only toggles and
+  compound track+label toggles (such as `genui` `Toggle` and plugin custom
+  switches) are never resized or frozen by `transform: none !important`.
+- Wrapped the `@supports (corner-shape: superellipse(1.5))` selector block in
+  `:where(...)` so chained `:not(...)` exclusions stay at `(0, 0, 0)`
+  specificity instead of outranking `corner-shape: round !important` overrides
+  on circular buttons (`Enhance prompt`, `Start voice input`, `Skills`, chips).
+- Scoped tooltip rules to `[data-radix-popper-content-wrapper] [role=tooltip]`,
+  `[data-bb-portaled-overlay][role=tooltip]`, and `[data-radix-tooltip-content]`
+  instead of `.bb-app-shell [role=tooltip]`, avoiding inline plugin micro-badges.
 - Reset `corner-shape: round !important` on every element whose `border-radius`
   is overridden to `9999px` (submit/stop/voice actions, send menu, composer
   icon buttons and option chips, switches), preventing Chrome 139+ / Safari 18.4+

@@ -282,21 +282,26 @@
     --chatgpt-corner-shape: superellipse(1.5);
   }
 
-  .bb-app-shell [class*="rounded"]:not([class~="rounded-full"]):not([data-promptbox-submit-action]):not([data-promptbox-send-menu]):not([role=switch]),
-  [data-bb-portaled-overlay][class*="rounded"]:not([class~="rounded-full"]),
-  [data-bb-portaled-overlay] [class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-menu-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-popper-content-wrapper] > :is(
-    [role=listbox][class*="rounded"],
-    [role=dialog][class*="rounded"],
-    [role=alertdialog][class*="rounded"]
-  ),
-  [data-radix-select-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-dropdown-menu-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-context-menu-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-popover-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-hover-card-content][class*="rounded"]:not([class~="rounded-full"]),
-  [data-radix-dialog-content][class*="rounded"]:not([class~="rounded-full"]) {
+  /* Keep the broad host fallback at zero specificity via :where(...) so
+   * chained :not(...) exclusions never elevate it above downstream
+   * `corner-shape: round !important` pill overrides. */
+  :where(
+    .bb-app-shell [class*="rounded"]:not([class~="rounded-full"]):not([data-promptbox-submit-action]):not([data-promptbox-send-menu]):not([role=switch]),
+    [data-bb-portaled-overlay][class*="rounded"]:not([class~="rounded-full"]),
+    [data-bb-portaled-overlay] [class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-menu-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-popper-content-wrapper] > :is(
+      [role=listbox][class*="rounded"],
+      [role=dialog][class*="rounded"],
+      [role=alertdialog][class*="rounded"]
+    ),
+    [data-radix-select-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-dropdown-menu-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-context-menu-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-popover-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-hover-card-content][class*="rounded"]:not([class~="rounded-full"]),
+    [data-radix-dialog-content][class*="rounded"]:not([class~="rounded-full"])
+  ) {
     corner-shape: var(--chatgpt-corner-shape, superellipse(1.5)) !important;
   }
 }
@@ -1057,9 +1062,13 @@
 }
 
 /* BB's shared switch is the same 32×20 track / 16px thumb measured in
- * ChatGPT settings. Keep the host's state machine and only tune the paint. */
-.bb-app-shell [role=switch],
-[data-bb-portaled-overlay] [role=switch] {
+ * ChatGPT settings. Scope strictly to BB/Radix `data-state` switches whose
+ * single child span is the thumb (`:only-child`) so external/inline toggles
+ * that carry only `aria-checked` or compound track+label spans (such as
+ * genui `Toggle` and plugin custom switches) are never crushed or frozen. */
+.bb-app-shell [role=switch]:is([data-state=checked], [data-state=unchecked]),
+[data-bb-portaled-overlay]
+  [role=switch]:is([data-state=checked], [data-state=unchecked]) {
   width: 2rem !important;
   height: 1.25rem !important;
   border-radius: 9999px !important;
@@ -1072,8 +1081,21 @@
   background-color: var(--primary) !important;
 }
 
-.bb-app-shell [role=switch] > span,
-[data-bb-portaled-overlay] [role=switch] > span {
+/* ChatGPT's thumb rests 2px from the edge and travels to 14px when checked
+ * (measured on the settings switches: 32x20 track, 16x16 thumb).
+ *
+ * BB compiles Tailwind v4, where `translate-x-3` sets the independent
+ * `translate` property rather than `transform`. Writing `transform` here left
+ * BOTH in force — 12px from BB plus 14px from the theme — so the thumb flew
+ * 26px across a 32px track and hung off the end. The offset is therefore
+ * expressed on the same property BB animates, and `transform` is cleared only
+ * on `data-state` switches so external Tailwind-animated switches stay free. */
+.bb-app-shell
+  [role=switch]:is([data-state=checked], [data-state=unchecked])
+  > span:only-child,
+[data-bb-portaled-overlay]
+  [role=switch]:is([data-state=checked], [data-state=unchecked])
+  > span:only-child {
   width: 1rem !important;
   height: 1rem !important;
   border-radius: 9999px !important;
@@ -1083,29 +1105,16 @@
    * canvas colour made it a dark dot on the blue track in dark mode. */
   background-color: #ffffff !important;
   border: 1px solid #ffffff !important;
-}
-
-/* ChatGPT's thumb rests 2px from the edge and travels to 14px when checked
- * (measured on the settings switches: 32x20 track, 16x16 thumb).
- *
- * BB compiles Tailwind v4, where `translate-x-3` sets the independent
- * `translate` property rather than `transform`. Writing `transform` here left
- * BOTH in force — 12px from BB plus 14px from the theme — so the thumb flew
- * 26px across a 32px track and hung off the end. The offset is therefore
- * expressed on the same property BB animates, and `transform` is cleared so an
- * inherited transform can never stack on top of it. */
-.bb-app-shell [role=switch] > span,
-[data-bb-portaled-overlay] [role=switch] > span {
   transform: none !important;
 }
 
-.bb-app-shell [role=switch][data-state=unchecked] > span,
-[data-bb-portaled-overlay] [role=switch][data-state=unchecked] > span {
+.bb-app-shell [role=switch][data-state=unchecked] > span:only-child,
+[data-bb-portaled-overlay] [role=switch][data-state=unchecked] > span:only-child {
   translate: 0.125rem 0 !important;
 }
 
-.bb-app-shell [role=switch][data-state=checked] > span,
-[data-bb-portaled-overlay] [role=switch][data-state=checked] > span {
+.bb-app-shell [role=switch][data-state=checked] > span:only-child,
+[data-bb-portaled-overlay] [role=switch][data-state=checked] > span:only-child {
   translate: 0.875rem 0 !important;
 }
 
@@ -1198,7 +1207,9 @@
  * through role=tooltip with bg-popover, so both families are expressed by
  * giving the popover surface its elevated value (above) and pinning the
  * radius and edge here. */
-.bb-app-shell [role=tooltip],
+/* Scope strictly to portaled/Radix tooltips so inline plugin `role="tooltip"`
+ * micro-badges inside `.bb-app-shell` are left untouched. */
+[data-radix-popper-content-wrapper] [role=tooltip],
 [data-bb-portaled-overlay][role=tooltip],
 [data-radix-tooltip-content] {
   border-radius: var(--chatgpt-radius-2xl) !important;
