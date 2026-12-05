@@ -39,7 +39,11 @@ import {
   useEvolveKnowledgeHealth,
 } from "../../hooks/use-evolve-data.ts";
 import type { WikiChangeItemDto } from "../../lib/schemas/evolve.ts";
-import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
+import {
+  copyToClipboard,
+  formatCompactTargetId,
+  formatRelativeTime,
+} from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ExpandableText } from "../ui/expandable-text.tsx";
 
@@ -231,8 +235,8 @@ export function HealthView({
       ) : null}
 
       {/* Top Health Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="grid flex-1 grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-4 sm:divide-y-0">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid min-w-0 flex-1 grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-4 sm:divide-y-0">
           <div className="px-3 py-2">
             <div className="text-[11px] text-muted-foreground">检索次数 / 零命中</div>
             <div className="evolve-tabular text-base font-semibold">
@@ -284,7 +288,7 @@ export function HealthView({
         <Button
           size="sm"
           variant="outline"
-          className="h-9 shrink-0 text-xs"
+          className="h-9 w-full shrink-0 text-xs sm:w-auto"
           disabled={busyKey === "lint" || health.loading}
           onClick={() => void handleSyncLint()}
         >
@@ -302,7 +306,7 @@ export function HealthView({
 
       {/* Pending Governed Wiki Diff Proposals */}
       {data.pendingWikiChanges.length > 0 ? (
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               待应用 Wiki 变更草案 ({data.pendingWikiChanges.length})
@@ -320,20 +324,20 @@ export function HealthView({
                   className="space-y-2 rounded-md border border-border p-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <Badge
                         variant="outline"
-                        className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                        className="evolve-badge-warning shrink-0 border-0 px-1.5 py-0 text-[10px]"
                       >
                         {ch.operation.toUpperCase()}
                       </Badge>
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-auto p-0 font-mono text-xs font-medium hover:bg-transparent hover:underline"
+                        className="h-auto max-w-full p-0 font-mono text-xs font-medium hover:bg-transparent hover:underline"
                         onClick={() => onNavigateWiki(ch.entry)}
                       >
-                        {ch.entry}
+                        <span className="truncate">{ch.entry}</span>
                       </Button>
                       <span className="font-mono text-[10px] text-muted-foreground">
                         {ch.beforeSha256?.slice(0, 8) ?? "new"} →{" "}
@@ -379,7 +383,7 @@ export function HealthView({
       ) : null}
 
       {/* Unresolved Conflicts Ledger */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold">
             知识冲突裁决台账 ({openConflicts.length} 待处理 / {data.conflicts.length} 总计)
@@ -395,37 +399,45 @@ export function HealthView({
             openConflicts.map((cf) => (
               <div
                 key={cf.conflictId}
-                className="flex flex-col gap-2 rounded-md border border-border p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                className="flex min-w-0 flex-col gap-2 overflow-hidden rounded-md border border-border p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <Badge
                       variant="outline"
-                      className="evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                      className="evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
                     >
                       {cf.relation}
                     </Badge>
                     <Button
                       size="sm"
                       variant="outline"
-                      className="h-5 px-1.5 font-mono text-[10px]"
+                      className="h-6 max-w-full px-1.5 font-mono text-[10px]"
                       onClick={() => jumpToTarget(cf.leftId)}
                     >
-                      {cf.leftId}
+                      <span className="truncate" title={cf.leftId}>
+                        {formatCompactTargetId(cf.leftId, 26)}
+                      </span>
                     </Button>
-                    <span className="text-muted-foreground">vs</span>
+                    <span className="shrink-0 text-muted-foreground">vs</span>
                     {cf.rightId ? (
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-5 px-1.5 font-mono text-[10px]"
+                        className="h-6 max-w-full px-1.5 font-mono text-[10px]"
                         onClick={() => jumpToTarget(cf.rightId)}
                       >
-                        {cf.rightId}
+                        <span className="truncate" title={cf.rightId}>
+                          {formatCompactTargetId(cf.rightId, 26)}
+                        </span>
                       </Button>
                     ) : null}
                   </div>
-                  <p className="text-xs text-muted-foreground">{cf.reason}</p>
+                  <ExpandableText
+                    text={cf.reason}
+                    lines={3}
+                    className="text-xs text-muted-foreground"
+                  />
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   <Button
@@ -476,7 +488,7 @@ export function HealthView({
 
       {/* Telemetry Hotspots & Lint Findings Two-Column Split */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="min-w-0">
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               查询热点与零命中盲区
@@ -492,36 +504,38 @@ export function HealthView({
                 message="暂无检索遥测事件；在工作台或右侧 Tab 检索后自动汇聚。"
               />
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>检索词</TableHead>
-                    <TableHead className="text-right">次数</TableHead>
-                    <TableHead className="text-right">零命中</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.topQueries.slice(0, 8).map((q) => (
-                    <TableRow key={q.query}>
-                      <TableCell className="max-w-[200px] truncate font-mono text-xs">
-                        {q.query}
-                      </TableCell>
-                      <TableCell className="evolve-tabular text-right font-mono text-xs">
-                        {q.count}
-                      </TableCell>
-                      <TableCell className="evolve-tabular text-right font-mono text-xs">
-                        <span
-                          className={
-                            q.zeroHits > 0 ? "evolve-text-warning font-medium" : ""
-                          }
-                        >
-                          {q.zeroHits}
-                        </span>
-                      </TableCell>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>检索词</TableHead>
+                      <TableHead className="text-right">次数</TableHead>
+                      <TableHead className="text-right">零命中</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {data.topQueries.slice(0, 8).map((q) => (
+                      <TableRow key={q.query}>
+                        <TableCell className="max-w-[180px] truncate font-mono text-xs sm:max-w-[220px]">
+                          {q.query}
+                        </TableCell>
+                        <TableCell className="evolve-tabular text-right font-mono text-xs">
+                          {q.count}
+                        </TableCell>
+                        <TableCell className="evolve-tabular text-right font-mono text-xs">
+                          <span
+                            className={
+                              q.zeroHits > 0 ? "evolve-text-warning font-medium" : ""
+                            }
+                          >
+                            {q.zeroHits}
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )}
 
             {data.zeroHitQueries.length > 0 ? (
@@ -546,7 +560,7 @@ export function HealthView({
           </CardContent>
         </Card>
 
-        <Card className="min-w-0">
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               Lint 健康诊断 ({data.lintFindings.length})
@@ -584,16 +598,18 @@ export function HealthView({
                       <span className="font-mono text-[11px] font-medium">
                         {f.category}
                       </span>
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex min-w-0 flex-wrap gap-1">
                         {f.targets.slice(0, 3).map((t) => (
                           <Button
                             key={t}
                             size="sm"
                             variant="secondary"
-                            className="h-5 px-1.5 font-mono text-[10px]"
+                            className="h-6 max-w-full px-1.5 font-mono text-[10px]"
                             onClick={() => jumpToTarget(t)}
                           >
-                            {t}
+                            <span className="truncate" title={t}>
+                              {formatCompactTargetId(t, 26)}
+                            </span>
                           </Button>
                         ))}
                       </div>
@@ -624,20 +640,20 @@ export function HealthView({
       </div>
 
       {/* Extensible Knowledge Export (Safe External Directory Only) */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0 flex-1">
               <CardTitle className="text-sm font-semibold">
                 增量知识导出 (evolve-kb-export/1.0)
               </CardTitle>
-              <CardDescription className="text-xs">
+              <CardDescription className="break-words text-xs">
                 先 Dry-Run 预演，正式导出均落在外置 <code className="font-mono">evolveRoot/exports/</code>，绝不写入业务仓
               </CardDescription>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <Select value={exportTarget} onValueChange={setExportTarget}>
-                <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectTrigger className="h-8 w-full text-xs sm:w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">

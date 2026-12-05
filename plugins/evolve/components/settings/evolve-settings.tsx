@@ -805,7 +805,7 @@ export function EvolveSettingsSection() {
           {capabilitiesList.length > 0 ? (
             <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
               <span className="shrink-0">上游能力探测矩阵</span>
-              <div className="flex flex-wrap justify-end gap-1">
+              <div className="flex flex-wrap justify-start gap-1 sm:justify-end">
                 {capabilitiesList.map((cap) => (
                   <Pill
                     key={cap.key}

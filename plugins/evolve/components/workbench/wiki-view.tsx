@@ -62,6 +62,9 @@ export function WikiView({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialPageId ?? wikiPages[0]?.id ?? null,
   );
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">(
+    initialPageId ? "detail" : "list",
+  );
   const [pageDetail, setPageDetail] = useState<WikiPageDetailDto | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
   const [filter, setFilter] = useState("");
@@ -94,8 +97,14 @@ export function WikiView({
   useEffect(() => {
     if (initialPageId) {
       setSelectedId(initialPageId);
+      setMobilePane("detail");
     }
   }, [initialPageId]);
+
+  const handleSelectPage = (pageId: string) => {
+    setSelectedId(pageId);
+    setMobilePane("detail");
+  };
 
   useEffect(() => {
     if (!selectedId && wikiPages[0]) {
@@ -265,7 +274,10 @@ export function WikiView({
       setCreateOpen(false);
       setFeedback({ tone: "ok", text: "已创建 Wiki 条目并提交外置私有 Git" });
       onRefresh();
-      if (created) setSelectedId(created.id);
+      if (created) {
+        setSelectedId(created.id);
+        setMobilePane("detail");
+      }
     } catch (err) {
       setFeedback({
         tone: "error",
@@ -299,15 +311,21 @@ export function WikiView({
         </Alert>
       ) : null}
 
-      {/* Compact Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
+      {/* Compact Toolbar (hidden on <lg when reading a Wiki page so正文 fills首屏) */}
+      <div
+        className={
+          mobilePane === "detail"
+            ? "hidden flex-col gap-2 lg:flex lg:flex-row lg:items-center lg:justify-between"
+            : "flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between"
+        }
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative w-full min-w-0 sm:max-w-xs lg:max-w-sm">
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="过滤标题 / 标签 / 内容..."
-              className="h-8 pr-7 text-xs"
+              className="h-8 w-full pr-7 text-xs"
             />
             {filter ? (
               <Button
@@ -321,7 +339,7 @@ export function WikiView({
               </Button>
             ) : null}
           </div>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto">
             {["all", "constraint", "reference"].map((t) => {
               const count = pageTypes[t] ?? 0;
               return (
@@ -330,7 +348,7 @@ export function WikiView({
                   size="sm"
                   variant={typeFilter === t ? "secondary" : "ghost"}
                   onClick={() => setTypeFilter(t)}
-                  className="h-7 px-2 text-xs font-normal"
+                  className="h-7 shrink-0 px-2 text-xs font-normal"
                 >
                   {t === "all"
                     ? "全部"
@@ -346,7 +364,7 @@ export function WikiView({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <Button
             variant="outline"
             size="sm"
@@ -405,9 +423,15 @@ export function WikiView({
         </Alert>
       ) : null}
 
-      {/* Master-Detail Content-Driven Workspace */}
+      {/* Master-Detail Content-Driven Workspace (mobile switches cleanly between list and reader with zero nested scroll traps) */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <Card className="min-w-0 lg:col-span-4">
+        <Card
+          className={
+            mobilePane === "detail"
+              ? "hidden min-w-0 overflow-hidden lg:col-span-4 lg:block"
+              : "min-w-0 overflow-hidden lg:col-span-4"
+          }
+        >
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold">
               条目目录 ({filteredPages.length})
@@ -416,10 +440,11 @@ export function WikiView({
           <CardContent className="p-2 pt-0">
             <ScrollArea
               viewportProps={{
-                className: "max-h-[calc(100dvh-18rem)] h-auto overscroll-contain",
+                className:
+                  "h-auto lg:max-h-[calc(100dvh-18rem)] lg:overscroll-contain",
               }}
             >
-              <div className="space-y-1 pr-3">
+              <div className="space-y-1 lg:pr-3">
                 {filteredPages.length === 0 ? (
                   <EmptyState
                     icon="FileText"
@@ -432,25 +457,31 @@ export function WikiView({
                       <Button
                         key={p.id}
                         variant={active ? "secondary" : "ghost"}
-                        onClick={() => setSelectedId(p.id)}
-                        className="h-auto w-full flex-col items-stretch justify-start gap-1 p-2 text-left font-normal"
+                        onClick={() => handleSelectPage(p.id)}
+                        className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 overflow-hidden p-2.5 text-left font-normal lg:p-2"
                       >
-                        <div className="flex w-full items-center justify-between gap-1.5">
+                        <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">
                             {p.title}
                           </span>
-                          <Badge
-                            variant="outline"
-                            className={
-                              p.type === "constraint"
-                                ? "evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
-                                : "shrink-0 px-1.5 py-0 text-[10px]"
-                            }
-                          >
-                            {p.type}
-                          </Badge>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Badge
+                              variant="outline"
+                              className={
+                                p.type === "constraint"
+                                  ? "evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                                  : "shrink-0 px-1.5 py-0 text-[10px]"
+                              }
+                            >
+                              {p.type}
+                            </Badge>
+                            <Icon
+                              name="ChevronRight"
+                              className="size-3.5 text-muted-foreground lg:hidden"
+                            />
+                          </div>
                         </div>
-                        <div className="flex w-full items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                        <div className="flex w-full min-w-0 items-center justify-between gap-2 text-[10px] text-muted-foreground">
                           <span className="truncate font-mono">{p.id}</span>
                           <span className="shrink-0">
                             {formatRelativeTime(p.updatedAt)}
@@ -465,16 +496,33 @@ export function WikiView({
           </CardContent>
         </Card>
 
-        <Card className="min-w-0 lg:col-span-8">
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-start justify-between gap-2">
+        <Card
+          className={
+            mobilePane === "list"
+              ? "hidden min-w-0 overflow-hidden lg:col-span-8 lg:block"
+              : "min-w-0 overflow-hidden lg:col-span-8"
+          }
+        >
+          <CardHeader className="space-y-2 pb-2">
+            <div className="flex items-center lg:hidden">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-xs text-muted-foreground"
+                onClick={() => setMobilePane("list")}
+              >
+                <Icon name="ChevronLeft" className="mr-1 size-3.5" />
+                返回目录 ({filteredPages.length})
+              </Button>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1">
-                <CardTitle className="truncate text-base">
+                <CardTitle className="break-words text-base leading-snug [overflow-wrap:anywhere]">
                   {pageDetail?.title ?? "选择左侧条目查看正文"}
                 </CardTitle>
                 {pageDetail ? (
-                  <CardDescription className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-mono">{pageDetail.path}</span>
+                  <CardDescription className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                    <span className="break-all font-mono">{pageDetail.path}</span>
                     <span>·</span>
                     <span>更新于 {formatRelativeTime(pageDetail.updatedAt)}</span>
                   </CardDescription>
@@ -482,7 +530,7 @@ export function WikiView({
               </div>
 
               {pageDetail ? (
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -652,13 +700,14 @@ export function WikiView({
                 加载页面内容中...
               </div>
             ) : pageDetail ? (
-              <div className="space-y-4">
+              <div className="min-w-0 space-y-4">
                 <ScrollArea
                   viewportProps={{
-                    className: "max-h-[calc(100dvh-21rem)] h-auto overscroll-contain",
+                    className:
+                      "h-auto lg:max-h-[calc(100dvh-21rem)] lg:overscroll-contain",
                   }}
                 >
-                  <div className="prose prose-sm max-w-none pr-3 dark:prose-invert">
+                  <div className="evolve-prose-safe prose prose-sm max-w-none dark:prose-invert lg:pr-3">
                     <Markdown content={pageDetail.body} />
                   </div>
                 </ScrollArea>
@@ -676,10 +725,10 @@ export function WikiView({
                             key={lnk}
                             size="sm"
                             variant="outline"
-                            className="h-6 px-2 font-mono text-[11px] font-normal"
-                            onClick={() => setSelectedId(lnk)}
+                            className="h-6 max-w-full px-2 font-mono text-[11px] font-normal"
+                            onClick={() => handleSelectPage(lnk)}
                           >
-                            {lnk}
+                            <span className="truncate">{lnk}</span>
                           </Button>
                         ))}
                       </div>
@@ -692,16 +741,16 @@ export function WikiView({
                             key={bl}
                             size="sm"
                             variant="secondary"
-                            className="h-6 px-2 font-mono text-[11px] font-normal"
-                            onClick={() => setSelectedId(bl)}
+                            className="h-6 max-w-full px-2 font-mono text-[11px] font-normal"
+                            onClick={() => handleSelectPage(bl)}
                           >
-                            {bl}
+                            <span className="truncate">{bl}</span>
                           </Button>
                         ))}
                       </div>
                     ) : null}
                     {pageDetail.sources.length > 0 ? (
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="break-all text-[11px] text-muted-foreground">
                         溯源：{pageDetail.sources.join(" · ")}
                       </div>
                     ) : null}

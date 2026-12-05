@@ -244,7 +244,7 @@ export function OverviewView({
             key={m.key}
             variant="ghost"
             onClick={() => onNavigateSection(m.section)}
-            className="h-auto flex-col items-start justify-between gap-0.5 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40"
+            className="h-auto min-w-0 flex-col items-start justify-between gap-0.5 rounded-none px-3 py-2.5 text-left font-normal hover:bg-accent/40"
           >
             <span className="text-[11px] text-muted-foreground">{m.label}</span>
             <span
@@ -252,7 +252,7 @@ export function OverviewView({
             >
               {m.value}
             </span>
-            <span className="truncate text-[10px] text-muted-foreground">
+            <span className="w-full truncate text-[10px] text-muted-foreground">
               {m.sub}
             </span>
           </Button>
@@ -364,7 +364,7 @@ export function OverviewView({
                               回流 → {targetName}
                             </Badge>
                           ) : null}
-                          <span className="break-words text-xs font-medium text-foreground">
+                          <span className="break-words text-xs font-medium text-foreground [overflow-wrap:anywhere]">
                             {cand.title}
                           </span>
                         </div>
@@ -930,18 +930,18 @@ export function OverviewView({
             <Button
               variant="ghost"
               size="sm"
-              className="h-auto w-full justify-between p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+              className="h-auto w-full min-w-0 justify-between gap-2 p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
             >
-              <span className="flex items-center gap-1.5">
-                <Icon name="Lock" className="evolve-text-success size-3.5" />
-                <span>外置库标识与零侵入路径</span>
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <Icon name="Lock" className="evolve-text-success size-3.5 shrink-0" />
+                <span className="shrink-0">外置库标识</span>
+                <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80">
                   {project.projectKey}
                 </code>
               </span>
               <Icon
                 name={metaOpen ? "ChevronDown" : "ChevronRight"}
-                className="size-3.5"
+                className="size-3.5 shrink-0"
               />
             </Button>
           </CollapsibleTrigger>

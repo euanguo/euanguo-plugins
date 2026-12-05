@@ -260,6 +260,20 @@ function buildGovernedWikiEntryId(title: string, seed: string): string {
   return ascii ? `entries/${ascii}-${hash}` : `entries/entry-${hash}`;
 }
 
+function formatMemoryContentFromCandidate(title: string, content: string): string {
+  const cleanTitle = title.trim();
+  const cleanContent = content.trim();
+  if (!cleanTitle || cleanTitle === cleanContent) return cleanContent;
+  const normalizedTitle = cleanTitle.replace(/[\s….,;:!?，。；：！？]+$/gu, "");
+  if (
+    normalizedTitle.length >= 6 &&
+    cleanContent.toLowerCase().startsWith(normalizedTitle.toLowerCase())
+  ) {
+    return cleanContent;
+  }
+  return `${cleanTitle}: ${cleanContent}`;
+}
+
 export function inferSuggestedTargetProjectKey(args: {
   readonly title: string;
   readonly content: string;
@@ -553,10 +567,7 @@ export async function runCloseoutCapturePipeline(args: {
           autoMemStore = new args.upstream.memory.MemoryStore(dbPath);
         }
         await autoMemStore.put({
-          content:
-            item.title === item.content
-              ? item.content
-              : `${item.title}: ${item.content}`,
+          content: formatMemoryContentFromCandidate(item.title, item.content),
           type: item.kind,
           scene: "bb-closeout-auto",
           session: args.threadId,
@@ -667,7 +678,7 @@ export async function resolveCandidateAction(args: {
     const mem = new args.upstream.memory.MemoryStore(dbPath);
     try {
       await mem.put({
-        content: title === content ? content : `${title}: ${content}`,
+        content: formatMemoryContentFromCandidate(title, content),
         type: existing.kind,
         scene: "bb-closeout",
         session: existing.threadId ?? args.projectKey,

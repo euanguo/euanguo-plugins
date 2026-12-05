@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type PluginNavPanelProps,
   useBbNavigate,
@@ -46,7 +46,7 @@ import type {
   MemoryItemDto,
   WikiPageSummaryDto,
 } from "../../lib/schemas/evolve.ts";
-import { getKindMeta } from "../../lib/ui/format.ts";
+import { cleanDuplicateMemoryPrefix, getKindMeta } from "../../lib/ui/format.ts";
 import {
   EVOLVE_PANEL_PATH,
   type EvolveSection,
@@ -91,6 +91,66 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const tabsObserverRef = useRef<ResizeObserver | null>(null);
+  const tabsListRef = useRef<HTMLDivElement | null>(null);
+  const [tabsFade, setTabsFade] = useState<"none" | "left" | "right" | "both">(
+    "none",
+  );
+
+  const updateTabsFade = useCallback(() => {
+    const scroller = tabsScrollRef.current;
+    if (!scroller) return;
+    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+    if (maxScroll <= 4) {
+      setTabsFade("none");
+      return;
+    }
+    const left = scroller.scrollLeft > 4;
+    const right = scroller.scrollLeft < maxScroll - 4;
+    setTabsFade(left && right ? "both" : left ? "left" : right ? "right" : "none");
+  }, []);
+
+  const attachTabsScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (tabsObserverRef.current) {
+        tabsObserverRef.current.disconnect();
+        tabsObserverRef.current = null;
+      }
+      tabsScrollRef.current = node;
+      if (!node) return;
+      requestAnimationFrame(updateTabsFade);
+      if (typeof ResizeObserver !== "undefined") {
+        const obs = new ResizeObserver(updateTabsFade);
+        obs.observe(node);
+        if (tabsListRef.current) obs.observe(tabsListRef.current);
+        tabsObserverRef.current = obs;
+      }
+    },
+    [updateTabsFade],
+  );
+
+  // Keep active tab scrolled into view & refresh edge fade masks when section changes
+  useEffect(() => {
+    const list = tabsListRef.current;
+    if (list && route.section) {
+      const active = list.querySelector<HTMLElement>('[data-state="active"]');
+      active?.scrollIntoView({
+        behavior: "smooth",
+        inline: "nearest",
+        block: "nearest",
+      });
+    }
+    const raf = requestAnimationFrame(updateTabsFade);
+    return () => cancelAnimationFrame(raf);
+  }, [route.section, updateTabsFade]);
+
+  useEffect(() => {
+    return () => {
+      tabsObserverRef.current?.disconnect();
+      tabsObserverRef.current = null;
+    };
+  }, []);
 
   // Cross-tab focus handoff (e.g. HealthView lint target -> WikiView / MemoryView)
   const [focusedWikiId, setFocusedWikiId] = useState<string | null>(null);
@@ -284,9 +344,15 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
       data-bb-plugin="evolve"
     >
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 p-3 sm:p-4 lg:p-5">
-        {/* Compact Single-Row Command Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+        {/* Compact Command Bar (Single-Row on Mobile & Desktop; avoids duplicating project name on <sm) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 sm:gap-2.5 sm:pb-3">
+          <div
+            className={
+              switcherProjects.length > 0 && activeProjectKey
+                ? "hidden min-w-0 flex-1 items-center gap-2 sm:flex"
+                : "flex min-w-0 flex-1 items-center gap-2"
+            }
+          >
             <h1 className="truncate text-base font-semibold text-foreground sm:text-lg">
               {currentProject?.displayName ?? "Evolve"}
             </h1>
@@ -307,14 +373,24 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
             {switcherProjects.length > 0 && activeProjectKey ? (
               <Select value={activeProjectKey} onValueChange={setProject}>
-                <SelectTrigger className="h-8 w-44 text-xs sm:w-52">
+                <SelectTrigger className="h-8 min-w-0 flex-1 text-xs sm:w-52 sm:flex-none">
                   <div className="flex min-w-0 items-center gap-1.5 truncate">
                     <Icon
-                      name="FolderGit"
-                      className="size-3.5 shrink-0 text-muted-foreground"
+                      name={
+                        detailState.refreshing || dashboard.refreshing
+                          ? "Loading"
+                          : currentProject?.topology === "composite-workspace"
+                            ? "Layers"
+                            : "FolderGit"
+                      }
+                      className={
+                        detailState.refreshing || dashboard.refreshing
+                          ? "size-3.5 shrink-0 animate-spin text-muted-foreground"
+                          : "size-3.5 shrink-0 text-muted-foreground"
+                      }
                     />
                     <span className="truncate">
                       <SelectValue placeholder="切换项目" />
@@ -343,12 +419,13 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 gap-1.5 text-xs"
+                aria-label="全局检索"
+                className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
                 onClick={() => setSearchOpen(true)}
               >
                 <Icon name="Search" className="size-3.5" />
-                <span>全局检索</span>
-                <kbd className="hidden rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground sm:inline">
+                <span className="hidden sm:inline">全局检索</span>
+                <kbd className="hidden rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground md:inline">
                   ⌘K
                 </kbd>
               </Button>
@@ -357,11 +434,15 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
             <Button
               size="sm"
               variant="outline"
-              className="h-8 text-xs"
+              aria-label={`项目范围 (${enabledProjects.length}/${topLevelProjects.length})`}
+              className="h-8 shrink-0 gap-1 px-2.5 text-xs"
               onClick={() => setScopeOpen(true)}
             >
-              <Icon name="SlidersHorizontal" className="mr-1 size-3.5" />
-              项目 ({enabledProjects.length}/{topLevelProjects.length})
+              <Icon name="SlidersHorizontal" className="size-3.5" />
+              <span className="hidden sm:inline">项目</span>
+              <span className="evolve-tabular">
+                {enabledProjects.length}/{topLevelProjects.length}
+              </span>
             </Button>
 
             <DropdownMenu>
@@ -369,16 +450,20 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 <Button
                   size="icon"
                   variant="outline"
-                  className="size-8"
+                  className="size-8 shrink-0"
                   aria-label="更多操作"
                 >
                   <Icon name="MoreHorizontal" className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" data-bb-plugin="evolve">
+              <DropdownMenuContent
+                align="end"
+                mobileTitle="项目操作"
+                data-bb-plugin="evolve"
+              >
                 <DropdownMenuItem
                   disabled={syncing}
-                  onClick={() => void handleSyncProjects()}
+                  onSelect={() => void handleSyncProjects()}
                 >
                   <Icon
                     name={syncing ? "Loading" : "FolderSync"}
@@ -391,7 +476,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   扫描项目与 Worktrees
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => {
+                  onSelect={() => {
                     dashboard.refresh();
                     detailState.refresh();
                   }}
@@ -401,13 +486,17 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 </DropdownMenuItem>
                 {currentProject ? (
                   <>
-                    <DropdownMenuItem onClick={handleOpenRename}>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setTimeout(() => handleOpenRename(), 0);
+                      }}
+                    >
                       <Icon name="Edit" className="mr-2 size-3.5" />
                       重命名显示名称
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       disabled={enablingCurrent}
-                      onClick={() =>
+                      onSelect={() =>
                         void handleToggleCurrentProject(!currentProject.enabled)
                       }
                     >
@@ -421,7 +510,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   disabled={settingUp}
-                  onClick={() => void handleSetupRuntime()}
+                  onSelect={() => void handleSetupRuntime()}
                 >
                   <Icon name="Code" className="mr-2 size-3.5" />
                   {settingUp ? "安装原生运行时中..." : "安装 / 修复原生运行时"}
@@ -506,7 +595,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
         {/* Main Workspace */}
         {dashboard.loading && !dashboard.data ? (
           <div className="space-y-3">
-            <Skeleton className="h-9 w-96" />
+            <Skeleton className="h-9 w-full max-w-96" />
             <Skeleton className="h-44 w-full" />
           </div>
         ) : !activeProjectKey ? (
@@ -539,75 +628,113 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
           </EmptyStatePanel>
         ) : detailState.loading && !detailState.data ? (
           <div className="space-y-3">
-            <Skeleton className="h-9 w-96" />
+            <Skeleton className="h-9 w-full max-w-96" />
             <Skeleton className="h-48 w-full" />
           </div>
         ) : detailState.data ? (
           <Tabs
             value={route.section}
             onValueChange={(val) => setSection(val as EvolveSection)}
-            className="flex min-h-0 flex-1 flex-col"
+            className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
-            <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 sm:w-fit">
-              <TabsTrigger value="overview" className="text-xs">
-                总览
-              </TabsTrigger>
-              <TabsTrigger value="memory" className="gap-1.5 text-xs">
-                <span>待审 & 记忆</span>
-                {detailState.data.pendingCandidates.length > 0 ? (
-                  <Badge
-                    variant="outline"
-                    className="evolve-badge-warning evolve-tabular border-0 px-1.5 py-0 text-[10px]"
-                  >
-                    {detailState.data.pendingCandidates.length}
-                  </Badge>
-                ) : (
+            <div
+              ref={attachTabsScrollRef}
+              onScroll={updateTabsFade}
+              className={[
+                "evolve-no-scrollbar -mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0",
+                tabsFade === "both"
+                  ? "evolve-tabs-fade-both"
+                  : tabsFade === "left"
+                    ? "evolve-tabs-fade-left"
+                    : tabsFade === "right"
+                      ? "evolve-tabs-fade-right"
+                      : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              <TabsList
+                ref={tabsListRef}
+                className="inline-flex h-9 w-max min-w-full flex-nowrap items-center justify-start gap-1 sm:min-w-0 sm:w-fit"
+              >
+                <TabsTrigger value="overview" className="shrink-0 px-2.5 text-xs sm:px-3">
+                  总览
+                </TabsTrigger>
+                <TabsTrigger
+                  value="memory"
+                  className="shrink-0 gap-1.5 px-2.5 text-xs sm:px-3"
+                >
+                  <span>待审 & 记忆</span>
+                  {detailState.data.pendingCandidates.length > 0 ? (
+                    <Badge
+                      variant="outline"
+                      className="evolve-badge-warning evolve-tabular border-0 px-1.5 py-0 text-[10px]"
+                    >
+                      {detailState.data.pendingCandidates.length}
+                    </Badge>
+                  ) : (
+                    <span className="evolve-tabular text-[10px] text-muted-foreground">
+                      {detailState.data.memories.length}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger
+                  value="wiki"
+                  className="shrink-0 gap-1.5 px-2.5 text-xs sm:px-3"
+                >
+                  <span>Wiki</span>
                   <span className="evolve-tabular text-[10px] text-muted-foreground">
-                    {detailState.data.memories.length}
+                    {detailState.data.wikiPages.length}
                   </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="wiki" className="gap-1.5 text-xs">
-                <span>Wiki</span>
-                <span className="evolve-tabular text-[10px] text-muted-foreground">
-                  {detailState.data.wikiPages.length}
-                </span>
-                {detailState.data.pendingWikiChangesCount > 0 ? (
-                  <Badge
-                    variant="outline"
-                    className="evolve-badge-warning evolve-tabular border-0 px-1 py-0 text-[10px]"
-                  >
-                    +{detailState.data.pendingWikiChangesCount}
-                  </Badge>
-                ) : null}
-              </TabsTrigger>
-              <TabsTrigger value="rules" className="gap-1.5 text-xs">
-                <span>规则 & 技能</span>
-                <span className="evolve-tabular text-[10px] text-muted-foreground">
-                  {detailState.data.project.activeOverlayCount}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="health" className="gap-1.5 text-xs">
-                <span>洞察 & 导出</span>
-                {detailState.data.unresolvedConflictsCount > 0 ? (
-                  <Badge
-                    variant="outline"
-                    className="evolve-badge-danger evolve-tabular border-0 px-1.5 py-0 text-[10px]"
-                  >
-                    {detailState.data.unresolvedConflictsCount}
-                  </Badge>
-                ) : null}
-              </TabsTrigger>
-              <TabsTrigger value="sessions" className="gap-1.5 text-xs">
-                <span>Sessions</span>
-                <span className="evolve-tabular text-[10px] text-muted-foreground">
-                  {detailState.data.sessions.length}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="codegraph" className="text-xs">
-                CodeGraph
-              </TabsTrigger>
-            </TabsList>
+                  {detailState.data.pendingWikiChangesCount > 0 ? (
+                    <Badge
+                      variant="outline"
+                      className="evolve-badge-warning evolve-tabular border-0 px-1 py-0 text-[10px]"
+                    >
+                      +{detailState.data.pendingWikiChangesCount}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+                <TabsTrigger
+                  value="rules"
+                  className="shrink-0 gap-1.5 px-2.5 text-xs sm:px-3"
+                >
+                  <span>规则 & 技能</span>
+                  <span className="evolve-tabular text-[10px] text-muted-foreground">
+                    {detailState.data.project.activeOverlayCount}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger
+                  value="health"
+                  className="shrink-0 gap-1.5 px-2.5 text-xs sm:px-3"
+                >
+                  <span>洞察 & 导出</span>
+                  {detailState.data.unresolvedConflictsCount > 0 ? (
+                    <Badge
+                      variant="outline"
+                      className="evolve-badge-danger evolve-tabular border-0 px-1.5 py-0 text-[10px]"
+                    >
+                      {detailState.data.unresolvedConflictsCount}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+                <TabsTrigger
+                  value="sessions"
+                  className="shrink-0 gap-1.5 px-2.5 text-xs sm:px-3"
+                >
+                  <span>Sessions</span>
+                  <span className="evolve-tabular text-[10px] text-muted-foreground">
+                    {detailState.data.sessions.length}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger
+                  value="codegraph"
+                  className="shrink-0 px-2.5 text-xs sm:px-3"
+                >
+                  CodeGraph
+                </TabsTrigger>
+              </TabsList>
+            </div>
 
             <TabsContent value="overview" className="mt-3">
               <OverviewView
@@ -735,17 +862,17 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             setSearchOpen(false);
                             navigateToWikiPage(w.id);
                           }}
-                          className="h-auto w-full flex-col items-start gap-0.5 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                          className="h-auto w-full min-w-0 flex-col items-start gap-0.5 overflow-hidden rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
                         >
-                          <div className="flex w-full items-center justify-between gap-2">
+                          <div className="flex w-full min-w-0 items-center justify-between gap-2">
                             <span className="truncate text-xs font-medium text-foreground">
                               {w.title}
                             </span>
-                            <Pill variant="outline" size="sm">
+                            <Pill variant="outline" size="sm" className="shrink-0">
                               {w.type}
                             </Pill>
                           </div>
-                          <span className="line-clamp-1 text-[11px] text-muted-foreground">
+                          <span className="line-clamp-1 w-full break-words text-[11px] text-muted-foreground">
                             {w.snippet}
                           </span>
                         </Button>
@@ -766,7 +893,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             setSearchOpen(false);
                             navigateToMemoryItem(m.id);
                           }}
-                          className="h-auto w-full flex-col items-start gap-0.5 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                          className="h-auto w-full min-w-0 flex-col items-start gap-0.5 overflow-hidden rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
                         >
                           <div className="flex items-center gap-1.5">
                             <Badge
@@ -779,8 +906,8 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               P{m.priority}
                             </Pill>
                           </div>
-                          <span className="line-clamp-2 text-xs text-foreground">
-                            {m.content}
+                          <span className="line-clamp-2 w-full whitespace-normal break-words text-xs text-foreground [overflow-wrap:anywhere]">
+                            {cleanDuplicateMemoryPrefix(m.content)}
                           </span>
                         </Button>
                       ))}
@@ -800,9 +927,9 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             setSearchOpen(false);
                             navigateToCodeSymbol(c.name);
                           }}
-                          className="h-auto w-full items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
+                          className="h-auto w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
                         >
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="truncate font-mono text-xs font-medium text-foreground">
                               {c.name}
                             </div>
@@ -810,7 +937,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               {c.filePath}:{c.startLine}
                             </div>
                           </div>
-                          <Pill variant="outline" size="sm">
+                          <Pill variant="outline" size="sm" className="shrink-0">
                             {c.kind}
                           </Pill>
                         </Button>
@@ -842,6 +969,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 detailState.refresh();
               }}
               maxListHeightClass="max-h-80"
+              containedScroll
             />
           ) : null}
         </DialogContent>

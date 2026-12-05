@@ -25,7 +25,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import { TruncateStart } from "@bb-ui/truncate-start";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
 import type {
   CodeNeighborDto,
@@ -35,6 +34,7 @@ import {
   codegraphStatusBadgeClass,
   codegraphStatusLabel,
   copyToClipboard,
+  dedentCodeSnippet,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 
@@ -75,6 +75,7 @@ export function CodegraphView({
   const [query, setQuery] = useState(initialQuery ?? "");
   const [hits, setHits] = useState<CodeSymbolHitDto[]>([]);
   const [trail, setTrail] = useState<InspectedSymbolState[]>([]);
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -144,6 +145,7 @@ export function CodegraphView({
               limit: 25,
             });
         setHits(res.hits);
+        setMobilePane("list");
         const first = res.hits[0];
         if (first) {
           const targetProjectKey =
@@ -256,6 +258,7 @@ export function CodegraphView({
       }
       setHits([]);
       setTrail([]);
+      setMobilePane("list");
       onRefresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -309,6 +312,7 @@ export function CodegraphView({
         }
         return [nextState];
       });
+      setMobilePane("detail");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -330,8 +334,14 @@ export function CodegraphView({
         </Alert>
       ) : null}
 
-      <Card>
-        <CardHeader className="space-y-2.5 pb-2">
+      <Card className="min-w-0 overflow-hidden">
+        <CardHeader
+          className={
+            mobilePane === "detail" && currentSymbol
+              ? "hidden min-w-0 space-y-2.5 pb-2 lg:flex lg:flex-col"
+              : "min-w-0 space-y-2.5 pb-2"
+          }
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-sm font-semibold">
@@ -443,24 +453,28 @@ export function CodegraphView({
                 value={activeWorktree?.worktreeKey ?? ""}
                 onValueChange={setSelectedWorktreeKey}
               >
-                <SelectTrigger className="h-8 w-full text-xs sm:w-64">
+                <SelectTrigger className="h-8 w-full min-w-0 text-xs sm:w-64">
                   <SelectValue placeholder="选择 Worktree..." />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
-                  {worktrees.map((wt) => (
-                    <SelectItem
-                      key={wt.worktreeKey}
-                      value={wt.worktreeKey}
-                      className="text-xs"
-                    >
-                      {wt.branch ?? "HEAD"} · {wt.path}
-                    </SelectItem>
-                  ))}
+                  {worktrees.map((wt) => {
+                    const folderName =
+                      wt.path.split("/").filter(Boolean).at(-1) ?? wt.path;
+                    return (
+                      <SelectItem
+                        key={wt.worktreeKey}
+                        value={wt.worktreeKey}
+                        className="text-xs"
+                      >
+                        {wt.branch ?? "HEAD"} · {folderName}
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
             )}
 
-            <div className="flex min-w-[220px] flex-1 gap-1.5">
+            <div className="flex w-full min-w-0 flex-1 gap-1.5 sm:min-w-[220px]">
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -496,23 +510,37 @@ export function CodegraphView({
           </div>
 
           {!isComposite && activeWorktree ? (
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span>沙盒目标:</span>
-              <TruncateStart className="max-w-md font-mono">
-                {activeWorktree.path}
-              </TruncateStart>
+            <div className="flex w-full min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="shrink-0">沙盒目标:</span>
+              <span
+                className="min-w-0 flex-1 truncate font-mono sm:max-w-md"
+                title={activeWorktree.path}
+              >
+                {activeWorktree.path.replace(/^\/(?:Users|home)\/[^/]+/u, "~")}
+              </span>
             </div>
           ) : selectedMember ? (
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span>成员仓路径 ({selectedMember.effectiveRole}):</span>
-              <TruncateStart className="max-w-md font-mono">
-                {selectedMember.memberPath}
-              </TruncateStart>
+            <div className="flex w-full min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="shrink-0">
+                成员仓路径 ({selectedMember.effectiveRole}):
+              </span>
+              <span
+                className="min-w-0 flex-1 truncate font-mono sm:max-w-md"
+                title={selectedMember.memberPath}
+              >
+                {selectedMember.memberPath.replace(/^\/(?:Users|home)\/[^/]+/u, "~")}
+              </span>
             </div>
           ) : null}
         </CardHeader>
 
-        <CardContent className="space-y-3">
+        <CardContent
+          className={
+            mobilePane === "detail" && currentSymbol
+              ? "space-y-3 p-3 lg:p-6 lg:pt-0"
+              : "space-y-3"
+          }
+        >
           {actionError ? (
             <Alert variant="destructive">
               <AlertTitle className="text-xs">CodeGraph 操作失败</AlertTitle>
@@ -522,13 +550,20 @@ export function CodegraphView({
 
           <div className="grid gap-4 lg:grid-cols-12">
             {/* Click-to-Inspect Symbol Hit List */}
-            <div className="lg:col-span-5">
+            <div
+              className={
+                mobilePane === "detail" && currentSymbol
+                  ? "hidden min-w-0 lg:col-span-5 lg:block"
+                  : "min-w-0 lg:col-span-5"
+              }
+            >
               <ScrollArea
                 viewportProps={{
-                  className: "max-h-[calc(100dvh-22rem)] h-auto overscroll-contain",
+                  className:
+                    "h-auto lg:max-h-[calc(100dvh-22rem)] lg:overscroll-contain",
                 }}
               >
-                <div className="space-y-1.5 pr-3">
+                <div className="space-y-1.5 lg:pr-3">
                   {hits.length === 0 ? (
                     <EmptyState
                       icon="Code"
@@ -556,10 +591,10 @@ export function CodegraphView({
                               "replace",
                             )
                           }
-                          className="h-auto w-full flex-col items-stretch justify-start gap-1 p-2.5 text-left font-normal"
+                          className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 overflow-hidden p-2.5 text-left font-normal"
                         >
-                          <div className="flex w-full items-center justify-between gap-2">
-                            <span className="truncate font-mono text-xs font-semibold text-foreground">
+                          <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-foreground">
                               {hit.name}
                             </span>
                             <div className="flex shrink-0 items-center gap-1">
@@ -574,9 +609,13 @@ export function CodegraphView({
                               <Pill variant="outline" size="sm">
                                 {hit.kind}
                               </Pill>
+                              <Icon
+                                name="ChevronRight"
+                                className="size-3.5 text-muted-foreground lg:hidden"
+                              />
                             </div>
                           </div>
-                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          <div className="w-full min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                             {hit.filePath}:{hit.startLine}
                           </div>
                         </Button>
@@ -588,10 +627,27 @@ export function CodegraphView({
             </div>
 
             {/* Source & Call-Graph Inspector with Trail Breadcrumbs */}
-            <div className="space-y-3 lg:col-span-7">
+            <div
+              className={
+                mobilePane === "list"
+                  ? "hidden min-w-0 space-y-3 lg:col-span-7 lg:block"
+                  : "min-w-0 space-y-3 lg:col-span-7"
+              }
+            >
               {currentSymbol ? (
-                <Card>
-                  <CardHeader className="space-y-2 pb-2">
+                <Card className="min-w-0 overflow-hidden border-0 shadow-none lg:border lg:shadow-xs">
+                  <CardHeader className="space-y-2 p-0 pb-3 lg:p-6 lg:pb-2">
+                    <div className="flex items-center lg:hidden">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs text-muted-foreground"
+                        onClick={() => setMobilePane("list")}
+                      >
+                        <Icon name="ChevronLeft" className="mr-1 size-3.5" />
+                        返回搜索结果 ({hits.length})
+                      </Button>
+                    </div>
                     {/* Call-Chain Breadcrumb Stack */}
                     {trail.length > 1 ? (
                       <div className="flex flex-wrap items-center gap-1 text-[11px]">
@@ -600,22 +656,22 @@ export function CodegraphView({
                           return (
                             <span
                               key={step.symbol.id}
-                              className="inline-flex items-center gap-1"
+                              className="inline-flex max-w-full items-center gap-1"
                             >
                               {idx > 0 ? (
                                 <Icon
                                   name="ChevronRight"
-                                  className="size-3 text-muted-foreground"
+                                  className="size-3 shrink-0 text-muted-foreground"
                                 />
                               ) : null}
                               <Button
                                 size="sm"
                                 variant={isLast ? "secondary" : "ghost"}
                                 disabled={isLast}
-                                className="h-5 px-1.5 font-mono text-[10px]"
+                                className="h-6 max-w-full px-1.5 font-mono text-[10px]"
                                 onClick={() => setTrail((prev) => prev.slice(0, idx + 1))}
                               >
-                                {step.symbol.name}
+                                <span className="truncate">{step.symbol.name}</span>
                               </Button>
                             </span>
                           );
@@ -623,19 +679,19 @@ export function CodegraphView({
                       </div>
                     ) : null}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <CardTitle className="truncate font-mono text-sm">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 flex-1">
+                        <CardTitle className="break-words font-mono text-sm leading-snug [overflow-wrap:anywhere]">
                           {currentSymbol.symbol.name}
                         </CardTitle>
-                        <CardDescription className="font-mono text-xs">
+                        <CardDescription className="mt-0.5 break-all font-mono text-xs">
                           {currentSymbol.symbol.filePath}:
                           {currentSymbol.symbol.startLine}-
                           {currentSymbol.symbol.endLine}
                         </CardDescription>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <Button
                           size="sm"
                           variant="ghost"
@@ -704,10 +760,10 @@ export function CodegraphView({
                     </div>
                   </CardHeader>
 
-                  <CardContent className="space-y-3">
-                    <div className="max-h-64 overflow-auto rounded border border-border">
+                  <CardContent className="space-y-3 p-0 lg:p-6 lg:pt-0">
+                    <div className="max-h-72 overflow-auto rounded border border-border">
                       <SourceCode
-                        content={currentSymbol.symbol.content}
+                        content={dedentCodeSnippet(currentSymbol.symbol.content)}
                         path={currentSymbol.symbol.filePath}
                       />
                     </div>
@@ -742,13 +798,13 @@ export function CodegraphView({
                                   "push",
                                 )
                               }
-                              className="h-auto w-full flex-wrap justify-between gap-1.5 px-2.5 py-1.5 text-left text-xs font-normal"
+                              className="h-auto w-full min-w-0 flex-wrap justify-between gap-1.5 overflow-hidden px-2.5 py-1.5 text-left text-xs font-normal"
                             >
-                              <span className="flex items-center gap-1.5 font-mono font-medium">
-                                <Icon name="ArrowRight" className="size-3 text-muted-foreground" />
-                                {n.name}
+                              <span className="flex min-w-0 items-center gap-1.5 font-mono font-medium">
+                                <Icon name="ArrowRight" className="size-3 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{n.name}</span>
                               </span>
-                              <span className="truncate font-mono text-[11px] text-muted-foreground">
+                              <span className="max-w-full truncate font-mono text-[11px] text-muted-foreground">
                                 {n.edgeKind} · {n.filePath}:{n.startLine}
                               </span>
                             </Button>

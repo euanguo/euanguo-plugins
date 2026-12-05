@@ -150,3 +150,64 @@
 [data-radix-popper-content-wrapper]:has([data-bb-plugin="evolve"]) {
   z-index: 80 !important;
 }
+
+/* Single-row touch-scrollable tab strip (no ugly multi-row pill wrapping on mobile) */
+.evolve-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.evolve-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Soft horizontal fade masks when the single-row tab strip overflows */
+.evolve-tabs-fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.evolve-tabs-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+}
+
+.evolve-tabs-fade-both {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+/* Safe Markdown/prose containment on narrow viewports */
+.evolve-prose-safe {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.evolve-prose-safe pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.evolve-prose-safe table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.evolve-prose-safe code {
+  overflow-wrap: anywhere;
+}

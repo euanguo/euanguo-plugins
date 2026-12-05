@@ -228,7 +228,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
 
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Rule Overlays Manager */}
-        <Card className="min-w-0 lg:col-span-7">
+        <Card className="min-w-0 overflow-hidden lg:col-span-7">
           <CardHeader className="space-y-2 pb-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -278,8 +278,8 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                         : "space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-3 text-xs opacity-75"
                     }
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <Switch
                           checked={ov.enabled}
                           disabled={rowBusy}
@@ -292,7 +292,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                           <Button
                             size="icon"
                             variant="ghost"
-                            className="size-4"
+                            className="size-6 sm:size-4"
                             disabled={rowBusy || ov.priority <= 0}
                             aria-label="降低优先级"
                             onClick={() =>
@@ -307,7 +307,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                           <Button
                             size="icon"
                             variant="ghost"
-                            className="size-4"
+                            className="size-6 sm:size-4"
                             disabled={rowBusy || ov.priority >= 100}
                             aria-label="提高优先级"
                             onClick={() =>
@@ -317,7 +317,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                             <Icon name="ChevronUp" className="size-3" />
                           </Button>
                         </div>
-                        <span className="truncate text-sm font-medium text-foreground">
+                        <span className="min-w-0 break-words text-sm font-medium text-foreground [overflow-wrap:anywhere]">
                           {ov.title}
                         </span>
                       </div>
@@ -342,7 +342,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                         </Button>
                       </div>
                     </div>
-                    <p className="whitespace-pre-wrap pl-1 text-xs leading-relaxed text-muted-foreground">
+                    <p className="whitespace-pre-wrap break-words pl-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                       {ov.content}
                     </p>
                     {ov.scopePaths.length > 0 ? (
@@ -362,7 +362,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
         </Card>
 
         {/* Authoritative Effective Context Preview (Rendered from real backend runtime-context.ts) */}
-        <Card className="min-w-0 lg:col-span-5">
+        <Card className="min-w-0 overflow-hidden lg:col-span-5">
           <CardHeader className="space-y-2 pb-2">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-sm font-semibold">
@@ -381,7 +381,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
               </Button>
             </div>
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
                 <span>
                   {effectivePreview.activeOverlayCount} 规则 ·{" "}
                   {effectivePreview.wikiConstraintCount} Wiki 约束 ·{" "}
@@ -399,10 +399,11 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
             <ScrollArea
               className="rounded-md border border-border bg-muted/30"
               viewportProps={{
-                className: "max-h-[380px] h-auto overscroll-contain p-3",
+                className:
+                  "max-h-72 h-auto p-3 lg:max-h-[420px] lg:overscroll-contain",
               }}
             >
-              <div className="prose prose-sm max-w-none text-xs text-foreground dark:prose-invert">
+              <div className="evolve-prose-safe prose prose-sm max-w-none text-xs text-foreground dark:prose-invert">
                 <Markdown content={effectivePreview.instructions} />
               </div>
             </ScrollArea>
@@ -411,10 +412,10 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
       </div>
 
       {/* Bundled Evolve Skills Directory (Structured Bilingual Cards + Copy Command) */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="space-y-2 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <CardTitle className="text-sm font-semibold">
                 内置 Evolve Skills ({filteredSkills.length}/{skills.length})
               </CardTitle>
@@ -422,12 +423,12 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                 随上游 v0.10.0 同步并钉扎于外置私有 Git 仓，点击即可复制斜杠触发指令
               </CardDescription>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
               <Input
                 value={skillFilter}
                 onChange={(e) => setSkillFilter(e.target.value)}
                 placeholder="筛选技能名或用途..."
-                className="h-7 w-44 text-xs"
+                className="h-8 w-full text-xs sm:h-7 sm:w-44"
               />
               {[
                 { id: "all", label: "全部" },
@@ -452,26 +453,26 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
           {filteredSkills.length === 0 ? (
             <EmptyState icon="Workflow" message="未找到匹配的 Skill。" />
           ) : (
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {filteredSkills.map((sk) => {
                 const parsed = splitBilingualDescription(sk.description);
                 const triggerCmd = `/${sk.name}`;
                 return (
                   <div
                     key={sk.name}
-                    className="flex flex-col justify-between gap-2 rounded-md border border-border/90 p-3 text-xs transition-colors hover:border-foreground/30"
+                    className="flex min-w-0 flex-col justify-between gap-2 overflow-hidden rounded-md border border-border/90 p-3 text-xs transition-colors hover:border-foreground/30"
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-start justify-between gap-1.5">
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-xs font-semibold text-foreground">
+                            <span className="break-all font-mono text-xs font-semibold text-foreground">
                               {sk.name}
                             </span>
                             {parsed.tag ? (
                               <Badge
                                 variant="secondary"
-                                className="px-1.5 py-0 text-[10px]"
+                                className="shrink-0 px-1.5 py-0 text-[10px]"
                               >
                                 {parsed.tag}
                               </Badge>
@@ -481,14 +482,16 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-6 shrink-0 px-1.5 font-mono text-[10px]"
+                          className="h-6 max-w-full shrink-0 px-1.5 font-mono text-[10px]"
                           onClick={() => void handleCopy(sk.name, triggerCmd)}
                         >
-                          <Icon name="Copy" className="mr-1 size-3" />
-                          {copiedKey === sk.name ? "已复制" : triggerCmd}
+                          <Icon name="Copy" className="mr-1 size-3 shrink-0" />
+                          <span className="truncate">
+                            {copiedKey === sk.name ? "已复制" : triggerCmd}
+                          </span>
                         </Button>
                       </div>
-                      <p className="text-xs leading-relaxed text-foreground/90">
+                      <p className="break-words text-xs leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
                         {parsed.zhSummary}
                       </p>
                       {parsed.enDetail ? (

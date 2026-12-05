@@ -73,6 +73,62 @@ export function parseCandidateWikiRelations(
   return out;
 }
 
+/**
+ * Removes redundant `"<truncated prefix>: <full text>"` prefixes produced when a
+ * candidate's auto-truncated title was concatenated with its own full content.
+ */
+export function cleanDuplicateMemoryPrefix(text: string): string {
+  const trimmed = text.trim();
+  const sepMatch = /^(.{10,120}?)(?:…|\.{3})?\s*[:：]\s+([\s\S]+)$/u.exec(trimmed);
+  if (!sepMatch) return text;
+  const rawPrefix = (sepMatch[1] ?? "").trim();
+  const body = (sepMatch[2] ?? "").trim();
+  if (!rawPrefix || body.length <= rawPrefix.length) return text;
+  const normalizedPrefix = rawPrefix.replace(/[\s….,;:!?，。；：！？]+$/gu, "");
+  if (normalizedPrefix.length >= 10 && body.startsWith(normalizedPrefix)) {
+    return body;
+  }
+  return text;
+}
+
+/**
+ * Formats long technical identifiers (e.g. `candidate:<64-char-hash>`) into
+ * readable compact labels so badges/buttons never blow out mobile viewports.
+ */
+export function formatCompactTargetId(id: string, maxLen = 28): string {
+  if (id.length <= maxLen) return id;
+  const colonIdx = id.indexOf(":");
+  if (colonIdx > 0 && colonIdx < 16) {
+    const prefix = id.slice(0, colonIdx + 1);
+    const rest = id.slice(colonIdx + 1);
+    if (rest.length > 14) {
+      return `${prefix}${rest.slice(0, 8)}…${rest.slice(-4)}`;
+    }
+  }
+  const head = Math.max(8, Math.floor((maxLen - 1) * 0.65));
+  const tail = Math.max(4, maxLen - head - 1);
+  return `${id.slice(0, head)}…${id.slice(-tail)}`;
+}
+
+/**
+ * Strips shared leading indentation from extracted AST symbol bodies so narrow
+ * mobile code previews don't waste horizontal space on outer class/block tabs.
+ */
+export function dedentCodeSnippet(code: string): string {
+  const lines = code.split("\n");
+  let minIndent = Number.POSITIVE_INFINITY;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const match = /^([ \t]*)/u.exec(line);
+    const indentLen = match?.[1]?.length ?? 0;
+    if (indentLen < minIndent) minIndent = indentLen;
+  }
+  if (!Number.isFinite(minIndent) || minIndent <= 0) return code;
+  return lines
+    .map((line) => (line.trim() ? line.slice(minIndent) : ""))
+    .join("\n");
+}
+
 export function getKindMeta(kind: string): {
   readonly label: string;
   readonly shortLabel: string;

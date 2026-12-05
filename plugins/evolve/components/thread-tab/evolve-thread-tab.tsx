@@ -34,6 +34,7 @@ import type {
   WikiPageSummaryDto,
 } from "../../lib/schemas/evolve.ts";
 import {
+  cleanDuplicateMemoryPrefix,
   codegraphStatusLabel,
   copyToClipboard,
   formatRelativeTime,
@@ -270,7 +271,7 @@ export function EvolveThreadTab({
             <Button
               size="icon"
               variant="ghost"
-              className="size-6"
+              className="size-7 sm:size-6"
               aria-label="刷新上下文快照"
               disabled={ctx.refreshing}
               onClick={ctx.refresh}
@@ -283,7 +284,7 @@ export function EvolveThreadTab({
             <Button
               size="sm"
               variant="secondary"
-              className="h-6 px-2 text-[11px]"
+              className="h-7 px-2 text-[11px] sm:h-6"
               disabled={busyAction !== null || !snap?.projectEnabled}
               onClick={() => void handleCloseoutNow()}
             >
@@ -300,7 +301,7 @@ export function EvolveThreadTab({
             <Button
               size="icon"
               variant="ghost"
-              className="size-6"
+              className="size-7 sm:size-6"
               aria-label="打开完整 Evolve 工作台"
               onClick={() => handleOpenWorkbench("overview")}
             >
@@ -528,7 +529,9 @@ export function EvolveThreadTab({
                                     className="size-5 text-muted-foreground"
                                     aria-label="复制全文"
                                     onClick={() => {
-                                      void copyToClipboard(m.content).then((ok) =>
+                                      void copyToClipboard(
+                                        cleanDuplicateMemoryPrefix(m.content),
+                                      ).then((ok) =>
                                         setStatusNote({
                                           tone: ok ? "ok" : "error",
                                           text: ok ? "已复制完整记忆文本" : "复制失败",
@@ -542,14 +545,18 @@ export function EvolveThreadTab({
                                     size="sm"
                                     variant="ghost"
                                     className="h-5 px-1.5 text-[10px]"
-                                    onClick={() => insertIntoChat(m.content)}
+                                    onClick={() =>
+                                      insertIntoChat(
+                                        cleanDuplicateMemoryPrefix(m.content),
+                                      )
+                                    }
                                   >
                                     插入
                                   </Button>
                                 </div>
                               </div>
                               <ExpandableText
-                                text={m.content}
+                                text={cleanDuplicateMemoryPrefix(m.content)}
                                 lines={3}
                                 className="text-[11px] leading-relaxed text-foreground/90"
                               />
@@ -621,7 +628,9 @@ export function EvolveThreadTab({
                                 className="size-5 text-muted-foreground"
                                 aria-label="复制全文"
                                 onClick={() => {
-                                  void copyToClipboard(hit.content).then((ok) =>
+                                  void copyToClipboard(
+                                    cleanDuplicateMemoryPrefix(hit.content),
+                                  ).then((ok) =>
                                     setStatusNote({
                                       tone: ok ? "ok" : "error",
                                       text: ok ? "已复制完整记忆文本" : "复制失败",
@@ -635,14 +644,18 @@ export function EvolveThreadTab({
                                 size="sm"
                                 variant="ghost"
                                 className="h-5 px-1.5 text-[10px]"
-                                onClick={() => insertIntoChat(hit.content)}
+                                onClick={() =>
+                                  insertIntoChat(
+                                    cleanDuplicateMemoryPrefix(hit.content),
+                                  )
+                                }
                               >
                                 插入输入框
                               </Button>
                             </div>
                           </div>
                           <ExpandableText
-                            text={hit.content}
+                            text={cleanDuplicateMemoryPrefix(hit.content)}
                             lines={2}
                             className="mt-1 text-[11px] leading-relaxed text-foreground/90"
                           />
@@ -920,7 +933,7 @@ export function EvolveThreadTab({
                       复制
                     </Button>
                   </div>
-                  <div className="max-h-64 overflow-auto rounded-md border border-border bg-muted/35 p-2 text-[11px] leading-relaxed">
+                  <div className="evolve-prose-safe max-h-64 overflow-auto rounded-md border border-border bg-muted/35 p-2 text-[11px] leading-relaxed">
                     <Markdown content={snap.injectedInstructions} />
                   </div>
                 </div>

@@ -3,6 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  cleanDuplicateMemoryPrefix,
+  dedentCodeSnippet,
+  formatCompactTargetId,
+} from "../lib/ui/format.ts";
+import {
   coalesceDecision,
   REALTIME_COALESCE_MS,
 } from "../lib/ui/realtime-coalesce.ts";
@@ -88,6 +93,11 @@ describe("evolve UI routing & realtime coalescing", () => {
         /name=["']RefreshCw["']/u,
         `${path.basename(file)} must use BB built-in icon names instead of RefreshCw`,
       );
+      assert.doesNotMatch(
+        src,
+        /<DropdownMenuItem\b[^>]*\bonClick=/u,
+        `${path.basename(file)} must use onSelect on DropdownMenuItem (onClick is ignored in @bb-ui compact mobile bottom-sheet menus)`,
+      );
     }
 
     const workbenchSrc = readFileSync(
@@ -137,6 +147,7 @@ describe("evolve UI routing & realtime coalescing", () => {
       "workbench/memory-view.tsx",
       "workbench/rules-skills-view.tsx",
       "workbench/health-view.tsx",
+      "workbench/sessions-view.tsx",
     ]) {
       const content = readFileSync(path.join(componentsRoot, relPath), "utf8");
       assert.match(
@@ -145,5 +156,32 @@ describe("evolve UI routing & realtime coalescing", () => {
         `${relPath} must use ExpandableText so clamped entries can be expanded in place`,
       );
     }
+  });
+
+  it("deduplicates auto-truncated memory prefixes and compacts long technical IDs", () => {
+    assert.equal(
+      cleanDuplicateMemoryPrefix(
+        "Use shared UI tokens across plugins: Use shared UI tokens across plugins for theme parity.",
+      ),
+      "Use shared UI tokens across plugins for theme parity.",
+    );
+    assert.equal(
+      cleanDuplicateMemoryPrefix(
+        "短标题: 这是一条标题与正文语义不同的架构决策。",
+      ),
+      "短标题: 这是一条标题与正文语义不同的架构决策。",
+    );
+    assert.equal(
+      formatCompactTargetId(
+        "candidate:0123456789abcdef0123456789abcdef0123456789abcdef",
+        26,
+      ),
+      "candidate:01234567…cdef",
+    );
+    assert.equal(formatCompactTargetId("entries/auth-flow", 26), "entries/auth-flow");
+    assert.equal(
+      dedentCodeSnippet("    function demo() {\n      return 1;\n    }"),
+      "function demo() {\n  return 1;\n}",
+    );
   });
 });

@@ -54,6 +54,7 @@ import type {
   MemoryItemDto,
 } from "../../lib/schemas/evolve.ts";
 import {
+  cleanDuplicateMemoryPrefix,
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
@@ -521,7 +522,7 @@ export function MemoryView({
       ) : null}
 
       {/* Section 1: Pending Candidate Triage Queue (with Multi-Select Batch & Inline Edit) */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -737,69 +738,71 @@ export function MemoryView({
                     </div>
                   ) : (
                     <>
-                      <div className="flex items-start gap-2.5">
-                        <Checkbox
-                          checked={isSelected}
-                          onCheckedChange={(v) =>
-                            toggleSelectOne(cand.id, Boolean(v))
-                          }
-                          aria-label={`选择候选 ${cand.title}`}
-                          className="mt-0.5"
-                        />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge
-                              variant="outline"
-                              className={`px-1.5 py-0 text-[10px] ${kindMeta.badgeClass}`}
-                            >
-                              {kindMeta.shortLabel}
-                            </Badge>
-                            {parseCandidateWikiRelations(cand.evidence).map((rel) => (
-                              <Badge
-                                key={`${rel.relation}:${rel.entryId}`}
-                                variant="outline"
-                                className={
-                                  rel.relation === "conflict"
-                                    ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
-                                    : "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
-                                }
-                              >
-                                {rel.relation === "conflict"
-                                  ? "Wiki 冲突"
-                                  : rel.relation === "overlap"
-                                    ? "Wiki 重叠"
-                                    : "已有 Wiki"}
-                                : {rel.entryId}
-                              </Badge>
-                            ))}
-                            <span className="break-words text-sm font-medium text-foreground">
-                              {cand.title}
-                            </span>
-                            <span className="text-[10px] text-muted-foreground">
-                              {formatRelativeTime(cand.createdAt)}
-                            </span>
-                          </div>
-                          <ExpandableText
-                            text={cand.content}
-                            lines={4}
-                            className="text-xs leading-relaxed text-muted-foreground"
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-2.5">
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <Checkbox
+                            checked={isSelected}
+                            onCheckedChange={(v) =>
+                              toggleSelectOne(cand.id, Boolean(v))
+                            }
+                            aria-label={`选择候选 ${cand.title}`}
+                            className="mt-0.5 shrink-0"
                           />
-                          {cand.kind === "deterministic_check" ? (
-                            <div className="text-[11px] text-muted-foreground">
-                              上游路由建议：此类确定性门禁应优先落地为代码 / Lint / 测试 / Hook，而非仅写入提示词规则。
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={`px-1.5 py-0 text-[10px] ${kindMeta.badgeClass}`}
+                              >
+                                {kindMeta.shortLabel}
+                              </Badge>
+                              {parseCandidateWikiRelations(cand.evidence).map((rel) => (
+                                <Badge
+                                  key={`${rel.relation}:${rel.entryId}`}
+                                  variant="outline"
+                                  className={
+                                    rel.relation === "conflict"
+                                      ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                                      : "evolve-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                                  }
+                                >
+                                  {rel.relation === "conflict"
+                                    ? "Wiki 冲突"
+                                    : rel.relation === "overlap"
+                                      ? "Wiki 重叠"
+                                      : "已有 Wiki"}
+                                  : {rel.entryId}
+                                </Badge>
+                              ))}
+                              <span className="break-words text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                                {cand.title}
+                              </span>
+                              <span className="text-[10px] text-muted-foreground">
+                                {formatRelativeTime(cand.createdAt)}
+                              </span>
                             </div>
-                          ) : cand.kind === "workflow_issue" ? (
-                            <div className="text-[11px] text-muted-foreground">
-                              上游路由建议：此类流程缺口适合交由 <code className="font-mono">/workflow-evolve</code> 迭代对应 Skill。
-                            </div>
-                          ) : null}
-                          {cand.evidence ? (
-                            <div className="truncate font-mono text-[10px] text-muted-foreground/80">
-                              依据: {cand.evidence}
-                            </div>
-                          ) : null}
+                            <ExpandableText
+                              text={cand.content}
+                              lines={4}
+                              className="text-xs leading-relaxed text-muted-foreground"
+                            />
+                            {cand.kind === "deterministic_check" ? (
+                              <div className="text-[11px] text-muted-foreground">
+                                上游路由建议：此类确定性门禁应优先落地为代码 / Lint / 测试 / Hook，而非仅写入提示词规则。
+                              </div>
+                            ) : cand.kind === "workflow_issue" ? (
+                              <div className="text-[11px] text-muted-foreground">
+                                上游路由建议：此类流程缺口适合交由 <code className="font-mono">/workflow-evolve</code> 迭代对应 Skill。
+                              </div>
+                            ) : null}
+                            {cand.evidence ? (
+                              <div className="line-clamp-2 break-all font-mono text-[10px] text-muted-foreground/80">
+                                依据: {cand.evidence}
+                              </div>
+                            ) : null}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 items-center justify-end gap-1 sm:justify-start">
                           {cand.threadId ? (
                             <Button
                               size="sm"
@@ -827,7 +830,7 @@ export function MemoryView({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pl-0 pt-0.5 sm:pl-6">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Button
                             size="sm"
@@ -902,7 +905,7 @@ export function MemoryView({
                               }))
                             }
                           >
-                            <SelectTrigger className="h-7 w-44 text-[11px]">
+                            <SelectTrigger className="h-7 w-full text-[11px] sm:w-44">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent data-bb-plugin="evolve">
@@ -993,7 +996,7 @@ export function MemoryView({
       </Card>
 
       {/* Section 2: Working Memory Explorer (Live Debounced Search + Inline Quick Add + Edit/Promote/Archive) */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="space-y-2.5 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1175,7 +1178,7 @@ export function MemoryView({
                       </span>
                     </div>
                     <ExpandableText
-                      text={mem.content}
+                      text={cleanDuplicateMemoryPrefix(mem.content)}
                       lines={4}
                       defaultExpanded={isHighlighted}
                       className="text-sm leading-relaxed text-foreground"
@@ -1204,21 +1207,25 @@ export function MemoryView({
                           <Icon name="MoreHorizontal" className="size-3.5" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" data-bb-plugin="evolve">
+                      <DropdownMenuContent
+                        align="end"
+                        mobileTitle="记忆操作"
+                        data-bb-plugin="evolve"
+                      >
                         <DropdownMenuItem
-                          onClick={() => void handlePromoteMemory(mem, "overlay")}
+                          onSelect={() => void handlePromoteMemory(mem, "overlay")}
                         >
                           <Icon name="SlidersHorizontal" className="mr-2 size-3.5" />
                           升格为 Rule Overlay
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onClick={() => void handlePromoteMemory(mem, "wiki")}
+                          onSelect={() => void handlePromoteMemory(mem, "wiki")}
                         >
                           <Icon name="FileText" className="mr-2 size-3.5" />
                           沉淀为 Wiki 条目
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onClick={() => {
+                          onSelect={() => {
                             void copyToClipboard(mem.content).then((ok) => {
                               if (ok) {
                                 setFeedback({ tone: "ok", text: "已复制记忆内容" });
@@ -1230,7 +1237,7 @@ export function MemoryView({
                           复制正文
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onClick={() => void handleArchiveMemory(mem)}
+                          onSelect={() => void handleArchiveMemory(mem)}
                         >
                           <Icon name="Archive" className="mr-2 size-3.5" />
                           归档（暂停注入）
@@ -1238,7 +1245,9 @@ export function MemoryView({
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           className="text-destructive focus:text-destructive"
-                          onClick={() => setDeleteTarget(mem)}
+                          onSelect={() => {
+                            setTimeout(() => setDeleteTarget(mem), 0);
+                          }}
                         >
                           <Icon name="Trash2" className="mr-2 size-3.5" />
                           永久删除

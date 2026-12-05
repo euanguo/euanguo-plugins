@@ -6,7 +6,6 @@ import { Button } from "@bb-ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@bb-ui/card";
@@ -36,6 +35,7 @@ import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
 import type { WorkflowSessionDto } from "../../lib/schemas/evolve.ts";
 import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { ExpandableText } from "../ui/expandable-text.tsx";
 
 interface SessionsViewProps {
   readonly detail: ProjectDetailData;
@@ -199,7 +199,7 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {filteredSessions.map((sess) => {
             const doneSteps = sess.steps.filter(
               (s) => s.status === "completed" || s.status === "done",
@@ -211,28 +211,30 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                 : Math.round((doneSteps / totalSteps) * 100);
 
             return (
-              <Card key={sess.id}>
-                <CardHeader className="space-y-2 pb-2">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
+              <Card key={sess.id} className="min-w-0 overflow-hidden">
+                <CardHeader className="min-w-0 space-y-2 pb-2">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant={sess.status === "open" ? "default" : "secondary"}
                           className={
                             sess.status === "open"
-                              ? "evolve-badge-success border-0 px-1.5 py-0 text-[10px]"
-                              : "px-1.5 py-0 text-[10px]"
+                              ? "evolve-badge-success shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                              : "shrink-0 px-1.5 py-0 text-[10px]"
                           }
                         >
                           {sess.status === "open" ? "进行中" : "已完成"}
                         </Badge>
-                        <CardTitle className="text-sm font-semibold">
+                        <CardTitle className="min-w-0 break-words text-sm font-semibold leading-snug [overflow-wrap:anywhere]">
                           {sess.objective}
                         </CardTitle>
                       </div>
-                      <CardDescription className="text-xs">
-                        验收：{sess.definitionOfDone}
-                      </CardDescription>
+                      <ExpandableText
+                        text={`验收：${sess.definitionOfDone}`}
+                        lines={3}
+                        className="text-xs leading-relaxed text-muted-foreground"
+                      />
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -260,8 +262,8 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-                    <Progress value={pct} className="h-1.5 flex-1" />
+                  <div className="flex flex-col gap-1 text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
+                    <Progress value={pct} className="h-1.5 w-full sm:flex-1" />
                     <span className="evolve-tabular shrink-0 font-mono">
                       {doneSteps}/{sess.steps.length} 步骤 · {sess.runCount} runs ·{" "}
                       {formatRelativeTime(sess.completedAt ?? sess.createdAt)}
@@ -269,27 +271,32 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                   </div>
                 </CardHeader>
 
-                <CardContent className="flex flex-wrap items-center justify-between gap-2 pt-0">
-                  <div className="flex flex-wrap gap-1.5">
+                <CardContent className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0">
+                  <div className="flex min-w-0 flex-wrap gap-1.5">
                     {sess.steps.map((st) => (
                       <div
                         key={st.id}
-                        className="flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs"
+                        className="flex max-w-full items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs"
                       >
-                        <span className="font-mono text-[11px]">{st.command}</span>
-                        <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                        <span className="truncate font-mono text-[11px]">
+                          {st.command}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 px-1 py-0 text-[10px]"
+                        >
                           {st.status}
                         </Badge>
                       </div>
                     ))}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                     {sess.continuationAction ? (
-                      <Pill variant="outline" size="sm">
+                      <Pill variant="outline" size="sm" className="max-w-full truncate">
                         next: {sess.continuationAction}
                       </Pill>
                     ) : null}
-                    <code className="font-mono">{sess.id}</code>
+                    <code className="break-all font-mono">{sess.id}</code>
                   </div>
                 </CardContent>
               </Card>

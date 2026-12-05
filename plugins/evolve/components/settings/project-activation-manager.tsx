@@ -32,6 +32,7 @@ interface ProjectActivationManagerProps {
   readonly projects: readonly ProjectSummary[];
   readonly onUpdated: () => void;
   readonly maxListHeightClass?: string;
+  readonly containedScroll?: boolean;
 }
 
 export function ProjectActivationManager({
@@ -39,6 +40,7 @@ export function ProjectActivationManager({
   projects,
   onUpdated,
   maxListHeightClass = "max-h-72",
+  containedScroll = false,
 }: ProjectActivationManagerProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const [filter, setFilter] = useState("");
@@ -127,7 +129,7 @@ export function ProjectActivationManager({
       </SettingsRowList>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative min-w-[180px] flex-1">
+        <div className="relative min-w-0 flex-1 sm:min-w-[180px]">
           <Input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -180,7 +182,9 @@ export function ProjectActivationManager({
         <ScrollArea
           className="rounded-md border border-border"
           viewportProps={{
-            className: `${maxListHeightClass} h-auto overscroll-contain`,
+            className: containedScroll
+              ? `${maxListHeightClass} h-auto overscroll-contain`
+              : `${maxListHeightClass} h-auto`,
           }}
         >
           <div className="divide-y divide-border/70">

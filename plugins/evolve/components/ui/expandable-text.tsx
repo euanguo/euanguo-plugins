@@ -100,7 +100,7 @@ export function ExpandableText({
           }
         }}
         className={[
-          "whitespace-pre-wrap break-words",
+          "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
           !expanded ? CLAMP_CLASS[lines] : "",
           canToggle ? "cursor-pointer" : "",
           className,
@@ -117,7 +117,7 @@ export function ExpandableText({
             e.stopPropagation();
             setExpanded((prev) => !prev);
           }}
-          className="mt-1 inline-flex items-center gap-0.5 text-[10px] font-medium text-primary/90 transition-colors hover:text-primary"
+          className="mt-1 inline-flex min-h-6 items-center gap-0.5 py-0.5 text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
         >
           <span>{expanded ? collapseLabel : expandLabel}</span>
           <Icon

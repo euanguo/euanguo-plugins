@@ -63,7 +63,7 @@ export function EvolveInfoSummaryRow({
       <Button
         variant="ghost"
         size="sm"
-        className="h-auto px-1.5 py-0.5 text-xs font-normal"
+        className="h-auto max-w-full min-w-0 justify-start whitespace-normal break-words px-1.5 py-0.5 text-left text-xs font-normal"
         onClick={() => panel.openTab({ tab: EVOLVE_THREAD_TAB_REF })}
       >
         {data.projectName ?? data.projectKey} · {statusText}

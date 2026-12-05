@@ -249,7 +249,9 @@ flowchart LR
 ### 6.5 桌面与移动端响应式渲染及原生 BB 组件规范
 
 - **移动端与桌面端自适应 + 原生 BB 基础组件**：
-  - `EvolveWorkbenchPage` 外层采用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，顶部提供 `@bb-ui/select` 项目切换与 `开启项目 (X/Y)` 弹窗，桌面端展示 `<Table>`、移动端（`< md`）自动切换卡片视图消除横向溢出；
+  - `EvolveWorkbenchPage` 外层采用 `h-full min-h-0 w-full overflow-y-auto overflow-x-hidden`，顶栏在 `< sm` 移动端合并项目选择器与精简操作按钮消除项目名重复与三行堆叠，主导航 Tab 栏采用单行横向平滑滚动条（`.evolve-no-scrollbar` + 激活项 `scrollIntoView`），避免移动端分段控件折成两排；
+  - `WikiView` 与 `CodegraphView` 在桌面端（`lg:`）保持双栏并列与独立滚动，在移动端（`< lg`）自动切换为「目录/搜索结果 ↔ 正文/源码详情（含返回按钮）」单栏视图并解除嵌套 `overscroll-contain` 滚动锁死；
+  - 所有 `<DropdownMenuItem>` 统一使用 `onSelect`（兼容 `@bb-ui/dropdown-menu` 移动端底部抽屉），所有长 ID/长路径/Markdown 正文通过 `min-w-0`、`overflow-wrap: anywhere`、`.evolve-prose-safe`、`formatCompactTargetId` 与 `ExpandableText` 防溢出与按需展开，并在写入及展示侧自动去重截断标题前缀；
   - `MemoryView` 待审队列支持单条编辑审批以及 `ConfirmDeleteDialog` 二次确认的“全部忽略”批量清理；
   - 全部文本/代码/确认弹窗复用 `@get-bb/plugin-sdk/app` 的 `Markdown`、`experimental_SourceCode`、`experimental_DetailRow`、`experimental_ProviderIcon` 与 `@bb-ui/*`（`ConfirmDeleteDialog`、`SettingsSection`、`Select`、`Switch`、`Alert`、`Button`），禁用手写 `<pre>` 与裸 `<button>`；
   - 通过 `app.experimental_icons.register({ name: "evolve-mark", component: EvolveMarkGlyph })` 统一宿主机槽位与侧栏图标标识，并支持在 [`project-activation-manager.tsx`](../components/settings/project-activation-manager.tsx) / 设置页 / CLI (`bb evolve enable|disable`) 按项目开关 Evolve；
