@@ -1,14 +1,14 @@
 import { useMemo, type CSSProperties } from "react";
 import { useBbContext } from "@get-bb/plugin-sdk/app";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import { useAppearance } from "@/hooks/use-appearance";
+import { useAppearance } from "@/hooks/use-harbor-state";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { Icon } from "@bb-ui/icon";
 import { familyStatusColor } from "@/components/inbox/family-status";
-import { useThreadShelves } from "@/hooks/use-lifecycle";
+import { useThreadShelves } from "@/hooks/use-harbor-state";
 import { useThreadView } from "@/hooks/use-thread-view";
-import { useProjectColors } from "@/hooks/use-project-colors";
-import { useRepoFacts } from "@/hooks/use-repo-facts";
+import { useProjectColors } from "@/hooks/use-harbor-state";
+import { useRepoFacts } from "@/hooks/use-harbor-state";
 import {
   useTitleBarBand,
   type TitleBarBand,

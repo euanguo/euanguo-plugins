@@ -6,7 +6,6 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import plugin from "../server.ts";
 
 import {
-  AGENT_ACCESS_CHANNEL,
   AGENT_ACCESS_KV_KEY,
   AGENT_ACCESS_TIERS,
   DEFAULT_AGENT_ACCESS_TIER,
@@ -16,8 +15,9 @@ import {
   toolsForAccessTier,
   type AgentAccessTier,
 } from "../lib/domain/agent-access.ts";
+import { CONFIG_CHANNEL } from "../lib/realtime-channels.ts";
 import { createAgentAccessStore } from "../lib/stores/agent-access-store.ts";
-import { agentAccessHandlers } from "../server/rpc/settings.ts";
+import { settingsHandlers } from "../server/rpc/settings.ts";
 import { wireAgentTools } from "../lib/agent/wire.ts";
 import type { AgentToolDeps } from "../lib/agent/actions.ts";
 import type { SidebarIndex } from "../lib/agent/index-cache.ts";
@@ -491,22 +491,25 @@ describe("agent-access KV store and RPC handlers", () => {
     assert.equal(store.current(), "read-only");
   });
 
-  it("wires getAgentAccess and setAgentAccess RPC handlers with tag invalidation", async () => {
+  it("wires consolidated agentAccess RPC handler with tag invalidation", async () => {
     const fake = makeFakeBb();
     const agentAccess = createAgentAccessStore(fake.bb);
-    const handlers = agentAccessHandlers({ bb: fake.bb, agentAccess });
+    const handlers = settingsHandlers({
+      bb: fake.bb,
+      agentAccess,
+    } as never);
 
-    assert.deepEqual(await handlers.getAgentAccess({}), {
+    assert.deepEqual(await handlers.agentAccess({ action: "get" }), {
       tier: "read-only",
     });
 
-    const updated = await handlers.setAgentAccess({ tier: "full" });
+    const updated = await handlers.agentAccess({ action: "set", tier: "full" });
     assert.deepEqual(updated, { tier: "full" });
     assert.deepEqual(fake.published, [
-      { channel: AGENT_ACCESS_CHANNEL, payload: { tier: "full" } },
+      { channel: CONFIG_CHANNEL, payload: { scopes: ["agentAccess"] } },
     ]);
     assert.deepEqual(fake.invalidated, [["agentAccess"]]);
-    assert.deepEqual(await handlers.getAgentAccess({}), {
+    assert.deepEqual(await handlers.agentAccess({ action: "get" }), {
       tier: "full",
     });
   });
@@ -580,14 +583,14 @@ describe("agent-access KV store and RPC handlers", () => {
     plugin(fakeServerBb);
     try {
       assert.equal(settingsDefined, false);
-      assert.ok(registeredRpc.getAgentAccess);
-      assert.ok(registeredRpc.setAgentAccess);
-      assert.deepEqual(await registeredRpc.getAgentAccess({}), {
+      assert.ok(registeredRpc.agentAccess);
+      assert.deepEqual(await registeredRpc.agentAccess({ action: "get" }), {
         tier: "read-only",
       });
-      assert.deepEqual(await registeredRpc.setAgentAccess({ tier: "full" }), {
-        tier: "full",
-      });
+      assert.deepEqual(
+        await registeredRpc.agentAccess({ action: "set", tier: "full" }),
+        { tier: "full" },
+      );
       assert.ok(cliHandler);
       const cli = (
         cliHandler as (argv: string[]) => {

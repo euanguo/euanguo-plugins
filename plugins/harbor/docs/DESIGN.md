@@ -122,6 +122,38 @@ than a parallel custom UI kit:
   (`overlay-layers.ts`), preventing stacked hover cards, tooltips, context menus,
   dialogs, and nested `<select>` popovers from colliding.
 
+## Transport, bundle, and regression boundaries
+
+Harbor converges client initialization, realtime transport, and browser
+packaging around a strict backend/frontend split:
+
+- **Converged RPC & realtime surface**: `server/contract.ts` consolidates
+  domain operations into 23 top-level RPC endpoints (down from 87), and
+  `lib/realtime-channels.ts` broadcasts over 3 coarse domain channels
+  (`harbor:sidebar`, `harbor:config`, `harbor:features`) instead of 11 separate
+  channels.
+- **Single cold-start store & leader election**: `useHarborStore`
+  (`lib/ui/harbor-store.ts`, `hooks/use-harbor-store.ts`) deduplicates
+  multi-slot initialization into at most 2 cold-start RPCs
+  (`getSidebarBootstrap` + `getWorkspaceState`), preserves strict `Object.is`
+  referential identity on untouched slices during scoped `refreshBootstrap`, and
+  elects a single realtime listener owner via `useHarborRealtimeBridge` with
+  automatic unmount failover.
+- **Zero-`zod` browser bundle & lazy routes**: Frontend code imports
+  `@/server/contract` strictly as `import type`, validating localStorage
+  snapshots with pure runtime codecs (`lib/persistence/store-persistence.ts`)
+  so `zod` and server modules stay completely out of `dist/app.js` and its
+  chunks, while non-initial surfaces (`Settings`, `Studio`, `FeatureHub`,
+  `NewChat`, dialogs) load as lazy ES chunks.
+- **Permanent regression firewall**: Historical fixes and architectural
+  invariants are locked in four automated suites covering DOM/CSS overlay and
+  pointer-event contracts (`test/regression-dom-and-css.test.ts`),
+  property-based scope/patch/worktree/tab-strip invariants
+  (`test/regression-properties-and-invariants.test.ts`), incremental SQLite
+  migration parity, icon caching, and agent security gating
+  (`test/regression-backend-and-migrations.test.ts`), and bundle/cold-start
+  convergence (`test/regression-bundle-and-bootstrap.test.ts`).
+
 ## Security and storage
 
 Harbor stores its own shelves, order, and feature metadata in the plugin's bb

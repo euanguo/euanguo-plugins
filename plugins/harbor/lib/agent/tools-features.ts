@@ -22,7 +22,7 @@ import {
 import { describeActionError } from "../domain/rpc-error.ts";
 import { quoteName } from "./instructions.ts";
 import { resolveProjects } from "./resolve-projects.ts";
-import type { AgentToolRegistry } from "./toolkit.ts";
+import { confirmStepGate, type AgentToolRegistry } from "./toolkit.ts";
 
 export interface FeatureRepositoryOutcome {
   readonly repository: string;
@@ -166,16 +166,11 @@ export async function resolveFeatureTarget(
   return { featureId: located.feature.id, name: located.feature.name };
 }
 
-async function resolveFeatureProjects(
-  port: FeatureAgentPort,
-  requested: readonly string[],
-) {
+async function resolveFeatureProjects(port: FeatureAgentPort, requested: readonly string[]) {
   return resolveProjects(() => port.projects(), requested);
 }
 
-export function describeFeatureOutcomes(
-  outcomes: readonly FeatureRepositoryOutcome[],
-): string {
+export function describeFeatureOutcomes(outcomes: readonly FeatureRepositoryOutcome[]): string {
   return outcomes
     .map((outcome) => {
       if (outcome.outcome === "blocked") {
@@ -188,10 +183,40 @@ export function describeFeatureOutcomes(
     .join("\n");
 }
 
-export function registerFeatureTools(
-  registry: AgentToolRegistry,
-  port: FeatureAgentPort,
-): void {
+export async function applyFeatureBriefPatch(
+  port: Pick<FeatureAgentPort, "meta" | "setBrief">,
+  featureId: string,
+  params: {
+    readonly goal?: string;
+    readonly non_goals?: string;
+    readonly acceptance?: string;
+    readonly notes?: string;
+    readonly open_questions?: readonly string[];
+    readonly blockers?: readonly string[];
+  },
+): Promise<string[]> {
+  const updatedFields = [
+    params.goal !== undefined ? "goal" : null,
+    params.non_goals !== undefined ? "non_goals" : null,
+    params.acceptance !== undefined ? "acceptance" : null,
+    params.notes !== undefined ? "notes" : null,
+    params.open_questions !== undefined ? "open_questions" : null,
+    params.blockers !== undefined ? "blockers" : null,
+  ].filter((field): field is string => field !== null);
+  if (updatedFields.length === 0) return [];
+  const current = port.meta(featureId).brief;
+  await port.setBrief(featureId, {
+    goal: params.goal ?? current.goal,
+    nonGoals: params.non_goals ?? current.nonGoals,
+    acceptance: params.acceptance ?? current.acceptance,
+    notes: params.notes ?? current.notes,
+    openQuestions: params.open_questions ?? current.openQuestions,
+    blockers: params.blockers ?? current.blockers,
+  });
+  return updatedFields;
+}
+
+export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureAgentPort): void {
   registry.register({
     name: "harbor_feature_list",
     description:
@@ -235,27 +260,21 @@ export function registerFeatureTools(
     parameters: z.object({
       action: z
         .enum(["brief", "decide", "link"])
-        .describe("Update requirement brief ('brief'), record a draft decision ('decide'), or attach a reference link ('link')."),
+        .describe(
+          "Update requirement brief ('brief'), record a draft decision ('decide'), or attach a reference link ('link').",
+        ),
       feature_id: z
         .string()
         .min(1)
         .optional()
         .describe("Feature id from harbor_feature_list. Omit for this thread's feature."),
-      goal: z
-        .string()
-        .max(4000)
-        .optional()
-        .describe("Goal of this feature (for 'brief')."),
+      goal: z.string().max(4000).optional().describe("Goal of this feature (for 'brief')."),
       non_goals: z
         .string()
         .max(4000)
         .optional()
         .describe("Explicit non-goals / out-of-scope notes (for 'brief')."),
-      acceptance: z
-        .string()
-        .max(4000)
-        .optional()
-        .describe("Acceptance criteria (for 'brief')."),
+      acceptance: z.string().max(4000).optional().describe("Acceptance criteria (for 'brief')."),
       notes: z
         .string()
         .max(4000)
@@ -276,7 +295,9 @@ export function registerFeatureTools(
         .trim()
         .max(300)
         .optional()
-        .describe("One-line decision summary (for 'decide') or short reference title (for 'link')."),
+        .describe(
+          "One-line decision summary (for 'decide') or short reference title (for 'link').",
+        ),
       choice: z
         .string()
         .trim()
@@ -310,11 +331,7 @@ export function registerFeatureTools(
         .max(2000)
         .optional()
         .describe("http(s) URL of the ticket or document (for 'link')."),
-      ref_id: z
-        .string()
-        .max(200)
-        .optional()
-        .describe("Ticket or document number (for 'link')."),
+      ref_id: z.string().max(200).optional().describe("Ticket or document number (for 'link')."),
       kind: z
         .enum(["ticket", "document", "link"])
         .optional()
@@ -325,25 +342,10 @@ export function registerFeatureTools(
       if ("error" in target) return target.error;
 
       if (params.action === "brief") {
-        const provided: string[] = [];
-        if (params.goal !== undefined) provided.push("goal");
-        if (params.non_goals !== undefined) provided.push("non_goals");
-        if (params.acceptance !== undefined) provided.push("acceptance");
-        if (params.notes !== undefined) provided.push("notes");
-        if (params.open_questions !== undefined) provided.push("open_questions");
-        if (params.blockers !== undefined) provided.push("blockers");
+        const provided = await applyFeatureBriefPatch(port, target.featureId, params);
         if (provided.length === 0) {
           return "Provide at least one brief field (goal, acceptance, non_goals, notes, open_questions, blockers) when action is 'brief'.";
         }
-        const current = port.meta(target.featureId).brief;
-        await port.setBrief(target.featureId, {
-          goal: params.goal ?? current.goal,
-          nonGoals: params.non_goals ?? current.nonGoals,
-          acceptance: params.acceptance ?? current.acceptance,
-          notes: params.notes ?? current.notes,
-          openQuestions: params.open_questions ?? current.openQuestions,
-          blockers: params.blockers ?? current.blockers,
-        });
         return `Updated feature brief (${provided.join(", ")}) on ${quoteName(target.name)}.`;
       }
 
@@ -399,20 +401,26 @@ export function registerFeatureTools(
       role: z
         .enum(["worktree", "ref"])
         .default("worktree")
-        .describe("For 'add': 'worktree' creates writable worktrees; 'ref' links read-only references."),
+        .describe(
+          "For 'add': 'worktree' creates writable worktrees; 'ref' links read-only references.",
+        ),
       repositories: z
         .array(z.string().min(1))
         .min(1)
         .max(10)
         .optional()
-        .describe("For 'add': bb project names or ids; for 'upgrade_ref': optional ref folder names to upgrade."),
+        .describe(
+          "For 'add': bb project names or ids; for 'upgrade_ref': optional ref folder names to upgrade.",
+        ),
       branch: z
         .string()
         .min(1)
         .max(200)
         .nullable()
         .optional()
-        .describe("Branch name for 'add', 'rename_branch', or 'upgrade_ref'; omit for suggested branch on add/upgrade."),
+        .describe(
+          "Branch name for 'add', 'rename_branch', or 'upgrade_ref'; omit for suggested branch on add/upgrade.",
+        ),
       base_branch: z
         .string()
         .min(1)
@@ -423,7 +431,9 @@ export function registerFeatureTools(
         .string()
         .min(1)
         .optional()
-        .describe("Repository folder name inside the feature folder (for 'remove', 'rename_branch', or 'upgrade_ref')."),
+        .describe(
+          "Repository folder name inside the feature folder (for 'remove', 'rename_branch', or 'upgrade_ref').",
+        ),
       feature_id: z
         .string()
         .min(1)
@@ -432,11 +442,15 @@ export function registerFeatureTools(
       force: z
         .boolean()
         .default(false)
-        .describe("For 'remove': discard uncommitted and untracked files. Only with explicit user agreement."),
+        .describe(
+          "For 'remove': discard uncommitted and untracked files. Only with explicit user agreement.",
+        ),
       acknowledged: z
         .boolean()
         .default(false)
-        .describe("Required true on a second call for 'remove' after showing what will be removed."),
+        .describe(
+          "Required true on a second call for 'remove' after showing what will be removed.",
+        ),
     }),
     async execute(params, context) {
       const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
@@ -504,7 +518,9 @@ export function registerFeatureTools(
       }
 
       if (params.action === "upgrade_ref") {
-        const refMembers = port.membersOf(target.featureId).filter((member) => member.role === "ref");
+        const refMembers = port
+          .membersOf(target.featureId)
+          .filter((member) => member.role === "ref");
         const requestedFolders: string[] = [];
         const errors: string[] = [];
         if (params.folder !== undefined && params.folder.trim().length > 0) {
@@ -513,10 +529,14 @@ export function registerFeatureTools(
           for (const asked of params.repositories) {
             const match = refMembers.find(
               (member) =>
-                member.directory === asked || member.repository.toLowerCase() === asked.toLowerCase(),
+                member.directory === asked ||
+                member.repository.toLowerCase() === asked.toLowerCase(),
             );
             if (match !== undefined) requestedFolders.push(match.directory);
-            else errors.push(`- ${asked}: no matching read-only ref repository in ${quoteName(target.name)}.`);
+            else
+              errors.push(
+                `- ${asked}: no matching read-only ref repository in ${quoteName(target.name)}.`,
+              );
           }
         } else {
           return refMembers.length === 0
@@ -538,17 +558,20 @@ export function registerFeatureTools(
           ? "\nDependencies are not installed in new worktrees; AGENTS.md lists each repository's install command."
           : "";
         return (
-          [describeFeatureOutcomes(outcomes), ...errors].filter((part) => part.length > 0).join("\n") +
-          install
+          [describeFeatureOutcomes(outcomes), ...errors]
+            .filter((part) => part.length > 0)
+            .join("\n") + install
         );
       }
 
       if (params.folder === undefined) {
         return "folder is required when action is 'remove'.";
       }
-      if (!params.acknowledged) {
-        return `This will remove ${params.folder}/ from feature ${target.featureId}, remove its worktree, and archive its threads. Call again with acknowledged true to proceed.`;
-      }
+      const gate = confirmStepGate(
+        params.acknowledged,
+        `This will remove ${params.folder}/ from feature ${target.featureId}, remove its worktree, and archive its threads. Call again with acknowledged true to proceed.`,
+      );
+      if (gate !== null) return gate;
       const result = await port.removeRepository({
         featureId: target.featureId,
         directory: params.folder,
@@ -650,10 +673,10 @@ function renderWorkspaceFoldersXml(
   for (const member of members) {
     const role = member.role ?? "worktree";
     const readonlyAttr = role === "ref" ? ' readonly="true"' : "";
-    const branchAttr =
-      member.branch === null ? "" : ` branch="${escapeXmlAttr(member.branch)}"`;
-    const parentAttr =
-      member.parentDirectory ? ` parent="${escapeXmlAttr(member.parentDirectory)}"` : "";
+    const branchAttr = member.branch === null ? "" : ` branch="${escapeXmlAttr(member.branch)}"`;
+    const parentAttr = member.parentDirectory
+      ? ` parent="${escapeXmlAttr(member.parentDirectory)}"`
+      : "";
     lines.push(
       `  <folder role="${role}"${readonlyAttr} directory="${escapeXmlAttr(member.directory)}" path="${escapeXmlAttr(member.path)}" repo="${escapeXmlAttr(member.repository)}"${branchAttr}${parentAttr} />`,
     );

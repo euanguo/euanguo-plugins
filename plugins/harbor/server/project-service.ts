@@ -12,7 +12,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { canonicalGroupIcon } from "../lib/domain/group-icons.ts";
 import type { createGroupStore } from "../lib/stores/group-store.ts";
 import type { createOrderStore } from "../lib/stores/order-store.ts";
-import { GROUP_CHANNEL, ORDER_CHANNEL } from "../lib/realtime-channels.ts";
+import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 
 export function createProjectService(input: {
   readonly bb: BbPluginApi;
@@ -23,20 +23,20 @@ export function createProjectService(input: {
 }) {
   const { bb, groups, orders, refreshIndex } = input;
 
-  const tellSidebar = (channels: readonly string[]) => {
+  const tellSidebar = (scopes: readonly ("groups" | "order")[]) => {
     const tags: string[] = [];
-    for (const channel of channels) {
-      bb.realtime.publish(channel, {});
-      if (channel === GROUP_CHANNEL) tags.push("groups");
-      if (channel === ORDER_CHANNEL) tags.push("order");
+    for (const scope of scopes) {
+      if (scope === "groups") tags.push("groups");
+      if (scope === "order") tags.push("order");
     }
+    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes });
     if (tags.length > 0) bb.rpc?.experimental_invalidate?.(tags);
     void refreshIndex();
   };
 
   async function renameProject(projectId: string, name: string) {
     const project = await bb.sdk.projects.update({ projectId, name });
-    tellSidebar([GROUP_CHANNEL]);
+    tellSidebar(["groups"]);
     return project.name;
   }
 
@@ -50,7 +50,7 @@ export function createProjectService(input: {
     // A deleted project must not leave a member row pointing at nothing.
     groups.assign(projectId, null);
     orders.removeProject(projectId);
-    tellSidebar([GROUP_CHANNEL, ORDER_CHANNEL]);
+    tellSidebar(["groups", "order"]);
     return true;
   }
 
@@ -61,7 +61,7 @@ export function createProjectService(input: {
         name,
         canonicalGroupIcon(icon),
       );
-      tellSidebar([GROUP_CHANNEL]);
+      tellSidebar(["groups"]);
       return created;
     } catch (error) {
       bb.log.warn(`could not create group: ${String(error)}`);
@@ -80,7 +80,7 @@ export function createProjectService(input: {
         name,
         icon === undefined ? undefined : canonicalGroupIcon(icon),
       ) !== null;
-    if (ok) tellSidebar([GROUP_CHANNEL]);
+    if (ok) tellSidebar(["groups"]);
     return ok;
   }
 
@@ -88,7 +88,7 @@ export function createProjectService(input: {
     const ok = groups.remove(groupId);
     if (ok) {
       orders.removeGroup(groupId);
-      tellSidebar([GROUP_CHANNEL, ORDER_CHANNEL]);
+      tellSidebar(["groups", "order"]);
     }
     return ok;
   }
@@ -101,7 +101,7 @@ export function createProjectService(input: {
     // deleted project cannot leave a member row pointing at nothing.
     await bb.sdk.projects.get({ projectId });
     const ok = groups.assign(projectId, groupId);
-    if (ok) tellSidebar([GROUP_CHANNEL]);
+    if (ok) tellSidebar(["groups"]);
     return ok;
   }
 

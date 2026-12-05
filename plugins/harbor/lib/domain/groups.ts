@@ -15,7 +15,9 @@ import {
   MAX_GROUP_ID_LENGTH,
   MAX_GROUP_NAME_LENGTH,
   MAX_GROUPS,
-  type ProjectGroup,
+} from "./constants.ts";
+import type {
+  ProjectGroup,
 } from "../schemas/sidebar.ts";
 import type { GroupIconName } from "./group-icons.ts";
 import type { FamilyStatusKind } from "./family-status.ts";

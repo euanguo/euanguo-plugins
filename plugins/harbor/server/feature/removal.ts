@@ -1,6 +1,7 @@
 /**
  * Finishing, reopening, deleting features, and removing single repository members.
  */
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isWithinPath } from "../../lib/domain/feature-root.ts";
 import {
   featureForPath,
@@ -10,9 +11,10 @@ import {
   type FeatureMember,
   type FeatureRemovalSurvey,
 } from "../../lib/domain/features.ts";
-import { archiveFeatureThreads, removeFeatureMembers } from "./removal-ops.ts";
 import {
   FeatureError,
+  type HostCall,
+  messageOf,
   PROBE_TIMEOUT_MS,
   type FeatureServiceCore,
   type FeatureSnapshot,
@@ -65,16 +67,10 @@ export function createFeatureRemoval(input: {
     return byTarget;
   };
 
-  const survey = async (
-    featureId: string,
-    options: { readonly deletesBranches: boolean },
-  ) => {
+  const survey = async (featureId: string, options: { readonly deletesBranches: boolean }) => {
     await refresh();
     const feature = requireFeature(featureId);
-    if (
-      feature.hostId !== null &&
-      getCached().memberScanFailures.includes(feature.hostId)
-    ) {
+    if (feature.hostId !== null && getCached().memberScanFailures.includes(feature.hostId)) {
       throw new FeatureError(
         `Could not read the repositories of ${feature.name}. Nothing was removed.`,
         "unavailable",
@@ -85,8 +81,7 @@ export function createFeatureRemoval(input: {
     const adoptedTargets = adoptedEnvByTargetPath(feature, environments);
     const worktreeMembers = allMembers.filter(
       (member) =>
-        member.role !== "ref" &&
-        !adoptedTargets.has(normalizeFeaturePath(member.repositoryPath)),
+        member.role !== "ref" && !adoptedTargets.has(normalizeFeaturePath(member.repositoryPath)),
     );
     const worktrees =
       worktreeMembers.length === 0 || feature.hostId === null
@@ -270,10 +265,7 @@ export function createFeatureRemoval(input: {
   }) => {
     await refresh();
     const feature = requireFeature(args.featureId);
-    if (
-      feature.hostId !== null &&
-      getCached().memberScanFailures.includes(feature.hostId)
-    ) {
+    if (feature.hostId !== null && getCached().memberScanFailures.includes(feature.hostId)) {
       throw new FeatureError(
         `Could not read the repositories of ${feature.name}. ${args.directory} was not removed.`,
         "unavailable",
@@ -283,7 +275,10 @@ export function createFeatureRemoval(input: {
       (candidate) => candidate.directory === args.directory,
     );
     if (member === undefined) {
-      throw new FeatureError(`No repository folder ${args.directory} in this feature.`, "not-found");
+      throw new FeatureError(
+        `No repository folder ${args.directory} in this feature.`,
+        "not-found",
+      );
     }
     if (member.role === "ref" && feature.rootPath !== null && feature.hostId !== null) {
       await call(
@@ -321,8 +316,7 @@ export function createFeatureRemoval(input: {
       PROBE_TIMEOUT_MS,
     ).then((answer) => answer.worktrees);
     const statusFailed = state === undefined || Boolean(state.error);
-    const loses =
-      statusFailed || state.changedFiles > 0 || state.untrackedFiles > 0;
+    const loses = statusFailed || state.changedFiles > 0 || state.untrackedFiles > 0;
     if (loses && !args.force) {
       const detail =
         state === undefined
@@ -336,9 +330,7 @@ export function createFeatureRemoval(input: {
       );
     }
     const matchedEnvs = environments.filter(
-      (environment) =>
-        environment.path !== null &&
-        isWithinPath(member.path, environment.path),
+      (environment) => environment.path !== null && isWithinPath(member.path, environment.path),
     );
     const archived = await archiveFeatureThreads(
       bb,
@@ -359,4 +351,56 @@ export function createFeatureRemoval(input: {
   };
 
   return { survey, finish, reopen, remove, removeRepository };
+}
+
+export interface ArchiveThreadsResult {
+  readonly archived: number;
+  readonly failedEnvironmentIds: readonly string[];
+  readonly message: string | null;
+}
+
+async function archiveFeatureThreads(
+  bb: BbPluginApi,
+  environmentIds: readonly string[],
+): Promise<ArchiveThreadsResult> {
+  let archived = 0;
+  const failedEnvironmentIds: string[] = [];
+  const messages: string[] = [];
+  for (const environmentId of environmentIds) {
+    const answer = await bb.sdk.environments
+      .archiveThreads({ environmentId })
+      .catch((error: unknown) => ({ failure: messageOf(error) }));
+    if ("failure" in answer) {
+      bb.log.warn(`could not archive threads in ${environmentId}: ${answer.failure}`);
+      failedEnvironmentIds.push(environmentId);
+      messages.push(`${environmentId}: ${answer.failure}`);
+      continue;
+    }
+    archived += answer.archivedThreadIds.length;
+  }
+  return {
+    archived,
+    failedEnvironmentIds,
+    message: messages.length === 0 ? null : messages.join("; "),
+  };
+}
+
+async function removeFeatureMembers(input: {
+  readonly members: readonly FeatureMember[];
+  readonly call: HostCall;
+}): Promise<{ removed: number; leftovers: string[] }> {
+  const { members, call } = input;
+  let removed = 0;
+  const leftovers: string[] = [];
+  for (const member of members) {
+    const answer = await call<{ status: string }>(
+      "removeWorktree",
+      { path: member.path, mainRepoPath: member.repositoryPath },
+      member.hostId,
+      60_000,
+    ).catch(() => ({ status: "failed" }));
+    if (answer.status === "removed") removed += 1;
+    else leftovers.push(member.path);
+  }
+  return { removed, leftovers };
 }

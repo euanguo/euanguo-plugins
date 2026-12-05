@@ -7,7 +7,7 @@ import { Modal } from "@/components/ui/modal";
 import {
   MAX_SIDEBAR_PRESET_DESCRIPTION_LENGTH,
   MAX_SIDEBAR_PRESET_NAME_LENGTH,
-} from "@/lib/schemas/sidebar-preset";
+} from "@/lib/domain/constants";
 
 export type SavePresetDialogMode = "save" | "rename" | "duplicate";
 
@@ -28,9 +28,7 @@ export interface SavePresetDialogProps {
   readonly busy?: boolean;
   readonly error?: string | null;
   readonly onClose: () => void;
-  readonly onSubmit: (
-    values: SavePresetSubmitValues,
-  ) => Promise<boolean> | boolean;
+  readonly onSubmit: (values: SavePresetSubmitValues) => Promise<boolean> | boolean;
 }
 
 const MODE_COPY: Record<
@@ -44,15 +42,13 @@ const MODE_COPY: Record<
 > = {
   save: {
     title: "Save current layout as preset",
-    defaultSubtitle:
-      "Captures your current sidebar mode and all visible building blocks.",
+    defaultSubtitle: "Captures your current sidebar mode and all visible building blocks.",
     submitLabel: "Save preset",
     submittingLabel: "Saving…",
   },
   rename: {
     title: "Rename preset",
-    defaultSubtitle:
-      "Update the display name or note shown in Settings and the View menu.",
+    defaultSubtitle: "Update the display name or note shown in Settings and the View menu.",
     submitLabel: "Save changes",
     submittingLabel: "Saving…",
   },
@@ -84,9 +80,7 @@ export function SavePresetDialog({
 
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
-  const [includeViewOrder, setIncludeViewOrder] = useState(
-    defaultIncludeViewOrder,
-  );
+  const [includeViewOrder, setIncludeViewOrder] = useState(defaultIncludeViewOrder);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -115,9 +109,7 @@ export function SavePresetDialog({
       return;
     }
     if (trimmedName.length > MAX_SIDEBAR_PRESET_NAME_LENGTH) {
-      setLocalError(
-        `Preset name must be ${MAX_SIDEBAR_PRESET_NAME_LENGTH} characters or fewer.`,
-      );
+      setLocalError(`Preset name must be ${MAX_SIDEBAR_PRESET_NAME_LENGTH} characters or fewer.`);
       return;
     }
     const trimmedDescription = description.trim();
@@ -149,13 +141,7 @@ export function SavePresetDialog({
       busy={busy}
       footer={
         <DialogActions>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={onClose}
-          >
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
           <Button
@@ -230,8 +216,8 @@ export function SavePresetDialog({
                 Include sort, group &amp; scope order
               </span>
               <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
-                Also restore your active project sort, thread sort, worktree sort,
-                group organization, and tab strip style when applying this preset.
+                Also restore your active project sort, thread sort, worktree sort, group
+                organization, and tab strip style when applying this preset.
               </span>
             </span>
           </label>

@@ -13,7 +13,24 @@ import { RpcError, type RpcErrorCode } from "../../lib/domain/rpc-error.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
-import type { HostCall } from "./containers.ts";
+
+/** The bb project every feature's root conversation belongs to. */
+export const FEATURES_PROJECT_NAME = "Features";
+
+/** How a root was chosen; see `feature_roots.scheme`. */
+export const FEATURE_ROOT_SCHEME = "bb-data-v1";
+
+/** The one host call shape feature service modules share. */
+export type HostCall = <T>(
+  method: keyof typeof worktreeDirectoryContract,
+  payload: unknown,
+  hostId: string,
+  timeoutMs: number,
+) => Promise<T>;
+
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 export const PROBE_TIMEOUT_MS = 30_000;
 export const CREATE_TIMEOUT_MS = 180_000;
@@ -79,9 +96,7 @@ export interface FeatureServiceCore {
   readonly store: FeatureStore;
   readonly metaStore: FeatureMetaStore;
   readonly repository: FeatureRepository;
-  readonly projectSource: (
-    projectId: string,
-  ) => Promise<{ path: string; hostId: string } | null>;
+  readonly projectSource: (projectId: string) => Promise<{ path: string; hostId: string } | null>;
   readonly call: HostCall;
   readonly publish: () => void;
   readonly invalidate: (tags: readonly string[]) => void;
@@ -89,10 +104,7 @@ export interface FeatureServiceCore {
   readonly setCached: (next: FeatureSnapshot) => void;
   readonly membersOf: (featureId: string) => readonly FeatureMember[];
   readonly requireFeature: (featureId: string) => Feature;
-  readonly writeContext: (
-    feature: Feature,
-    members: readonly FeatureMember[],
-  ) => Promise<boolean>;
+  readonly writeContext: (feature: Feature, members: readonly FeatureMember[]) => Promise<boolean>;
   readonly homeOf: (hostId: string) => Promise<string>;
   readonly ensureDirectory: (path: string, hostId: string) => Promise<void>;
   readonly featuresFolderOf: (hostId: string) => Promise<string>;

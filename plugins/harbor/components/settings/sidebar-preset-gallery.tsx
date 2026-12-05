@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
@@ -7,10 +7,7 @@ import {
   type SavePresetSubmitValues,
 } from "@/components/inbox/save-preset-dialog";
 import type { SettingsSetter } from "@/components/ui/settings-row";
-import {
-  SIDEBAR_MODE_SHORT_LABELS,
-  type SidebarMode,
-} from "@/lib/domain/organization";
+import { SIDEBAR_MODE_SHORT_LABELS, type SidebarMode } from "@/lib/domain/organization";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import {
   SIDEBAR_PRESETS,
@@ -42,10 +39,7 @@ import { cn } from "@/lib/ui/utils";
 type GalleryDialogState =
   | { readonly kind: "closed" }
   | { readonly kind: "save-current" }
-  | {
-      readonly kind: "duplicate-builtin";
-      readonly source: SidebarPresetDefinition;
-    }
+  | { readonly kind: "duplicate-builtin"; readonly source: SidebarPresetDefinition }
   | { readonly kind: "duplicate-user"; readonly source: UserSidebarPreset }
   | { readonly kind: "rename"; readonly target: UserSidebarPreset };
 
@@ -58,163 +52,11 @@ export interface SidebarPresetGalleryProps {
   readonly error: string | null;
   readonly lastAppliedPresetId: string | null;
   readonly onApplyPreset: (presetId: string) => void;
-  readonly onSavePreset: (
-    input: SaveSidebarPresetInput,
-  ) => Promise<UserSidebarPreset | null>;
-  readonly onRenamePreset: (
-    input: RenameSidebarPresetInput,
-  ) => Promise<UserSidebarPreset | null>;
+  readonly onSavePreset: (input: SaveSidebarPresetInput) => Promise<UserSidebarPreset | null>;
+  readonly onRenamePreset: (input: RenameSidebarPresetInput) => Promise<UserSidebarPreset | null>;
   readonly onDeletePreset: (id: string) => Promise<boolean>;
   readonly onClearError: () => void;
   readonly setAppearance?: SettingsSetter;
-}
-
-/** Miniature architectural wireframe generated directly from one preset's blocks. */
-function PresetWireframe({
-  sidebarMode,
-  blocks,
-}: {
-  readonly sidebarMode: SidebarMode;
-  readonly blocks: SidebarPresetAppearance;
-}) {
-  const sectionLayout = resolveSidebarSectionLayout(blocks.sidebarSectionLayout);
-  const showFeaturesBar = isSidebarSectionVisible(sectionLayout, "featuresSwitch");
-  const showGroupTabs = isSidebarSectionVisible(sectionLayout, "groupTabs");
-  const showModeBar = isSidebarSectionVisible(sectionLayout, "modeSwitcher");
-  const showPinned =
-    sidebarMode !== "workspaces" && isSidebarSectionVisible(sectionLayout, "pinned");
-  const modeInTop = findSidebarSectionPlacement(sectionLayout, "modeSwitcher").zone === "top";
-  const groupTabsInBottom =
-    findSidebarSectionPlacement(sectionLayout, "groupTabs").zone === "bottom";
-
-  const rowLayout = resolveSidebarRowLayout(blocks.sidebarRowLayout);
-  const showDot = isSidebarRowItemVisible(rowLayout, "status");
-  const detailed = !isSidebarRowCompact(rowLayout);
-  const branchShown = isSidebarRowItemVisible(rowLayout, "branch");
-  const diffShown = isSidebarRowItemVisible(rowLayout, "diff");
-  const isFocus = sidebarMode === "focus";
-  const isWorkspaces = sidebarMode === "workspaces";
-  const hasTreeWorktrees =
-    sidebarMode === "threads" && blocks.worktreeGrouping !== "flat";
-
-  const modeBarStrip = showModeBar ? (
-    <div className="grid grid-cols-3 gap-1 border-t border-border/40 pt-1">
-      <span
-        className={cn(
-          "h-1 rounded",
-          sidebarMode === "threads" ? "bg-foreground/45" : "bg-muted",
-        )}
-      />
-      <span
-        className={cn(
-          "h-1 rounded",
-          sidebarMode === "workspaces" ? "bg-foreground/45" : "bg-muted",
-        )}
-      />
-      <span
-        className={cn(
-          "h-1 rounded",
-          sidebarMode === "focus" ? "bg-foreground/45" : "bg-muted",
-        )}
-      />
-    </div>
-  ) : null;
-
-  return (
-    <div
-      aria-hidden="true"
-      className="flex h-16 w-full flex-col justify-between overflow-hidden rounded-md border border-border/60 bg-background/80 p-1"
-    >
-      <div className="space-y-1">
-        {showFeaturesBar ? (
-          <div className="grid grid-cols-2 gap-1">
-            <span className="h-1.5 rounded-sm bg-muted" />
-            <span className="h-1.5 rounded-sm bg-foreground/25" />
-          </div>
-        ) : null}
-
-        {showPinned ? (
-          <div className="flex items-center gap-1">
-            <span className="size-1 rounded-full bg-amber-500/75" />
-            <span className="h-1 w-10 rounded-sm bg-muted-foreground/35" />
-          </div>
-        ) : null}
-
-        {showGroupTabs && !groupTabsInBottom ? (
-          <div className="flex items-center gap-1">
-            <span className="h-1.5 w-4 rounded-sm bg-primary/45" />
-            <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
-            <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
-          </div>
-        ) : null}
-
-        {modeInTop ? modeBarStrip : null}
-
-        {isFocus ? (
-          <div className="space-y-1 pt-0.5">
-            <div className="flex items-center gap-1">
-              <span className="h-1 w-5 rounded bg-amber-500/60" />
-              <span className="h-px flex-1 bg-border/70" />
-            </div>
-            <WireframeRow
-              showDot={showDot}
-              dotClass="bg-amber-500"
-              detailed={detailed}
-              chips={branchShown ? 2 : 1}
-            />
-            <div className="flex items-center gap-1 pt-0.5">
-              <span className="h-1 w-6 rounded bg-emerald-500/60" />
-              <span className="h-px flex-1 bg-border/70" />
-            </div>
-            <WireframeRow
-              showDot={showDot}
-              dotClass="bg-emerald-500"
-              detailed={false}
-              chips={1}
-            />
-          </div>
-        ) : isWorkspaces ? (
-          <div className="space-y-1 pt-0.5">
-            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
-              {showDot ? <span className="size-1.5 rounded-full bg-emerald-500" /> : null}
-              <span className="h-1.5 flex-1 rounded bg-foreground/30" />
-              {diffShown ? (
-                <span className="h-1 w-3 rounded bg-emerald-500/50" />
-              ) : null}
-            </div>
-            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
-              {showDot ? <span className="size-1.5 rounded-full bg-primary" /> : null}
-              <span className="h-1.5 w-2/3 rounded bg-foreground/25" />
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-1 pt-0.5">
-            <div className="flex items-center gap-1">
-              {blocks.projectBadgeDisplay !== "off" ? (
-                <span className="size-2 rounded-[2px] bg-primary/45" />
-              ) : null}
-              <span className="h-1.5 w-1/2 rounded bg-foreground/35" />
-            </div>
-            <div className={cn("space-y-1", hasTreeWorktrees && "pl-2")}>
-              {hasTreeWorktrees ? (
-                <div className="flex items-center gap-1">
-                  <span className="h-1 w-8 rounded bg-muted-foreground/45" />
-                </div>
-              ) : null}
-              <WireframeRow
-                showDot={showDot}
-                dotClass="bg-emerald-500"
-                detailed={detailed}
-                chips={diffShown ? 2 : 1}
-              />
-            </div>
-          </div>
-        )}
-      </div>
-
-      {!modeInTop ? modeBarStrip : null}
-    </div>
-  );
 }
 
 function WireframeRow({
@@ -245,10 +87,193 @@ function WireframeRow({
   );
 }
 
-/**
- * Interactive built-in and user-defined layout preset gallery featuring dynamic
- * wireframes, card-level 1-click apply, and per-block diff revert controls.
- */
+function PresetWireframe({
+  sidebarMode,
+  blocks,
+}: {
+  readonly sidebarMode: SidebarMode;
+  readonly blocks: SidebarPresetAppearance;
+}) {
+  const sectionLayout = resolveSidebarSectionLayout(blocks.sidebarSectionLayout);
+  const rowLayout = resolveSidebarRowLayout(blocks.sidebarRowLayout);
+  const showDot = isSidebarRowItemVisible(rowLayout, "status");
+  const detailed = !isSidebarRowCompact(rowLayout);
+  const diffShown = isSidebarRowItemVisible(rowLayout, "diff");
+  const showModeBar = isSidebarSectionVisible(sectionLayout, "modeSwitcher");
+  const modeInTop = findSidebarSectionPlacement(sectionLayout, "modeSwitcher").zone === "top";
+  const showGroupTabs = isSidebarSectionVisible(sectionLayout, "groupTabs");
+  const groupTabsInBottom =
+    findSidebarSectionPlacement(sectionLayout, "groupTabs").zone === "bottom";
+
+  const modeBarStrip = showModeBar ? (
+    <div className="grid grid-cols-3 gap-1 border-t border-border/40 pt-1">
+      {(["threads", "workspaces", "focus"] as const).map((m) => (
+        <span
+          key={m}
+          className={cn("h-1 rounded", sidebarMode === m ? "bg-foreground/45" : "bg-muted")}
+        />
+      ))}
+    </div>
+  ) : null;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="flex h-16 w-full flex-col justify-between overflow-hidden rounded-md border border-border/60 bg-background/80 p-1"
+    >
+      <div className="space-y-1">
+        {isSidebarSectionVisible(sectionLayout, "featuresSwitch") ? (
+          <div className="grid grid-cols-2 gap-1">
+            <span className="h-1.5 rounded-sm bg-muted" />
+            <span className="h-1.5 rounded-sm bg-foreground/25" />
+          </div>
+        ) : null}
+        {sidebarMode !== "workspaces" && isSidebarSectionVisible(sectionLayout, "pinned") ? (
+          <div className="flex items-center gap-1">
+            <span className="size-1 rounded-full bg-amber-500/75" />
+            <span className="h-1 w-10 rounded-sm bg-muted-foreground/35" />
+          </div>
+        ) : null}
+        {showGroupTabs && !groupTabsInBottom ? (
+          <div className="flex items-center gap-1">
+            <span className="h-1.5 w-4 rounded-sm bg-primary/45" />
+            <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
+            <span className="h-1.5 w-3.5 rounded-sm bg-muted" />
+          </div>
+        ) : null}
+        {modeInTop ? modeBarStrip : null}
+        {sidebarMode === "focus" ? (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center gap-1">
+              <span className="h-1 w-5 rounded bg-amber-500/60" />
+              <span className="h-px flex-1 bg-border/70" />
+            </div>
+            <WireframeRow
+              showDot={showDot}
+              dotClass="bg-amber-500"
+              detailed={detailed}
+              chips={isSidebarRowItemVisible(rowLayout, "branch") ? 2 : 1}
+            />
+            <div className="flex items-center gap-1 pt-0.5">
+              <span className="h-1 w-6 rounded bg-emerald-500/60" />
+              <span className="h-px flex-1 bg-border/70" />
+            </div>
+            <WireframeRow showDot={showDot} dotClass="bg-emerald-500" detailed={false} chips={1} />
+          </div>
+        ) : sidebarMode === "workspaces" ? (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
+              {showDot ? <span className="size-1.5 rounded-full bg-emerald-500" /> : null}
+              <span className="h-1.5 flex-1 rounded bg-foreground/30" />
+              {diffShown ? <span className="h-1 w-3 rounded bg-emerald-500/50" /> : null}
+            </div>
+            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
+              {showDot ? <span className="size-1.5 rounded-full bg-primary" /> : null}
+              <span className="h-1.5 w-2/3 rounded bg-foreground/25" />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center gap-1">
+              {blocks.projectBadgeDisplay !== "off" ? (
+                <span className="size-2 rounded-[2px] bg-primary/45" />
+              ) : null}
+              <span className="h-1.5 w-1/2 rounded bg-foreground/35" />
+            </div>
+            <div className={cn("space-y-1", blocks.worktreeGrouping !== "flat" && "pl-2")}>
+              {blocks.worktreeGrouping !== "flat" ? (
+                <div className="flex items-center gap-1">
+                  <span className="h-1 w-8 rounded bg-muted-foreground/45" />
+                </div>
+              ) : null}
+              <WireframeRow
+                showDot={showDot}
+                dotClass="bg-emerald-500"
+                detailed={detailed}
+                chips={diffShown ? 2 : 1}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+      {!modeInTop ? modeBarStrip : null}
+    </div>
+  );
+}
+
+function PresetCard({
+  selected,
+  disabled,
+  userPresetId,
+  title,
+  description,
+  chips,
+  sidebarMode,
+  blocks,
+  footer,
+  onApply,
+}: {
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly userPresetId?: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly chips: readonly string[];
+  readonly sidebarMode: SidebarMode;
+  readonly blocks: SidebarPresetAppearance;
+  readonly footer: ReactNode;
+  readonly onApply: () => void;
+}) {
+  return (
+    <div
+      data-harbor-user-preset={userPresetId}
+      className={cn(
+        "flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors",
+        selected
+          ? "border-primary bg-primary/8"
+          : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/25",
+      )}
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        aria-pressed={selected}
+        onClick={onApply}
+        className="flex flex-1 flex-col gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <PresetWireframe sidebarMode={sidebarMode} blocks={blocks} />
+        <div className="w-full space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-semibold text-foreground">{title}</span>
+            {selected ? (
+              <Pill variant="outline" className="shrink-0 border-primary/50 text-xs text-primary">
+                Active
+              </Pill>
+            ) : null}
+          </div>
+          {description ? (
+            <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">{description}</p>
+          ) : null}
+        </div>
+      </button>
+      <div className="flex flex-col gap-2 pt-0.5">
+        <div className="flex flex-wrap gap-1.5">
+          {chips.map((chip) => (
+            <span
+              key={chip}
+              className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+            >
+              {chip}
+            </span>
+          ))}
+        </div>
+        {footer}
+      </div>
+    </div>
+  );
+}
+
+/** Interactive built-in and user layout preset gallery with wireframes and per-block diff revert. */
 export function SidebarPresetGallery({
   preferences,
   sidebarMode,
@@ -267,110 +292,90 @@ export function SidebarPresetGallery({
   const [dialog, setDialog] = useState<GalleryDialogState>({ kind: "closed" });
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const activeMatch = matchSidebarPreset({
-    preferences,
-    sidebarMode,
-    userPresets,
-    viewOrder,
-  });
-
-  const dirtyUserPreset =
-    activeMatch.kind === "custom" && lastAppliedPresetId !== null
-      ? (userPresets.find((preset) => preset.id === lastAppliedPresetId) ?? null)
+  const activeMatch = matchSidebarPreset({ preferences, sidebarMode, userPresets, viewOrder });
+  const dirtyUser =
+    activeMatch.kind === "custom" && lastAppliedPresetId
+      ? (userPresets.find((p) => p.id === lastAppliedPresetId) ?? null)
       : null;
-
-  const dirtyBuiltinPreset =
-    activeMatch.kind === "custom" &&
-    lastAppliedPresetId !== null &&
-    dirtyUserPreset === null
-      ? (SIDEBAR_PRESETS.find((preset) => preset.id === lastAppliedPresetId) ??
-        null)
+  const dirtyBuiltin =
+    activeMatch.kind === "custom" && lastAppliedPresetId && !dirtyUser
+      ? (SIDEBAR_PRESETS.find((p) => p.id === lastAppliedPresetId) ?? null)
       : null;
-
-  const currentBlocks = extractPresetBlocksFromPreferences(preferences);
-  const baselineBlocks =
-    dirtyUserPreset?.snapshot.blocks ?? dirtyBuiltinPreset?.appearance ?? null;
-  const blockDiffs =
-    baselineBlocks !== null ? diffPresetBlocks(currentBlocks, baselineBlocks) : [];
+  const baseline = dirtyUser?.snapshot.blocks ?? dirtyBuiltin?.appearance ?? null;
+  const blockDiffs = baseline
+    ? diffPresetBlocks(extractPresetBlocksFromPreferences(preferences), baseline)
+    : [];
 
   const activeLabel =
     activeMatch.kind === "user"
       ? activeMatch.preset.name
       : activeMatch.kind === "builtin"
         ? activeMatch.preset.label
-        : dirtyUserPreset !== null
-          ? `${dirtyUserPreset.name} · Modified`
-          : dirtyBuiltinPreset !== null
-            ? `${dirtyBuiltinPreset.label} · Modified`
+        : dirtyUser
+          ? `${dirtyUser.name} · Modified`
+          : dirtyBuiltin
+            ? `${dirtyBuiltin.label} · Modified`
             : "Custom";
-
-  const captureCurrentSnapshot = (includeViewOrder: boolean) =>
-    extractPresetSnapshot({
-      preferences,
-      sidebarMode,
-      viewOrder: includeViewOrder ? viewOrder : null,
-    });
 
   const openDialog = (next: GalleryDialogState) => {
     onClearError();
     setConfirmDeleteId(null);
     setDialog(next);
   };
-
-  const handleDialogSubmit = async (
-    values: SavePresetSubmitValues,
-  ): Promise<boolean> => {
-    if (dialog.kind === "save-current") {
-      const saved = await onSavePreset({
-        name: values.name,
-        description: values.description,
-        snapshot: captureCurrentSnapshot(values.includeViewOrder),
-      });
-      return saved !== null;
-    }
-
-    if (dialog.kind === "duplicate-builtin") {
-      const saved = await onSavePreset({
-        name: values.name,
-        description: values.description,
-        snapshot: {
-          sidebarMode: dialog.source.sidebarMode,
-          blocks: dialog.source.appearance,
-          viewOrder: null,
-        },
-      });
-      return saved !== null;
-    }
-
-    if (dialog.kind === "duplicate-user") {
-      const saved = await onSavePreset({
-        name: values.name,
-        description: values.description,
-        snapshot: dialog.source.snapshot,
-      });
-      return saved !== null;
-    }
-
-    if (dialog.kind === "rename") {
-      const updated = await onRenamePreset({
-        id: dialog.target.id,
-        name: values.name,
-        description: values.description,
-      });
-      return updated !== null;
-    }
-
-    return false;
-  };
-
-  const updateUserPresetToCurrent = (preset: UserSidebarPreset) => {
+  const snap = (includeViewOrder: boolean) =>
+    extractPresetSnapshot({
+      preferences,
+      sidebarMode,
+      viewOrder: includeViewOrder ? viewOrder : null,
+    });
+  const updateUser = (p: UserSidebarPreset) => {
     onClearError();
     void onSavePreset({
-      id: preset.id,
-      name: preset.name,
-      description: preset.description,
-      snapshot: captureCurrentSnapshot(preset.snapshot.viewOrder !== null),
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      snapshot: snap(p.snapshot.viewOrder !== null),
     });
+  };
+
+  const handleSubmit = async (v: SavePresetSubmitValues): Promise<boolean> => {
+    if (dialog.kind === "save-current")
+      return (
+        (await onSavePreset({
+          name: v.name,
+          description: v.description,
+          snapshot: snap(v.includeViewOrder),
+        })) !== null
+      );
+    if (dialog.kind === "duplicate-builtin")
+      return (
+        (await onSavePreset({
+          name: v.name,
+          description: v.description,
+          snapshot: {
+            sidebarMode: dialog.source.sidebarMode,
+            blocks: dialog.source.appearance,
+            viewOrder: null,
+          },
+        })) !== null
+      );
+    if (dialog.kind === "duplicate-user")
+      return (
+        (await onSavePreset({
+          name: v.name,
+          description: v.description,
+          snapshot: dialog.source.snapshot,
+        })) !== null
+      );
+    if (dialog.kind === "rename")
+      return (
+        (await onRenamePreset({
+          id: dialog.target.id,
+          name: v.name,
+          description: v.description,
+        })) !== null
+      );
+    return false;
   };
 
   return (
@@ -402,7 +407,7 @@ export function SidebarPresetGallery({
         </Button>
       </div>
 
-      {dirtyUserPreset !== null || dirtyBuiltinPreset !== null ? (
+      {dirtyUser || dirtyBuiltin ? (
         <div
           data-harbor-dirty-preset-banner=""
           className="space-y-2.5 rounded-xl border border-primary/35 bg-primary/8 px-3.5 py-3 text-xs"
@@ -410,23 +415,22 @@ export function SidebarPresetGallery({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-foreground">
               Modified{" "}
-              {blockDiffs.length > 0 ? `${blockDiffs.length} block${blockDiffs.length === 1 ? "" : "s"} ` : ""}
-              from{" "}
-              <strong>
-                {dirtyUserPreset?.name ?? dirtyBuiltinPreset?.label}
-              </strong>
+              {blockDiffs.length > 0
+                ? `${blockDiffs.length} block${blockDiffs.length === 1 ? "" : "s"} `
+                : ""}
+              from <strong>{dirtyUser?.name ?? dirtyBuiltin?.label}</strong>
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
-              {dirtyUserPreset !== null ? (
+              {dirtyUser ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="default"
                   disabled={busy}
                   className="h-8 px-3 text-xs"
-                  onClick={() => updateUserPresetToCurrent(dirtyUserPreset)}
+                  onClick={() => updateUser(dirtyUser)}
                 >
-                  Update “{dirtyUserPreset.name}”
+                  Update “{dirtyUser.name}”
                 </Button>
               ) : null}
               <Button
@@ -445,17 +449,12 @@ export function SidebarPresetGallery({
                 variant="ghost"
                 disabled={busy}
                 className="h-8 px-3 text-xs"
-                onClick={() =>
-                  onApplyPreset(
-                    dirtyUserPreset?.id ?? dirtyBuiltinPreset?.id ?? "work-cockpit",
-                  )
-                }
+                onClick={() => onApplyPreset(dirtyUser?.id ?? dirtyBuiltin?.id ?? "work-cockpit")}
               >
                 Reset all
               </Button>
             </div>
           </div>
-
           {blockDiffs.length > 0 && setAppearance ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-muted-foreground">Revert block:</span>
@@ -464,9 +463,7 @@ export function SidebarPresetGallery({
                   key={diff.key}
                   type="button"
                   title={`Revert ${diff.label} back to ${String(diff.baselineValue)}`}
-                  onClick={() =>
-                    setAppearance({ [diff.key]: diff.baselineValue })
-                  }
+                  onClick={() => setAppearance({ [diff.key]: diff.baselineValue })}
                   className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:border-destructive/40 hover:bg-background"
                 >
                   <span>{diff.label}</span>
@@ -479,274 +476,163 @@ export function SidebarPresetGallery({
       ) : null}
 
       <div className="space-y-2.5">
-        <div className="text-xs font-medium text-muted-foreground">
-          Built-in profiles
-        </div>
+        <div className="text-xs font-medium text-muted-foreground">Built-in profiles</div>
         <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(230px,1fr))]">
-          {SIDEBAR_PRESETS.map((preset) => {
-            const selected =
-              activeMatch.kind === "builtin" &&
-              activeMatch.preset.id === preset.id;
-            return (
-              <div
-                key={preset.id}
-                className={cn(
-                  "flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors",
-                  selected
-                    ? "border-primary bg-primary/8"
-                    : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/25",
-                )}
-              >
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-pressed={selected}
-                  onClick={() => onApplyPreset(preset.id)}
-                  className="flex flex-1 flex-col gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <PresetWireframe
-                    sidebarMode={preset.sidebarMode}
-                    blocks={preset.appearance}
-                  />
-
-                  <div className="w-full space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-foreground">
-                        {preset.label}
-                      </span>
-                      {selected ? (
-                        <Pill
-                          variant="outline"
-                          className="shrink-0 border-primary/50 text-xs text-primary"
-                        >
-                          Active
-                        </Pill>
-                      ) : null}
-                    </div>
-                    <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
-                      {preset.tagline}
-                    </p>
-                  </div>
-                </button>
-
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {preset.summaryChips.map((chip) => (
-                      <span
-                        key={chip}
-                        className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-                      >
-                        {chip}
-                      </span>
-                    ))}
-                  </div>
+          {SIDEBAR_PRESETS.map((preset) => (
+            <PresetCard
+              key={preset.id}
+              selected={activeMatch.kind === "builtin" && activeMatch.preset.id === preset.id}
+              disabled={busy}
+              title={preset.label}
+              description={preset.tagline}
+              chips={preset.summaryChips}
+              sidebarMode={preset.sidebarMode}
+              blocks={preset.appearance}
+              onApply={() => onApplyPreset(preset.id)}
+              footer={
+                <div className="flex justify-end">
                   <Button
                     type="button"
                     size="icon"
                     variant="ghost"
                     disabled={busy}
                     aria-label={`Duplicate ${preset.label}`}
-                    className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      openDialog({
-                        kind: "duplicate-builtin",
-                        source: preset,
-                      })
-                    }
+                    className="size-7 text-muted-foreground hover:text-foreground"
+                    onClick={() => openDialog({ kind: "duplicate-builtin", source: preset })}
                   >
                     <Icon name="Copy" className="size-3.5" aria-hidden />
                   </Button>
                 </div>
-              </div>
-            );
-          })}
+              }
+            />
+          ))}
         </div>
       </div>
 
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-muted-foreground">
-            My presets ({userPresets.length})
-          </span>
-        </div>
-
+        <span className="text-xs font-medium text-muted-foreground">
+          My presets ({userPresets.length})
+        </span>
         {userPresets.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border/70 bg-muted/10 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
             No custom presets yet. Adjust any building blocks below, then click{" "}
-            <span className="font-medium text-foreground">
-              Save current as preset
-            </span>{" "}
-            to keep your own workspace configuration.
+            <span className="font-medium text-foreground">Save current as preset</span> to keep your
+            own workspace configuration.
           </div>
         ) : (
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(230px,1fr))]">
             {userPresets.map((preset) => {
-              const selected =
-                activeMatch.kind === "user" &&
-                activeMatch.preset.id === preset.id;
+              const selected = activeMatch.kind === "user" && activeMatch.preset.id === preset.id;
               const confirmingDelete = confirmDeleteId === preset.id;
+              const compact = isSidebarRowCompact(
+                resolveSidebarRowLayout(preset.snapshot.blocks.sidebarRowLayout),
+              );
+              const chips = [
+                SIDEBAR_MODE_SHORT_LABELS[preset.snapshot.sidebarMode],
+                compact ? "1-line rows" : "Multi-line rows",
+                ...(preset.snapshot.blocks.sidebarTextSize !== "default"
+                  ? [`${preset.snapshot.blocks.sidebarTextSize} text`]
+                  : []),
+                ...(preset.snapshot.viewOrder !== null ? ["Order saved"] : []),
+              ];
               return (
-                <div
+                <PresetCard
                   key={preset.id}
-                  data-harbor-user-preset={preset.id}
-                  className={cn(
-                    "flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 text-left transition-colors",
-                    selected
-                      ? "border-primary bg-primary/8"
-                      : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/25",
-                  )}
-                >
-                  <button
-                    type="button"
-                    disabled={busy || confirmingDelete}
-                    aria-pressed={selected}
-                    onClick={() => onApplyPreset(preset.id)}
-                    className="flex flex-1 flex-col gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    <PresetWireframe
-                      sidebarMode={preset.snapshot.sidebarMode}
-                      blocks={preset.snapshot.blocks}
-                    />
-
-                    <div className="w-full space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-semibold text-foreground">
-                          {preset.name}
-                        </span>
-                        {selected ? (
-                          <Pill
-                            variant="outline"
-                            className="shrink-0 border-primary/50 text-xs text-primary"
-                          >
-                            Active
-                          </Pill>
-                        ) : null}
-                      </div>
-                      {preset.description ? (
-                        <p className="text-xs leading-relaxed text-muted-foreground">
-                          {preset.description}
-                        </p>
-                      ) : null}
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                          {SIDEBAR_MODE_SHORT_LABELS[preset.snapshot.sidebarMode]}
-                        </span>
-                        <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                          {isSidebarRowCompact(
-                            resolveSidebarRowLayout(
-                              preset.snapshot.blocks.sidebarRowLayout,
-                            ),
-                          )
-                            ? "1-line rows"
-                            : "Multi-line rows"}
-                        </span>
-                        {preset.snapshot.blocks.sidebarTextSize !== "default" ? (
-                          <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                            {preset.snapshot.blocks.sidebarTextSize} text
-                          </span>
-                        ) : null}
-                        {preset.snapshot.viewOrder !== null ? (
-                          <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                            Order saved
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </button>
-
-                  {confirmingDelete ? (
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5">
-                      <span className="text-xs font-medium text-destructive">
-                        Delete?
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy}
-                          className="h-7 px-2.5 text-xs"
-                          onClick={() => setConfirmDeleteId(null)}
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="destructive"
-                          disabled={busy}
-                          className="h-7 px-2.5 text-xs"
-                          onClick={() => {
-                            void onDeletePreset(preset.id).then((ok) => {
-                              if (ok) setConfirmDeleteId(null);
-                            });
-                          }}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5">
-                        {!selected && dirtyUserPreset?.id === preset.id ? (
+                  userPresetId={preset.id}
+                  selected={selected}
+                  disabled={busy || confirmingDelete}
+                  title={preset.name}
+                  description={preset.description}
+                  chips={chips}
+                  sidebarMode={preset.snapshot.sidebarMode}
+                  blocks={preset.snapshot.blocks}
+                  onApply={() => onApplyPreset(preset.id)}
+                  footer={
+                    confirmingDelete ? (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5">
+                        <span className="text-xs font-medium text-destructive">Delete?</span>
+                        <div className="flex items-center gap-1.5">
                           <Button
                             type="button"
                             size="sm"
-                            variant="outline"
+                            variant="ghost"
                             disabled={busy}
                             className="h-7 px-2.5 text-xs"
-                            onClick={() => updateUserPresetToCurrent(preset)}
+                            onClick={() => setConfirmDeleteId(null)}
                           >
-                            Update
+                            Cancel
                           </Button>
-                        ) : null}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={busy}
+                            className="h-7 px-2.5 text-xs"
+                            onClick={() => {
+                              void onDeletePreset(preset.id).then((ok) => {
+                                if (ok) setConfirmDeleteId(null);
+                              });
+                            }}
+                          >
+                            Delete
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={busy}
-                          aria-label={`Rename ${preset.name}`}
-                          className="size-7 text-muted-foreground hover:text-foreground"
-                          onClick={() =>
-                            openDialog({ kind: "rename", target: preset })
-                          }
-                        >
-                          <Icon name="Edit" className="size-3.5" aria-hidden />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={busy}
-                          aria-label={`Duplicate ${preset.name}`}
-                          className="size-7 text-muted-foreground hover:text-foreground"
-                          onClick={() =>
-                            openDialog({
-                              kind: "duplicate-user",
-                              source: preset,
-                            })
-                          }
-                        >
-                          <Icon name="Copy" className="size-3.5" aria-hidden />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={busy}
-                          aria-label={`Delete ${preset.name}`}
-                          className="size-7 text-muted-foreground hover:text-destructive"
-                          onClick={() => setConfirmDeleteId(preset.id)}
-                        >
-                          <Icon name="Trash2" className="size-3.5" aria-hidden />
-                        </Button>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div>
+                          {!selected && dirtyUser?.id === preset.id ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => updateUser(preset)}
+                            >
+                              Update
+                            </Button>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            disabled={busy}
+                            aria-label={`Rename ${preset.name}`}
+                            className="size-7 text-muted-foreground hover:text-foreground"
+                            onClick={() => openDialog({ kind: "rename", target: preset })}
+                          >
+                            <Icon name="Edit" className="size-3.5" aria-hidden />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            disabled={busy}
+                            aria-label={`Duplicate ${preset.name}`}
+                            className="size-7 text-muted-foreground hover:text-foreground"
+                            onClick={() => openDialog({ kind: "duplicate-user", source: preset })}
+                          >
+                            <Icon name="Copy" className="size-3.5" aria-hidden />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            disabled={busy}
+                            aria-label={`Delete ${preset.name}`}
+                            className="size-7 text-muted-foreground hover:text-destructive"
+                            onClick={() => setConfirmDeleteId(preset.id)}
+                          >
+                            <Icon name="Trash2" className="size-3.5" aria-hidden />
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
+                    )
+                  }
+                />
               );
             })}
           </div>
@@ -758,8 +644,7 @@ export function SidebarPresetGallery({
         mode={
           dialog.kind === "rename"
             ? "rename"
-            : dialog.kind === "duplicate-builtin" ||
-                dialog.kind === "duplicate-user"
+            : dialog.kind === "duplicate-builtin" || dialog.kind === "duplicate-user"
               ? "duplicate"
               : "save"
         }
@@ -794,7 +679,7 @@ export function SidebarPresetGallery({
         busy={busy}
         error={error}
         onClose={() => setDialog({ kind: "closed" })}
-        onSubmit={handleDialogSubmit}
+        onSubmit={handleSubmit}
       />
     </section>
   );

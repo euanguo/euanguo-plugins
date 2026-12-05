@@ -36,12 +36,14 @@ import {
   MAX_PARK_NOTE_LENGTH,
   MAX_PARK_REASON_LENGTH,
   PARK_REASON_PRESETS,
-  type Feature,
-  type FeatureMember,
-  type FeatureMemberRole,
-  type FeatureRefLink,
-  type FeatureState,
-  type ParkReasonPreset,
+} from "./constants.ts";
+import type {
+  Feature,
+  FeatureMember,
+  FeatureMemberRole,
+  FeatureRefLink,
+  FeatureState,
+  ParkReasonPreset,
 } from "../schemas/feature.ts";
 
 export {

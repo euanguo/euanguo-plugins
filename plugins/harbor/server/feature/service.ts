@@ -5,16 +5,19 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import {
-  featureForPath,
-  isFeatureRoot,
-  type Feature,
-} from "../../lib/domain/features.ts";
-import { FEATURE_CHANNEL } from "../../lib/realtime-channels.ts";
+  HOME_FEATURES_FOLDER,
+  daemonDataRoot,
+  featuresFolderIn,
+  isWithinPath,
+  normalizePath,
+  reservedWorkspaceReason,
+} from "../../lib/domain/feature-root.ts";
+import { featureForPath, isFeatureRoot, type Feature } from "../../lib/domain/features.ts";
+import { FEATURES_CHANNEL } from "../../lib/realtime-channels.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
 import { renameFeatureMemberBranch } from "./branch-rename.ts";
-import { createFeatureContainers, type HostCall } from "./containers.ts";
 import { createFeatureContextWriter } from "./context-writer.ts";
 import { createFeatureGitOps } from "./git-ops.ts";
 import { createFeatureMetaService } from "./meta-service.ts";
@@ -24,7 +27,10 @@ import { createFeatureProvisioner } from "./provision.ts";
 import { createFeatureRefresher } from "./refresh.ts";
 import { createFeatureRemoval } from "./removal.ts";
 import {
+  FEATURES_PROJECT_NAME,
+  FEATURE_ROOT_SCHEME,
   FeatureError,
+  type HostCall,
   PROBE_TIMEOUT_MS,
   type FeatureHost,
   type FeatureServiceCore,
@@ -44,16 +50,14 @@ export function createFeatureService(input: {
   readonly metaStore: FeatureMetaStore;
   readonly repository: FeatureRepository;
   readonly host: FeatureHost;
-  readonly projectSource: (
-    projectId: string,
-  ) => Promise<{ path: string; hostId: string } | null>;
+  readonly projectSource: (projectId: string) => Promise<{ path: string; hostId: string } | null>;
 }) {
   const { bb, store, metaStore, repository, host, projectSource } = input;
   const invalidate = (tags: readonly string[]) => {
     if (tags.length > 0) bb.rpc?.experimental_invalidate?.(tags);
   };
   const publish = () => {
-    bb.realtime.publish(FEATURE_CHANNEL, {});
+    bb.realtime.publish(FEATURES_CHANNEL, {});
     invalidate(["features"]);
   };
 
@@ -94,7 +98,12 @@ export function createFeatureService(input: {
   };
 
   const { featuresFolderOf, homeProjectOf } = createFeatureContainers({
-    bb, store, call, homeOf, ensureDirectory, timeoutMs: PROBE_TIMEOUT_MS,
+    bb,
+    store,
+    call,
+    homeOf,
+    ensureDirectory,
+    timeoutMs: PROBE_TIMEOUT_MS,
   });
 
   const pickHost = async (projectIds: readonly string[]): Promise<string> => {
@@ -104,7 +113,9 @@ export function createFeatureService(input: {
     }
     const existing = store.list().find((feature) => feature.hostId !== null)?.hostId;
     if (existing !== undefined && existing !== null) return existing;
-    const connected = (await bb.sdk.hosts.list()).find((candidate) => candidate.status === "connected");
+    const connected = (await bb.sdk.hosts.list()).find(
+      (candidate) => candidate.status === "connected",
+    );
     if (connected === undefined) throw new FeatureError("No machine is connected.", "unavailable");
     return connected.id;
   };
@@ -128,24 +139,64 @@ export function createFeatureService(input: {
   };
 
   const core: FeatureServiceCore = {
-    bb, store, metaStore, repository, projectSource, call, publish, invalidate,
+    bb,
+    store,
+    metaStore,
+    repository,
+    projectSource,
+    call,
+    publish,
+    invalidate,
     getCached: () => cached,
-    setCached: (next) => { cached = next; },
-    membersOf, requireFeature, writeContext, homeOf, ensureDirectory, featuresFolderOf, homeProjectOf, pickHost,
+    setCached: (next) => {
+      cached = next;
+    },
+    membersOf,
+    requireFeature,
+    writeContext,
+    homeOf,
+    ensureDirectory,
+    featuresFolderOf,
+    homeProjectOf,
+    pickHost,
   };
 
   const { refresh, syncContextFiles } = createFeatureRefresher({ core, contextWritten });
   const provisioner = createFeatureProvisioner({ core, refresh });
   const removal = createFeatureRemoval({ core, refresh });
   const createdBranchCount = (featureId: string) => store.branches(featureId).length;
-  const parkController = createFeatureParkController({ bb, store, getCached: () => cached, refresh, publish, invalidate });
+  const parkController = createFeatureParkController({
+    bb,
+    store,
+    getCached: () => cached,
+    refresh,
+    publish,
+    invalidate,
+  });
   const promoter = createFeaturePromoter({
-    bb, store, refLinks: repository.refLinks, call, ensureDirectory, featuresFolderOf,
-    addRepositories: provisioner.addRepositories, refresh, writeContext, membersOf, publish, invalidate,
+    bb,
+    store,
+    refLinks: repository.refLinks,
+    call,
+    ensureDirectory,
+    featuresFolderOf,
+    addRepositories: provisioner.addRepositories,
+    refresh,
+    writeContext,
+    membersOf,
+    publish,
+    invalidate,
   });
   const gitOps = createFeatureGitOps({
-    bb, store, refLinks: repository.refLinks, call, getCached: () => cached,
-    requireFeature, membersOf, createdBranchCount, invalidate,
+    bb,
+    store,
+    refLinks: repository.refLinks,
+    call,
+    getCached: () => cached,
+    requireFeature,
+    membersOf,
+    createdBranchCount,
+    invalidate,
   });
   const metaService = createFeatureMetaService({
     metaStore,
@@ -208,7 +259,16 @@ export function createFeatureService(input: {
     removeRepository: removal.removeRepository,
     renameMemberBranch: (args: { featureId: string; directory: string; branch: string }) =>
       renameFeatureMemberBranch(
-        { store, call, requireFeature, membersOf, refresh, writeContext, publish, timeoutMs: PROBE_TIMEOUT_MS },
+        {
+          store,
+          call,
+          requireFeature,
+          membersOf,
+          refresh,
+          writeContext,
+          publish,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        },
         args,
       ),
     createdBranchCount,
@@ -261,3 +321,100 @@ export function createFeatureService(input: {
 }
 
 export type FeatureService = ReturnType<typeof createFeatureService>;
+
+function createFeatureContainers(input: {
+  readonly bb: BbPluginApi;
+  readonly store: FeatureStore;
+  readonly call: HostCall;
+  readonly homeOf: (hostId: string) => Promise<string>;
+  readonly timeoutMs: number;
+  readonly ensureDirectory: (path: string, hostId: string) => Promise<void>;
+}) {
+  const { bb, store, call, homeOf, ensureDirectory, timeoutMs } = input;
+
+  const readDataDirectory = async (
+    hostId: string,
+  ): Promise<{ dataDir: string; failure: string | null }> => {
+    try {
+      const answer = await call<{ dataDir: string }>("readDataDirectory", {}, hostId, timeoutMs);
+      return { dataDir: normalizePath(answer.dataDir), failure: null };
+    } catch (error) {
+      return { dataDir: "", failure: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  const chooseFeaturesFolder = async (
+    hostId: string,
+    dataDir: string,
+    failure: string | null,
+  ): Promise<string> => {
+    if (failure === null && dataDir.length > 0) {
+      const dataRoot = daemonDataRoot(dataDir);
+      if (dataRoot === null) {
+        bb.log.warn(
+          `feature folders cannot be placed under ${dataDir}: it is plugin storage, not bb's data directory. Using the home folder instead.`,
+        );
+      } else {
+        const candidate = featuresFolderIn(dataRoot);
+        if (reservedWorkspaceReason({ dataDir: dataRoot, path: candidate }) === null) {
+          return candidate;
+        }
+        bb.log.warn(
+          `feature folders cannot live at ${candidate}: bb treats it as its own storage. Using the home folder instead.`,
+        );
+      }
+    }
+    return `${normalizePath(await homeOf(hostId))}/${HOME_FEATURES_FOLDER}`;
+  };
+
+  const featuresFolderOf = async (hostId: string): Promise<string> => {
+    const { dataDir, failure } = await readDataDirectory(hostId);
+    const stored = store.featuresRoot(hostId);
+    if (stored !== null) {
+      const root = normalizePath(stored.rootPath);
+      const dataRoot = daemonDataRoot(dataDir);
+      const inUse = store
+        .list()
+        .some((feature) => feature.rootPath !== null && isWithinPath(root, feature.rootPath));
+      const current =
+        stored.scheme === FEATURE_ROOT_SCHEME &&
+        failure === null &&
+        dataRoot !== null &&
+        !isWithinPath(dataDir, root) &&
+        reservedWorkspaceReason({ dataDir: dataRoot, path: root }) === null;
+      if (inUse || current) {
+        store.recordContainer(stored.rootPath);
+        return stored.rootPath;
+      }
+    }
+    const rootPath = await chooseFeaturesFolder(hostId, dataDir, failure);
+    store.setFeaturesRoot(hostId, rootPath, FEATURE_ROOT_SCHEME);
+    store.recordContainer(rootPath);
+    return rootPath;
+  };
+
+  const homeProjectOf = async (hostId: string, folder: string): Promise<string | null> => {
+    try {
+      const projects = await bb.sdk.projects.list({});
+      const existing = projects.find((project) =>
+        project.sources.some(
+          (source) =>
+            source.hostId === hostId &&
+            typeof source.path === "string" &&
+            normalizePath(source.path) === normalizePath(folder),
+        ),
+      );
+      if (existing !== undefined) return existing.id;
+      await ensureDirectory(folder, hostId);
+      const created = await bb.sdk.projects.create({
+        name: FEATURES_PROJECT_NAME,
+        source: { type: "local_path", hostId, path: folder },
+      });
+      return created.id;
+    } catch {
+      return null;
+    }
+  };
+
+  return { featuresFolderOf, homeProjectOf };
+}

@@ -10,11 +10,12 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   AGENT_ACCESS_KV_KEY,
+  type AgentAccessTier,
   DEFAULT_AGENT_ACCESS_TIER,
   decodeAgentAccessTier,
   isAgentAccessTier,
-  type AgentAccessTier,
 } from "../domain/agent-access.ts";
+import { createSerializedQueue } from "./sqlite-helpers.ts";
 
 export interface AgentAccessStore {
   /** Read and decode the persisted tier from KV, refreshing the sync cache. */
@@ -29,21 +30,11 @@ export interface AgentAccessStore {
 
 export function createAgentAccessStore(bb: BbPluginApi): AgentAccessStore {
   let cachedTier: AgentAccessTier = DEFAULT_AGENT_ACCESS_TIER;
-  let queue: Promise<void> = Promise.resolve();
-
-  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = queue.then(task, task);
-    queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  };
+  const enqueue = createSerializedQueue();
 
   const readFromKv = async (): Promise<AgentAccessTier> => {
     try {
-      const raw = await bb.storage.kv.get(AGENT_ACCESS_KV_KEY);
-      const next = decodeAgentAccessTier(raw);
+      const next = decodeAgentAccessTier(await bb.storage.kv.get(AGENT_ACCESS_KV_KEY));
       cachedTier = next;
       return next;
     } catch (error) {
@@ -53,13 +44,10 @@ export function createAgentAccessStore(bb: BbPluginApi): AgentAccessStore {
   };
 
   const prime = (): Promise<AgentAccessTier> => enqueue(readFromKv);
-
-  // Hydrate at startup without delaying plugin load.
   void prime();
 
   return {
     get: () => enqueue(readFromKv),
-
     set: (tier) => {
       if (!isAgentAccessTier(tier)) {
         return Promise.reject(new RangeError(`Invalid agent access tier: ${String(tier)}`));
@@ -70,9 +58,7 @@ export function createAgentAccessStore(bb: BbPluginApi): AgentAccessStore {
         return tier;
       });
     },
-
     current: () => cachedTier,
-
     prime,
   };
 }

@@ -1,7 +1,11 @@
 import { useMemo } from "react";
 import { experimental_useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
-import { defineRpcContract } from "../schemas/rpc-contract.ts";
+import { defineRpcContract } from "./standard-schema.ts";
+import {
+  isNonEmptyString,
+  isPlainObject,
+  standardSchema,
+} from "./standard-schema.ts";
 
 /**
  * Line counts for workspace rows and the active header button, read from `bb--git`.
@@ -9,24 +13,49 @@ import { defineRpcContract } from "../schemas/rpc-contract.ts";
 const GIT_PLUGIN_ID = "bb--git";
 const MAX_KEYS = 200;
 
-const keysInput = z.object({ keys: z.array(z.string().min(1)) });
+interface GitStatusRow {
+  readonly outcome: string;
+  readonly workspace?: {
+    readonly allChanges: {
+      readonly insertions: number;
+      readonly deletions: number;
+    };
+  };
+}
 
-const gitStatusRowSchema = z.looseObject({
-  outcome: z.string(),
-  workspace: z
-    .looseObject({
-      allChanges: z.object({
-        insertions: z.number(),
-        deletions: z.number(),
-      }),
-    })
-    .optional(),
+const keysInput = standardSchema<{ readonly keys: string[] }>((raw) => {
+  if (!isPlainObject(raw) || !Array.isArray(raw.keys) || !raw.keys.every(isNonEmptyString)) {
+    return { ok: false, message: "Expected non-empty string keys array." };
+  }
+  return { ok: true, value: { keys: raw.keys } };
 });
+
+function parseGitStatusRow(raw: unknown): GitStatusRow | null {
+  if (!isPlainObject(raw) || typeof raw.outcome !== "string") return null;
+  if (raw.workspace === undefined) return { outcome: raw.outcome };
+  if (!isPlainObject(raw.workspace) || !isPlainObject(raw.workspace.allChanges)) return null;
+  const { insertions, deletions } = raw.workspace.allChanges;
+  if (typeof insertions !== "number" || typeof deletions !== "number") return null;
+  return {
+    outcome: raw.outcome,
+    workspace: { allChanges: { insertions, deletions } },
+  };
+}
 
 const gitReadContract = defineRpcContract({
   status: {
     input: keysInput,
-    output: z.record(z.string(), gitStatusRowSchema),
+    output: standardSchema<Record<string, GitStatusRow>>((raw) => {
+      if (!isPlainObject(raw)) return { ok: false, message: "Expected git status map." };
+      const out: Record<string, GitStatusRow> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === "__proto__") continue;
+        const row = parseGitStatusRow(v);
+        if (row === null) return { ok: false, message: `Invalid git status row for ${k}.` };
+        out[k] = row;
+      }
+      return { ok: true, value: out };
+    }),
   },
 });
 

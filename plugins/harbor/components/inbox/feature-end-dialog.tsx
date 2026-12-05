@@ -1,11 +1,10 @@
 import { useEffect, useId, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
-
 import type { harborRpcContract } from "@/server/contract";
+import { TypeToConfirmField } from "@/components/inbox/inbox-dialog-shell";
 import { Checkbox } from "@bb-ui/checkbox";
 import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
-import { DialogError, Field } from "@/components/ui/control";
-import { Input } from "@bb-ui/input";
+import { DialogError } from "@/components/ui/control";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
 import { useFeatureHealth } from "@/hooks/use-feature-cockpit";
@@ -18,29 +17,12 @@ type Survey = {
   rootPath: string | null;
   repositories: string[];
   threadCount: number;
-  /** Branches this feature created, which deleting may take back. */
   createdBranches: number;
   warnings: string[];
   requiresConfirmation: boolean;
 };
 
-/**
- * Ending a feature, one of two ways.
- *
- * **Finish** is the ordinary end: the work is merged or abandoned, so its
- * conversations are archived and its worktrees taken back, and everything with
- * history in it — the branches, the folder, the notes in `AGENTS.md` — stays.
- * The feature moves to the Finished shelf and can be reopened.
- *
- * **Delete** does all of that and removes the folder, and the branches Harbor
- * created for it when asked. Members may each be on their own name. It cannot be
- * undone.
- *
- * Both read what would be lost before the button is enabled, and the server
- * reads it again rather than trusting this copy. When anything uncommitted
- * would go, the feature's name has to be typed: a checkbox can be clicked
- * without reading, a name cannot.
- */
+/** Finishing or deleting a feature, backed by a pre-flight survey and optional type-to-confirm guard. */
 export function FeatureEndDialog({
   mode,
   feature,
@@ -59,16 +41,14 @@ export function FeatureEndDialog({
   const [typed, setTyped] = useState("");
   const [completed, setCompleted] = useState(false);
   const task = useDialogTask<unknown>();
-  const busy = task.busy;
-  const error = task.error;
-  const healthQuery = useFeatureHealth(
-    feature?.id ?? null,
-    mode === "delete" && deleteBranches,
-    open && mode === "delete" && !busy && !completed,
-  );
-
   const featureId = feature?.id ?? null;
+  const healthQuery = useFeatureHealth(
+    featureId,
+    mode === "delete" && deleteBranches,
+    open && mode === "delete" && !task.busy && !completed,
+  );
   const resetTask = task.reset;
+
   useEffect(() => {
     if (!open) return;
     setTyped("");
@@ -76,18 +56,20 @@ export function FeatureEndDialog({
     resetTask();
     setDeleteBranches(false);
   }, [open, mode, featureId, resetTask]);
+
   useEffect(() => {
-    if (!open || featureId === null) return;
+    if (!open || !featureId) return;
     let cancelled = false;
     setSurvey(null);
     setLoadError(null);
     rpc
-      .call("inspectFeatureRemoval", {
+      .call("featureLifecycle", {
+        action: "inspectRemoval",
         featureId,
         deletesBranches: mode === "delete" && deleteBranches,
       })
-      .then((result) => {
-        if (!cancelled) setSurvey(result);
+      .then((res) => {
+        if (!cancelled) setSurvey(res as Survey);
       })
       .catch((failure: unknown) => {
         if (!cancelled) setLoadError(errorMessage(failure, "That did not work."));
@@ -97,62 +79,55 @@ export function FeatureEndDialog({
     };
   }, [deleteBranches, featureId, mode, open, rpc]);
 
-  if (!open || feature === null || mode === null) return null;
+  if (!open || !feature || !mode) return null;
 
   const health = healthQuery.data ?? null;
-  const needsName =
-    survey?.requiresConfirmation === true || (health?.blockedCount ?? 0) > 0;
-  const healthFailed =
-    mode === "delete" && deleteBranches && Boolean(healthQuery.error);
-  const healthPending =
-    mode === "delete" && deleteBranches && healthQuery.isLoading;
+  const needsName = survey?.requiresConfirmation === true || (health?.blockedCount ?? 0) > 0;
+  const healthFailed = mode === "delete" && deleteBranches && Boolean(healthQuery.error);
+  const healthPending = mode === "delete" && deleteBranches && healthQuery.isLoading;
   const ready =
     survey !== null &&
     !healthPending &&
     !healthFailed &&
     (!needsName || typed.trim() === feature.name);
+  const finishing = mode === "finish";
+  const repositories = survey?.repositories ?? [];
 
   const submit = () => {
-    if (!ready || busy) return;
+    if (!ready || task.busy) return;
     void task.run(async () => {
-      const result =
-        mode === "finish"
-          ? await rpc.call("finishFeature", { featureId: feature.id, acknowledged: true })
-          : await rpc.call("deleteFeature", {
-              featureId: feature.id,
-              acknowledged: true,
-              deleteBranches,
-            });
-        if (result.leftovers.length > 0) {
-          task.setError(
-            `Could not remove ${result.leftovers.join(", ")}. They are still on disk.`,
-          );
-          return;
-        }
-        setCompleted(true);
-        onClose();
+      const result = (await rpc.call(
+        "featureLifecycle",
+        finishing
+          ? { action: "finish", featureId: feature.id, acknowledged: true }
+          : { action: "delete", featureId: feature.id, acknowledged: true, deleteBranches },
+      )) as { leftovers: readonly string[] };
+      if (result.leftovers.length > 0) {
+        task.setError(`Could not remove ${result.leftovers.join(", ")}. They are still on disk.`);
+        return;
+      }
+      setCompleted(true);
+      onClose();
     }, "That did not work.");
   };
 
-  const finishing = mode === "finish";
-  const repositories = survey?.repositories ?? [];
   return (
     <Modal
       open
       onClose={() => {
-        if (!busy) onClose();
+        if (!task.busy) onClose();
       }}
       title={finishing ? "Finish feature?" : "Delete feature?"}
       subtitle={feature.name}
       icon={finishing ? "Archive" : "Trash2"}
       tone={finishing ? "default" : "destructive"}
-      busy={busy}
+      busy={task.busy}
       width="30rem"
       footer={
         <ConfirmDialogFooter
           cancelLabel="Cancel"
           submitLabel={
-            busy
+            task.busy
               ? finishing
                 ? "Finishing…"
                 : "Deleting…"
@@ -160,7 +135,7 @@ export function FeatureEndDialog({
                 ? "Finish feature"
                 : "Delete feature"
           }
-          busy={busy}
+          busy={task.busy}
           disabled={!ready}
           tone={finishing ? "default" : "destructive"}
           onSubmit={submit}
@@ -176,16 +151,20 @@ export function FeatureEndDialog({
               : `Removes the worktrees for ${repositories.join(", ")}.`}
           </li>
           <li>Archives its conversations.</li>
-          {finishing ? (
-            <li>
-              Keeps every branch, the folder and its <span className="font-mono">AGENTS.md</span>. You can reopen it from Finished.
-            </li>
-          ) : (
-            <li>
-              Deletes the folder{feature.rootPath === null ? "" : ` ${feature.rootPath}`}, including the notes in{" "}
-              <span className="font-mono">AGENTS.md</span>. This cannot be undone.
-            </li>
-          )}
+          <li>
+            {finishing ? (
+              <>
+                Keeps every branch, the folder and its <span className="font-mono">AGENTS.md</span>.
+                You can reopen it from Finished.
+              </>
+            ) : (
+              <>
+                Deletes the folder{feature.rootPath === null ? "" : ` ${feature.rootPath}`},
+                including the notes in <span className="font-mono">AGENTS.md</span>. This cannot be
+                undone.
+              </>
+            )}
+          </li>
         </ul>
         {finishing ? null : (
           <label
@@ -195,11 +174,11 @@ export function FeatureEndDialog({
             <Checkbox
               id={deleteBranchesId}
               checked={deleteBranches}
-              disabled={busy || survey?.createdBranches === 0}
-              onCheckedChange={(value) => setDeleteBranches(value === true)}
+              disabled={task.busy || survey?.createdBranches === 0}
+              onCheckedChange={(v) => setDeleteBranches(v === true)}
             />
             <span>
-              {survey === null || survey.createdBranches === 0
+              {!survey || survey.createdBranches === 0
                 ? "Keep every branch — none of these were created by Harbor"
                 : `Also delete the ${survey.createdBranches} ${survey.createdBranches === 1 ? "branch" : "branches"} Harbor created`}
             </span>
@@ -207,7 +186,8 @@ export function FeatureEndDialog({
         )}
         {healthFailed ? (
           <p className="text-2xs text-destructive">
-            Could not check branch merge status. Refresh or uncheck branch deletion before continuing.
+            Could not check branch merge status. Refresh or uncheck branch deletion before
+            continuing.
           </p>
         ) : null}
         {health && health.repos.length > 0 ? (
@@ -216,36 +196,30 @@ export function FeatureEndDialog({
               <span>Cross-Repo Health Matrix</span>
               <span
                 className={cn(
-                  health.blockedCount === 0
-                    ? "text-emerald-500"
-                    : "font-semibold text-destructive",
+                  health.blockedCount === 0 ? "text-emerald-500" : "font-semibold text-destructive",
                 )}
               >
-                {health.blockedCount === 0
-                  ? "Ready"
-                  : `${health.blockedCount} attention needed`}
+                {health.blockedCount === 0 ? "Ready" : `${health.blockedCount} attention needed`}
               </span>
             </div>
             <ul className="grid gap-1">
-              {health.repos.map((repo) => {
-                const blocked = repo.blockerReason !== null;
-                const unpushed = !blocked && (repo.aheadCommits ?? 0) > 0;
+              {health.repos.map((r) => {
+                const blocked = r.blockerReason !== null;
+                const unpushed = !blocked && (r.aheadCommits ?? 0) > 0;
                 return (
                   <li
-                    key={repo.directory}
+                    key={r.directory}
                     className="flex items-center justify-between gap-2 text-2xs"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-medium text-foreground">
-                        {repo.directory}
-                      </span>
-                      {repo.role === "ref" ? (
+                      <span className="truncate font-medium text-foreground">{r.directory}</span>
+                      {r.role === "ref" ? (
                         <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                           Ref · exempt
                         </span>
-                      ) : repo.branch ? (
+                      ) : r.branch ? (
                         <span className="truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
-                          {repo.branch}
+                          {r.branch}
                         </span>
                       ) : null}
                     </span>
@@ -256,20 +230,20 @@ export function FeatureEndDialog({
                           ? "text-destructive"
                           : unpushed
                             ? "text-amber-500"
-                            : repo.role === "ref"
+                            : r.role === "ref"
                               ? "text-muted-foreground"
                               : "text-emerald-500",
                       )}
                     >
                       {blocked
-                        ? repo.blockerReason
+                        ? r.blockerReason
                         : unpushed
-                          ? `↑${repo.aheadCommits} unpushed`
-                          : repo.role === "ref"
+                          ? `↑${r.aheadCommits} unpushed`
+                          : r.role === "ref"
                             ? "Unlinked safely"
                             : "Clean"}
-                      {repo.additions > 0 || repo.deletions > 0
-                        ? ` (+${repo.additions}/-${repo.deletions})`
+                      {r.additions > 0 || r.deletions > 0
+                        ? ` (+${r.additions}/-${r.deletions})`
                         : ""}
                     </span>
                   </li>
@@ -278,50 +252,38 @@ export function FeatureEndDialog({
             </ul>
           </div>
         ) : null}
-        {loadError !== null ? (
+        {loadError ? (
           <p className="text-destructive">{loadError}</p>
-        ) : survey === null ? (
+        ) : !survey ? (
           <p className="text-muted-foreground">Reading what is in it…</p>
         ) : survey.warnings.length === 0 ? (
           <p className="text-muted-foreground">Nothing uncommitted would be lost.</p>
         ) : (
           <ul className="grid gap-0.5 rounded-md border border-border px-2.5 py-1.5">
-            {survey.warnings.map((warning) => {
-              const destructiveWarning = /changed|uncommitted|unpushed|lost|deleted/i.test(
-                warning,
-              );
-              return (
-                <li
-                  key={warning}
-                  className={
-                    destructiveWarning && needsName
-                      ? "text-destructive"
-                      : "text-muted-foreground"
-                  }
-                >
-                  {warning}
-                </li>
-              );
-            })}
+            {survey.warnings.map((w) => (
+              <li
+                key={w}
+                className={
+                  /changed|uncommitted|unpushed|lost|deleted/i.test(w) && needsName
+                    ? "text-destructive"
+                    : "text-muted-foreground"
+                }
+              >
+                {w}
+              </li>
+            ))}
           </ul>
         )}
         {needsName ? (
-          <Field label={`Type ${feature.name} to confirm`}>
-            <Input
-              autoFocus
-              value={typed}
-              disabled={busy}
-              onChange={(event) => setTyped(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  submit();
-                }
-              }}
-            />
-          </Field>
+          <TypeToConfirmField
+            targetName={feature.name}
+            value={typed}
+            disabled={task.busy}
+            onChange={setTyped}
+            onEnter={submit}
+          />
         ) : null}
-        {error === null ? null : <DialogError>{error}</DialogError>}
+        {task.error ? <DialogError>{task.error}</DialogError> : null}
       </div>
     </Modal>
   );

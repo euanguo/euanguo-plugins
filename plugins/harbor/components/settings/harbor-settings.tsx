@@ -2,7 +2,7 @@ import {
   experimental_useSidebarThreads as useSidebarThreads,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { AgentFeaturesPanel } from "@/components/settings/agent-features-panel";
 import { RepoFactsPanel } from "@/components/settings/repo-facts-panel";
 import {
@@ -13,35 +13,28 @@ import {
 import { SidebarLayoutPanel } from "@/components/settings/sidebar-layout-panel";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
-import { useAppearance } from "@/hooks/use-appearance";
-import { useCoalescedRealtime } from "@/hooks/use-coalesced-realtime";
-import { useFeatures } from "@/hooks/use-features";
-import { useProjectColors } from "@/hooks/use-project-colors";
-import { useRepoFacts } from "@/hooks/use-repo-facts";
-import { useSidebarPresets } from "@/hooks/use-sidebar-presets";
-import { useViewPreferences } from "@/hooks/use-view-preferences";
-import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
-import {
-  AGENT_ACCESS_CHANNEL,
-  type AgentAccessTier,
-  DEFAULT_AGENT_ACCESS_TIER,
-} from "@/lib/domain/agent-access";
+import { useAppearance } from "@/hooks/use-harbor-state";
+import { useFeatures } from "@/hooks/use-harbor-mutations";
+import { useHarborStore } from "@/hooks/use-harbor-store";
+import { useProjectColors } from "@/hooks/use-harbor-state";
+import { useRepoFacts } from "@/hooks/use-harbor-state";
+import { useSidebarPresets } from "@/hooks/use-harbor-state";
+import { useViewPreferences } from "@/hooks/use-harbor-state";
+import { useWorkspacePaths } from "@/hooks/use-harbor-state";
 import { APPEARANCE_DEFAULTS } from "@/lib/domain/appearance";
 import { inferPrimaryHostId } from "@/lib/domain/host-identity";
 import { DEFAULT_SIDEBAR_MODE } from "@/lib/domain/organization";
 import { errorMessage } from "@/lib/domain/rpc-error";
-import {
-  blocksToAppearancePatch,
-  getSidebarPreset,
-} from "@/lib/domain/sidebar-presets";
-import { SIDEBAR_PRESET_IDS, type SidebarPresetId } from "@/lib/schemas/settings";
+import { blocksToAppearancePatch, getSidebarPreset } from "@/lib/domain/sidebar-presets";
+import { SIDEBAR_PRESET_IDS } from "@/lib/domain/constants";
+import { getHarborStore } from "@/lib/ui/harbor-store";
+import type { AgentAccessTier, SidebarPresetId } from "@/lib/schemas/settings";
 import type { harborRpcContract } from "@/server/contract";
 
 export function HarborSettingsSection() {
   const rpc = useRpc<typeof harborRpcContract>();
   const [activeTab, setActiveTab] = useState<SettingsTabId>("sidebar");
-  const { values, preferences, ready, error, clearError, set } =
-    useAppearance();
+  const { values, preferences, ready, error, clearError, set } = useAppearance();
   const { threads, projects } = useSidebarThreads();
   const viewPreferences = useViewPreferences();
   const sidebarPresets = useSidebarPresets();
@@ -60,28 +53,16 @@ export function HarborSettingsSection() {
   );
   const handleApplyPreset = useCallback(
     (presetId: string) => {
-      const customPreset = sidebarPresets.presets.find(
-        (preset) => preset.id === presetId,
-      );
+      const customPreset = sidebarPresets.presets.find((preset) => preset.id === presetId);
       if (customPreset !== undefined) {
         void set(blocksToAppearancePatch(customPreset.snapshot.blocks));
         viewPreferences.setSidebarMode(customPreset.snapshot.sidebarMode);
         if (customPreset.snapshot.viewOrder !== null) {
-          viewPreferences.setProjectSort(
-            customPreset.snapshot.viewOrder.projectSort,
-          );
-          viewPreferences.setThreadSort(
-            customPreset.snapshot.viewOrder.threadSort,
-          );
-          viewPreferences.setWorktreeSort(
-            customPreset.snapshot.viewOrder.worktreeSort,
-          );
-          viewPreferences.setOrganizationMode(
-            customPreset.snapshot.viewOrder.organizationMode,
-          );
-          viewPreferences.setScopeStrip(
-            customPreset.snapshot.viewOrder.scopeStrip,
-          );
+          viewPreferences.setProjectSort(customPreset.snapshot.viewOrder.projectSort);
+          viewPreferences.setThreadSort(customPreset.snapshot.viewOrder.threadSort);
+          viewPreferences.setWorktreeSort(customPreset.snapshot.viewOrder.worktreeSort);
+          viewPreferences.setOrganizationMode(customPreset.snapshot.viewOrder.organizationMode);
+          viewPreferences.setScopeStrip(customPreset.snapshot.viewOrder.scopeStrip);
         }
         sidebarPresets.setLastAppliedPresetId(customPreset.id);
         return;
@@ -96,63 +77,34 @@ export function HarborSettingsSection() {
     },
     [set, sidebarPresets, viewPreferences],
   );
-  const {
-    features,
-    members,
-    ready: featuresReady,
-  } = useFeatures();
+  const { features, members, ready: featuresReady } = useFeatures();
 
-  const [agentTier, setAgentTier] = useState<AgentAccessTier>(
-    DEFAULT_AGENT_ACCESS_TIER,
-  );
+  const store = getHarborStore();
+  const agentTier = useHarborStore((s) => s.agentAccess);
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
-  const [agentNonce, setAgentNonce] = useState(0);
   const agentSeqRef = useRef(0);
 
   const refreshAgentAccess = useCallback(
-    () => setAgentNonce((value) => value + 1),
-    [],
+    () => void store.refreshBootstrap(rpc, ["agentAccess"]).catch(() => {}),
+    [rpc, store],
   );
-  useCoalescedRealtime(AGENT_ACCESS_CHANNEL, refreshAgentAccess);
-
-  useEffect(() => {
-    let cancelled = false;
-    rpc
-      .call("getAgentAccess", {})
-      .then((result) => {
-        if (cancelled) return;
-        setAgentTier(result.tier);
-        setAgentError(null);
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) return;
-        setAgentError(
-          errorMessage(caught, "Could not load Agent access setting."),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentNonce, rpc]);
 
   const handleChangeAgentTier = useCallback(
     (nextTier: AgentAccessTier) => {
       const seq = ++agentSeqRef.current;
       setAgentBusy(true);
       setAgentError(null);
-      setAgentTier(nextTier);
+      store.setState((prev) => ({ ...prev, agentAccess: nextTier }));
       rpc
-        .call("setAgentAccess", { tier: nextTier })
+        .call("agentAccess", { action: "set", tier: nextTier })
         .then((result) => {
           if (seq === agentSeqRef.current) {
-            setAgentTier(result.tier);
+            store.setState((prev) => ({ ...prev, agentAccess: result.tier }));
           }
         })
         .catch((caught: unknown) => {
-          setAgentError(
-            errorMessage(caught, "Could not update Agent access setting."),
-          );
+          setAgentError(errorMessage(caught, "Could not update Agent access setting."));
           refreshAgentAccess();
         })
         .finally(() => {
@@ -161,17 +113,14 @@ export function HarborSettingsSection() {
           }
         });
     },
-    [refreshAgentAccess, rpc],
+    [refreshAgentAccess, rpc, store],
   );
 
   const diagnosticsCount = useMemo(() => {
     const conflictCount = Object.values(facts.workspaceOwnership).filter(
       (entry) => entry.conflict,
     ).length;
-    const unseenCount = facts.repos.reduce(
-      (sum, repo) => sum + repo.unseenWorktrees.length,
-      0,
-    );
+    const unseenCount = facts.repos.reduce((sum, repo) => sum + repo.unseenWorktrees.length, 0);
     const danglingCount = Object.values(paths.environments).filter(
       (env) => env.dangling === true,
     ).length;
@@ -253,13 +202,7 @@ export function HarborSettingsSection() {
       id: "diagnostics",
       label: "Diagnostics",
       badgeCount: diagnosticsCount,
-      content: (
-        <RepoFactsPanel
-          facts={facts}
-          paths={paths}
-          projects={projects}
-        />
-      ),
+      content: <RepoFactsPanel facts={facts} paths={paths} projects={projects} />,
     },
   ];
 
@@ -290,11 +233,7 @@ export function HarborSettingsSection() {
         </div>
       ) : null}
 
-      <SettingsTabs
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        sections={sections}
-      />
+      <SettingsTabs activeTab={activeTab} onTabChange={setActiveTab} sections={sections} />
     </div>
   );
 }

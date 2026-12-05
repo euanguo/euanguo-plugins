@@ -5,11 +5,7 @@ import { FamilyRow } from "@/components/inbox/family-row";
 import { FamilyStatusIcon } from "@/components/inbox/family-status";
 import { PageControls } from "@/components/inbox/page-controls";
 import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
-import {
-  RowActionButton,
-  RowActions,
-  RowDisclosure,
-} from "@/components/inbox/row-actions";
+import { RowActionButton, RowActions, RowDisclosure } from "@/components/inbox/row-actions";
 import { RowMenu, RowMenuButton } from "@/components/inbox/row-context-menu";
 import {
   ChangeCounts,
@@ -36,8 +32,7 @@ import type { Workspace } from "@/lib/domain/workspace-index";
 import { type workspaceGlyphKind, workspaceTypeIcon } from "@/lib/domain/workspace-view";
 import { cn } from "@/lib/ui/utils";
 
-const EMPTY_WORKSPACE_CLASS =
-  "ml-2.5 py-1 pl-2 text-2xs text-muted-foreground sm:ml-3.5 sm:pl-2.5";
+const EMPTY_WORKSPACE_CLASS = "ml-2.5 py-1 pl-2 text-2xs text-muted-foreground sm:ml-3.5 sm:pl-2.5";
 
 /**
  * Unified workspace row rendered in both sidebar modes:
@@ -80,30 +75,47 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   const label = isCard ? row.rowLabel.label : row.ref.label;
   const showRollup = !isCard && (!row.expanded || paged.hasMore);
 
+  const openNewChat = (allowGroupFallback: boolean) => {
+    if (row.ref.canonicalEnvironmentId !== null) {
+      row.navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
+        subPath: row.ref.canonicalEnvironmentId,
+      });
+      if (allowGroupFallback) row.treeActions.onNavigate();
+    } else if (row.ref.unseen) {
+      row.activateOrphan();
+    } else if (allowGroupFallback) {
+      row.treeActions.onNewThreadInWorkspace({ node, projectId, projectName });
+    }
+  };
+
+  const badges = (
+    <WorkspaceBadges
+      showConflict={row.showConflictBadge}
+      showHost={row.showHostBadge}
+      hostName={row.hostName}
+      hostMeta={row.hostMeta}
+      remote={row.isRemoteHost}
+      showThreadCount={isCard && row.showThreadCount}
+      threadCount={row.threadCount}
+      showDiffCounts={row.showDiffCounts}
+      changes={row.changes}
+    />
+  );
+
+  const newChatLabel =
+    row.ref.canonicalEnvironmentId === null && row.ref.unseen
+      ? `Activate & chat in ${label}`
+      : `New conversation in ${label}`;
+
   const rowActions = !row.showQuickActions ? null : isCard ? (
     <RowActions className="relative">
       <RowActionButton
-        label={
-          row.ref.canonicalEnvironmentId === null && row.ref.unseen
-            ? `Activate & chat in ${row.rowLabel.label}`
-            : `New conversation in ${row.rowLabel.label}`
-        }
+        label={newChatLabel}
         icon="Plus"
         disabled={row.ref.canonicalEnvironmentId === null && !row.ref.unseen}
-        onClick={() => {
-          if (row.ref.canonicalEnvironmentId !== null) {
-            row.navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-              subPath: row.ref.canonicalEnvironmentId,
-            });
-          } else if (row.ref.unseen) {
-            row.activateOrphan();
-          }
-        }}
+        onClick={() => openNewChat(false)}
       />
-      <RowMenuButton
-        label={`Actions for ${row.rowLabel.label}`}
-        items={row.workspaceMenu.items}
-      />
+      <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
     </RowActions>
   ) : (
     <RowActions className="pointer-events-auto">
@@ -117,26 +129,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
           onFallback={() => row.setExpanded(!row.expanded)}
         />
       ) : null}
-      <RowActionButton
-        label={
-          row.ref.canonicalEnvironmentId === null && row.ref.unseen
-            ? `Activate & chat in ${label}`
-            : `New conversation in ${label}`
-        }
-        icon="Plus"
-        onClick={() => {
-          if (row.ref.canonicalEnvironmentId !== null) {
-            row.navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-              subPath: row.ref.canonicalEnvironmentId,
-            });
-            row.treeActions.onNavigate();
-          } else if (row.ref.unseen) {
-            row.activateOrphan();
-          } else {
-            row.treeActions.onNewThreadInWorkspace({ node, projectId, projectName });
-          }
-        }}
-      />
+      <RowActionButton label={newChatLabel} icon="Plus" onClick={() => openNewChat(true)} />
       <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
       <RowDisclosure
         label={`${row.expanded ? "Collapse" : "Expand"} ${label}`}
@@ -248,26 +241,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                     {displayLabelOverride ?? row.rowLabel.label}
                   </span>
                   <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
-                    {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
-                    {row.showHostBadge && row.hostName !== null ? (
-                      <HostDeviceBadge
-                        hostName={row.hostName}
-                        hostMeta={row.hostMeta}
-                        remote={row.isRemoteHost}
-                      />
-                    ) : null}
-                    {row.showThreadCount && row.threadCount > 1 ? (
-                      <span
-                        className="inline-flex items-center gap-0.5 text-muted-foreground/80"
-                        title={`${row.threadCount} conversations`}
-                      >
-                        <Icon name="MessageSquare" className="size-2.5 opacity-70" aria-hidden />
-                        {row.threadCount}
-                      </span>
-                    ) : null}
-                    {row.showDiffCounts ? (
-                      <ChangeCounts changes={row.changes} />
-                    ) : null}
+                    {badges}
                   </span>
                   {rowActions}
                 </>
@@ -287,17 +261,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                               ? `${displayPrefix} · ${row.rowLabel.label}`
                               : row.rowLabel.label)}
                         </span>
-                        {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
-                        {row.showHostBadge && row.hostName !== null ? (
-                          <HostDeviceBadge
-                            hostName={row.hostName}
-                            hostMeta={row.hostMeta}
-                            remote={row.isRemoteHost}
-                          />
-                        ) : null}
-                        {row.showDiffCounts ? (
-                          <ChangeCounts changes={row.changes} />
-                        ) : null}
+                        {badges}
                       </span>
                       <span className="flex min-w-0 max-w-full items-center gap-1.5">
                         <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
@@ -341,17 +305,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                           {row.rowLabel.detail}
                         </span>
                       )}
-                      {row.showConflictBadge ? <WorkspaceConflictBadge /> : null}
-                      {row.showHostBadge && row.hostName !== null ? (
-                        <HostDeviceBadge
-                          hostName={row.hostName}
-                          hostMeta={row.hostMeta}
-                          remote={row.isRemoteHost}
-                        />
-                      ) : null}
-                      {row.showDiffCounts ? (
-                        <ChangeCounts changes={row.changes} />
-                      ) : null}
+                      {badges}
                       {rowActions}
                     </>
                   )}
@@ -498,9 +452,50 @@ function ArchiveWorkspaceDialog({
     >
       <p className="text-xs leading-relaxed text-muted-foreground">
         This archives {threadIds.length}{" "}
-        {threadIds.length === 1 ? "thread family" : "thread families"} and their
-        child agents. You can unarchive them from bb at any time.
+        {threadIds.length === 1 ? "thread family" : "thread families"} and their child agents. You
+        can unarchive them from bb at any time.
       </p>
     </Modal>
+  );
+}
+
+function WorkspaceBadges({
+  showConflict,
+  showHost,
+  hostName,
+  hostMeta,
+  remote,
+  showThreadCount,
+  threadCount,
+  showDiffCounts,
+  changes,
+}: {
+  readonly showConflict: boolean;
+  readonly showHost: boolean;
+  readonly hostName: string | null;
+  readonly hostMeta: ReturnType<typeof useWorkspaceRow>["hostMeta"];
+  readonly remote: boolean;
+  readonly showThreadCount: boolean;
+  readonly threadCount: number;
+  readonly showDiffCounts: boolean;
+  readonly changes: ReturnType<typeof useWorkspaceRow>["changes"];
+}) {
+  return (
+    <>
+      {showConflict ? <WorkspaceConflictBadge /> : null}
+      {showHost && hostName !== null ? (
+        <HostDeviceBadge hostName={hostName} hostMeta={hostMeta} remote={remote} />
+      ) : null}
+      {showThreadCount && threadCount > 1 ? (
+        <span
+          className="inline-flex items-center gap-0.5 text-muted-foreground/80"
+          title={`${threadCount} conversations`}
+        >
+          <Icon name="MessageSquare" className="size-2.5 opacity-70" aria-hidden />
+          {threadCount}
+        </span>
+      ) : null}
+      {showDiffCounts ? <ChangeCounts changes={changes} /> : null}
+    </>
   );
 }

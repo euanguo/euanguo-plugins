@@ -10,11 +10,13 @@
 import {
   SIDEBAR_ROW_COLLAPSIBLE_LINES,
   SIDEBAR_ROW_LINES,
-  type SidebarRowCollapsibleLine,
-  type SidebarRowItemForm,
-  type SidebarRowItemId,
-  type SidebarRowLine,
-  type StoredSidebarRowLayout,
+} from "./constants.ts";
+import type {
+  SidebarRowCollapsibleLine,
+  SidebarRowItemForm,
+  SidebarRowItemId,
+  SidebarRowLine,
+  StoredSidebarRowLayout,
 } from "../schemas/thread-row-layout.ts";
 
 export {

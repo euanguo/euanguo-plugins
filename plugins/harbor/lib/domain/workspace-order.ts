@@ -16,7 +16,7 @@
  * arranging is a place on disk, not a branch name that two places can share.
  */
 
-import { validOrderId, validOrderItems } from "./manual-order.ts";
+import { spliceReorder, validOrderId, validOrderItems } from "./manual-order.ts";
 import { familyUpdatedAt } from "./thread-management.ts";
 import { statusKindRank, type StatusRollup } from "./rollup.ts";
 import type { ThreadFamily } from "./inbox.ts";
@@ -41,9 +41,7 @@ export interface WorkspaceSortFacts {
 }
 
 /** The facts of a row the tree has already rolled up. */
-export function workspaceSortFacts(
-  workspace: SortableWorkspace,
-): WorkspaceSortFacts {
+export function workspaceSortFacts(workspace: SortableWorkspace): WorkspaceSortFacts {
   return {
     updatedAt: workspace.families.reduce(
       (latest, family) => Math.max(latest, familyUpdatedAt(family)),
@@ -58,11 +56,7 @@ export type WorkspaceMoveResult =
   | { readonly ok: true; readonly keys: string[] }
   | {
       readonly ok: false;
-      readonly reason:
-        | "cross-project"
-        | "invalid-id"
-        | "missing-workspace"
-        | "same-workspace";
+      readonly reason: "cross-project" | "invalid-id" | "missing-workspace" | "same-workspace";
     };
 
 /**
@@ -97,18 +91,10 @@ export function moveProjectWorkspace({
   }
   if (sourceKey === targetKey) return { ok: false, reason: "same-workspace" };
   if (!validOrderItems(keys)) return { ok: false, reason: "invalid-id" };
-  const sourceIndex = keys.indexOf(sourceKey);
-  if (sourceIndex < 0 || !keys.includes(targetKey)) {
+  if (!keys.includes(sourceKey) || !keys.includes(targetKey)) {
     return { ok: false, reason: "missing-workspace" };
   }
-  const order = [...keys];
-  order.splice(sourceIndex, 1);
-  order.splice(
-    order.indexOf(targetKey) + (position === "after" ? 1 : 0),
-    0,
-    sourceKey,
-  );
-  return { ok: true, keys: order };
+  return { ok: true, keys: spliceReorder(keys, sourceKey, targetKey, position) };
 }
 
 /** One step for the keyboard, which is the same move against the next row. */
@@ -174,8 +160,7 @@ function inArrangedOrder<T extends { readonly ref: WorkspaceRef }>(
   const rank = new Map(stored.map((key, index) => [key, index]));
   const unlisted = stored.length;
   return [...workspaces].sort((left, right) => {
-    const kindOrder =
-      workspaceSortOrder(left.ref.kind) - workspaceSortOrder(right.ref.kind);
+    const kindOrder = workspaceSortOrder(left.ref.kind) - workspaceSortOrder(right.ref.kind);
     if (kindOrder !== 0) return kindOrder;
     const leftRank = rankForWorkspace(left.ref, rank, unlisted);
     const rightRank = rankForWorkspace(right.ref, rank, unlisted);

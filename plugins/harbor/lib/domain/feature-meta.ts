@@ -40,14 +40,16 @@ import {
   MAX_REF_URL_LENGTH,
   MAX_REFS,
   REF_KINDS,
-  type DecisionAuthor,
-  type DecisionStatus,
-  type FeatureBrief,
-  type FeatureDecision,
-  type FeatureMeta,
-  type FeatureMetaSummary,
-  type FeatureRef,
-  type RefKind,
+} from "./constants.ts";
+import type {
+  DecisionAuthor,
+  DecisionStatus,
+  FeatureBrief,
+  FeatureDecision,
+  FeatureMeta,
+  FeatureMetaSummary,
+  FeatureRef,
+  RefKind,
 } from "../schemas/feature.ts";
 
 export {

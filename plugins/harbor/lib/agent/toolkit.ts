@@ -25,6 +25,11 @@ export function truncateToolOutput(text: string, limit = OUTPUT_LIMIT): string {
   return `${text.slice(0, limit)}\n… [truncated ${text.length - limit} characters]`;
 }
 
+/** Standard two-step gate for destructive agent calls (`acknowledged: false` previews first). */
+export function confirmStepGate(acknowledged: boolean, previewMessage: string): string | null {
+  return acknowledged ? null : previewMessage;
+}
+
 /** One tool, before the registry turns it into a host registration. */
 export interface AgentTool<S extends ZodRawShape> {
   /** `[a-zA-Z0-9_-]+`, unique across every plugin in the install. */
@@ -66,19 +71,15 @@ export function createAgentToolRegistry(input: {
   const tools: RegisteredAgentTool[] = [];
   const registered = new Set<HarborAgentToolName>();
 
-  const isEnabled = (
-    toolName: string,
-    options?: AccessTierVisibilityOptions,
-  ): boolean => isToolAllowedForTier(toolName, getTier(), options);
+  const isEnabled = (toolName: string, options?: AccessTierVisibilityOptions): boolean =>
+    isToolAllowedForTier(toolName, getTier(), options);
 
   return {
     tools,
     tier: getTier,
     isEnabled,
     enabledToolNames(options) {
-      return toolsForAccessTier(getTier(), options).filter((name) =>
-        registered.has(name),
-      );
+      return toolsForAccessTier(getTier(), options).filter((name) => registered.has(name));
     },
     register(tool) {
       tools.push({ name: tool.name });

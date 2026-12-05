@@ -11,20 +11,23 @@ export interface InspectDetailField {
   readonly key: string;
   readonly label: string;
   readonly value: string;
-  /** Raw text to copy when different from the formatted display value. */
   readonly copyValue?: string;
   readonly mono?: boolean;
-  /** Defaults to true when value is non-empty. */
   readonly copyable?: boolean;
 }
 
-/**
- * On-demand technical details dialog for rows in the sidebar.
- *
- * Keeps raw identifiers, remote URLs, and full untruncated local paths out of
- * the lightweight hover preview while giving each field a reliable one-click
- * copy button and free text selection.
- */
+const optField = (
+  key: string,
+  label: string,
+  value: string | null | undefined,
+  opts?: { mono?: boolean; copyable?: boolean },
+): InspectDetailField | null =>
+  value != null && value.length > 0 ? { key, label, value, ...opts } : null;
+
+const filterFields = (entries: readonly (InspectDetailField | null)[]): InspectDetailField[] =>
+  entries.filter((e): e is InspectDetailField => e !== null);
+
+/** On-demand technical details dialog for sidebar rows with one-click copy. */
 export function InspectDetailsModal({
   open,
   onClose,
@@ -55,13 +58,9 @@ export function InspectDetailsModal({
 
   const handleCopy = async (field: InspectDetailField) => {
     const raw = field.copyValue ?? field.value;
-    if (raw.length === 0) return;
-    const ok = await copyWithAnnouncement(raw, field.label);
-    if (!ok) return;
+    if (raw.length === 0 || !(await copyWithAnnouncement(raw, field.label))) return;
     setCopiedKey(field.key);
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       setCopiedKey((current) => (current === field.key ? null : current));
       timerRef.current = null;
@@ -86,8 +85,7 @@ export function InspectDetailsModal({
     >
       <dl className="flex flex-col divide-y divide-border/60">
         {fields.map((field) => {
-          const rawCopy = field.copyValue ?? field.value;
-          const canCopy = field.copyable !== false && rawCopy.length > 0;
+          const canCopy = field.copyable !== false && (field.copyValue ?? field.value).length > 0;
           const copied = copiedKey === field.key;
           return (
             <div
@@ -113,17 +111,11 @@ export function InspectDetailsModal({
                     title={copied ? "Copied" : `Copy ${field.label}`}
                     onClick={() => void handleCopy(field)}
                     className={cn(
-                      "flex size-6 shrink-0 items-center justify-center rounded-md border border-border/70",
-                      "text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                      "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      "flex size-6 shrink-0 items-center justify-center rounded-md border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                       copied && "text-primary",
                     )}
                   >
-                    <Icon
-                      name={copied ? "Check" : "Copy"}
-                      className="size-3.5"
-                      aria-hidden
-                    />
+                    <Icon name={copied ? "Check" : "Copy"} className="size-3.5" aria-hidden />
                   </button>
                 ) : null}
               </dd>
@@ -156,65 +148,22 @@ export function buildWorkspaceInspectFields({
   remoteUrl?: string | null;
   hostName?: string | null;
 }): InspectDetailField[] {
-  const fields: InspectDetailField[] = [
+  return filterFields([
     { key: "kind", label: "Kind", value: workspaceKindLabel(ref.kind), copyable: false },
     { key: "project", label: "Project", value: projectName },
     { key: "project-id", label: "Project ID", value: projectId, mono: true },
-  ];
-  if (ref.alias !== null) {
-    fields.push({ key: "alias", label: "Alias", value: ref.alias });
-  }
-  if (remoteUrl !== undefined && remoteUrl !== null) {
-    fields.push({
-      key: "remote-url",
-      label: "Remote URL",
-      value: remoteUrl,
-      mono: true,
-    });
-  }
-  if (repoKey !== undefined && repoKey !== null) {
-    fields.push({
-      key: "repo-key",
-      label: "Repository ID",
-      value: repoKey,
-      mono: true,
-    });
-  }
-  if (hostName !== undefined && hostName !== null) {
-    fields.push({ key: "host", label: "Host", value: hostName });
-  } else if (ref.hostId !== null) {
-    fields.push({ key: "host", label: "Host ID", value: ref.hostId, mono: true });
-  }
-  if (branch !== null) {
-    fields.push({ key: "branch", label: "Branch", value: branch, mono: true });
-  }
-  if (status !== undefined && status !== null && status.length > 0) {
-    fields.push({ key: "status", label: "Status", value: status, copyable: false });
-  }
-  if (ref.environmentId !== null) {
-    fields.push({
-      key: "environment-id",
-      label: "Environment ID",
-      value: ref.environmentId,
-      mono: true,
-    });
-  }
-  if (path !== null) {
-    fields.push({
-      key: "path",
-      label: "Local path",
-      value: path,
-      mono: true,
-    });
-  }
-  if (ref.diagnostic !== null) {
-    fields.push({
-      key: "diagnostic",
-      label: "Diagnostic",
-      value: ref.diagnostic,
-    });
-  }
-  return fields;
+    optField("alias", "Alias", ref.alias),
+    optField("remote-url", "Remote URL", remoteUrl, { mono: true }),
+    optField("repo-key", "Repository ID", repoKey, { mono: true }),
+    hostName != null
+      ? { key: "host", label: "Host", value: hostName }
+      : optField("host", "Host ID", ref.hostId, { mono: true }),
+    optField("branch", "Branch", branch, { mono: true }),
+    optField("status", "Status", status, { copyable: false }),
+    optField("environment-id", "Environment ID", ref.environmentId, { mono: true }),
+    optField("path", "Local path", path, { mono: true }),
+    optField("diagnostic", "Diagnostic", ref.diagnostic),
+  ]);
 }
 
 export function buildProjectInspectFields({
@@ -238,7 +187,7 @@ export function buildProjectInspectFields({
   hostName?: string | null;
   status?: string | null;
 }): InspectDetailField[] {
-  const fields: InspectDetailField[] = [
+  return filterFields([
     {
       key: "kind",
       label: "Kind",
@@ -248,36 +197,10 @@ export function buildProjectInspectFields({
     { key: "project", label: "Project", value: projectName },
     { key: "project-id", label: "Project ID", value: projectId, mono: true },
     { key: "group", label: "Group", value: groupName, copyable: false },
-  ];
-  if (remoteUrl !== undefined && remoteUrl !== null) {
-    fields.push({
-      key: "remote-url",
-      label: "Remote URL",
-      value: remoteUrl,
-      mono: true,
-    });
-  }
-  if (repoKey !== undefined && repoKey !== null) {
-    fields.push({
-      key: "repo-key",
-      label: "Repository ID",
-      value: repoKey,
-      mono: true,
-    });
-  }
-  if (hostName !== undefined && hostName !== null) {
-    fields.push({ key: "host", label: "Host", value: hostName });
-  }
-  if (status !== undefined && status !== null && status.length > 0) {
-    fields.push({ key: "status", label: "Status", value: status, copyable: false });
-  }
-  if (projectPath !== null) {
-    fields.push({
-      key: "path",
-      label: "Local path",
-      value: projectPath,
-      mono: true,
-    });
-  }
-  return fields;
+    optField("remote-url", "Remote URL", remoteUrl, { mono: true }),
+    optField("repo-key", "Repository ID", repoKey, { mono: true }),
+    optField("host", "Host", hostName),
+    optField("status", "Status", status, { copyable: false }),
+    optField("path", "Local path", projectPath, { mono: true }),
+  ]);
 }

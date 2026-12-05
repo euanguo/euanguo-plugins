@@ -1,14 +1,11 @@
-import {
-  useBbNavigate,
-  useRpc,
-} from "@get-bb/plugin-sdk/app";
 import { useMemo, useState } from "react";
+import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { TruncateStart } from "@bb-ui/truncate-start";
-import { triggerRepoFactsRefresh } from "@/hooks/use-repo-facts";
-import { triggerWorkspacePathsRefresh } from "@/hooks/use-workspace-paths";
+import { triggerRepoFactsRefresh, triggerWorkspacePathsRefresh } from "@/hooks/use-harbor-state";
+import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import {
   normalizeRepoPath,
@@ -18,7 +15,6 @@ import {
 } from "@/lib/domain/repo-identity";
 import type { WorkspacePaths } from "@/lib/domain/workspace";
 import type { UnseenOwnedWorkspace } from "@/lib/domain/workspace-ownership";
-import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { cn, formatHomePathForDisplay } from "@/lib/ui/utils";
 import type { harborRpcContract } from "@/server/contract";
 
@@ -28,146 +24,87 @@ export interface RepoFactsPanelProps {
   projects: readonly { id: string; name: string }[];
 }
 
-interface ActivationFeedback {
-  readonly path: string;
-  readonly branch: string | null;
-  readonly threadId: string | null;
-}
-
 const STALE_WORKTREE_MS = 14 * 24 * 60 * 60 * 1000;
-
-function formatTime(timestampMs: number): string {
-  return new Date(timestampMs).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 function resolveUnseenTarget(
   repo: RepoIdentity,
-  worktree: RepoWorktree,
+  wt: RepoWorktree,
   unseenByPath: ReadonlyMap<string, UnseenOwnedWorkspace>,
 ): { hostId: string; projectId: string } | null {
-  const key = normalizeRepoPath(worktree.path) ?? worktree.path;
-  const matched = unseenByPath.get(key);
-  const hostId =
-    matched?.hostId ??
-    worktree.hostId ??
-    (repo.hostIds.length === 1 ? repo.hostIds[0] : undefined);
-  const projectId =
-    matched?.projectId ??
-    (repo.projectIds.length === 1 ? repo.projectIds[0] : undefined);
-
-  if (
-    hostId === undefined ||
-    hostId === null ||
-    hostId.length === 0 ||
-    projectId === undefined ||
-    projectId === null ||
-    projectId.length === 0
-  ) {
-    return null;
+  const indexed = unseenByPath.get(normalizeRepoPath(wt.path) ?? wt.path);
+  if (indexed) return { hostId: indexed.hostId, projectId: indexed.projectId };
+  if (repo.projectIds.length === 1 && repo.projectIds[0]) {
+    const firstWs = repo.workspaces[0];
+    if (firstWs) return { hostId: firstWs.hostId, projectId: repo.projectIds[0] };
   }
-  return { hostId, projectId };
+  return null;
 }
 
-export function RepoFactsPanel({
-  facts,
-  paths,
-  projects,
-}: RepoFactsPanelProps) {
+export function RepoFactsPanel({ facts, paths, projects }: RepoFactsPanelProps) {
   const rpc = useRpc<typeof harborRpcContract>();
   const navigate = useBbNavigate();
-
   const [manualFacts, setManualFacts] = useState<RepoFacts | null>(null);
   const [manualPaths, setManualPaths] = useState<WorkspacePaths | null>(null);
   const [truncatedNotice, setTruncatedNotice] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
-
   const [activatingPath, setActivatingPath] = useState<string | null>(null);
-  const [activationFeedback, setActivationFeedback] =
-    useState<ActivationFeedback | null>(null);
+  const [activationFeedback, setActivationFeedback] = useState<{
+    path: string;
+    branch: string | null;
+    threadId: string | null;
+  } | null>(null);
   const [activationError, setActivationError] = useState<string | null>(null);
   const [copiedPrune, setCopiedPrune] = useState(false);
 
   const effectiveFacts = manualFacts ?? facts;
   const effectivePaths = manualPaths ?? paths;
-
-  const projectNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const project of projects) {
-      map.set(project.id, project.name);
-    }
-    return map;
-  }, [projects]);
+  const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
 
   const unseenByPath = useMemo(() => {
     const map = new Map<string, UnseenOwnedWorkspace>();
     for (const items of Object.values(effectiveFacts.unseenWorkspaces)) {
-      for (const item of items) {
-        const normalized = normalizeRepoPath(item.path) ?? item.path;
-        map.set(normalized, item);
-      }
+      for (const item of items) map.set(normalizeRepoPath(item.path) ?? item.path, item);
     }
     return map;
   }, [effectiveFacts.unseenWorkspaces]);
 
   const ownershipConflicts = useMemo(
-    () =>
-      Object.values(effectiveFacts.workspaceOwnership).filter(
-        (entry) => entry.conflict,
-      ),
+    () => Object.values(effectiveFacts.workspaceOwnership).filter((e) => e.conflict),
     [effectiveFacts.workspaceOwnership],
   );
 
-  const maintenanceSummary = useMemo(() => {
-    const danglingEnvs = [];
-    const staleWorktrees = [];
+  const summary = useMemo(() => {
     const now = Date.now();
+    const danglingEnvs = [],
+      staleWorktrees = [];
     for (const env of Object.values(effectivePaths.environments)) {
-      if (env.dangling === true) {
-        danglingEnvs.push(env);
-      } else if (
-        env.isWorktree &&
-        env.updatedAt !== null &&
-        env.updatedAt !== undefined &&
-        now - env.updatedAt > STALE_WORKTREE_MS
-      ) {
+      if (env.dangling) danglingEnvs.push(env);
+      else if (env.isWorktree && env.updatedAt != null && now - env.updatedAt > STALE_WORKTREE_MS)
         staleWorktrees.push(env);
-      }
     }
-    let prunableCount = 0;
-    let unseenCount = 0;
-    for (const repo of effectiveFacts.repos) {
-      for (const wt of repo.unseenWorktrees) {
+    let prunableCount = 0,
+      unseenCount = 0;
+    for (const r of effectiveFacts.repos) {
+      for (const wt of r.unseenWorktrees) {
         unseenCount += 1;
         if (wt.prunable) prunableCount += 1;
       }
     }
-    return {
-      danglingEnvs,
-      staleWorktrees,
-      prunableCount,
-      unseenCount,
-    };
+    return { danglingEnvs, staleWorktrees, prunableCount, unseenCount };
   }, [effectivePaths.environments, effectiveFacts.repos]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     setRefreshError(null);
     try {
-      const [nextFacts, nextPaths] = await Promise.all([
-        rpc.call("listRepoFacts", {}),
-        rpc.call("listWorkspacePaths", {}),
-      ]);
+      const { paths: nextPaths, repoFacts: nextFacts } = await rpc.call("getWorkspaceState", {
+        refreshFacts: true,
+      });
       setManualFacts(nextFacts);
       setManualPaths(nextPaths);
-      setTruncatedNotice(
-        Boolean(nextFacts.truncated) || Boolean(nextPaths.truncated),
-      );
+      setTruncatedNotice(Boolean(nextFacts.truncated) || Boolean(nextPaths.truncated));
       setLastRefreshedAt(Date.now());
       triggerRepoFactsRefresh();
       triggerWorkspacePathsRefresh();
@@ -178,61 +115,49 @@ export function RepoFactsPanel({
     }
   };
 
-  const handleActivateWorktree = async (
-    worktree: RepoWorktree,
+  const handleActivate = async (
+    wt: RepoWorktree,
     target: { hostId: string; projectId: string },
   ) => {
-    setActivatingPath(worktree.path);
+    setActivatingPath(wt.path);
     setActivationError(null);
     setActivationFeedback(null);
     try {
-      const result = await rpc.call("activateOrphanWorktree", {
+      const res = (await rpc.call("worktreeAction", {
+        action: "activateOrphan",
         hostId: target.hostId,
         projectId: target.projectId,
-        path: worktree.path,
-        branch: worktree.branch,
-      });
-      setActivationFeedback({
-        path: worktree.path,
-        branch: worktree.branch,
-        threadId: result.threadId,
-      });
+        path: wt.path,
+        branch: wt.branch,
+      })) as { environmentId: string | null; threadId: string | null };
+      setActivationFeedback({ path: wt.path, branch: wt.branch, threadId: res.threadId });
       await handleRefresh();
     } catch (err) {
-      setActivationError(
-        errorMessage(err, "Failed to register worktree in Harbor"),
-      );
+      setActivationError(errorMessage(err, "Failed to register worktree in Harbor"));
     } finally {
       setActivatingPath(null);
     }
   };
 
-  const handleCopyPrune = async () => {
-    const ok = await copyWithAnnouncement(
-      "git worktree prune",
-      "Worktree prune command",
-    );
-    if (ok) {
-      setCopiedPrune(true);
-      setTimeout(() => setCopiedPrune(false), 1800);
-    }
-  };
-
-  const refreshHeader = (
+  const header = (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Diagnostics & Maintenance
         </h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Reconciles disk Git worktrees against bb project and environment
-          records.
+          Reconciles disk Git worktrees against bb project and environment records.
         </p>
       </div>
       <div className="flex items-center gap-2">
         {lastRefreshedAt !== null ? (
           <span className="font-mono text-[11px] text-muted-foreground">
-            Checked {formatTime(lastRefreshedAt)}
+            Checked{" "}
+            {new Date(lastRefreshedAt).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            })}
           </span>
         ) : null}
         <Button
@@ -254,16 +179,6 @@ export function RepoFactsPanel({
     </div>
   );
 
-  const errorBanner =
-    refreshError !== null ? (
-      <p
-        role="alert"
-        className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-      >
-        {refreshError}
-      </p>
-    ) : null;
-
   if (
     effectiveFacts.repos.length === 0 &&
     effectiveFacts.diagnostics.length === 0 &&
@@ -271,15 +186,19 @@ export function RepoFactsPanel({
   ) {
     return (
       <div className="space-y-4">
-        {refreshHeader}
-        {errorBanner}
-        <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center">
-          <p className="text-xs font-medium text-foreground">
-            No repositories probed yet
+        {header}
+        {refreshError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {refreshError}
           </p>
+        ) : null}
+        <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center">
+          <p className="text-xs font-medium text-foreground">No repositories probed yet</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Run a refresh to scan connected hosts and verify repository
-            worktrees.
+            Run a refresh to scan connected hosts and verify repository worktrees.
           </p>
         </div>
       </div>
@@ -289,56 +208,51 @@ export function RepoFactsPanel({
   return (
     <div className="space-y-6">
       <div className="space-y-3">
-        {refreshHeader}
-        {errorBanner}
+        {header}
+        {refreshError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {refreshError}
+          </p>
+        ) : null}
         {truncatedNotice ? (
           <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-300">
-            Workspace scan hit the host cap; some distant environments were
-            omitted.
+            Workspace scan hit the host cap; some distant environments were omitted.
           </p>
         ) : null}
         {effectiveFacts.unavailableHostIds.length > 0 ? (
           <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-            <Icon
-              name="AlertTriangle"
-              className="mt-0.5 size-3.5 shrink-0"
-              aria-hidden
-            />
+            <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <div>
               <span className="font-medium">Unreachable host(s): </span>
-              <span className="font-mono">
-                {effectiveFacts.unavailableHostIds.join(", ")}
-              </span>
+              <span className="font-mono">{effectiveFacts.unavailableHostIds.join(", ")}</span>
               <span className="block text-[11px] opacity-90">
-                Workspaces on offline machines are shown unverified until those
-                hosts reconnect.
+                Workspaces on offline machines are shown unverified until those hosts reconnect.
               </span>
             </div>
           </div>
         ) : null}
       </div>
 
-      {activationFeedback !== null ? (
+      {activationFeedback ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
-          <div className="min-w-0">
-            <span>
-              Activated{" "}
-              <code className="font-mono">
-                {activationFeedback.branch ??
-                  formatHomePathForDisplay(activationFeedback.path)}
-              </code>
-              .
-            </span>
-          </div>
-          {activationFeedback.threadId !== null ? (
+          <span>
+            Activated{" "}
+            <code className="font-mono">
+              {activationFeedback.branch ?? formatHomePathForDisplay(activationFeedback.path)}
+            </code>
+            .
+          </span>
+          {activationFeedback.threadId ? (
             <Button
               type="button"
               size="sm"
               variant="outline"
               className="h-6 text-[11px]"
               onClick={() => {
-                const threadId = activationFeedback.threadId;
-                if (threadId !== null) navigate.toThread(threadId);
+                if (activationFeedback.threadId) navigate.toThread(activationFeedback.threadId);
               }}
             >
               Open thread
@@ -346,8 +260,7 @@ export function RepoFactsPanel({
           ) : null}
         </div>
       ) : null}
-
-      {activationError !== null ? (
+      {activationError ? (
         <p
           role="alert"
           className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
@@ -356,55 +269,49 @@ export function RepoFactsPanel({
         </p>
       ) : null}
 
-      {effectiveFacts.diagnostics.length > 0 ||
-      ownershipConflicts.length > 0 ? (
+      {effectiveFacts.diagnostics.length > 0 || ownershipConflicts.length > 0 ? (
         <section className="space-y-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Warnings & Ownership Conflicts
           </h4>
           <div className="divide-y divide-border/40 rounded-lg border border-border/60">
-            {effectiveFacts.diagnostics.map((diag, idx) => (
+            {effectiveFacts.diagnostics.map((d, i) => (
               <div
-                key={`${diag.repoKey}-${diag.code}-${idx}`}
+                key={`${d.repoKey}-${d.code}-${i}`}
                 className="flex flex-col gap-1 px-3 py-2 text-xs"
               >
                 <div className="flex items-center gap-2">
                   <Pill variant="outline" size="sm">
-                    {diag.code}
+                    {d.code}
                   </Pill>
                   <span className="truncate font-mono text-[11px] text-muted-foreground">
-                    {diag.repoKey}
+                    {d.repoKey}
                   </span>
                 </div>
-                <p className="text-xs text-foreground">{diag.message}</p>
+                <p className="text-xs text-foreground">{d.message}</p>
               </div>
             ))}
-
-            {ownershipConflicts.map((conflict) => {
-              const env = effectivePaths.environments[conflict.environmentId];
-              const claimed =
-                projectNames.get(conflict.claimedProjectId) ??
-                conflict.claimedProjectId;
-              const owner =
-                conflict.ownerProjectId !== null
-                  ? (projectNames.get(conflict.ownerProjectId) ??
-                    conflict.ownerProjectId)
-                  : "Unknown";
+            {ownershipConflicts.map((c) => {
+              const env = effectivePaths.environments[c.environmentId];
               return (
-                <div
-                  key={conflict.environmentId}
-                  className="flex flex-col gap-1 px-3 py-2 text-xs"
-                >
+                <div key={c.environmentId} className="flex flex-col gap-1 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2">
                     <Pill variant="destructive" size="sm">
                       ownership-conflict
                     </Pill>
                     <span className="text-[11px] text-muted-foreground">
-                      claimed by <strong>{claimed}</strong>, repo points to{" "}
-                      <strong>{owner}</strong> ({conflict.confidence})
+                      claimed by{" "}
+                      <strong>{projectNames.get(c.claimedProjectId) ?? c.claimedProjectId}</strong>,
+                      repo points to{" "}
+                      <strong>
+                        {c.ownerProjectId
+                          ? (projectNames.get(c.ownerProjectId) ?? c.ownerProjectId)
+                          : "Unknown"}
+                      </strong>{" "}
+                      ({c.confidence})
                     </span>
                   </div>
-                  {env?.path !== null && env?.path !== undefined ? (
+                  {env?.path ? (
                     <TruncateStart className="font-mono text-[11px] text-muted-foreground">
                       {formatHomePathForDisplay(env.path)}
                     </TruncateStart>
@@ -422,25 +329,21 @@ export function RepoFactsPanel({
             Repositories ({effectiveFacts.repos.length})
           </h4>
           <div className="flex flex-wrap items-center gap-1.5">
-            {maintenanceSummary.unseenCount > 0 ? (
+            {summary.unseenCount > 0 ? (
               <Pill variant="emphasis" size="sm">
-                {maintenanceSummary.unseenCount} unregistered worktree(s)
+                {summary.unseenCount} unregistered worktree(s)
               </Pill>
             ) : null}
-            {maintenanceSummary.danglingEnvs.length > 0 ? (
+            {summary.danglingEnvs.length > 0 ? (
               <Pill variant="destructive" size="sm">
-                {maintenanceSummary.danglingEnvs.length} missing on disk
+                {summary.danglingEnvs.length} missing on disk
               </Pill>
             ) : null}
           </div>
         </div>
-
         <div className="divide-y divide-border/50 rounded-lg border border-border/60">
           {effectiveFacts.repos.map((repo) => {
-            const linkedProjects = repo.projectIds
-              .map((id) => projectNames.get(id) ?? id)
-              .join(", ");
-
+            const linked = repo.projectIds.map((id) => projectNames.get(id) ?? id).join(", ");
             return (
               <div key={repo.key} className="space-y-2 px-3 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -462,13 +365,10 @@ export function RepoFactsPanel({
                     {repo.unseenWorktrees.length > 0 ? (
                       <span>· {repo.unseenWorktrees.length} unseen</span>
                     ) : null}
-                    {linkedProjects.length > 0 ? (
-                      <span>· {linkedProjects}</span>
-                    ) : null}
+                    {linked ? <span>· {linked}</span> : null}
                   </div>
                 </div>
-
-                {repo.rootPath !== null ? (
+                {repo.rootPath ? (
                   <TruncateStart
                     title={repo.rootPath}
                     className="font-mono text-[11px] text-muted-foreground"
@@ -476,7 +376,6 @@ export function RepoFactsPanel({
                     {formatHomePathForDisplay(repo.rootPath)}
                   </TruncateStart>
                 ) : null}
-
                 {repo.unseenWorktrees.length > 0 ? (
                   <div className="space-y-1.5 rounded-md bg-muted/30 p-2">
                     <div className="text-[11px] font-medium text-muted-foreground">
@@ -484,7 +383,6 @@ export function RepoFactsPanel({
                     </div>
                     {repo.unseenWorktrees.map((wt) => {
                       const target = resolveUnseenTarget(repo, wt, unseenByPath);
-                      const isActivating = activatingPath === wt.path;
                       return (
                         <div
                           key={wt.path}
@@ -510,19 +408,17 @@ export function RepoFactsPanel({
                             <Pill variant="outline" size="sm">
                               Prunable
                             </Pill>
-                          ) : target !== null ? (
+                          ) : target ? (
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={isActivating || activatingPath !== null}
-                              onClick={() =>
-                                void handleActivateWorktree(wt, target)
-                              }
+                              disabled={activatingPath !== null}
+                              onClick={() => void handleActivate(wt, target)}
                               className="h-6 px-2 text-[11px]"
                             >
                               <Icon name="Plus" className="mr-1 size-2.5" aria-hidden />
-                              {isActivating ? "Activating..." : "Activate"}
+                              {activatingPath === wt.path ? "Activating..." : "Activate"}
                             </Button>
                           ) : (
                             <Pill variant="secondary" size="sm">
@@ -534,78 +430,64 @@ export function RepoFactsPanel({
                     })}
                   </div>
                 ) : null}
-
-                {repo.diagnostics.length > 0 ? (
-                  <div className="space-y-1">
-                    {repo.diagnostics.map((diag, idx) => (
-                      <div
-                        key={`${diag.code}-${idx}`}
-                        className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
-                      >
-                        <Icon
-                          name="AlertTriangle"
-                          className="mt-0.5 size-3 shrink-0"
-                          aria-hidden
-                        />
-                        <span>
-                          <strong className="font-mono">{diag.code}:</strong>{" "}
-                          {diag.message}
-                        </span>
-                      </div>
-                    ))}
+                {repo.diagnostics.map((d, i) => (
+                  <div
+                    key={`${d.code}-${i}`}
+                    className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+                  >
+                    <Icon name="AlertTriangle" className="mt-0.5 size-3 shrink-0" aria-hidden />
+                    <span>
+                      <strong className="font-mono">{d.code}:</strong> {d.message}
+                    </span>
                   </div>
-                ) : null}
+                ))}
               </div>
             );
           })}
         </div>
       </section>
 
-      {maintenanceSummary.danglingEnvs.length > 0 ||
-      maintenanceSummary.staleWorktrees.length > 0 ||
-      maintenanceSummary.prunableCount > 0 ? (
+      {summary.danglingEnvs.length > 0 ||
+      summary.staleWorktrees.length > 0 ||
+      summary.prunableCount > 0 ? (
         <section className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="text-xs font-semibold text-foreground">
-                Worktree Maintenance Hints
-              </h4>
+              <h4 className="text-xs font-semibold text-foreground">Worktree Maintenance Hints</h4>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                {maintenanceSummary.prunableCount > 0
-                  ? `${maintenanceSummary.prunableCount} prunable Git worktree reference(s) recorded in git metadata.`
+                {summary.prunableCount > 0
+                  ? `${summary.prunableCount} prunable Git worktree reference(s) recorded in git metadata.`
                   : "Clean up missing or idle worktrees to keep your workspace list fast."}
               </p>
             </div>
-            {maintenanceSummary.prunableCount > 0 ? (
+            {summary.prunableCount > 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void handleCopyPrune()}
+                onClick={() =>
+                  void copyWithAnnouncement("git worktree prune", "Worktree prune command").then(
+                    (ok) => {
+                      if (ok) {
+                        setCopiedPrune(true);
+                        setTimeout(() => setCopiedPrune(false), 1800);
+                      }
+                    },
+                  )
+                }
                 className="h-7 font-mono text-[11px]"
               >
-                {copiedPrune ? (
-                  <>
-                    <Icon name="Check" className="mr-1 size-3" aria-hidden />
-                    Copied command
-                  </>
-                ) : (
-                  <>
-                    <Icon name="Copy" className="mr-1 size-3" aria-hidden />
-                    git worktree prune
-                  </>
-                )}
+                <Icon name={copiedPrune ? "Check" : "Copy"} className="mr-1 size-3" aria-hidden />
+                {copiedPrune ? "Copied command" : "git worktree prune"}
               </Button>
             ) : null}
           </div>
-
-          {maintenanceSummary.danglingEnvs.length > 0 ? (
+          {summary.danglingEnvs.length > 0 ? (
             <div className="space-y-1 pt-1">
               <div className="text-[11px] font-medium text-muted-foreground">
-                Environments missing on disk (
-                {maintenanceSummary.danglingEnvs.length})
+                Environments missing on disk ({summary.danglingEnvs.length})
               </div>
-              {maintenanceSummary.danglingEnvs.slice(0, 6).map((env) => (
+              {summary.danglingEnvs.slice(0, 6).map((env) => (
                 <div
                   key={env.id}
                   className="flex items-center gap-2 text-[11px] text-muted-foreground"
@@ -614,19 +496,15 @@ export function RepoFactsPanel({
                     Missing
                   </Pill>
                   <span className="truncate font-mono">
-                    {env.path !== null
-                      ? formatHomePathForDisplay(env.path)
-                      : env.id}
+                    {env.path ? formatHomePathForDisplay(env.path) : env.id}
                   </span>
                 </div>
               ))}
             </div>
           ) : null}
-
-          {maintenanceSummary.staleWorktrees.length > 0 ? (
+          {summary.staleWorktrees.length > 0 ? (
             <div className="text-[11px] text-muted-foreground">
-              {maintenanceSummary.staleWorktrees.length} inactive worktree(s)
-              untouched for over 14 days.
+              {summary.staleWorktrees.length} inactive worktree(s) untouched for over 14 days.
             </div>
           ) : null}
         </section>

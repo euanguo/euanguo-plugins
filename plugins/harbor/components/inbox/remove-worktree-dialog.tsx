@@ -11,10 +11,10 @@ import { cn, formatHomePathForDisplay } from "@/lib/ui/utils";
 import {
   removalSubmissionBlocker,
   WORKSPACE_CHANGED_MESSAGE,
+  type WorkspaceRemovalOutcome,
   type WorktreeRemovalPlan,
 } from "@/lib/domain/worktree-removal";
 
-/** What the dialog draws from, narrowed to the fields it actually reads. */
 interface Inspected {
   readonly survey: {
     readonly path: string;
@@ -25,18 +25,7 @@ interface Inspected {
   readonly digest: string;
 }
 
-/**
- * Removing a worktree row, which is three things at once and only one of them
- * irreversible.
- *
- * The top half is what the row is: its threads archive and bb's environment is
- * released, both of which can be undone. The bottom half is the directory on
- * disk, and it is off by default: it is behind a checkbox, a list of exactly
- * what would be lost, an acknowledgement, and the directory's own name typed out.
- * The two halves are in one dialog because they are one decision — "this row is
- * done" — and because the second half is only safe to offer next to the counts
- * the first half would leave behind.
- */
+/** Remove worktree dialog preserving atomic digest validation and opt-in directory deletion. */
 export function RemoveWorktreeDialog({
   open,
   environmentId,
@@ -45,7 +34,6 @@ export function RemoveWorktreeDialog({
 }: {
   open: boolean;
   environmentId: string | null;
-  /** The row's own label, for the heading. */
   label: string;
   onClose: () => void;
 }) {
@@ -54,17 +42,10 @@ export function RemoveWorktreeDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [deleteDirectory, setDeleteDirectory] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
-  const task = useDialogTask<unknown>();
-  const busy = task.busy;
-  const failure = task.error;
-  /** Set when the row is gone but the directory could not be. */
   const [leftBehind, setLeftBehind] = useState<string | null>(null);
-  /**
-   * The environment the dialog is currently showing. A re-inspection started
-   * for one row must not land on another row the user opened meanwhile.
-   */
-  const currentEnvironmentId = useRef(environmentId);
-  currentEnvironmentId.current = environmentId;
+  const task = useDialogTask<unknown>();
+  const currentIdRef = useRef(environmentId);
+  currentIdRef.current = environmentId;
 
   useEffect(() => {
     if (!open || environmentId === null) return;
@@ -76,12 +57,12 @@ export function RemoveWorktreeDialog({
     setDeleteDirectory(false);
     setAcknowledged(false);
     rpc
-      .call("inspectWorktree", { environmentId })
-      .then((result) => {
-        if (!cancelled) setPlan(result);
+      .call("worktreeAction", { action: "inspect", environmentId })
+      .then((res) => {
+        if (!cancelled) setPlan(res as Inspected);
       })
-      .catch((error: unknown) => {
-        if (!cancelled) setLoadError(errorMessage(error, "That did not work."));
+      .catch((err: unknown) => {
+        if (!cancelled) setLoadError(errorMessage(err, "That did not work."));
       });
     return () => {
       cancelled = true;
@@ -96,44 +77,34 @@ export function RemoveWorktreeDialog({
   const warnings = directory?.warnings ?? [];
 
   const submit = () => {
-    if (environmentId === null || busy) return;
+    if (environmentId === null || task.busy) return;
     void task.run(async () => {
-      const result = await rpc.call("removeWorktree", {
+      const res = (await rpc.call("worktreeAction", {
+        action: "remove",
         environmentId,
         deleteDirectory,
         acknowledged,
         expectedDigest: plan?.digest ?? null,
-      });
-      if (!result.ok) {
-        // The plan the user agreed to is not the one on disk now. Say so,
-        // then read the workspace again so the decision restarts from the
-        // current counts rather than leaving a stale plan underneath.
-        if (result.code === "changed") {
-          task.setError(result.message ?? WORKSPACE_CHANGED_MESSAGE);
+      })) as WorkspaceRemovalOutcome;
+      if (!res.ok) {
+        if (res.code === "changed") {
+          task.setError(res.message ?? WORKSPACE_CHANGED_MESSAGE);
           setPlan(null);
-          // The new plan is a new decision: both the directory choice and
-          // the acknowledgement have to be made again against these counts.
           setAcknowledged(false);
           setDeleteDirectory(false);
           rpc
-            .call("inspectWorktree", { environmentId })
-            .then((inspected) => {
-              if (currentEnvironmentId.current === environmentId) {
-                setPlan(inspected);
-              }
+            .call("worktreeAction", { action: "inspect", environmentId })
+            .then((insp) => {
+              if (currentIdRef.current === environmentId) setPlan(insp as Inspected);
             })
-            .catch((error: unknown) => {
-              setLoadError(errorMessage(error, "That did not work."));
-            });
+            .catch((e: unknown) => setLoadError(errorMessage(e, "That did not work.")));
           return;
         }
-        task.setError(result.message ?? "The workspace could not be removed.");
+        task.setError(res.message ?? "The workspace could not be removed.");
         return;
       }
-      if (result.directory === "failed") {
-        // The row is gone, so re-inspecting it would fail; say what is left
-        // and let the user close this themselves.
-        setLeftBehind(result.message ?? "The directory was not removed.");
+      if (res.directory === "failed") {
+        setLeftBehind(res.message ?? "The directory was not removed.");
         return;
       }
       onClose();
@@ -144,26 +115,24 @@ export function RemoveWorktreeDialog({
     <Modal
       open={open}
       onClose={() => {
-        if (!busy) onClose();
+        if (!task.busy) onClose();
       }}
       title="Remove this worktree?"
       subtitle={
-        plan === null ||
-        plan.survey.branch === null ||
-        plan.survey.branch === label
+        !plan?.survey.branch || plan.survey.branch === label
           ? label
           : `${label} · ${plan.survey.branch}`
       }
       icon="Trash2"
       tone="destructive"
-      busy={busy}
+      busy={task.busy}
       width="30rem"
       footer={
         <ConfirmDialogFooter
           cancelLabel={leftBehind === null ? "Cancel" : "Close"}
           submitLabel={deleteDirectory ? "Delete worktree" : "Remove worktree"}
-          busy={busy}
-          disabled={busy || blocker !== null || leftBehind !== null}
+          busy={task.busy}
+          disabled={task.busy || blocker !== null || leftBehind !== null}
           tone="destructive"
           submitIcon="Trash2"
           cancelAutoFocus
@@ -173,23 +142,23 @@ export function RemoveWorktreeDialog({
       }
     >
       <div className="space-y-3">
-        {plan === null ? null : (
-          <p className="break-words [overflow-wrap:anywhere] font-mono text-2xs text-muted-foreground" title={plan.survey.path}>
+        {plan ? (
+          <p
+            className="break-words [overflow-wrap:anywhere] font-mono text-2xs text-muted-foreground"
+            title={plan.survey.path}
+          >
             {formatHomePathForDisplay(plan.survey.path)}
           </p>
-        )}
-
-        {loadError === null ? null : (
+        ) : null}
+        {loadError ? (
           <p className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-2xs text-destructive">
             {loadError}
           </p>
-        )}
-
-        {plan === null && loadError === null ? (
+        ) : null}
+        {!plan && !loadError ? (
           <p className="text-xs text-muted-foreground">Reading the workspace…</p>
         ) : null}
-
-        {plan === null ? null : (
+        {plan ? (
           <>
             <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2.5">
               <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -214,7 +183,6 @@ export function RemoveWorktreeDialog({
                 done={false}
               />
             </div>
-
             <div className="space-y-2 rounded-lg border border-border p-2.5">
               <label className="flex items-start gap-2 text-xs text-foreground">
                 <input
@@ -222,9 +190,9 @@ export function RemoveWorktreeDialog({
                   className="mt-0.5"
                   checked={deleteDirectory}
                   disabled={
-                    busy || plan.plan.directory.refusal !== null || leftBehind !== null
+                    task.busy || plan.plan.directory.refusal !== null || leftBehind !== null
                   }
-                  onChange={(event) => setDeleteDirectory(event.target.checked)}
+                  onChange={(e) => setDeleteDirectory(e.target.checked)}
                 />
                 <span className="min-w-0">
                   Also delete the directory from disk
@@ -236,7 +204,6 @@ export function RemoveWorktreeDialog({
                   </span>
                 </span>
               </label>
-
               {deleteDirectory && plan.plan.directory.refusal === null ? (
                 <div className="space-y-2 border-t border-border pt-2">
                   {warnings.length === 0 ? (
@@ -245,48 +212,41 @@ export function RemoveWorktreeDialog({
                     </p>
                   ) : (
                     <ul className="space-y-1 text-2xs">
-                      {warnings.map((warning) => (
+                      {warnings.map((w) => (
                         <li
-                          key={warning.text}
+                          key={w.text}
                           className={cn(
                             "flex items-start gap-1.5",
-                            warning.kind === "discard"
+                            w.kind === "discard"
                               ? "text-destructive"
-                              : warning.kind === "in-use"
+                              : w.kind === "in-use"
                                 ? "text-primary"
                                 : "text-muted-foreground",
                           )}
                         >
                           <Icon
-                            // An open terminal is what "in use" means, and a
-                            // directory something else still points at is a
-                            // folder. Both are names the host draws; the
-                            // hourglass it does not have.
                             name={
-                              warning.kind === "discard"
+                              w.kind === "discard"
                                 ? "Trash2"
-                                : warning.kind === "in-use"
+                                : w.kind === "in-use"
                                   ? "Terminal"
                                   : "Folder"
                             }
                             className="mt-0.5 size-3 shrink-0"
                             aria-hidden
                           />
-                          <span className="min-w-0">{warning.text}</span>
+                          <span className="min-w-0">{w.text}</span>
                         </li>
                       ))}
                     </ul>
                   )}
-
-                  {/* One box, always: what it asks the user to read is the list
-                      above, and a path is too long to type without reading. */}
                   <label className="flex items-start gap-2 text-2xs text-foreground">
                     <input
                       type="checkbox"
                       className="mt-0.5"
                       checked={acknowledged}
-                      disabled={busy}
-                      onChange={(event) => setAcknowledged(event.target.checked)}
+                      disabled={task.busy}
+                      onChange={(e) => setAcknowledged(e.target.checked)}
                     />
                     I understand this cannot be undone
                   </label>
@@ -294,34 +254,23 @@ export function RemoveWorktreeDialog({
               ) : null}
             </div>
           </>
-        )}
-
-        {failure === null ? null : (
+        ) : null}
+        {task.error ? (
           <DialogError className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1">
-            {failure}
+            {task.error}
           </DialogError>
-        )}
-
-        {leftBehind === null ? null : (
+        ) : null}
+        {leftBehind ? (
           <p className="rounded border border-border bg-muted/40 px-2 py-1 text-2xs text-muted-foreground">
             The row is gone, but the directory is still there: {leftBehind}
           </p>
-        )}
+        ) : null}
       </div>
     </Modal>
   );
 }
 
-/** A step the dialog always takes, drawn as a checkbox that cannot be cleared. */
-function FixedStep({
-  label,
-  hint,
-  done,
-}: {
-  label: string;
-  hint: string;
-  done: boolean;
-}) {
+function FixedStep({ label, hint, done }: { label: string; hint: string; done: boolean }) {
   return (
     <label className="flex items-start gap-2 text-xs text-foreground/90">
       <input type="checkbox" className="mt-0.5" checked={!done} disabled readOnly />

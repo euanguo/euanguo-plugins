@@ -1,46 +1,25 @@
 import { z } from "zod";
+import {
+  SIDEBAR_ROW_COLLAPSIBLE_LINES,
+  SIDEBAR_ROW_ITEM_FORMS,
+  SIDEBAR_ROW_ITEM_IDS,
+  SIDEBAR_ROW_LINES,
+  type SidebarRowCollapsibleLine,
+  type SidebarRowItemForm,
+  type SidebarRowItemId,
+  type SidebarRowLine,
+} from "../domain/constants.ts";
 
-export const SIDEBAR_ROW_LINES = ["top", "middle", "bottom", "hidden"] as const;
-export type SidebarRowLine = (typeof SIDEBAR_ROW_LINES)[number];
-
-export const SIDEBAR_ROW_COLLAPSIBLE_LINES = ["middle", "bottom"] as const;
-export type SidebarRowCollapsibleLine =
-  (typeof SIDEBAR_ROW_COLLAPSIBLE_LINES)[number];
-
-export const SIDEBAR_ROW_ITEM_IDS = [
-  "status",
-  "title",
-  "project",
-  "branch",
-  "host",
-  "diff",
-  "pullRequest",
-  "subagents",
-  "children",
-  "provider",
-  "pin",
-  "conflict",
-  "time",
-  "spacer",
-] as const;
-export type SidebarRowItemId = (typeof SIDEBAR_ROW_ITEM_IDS)[number];
-
-export const SIDEBAR_ROW_ITEM_FORMS = [
-  "dot",
-  "icon",
-  "truncate",
-  "wrap",
-  "cross-project",
-  "always",
-  "wide",
-  "compact",
-  "remote",
-  "tree",
-  "chip",
-  "smart",
-  "time-only",
-] as const;
-export type SidebarRowItemForm = (typeof SIDEBAR_ROW_ITEM_FORMS)[number];
+export {
+  SIDEBAR_ROW_COLLAPSIBLE_LINES,
+  SIDEBAR_ROW_ITEM_FORMS,
+  SIDEBAR_ROW_ITEM_IDS,
+  SIDEBAR_ROW_LINES,
+  type SidebarRowCollapsibleLine,
+  type SidebarRowItemForm,
+  type SidebarRowItemId,
+  type SidebarRowLine,
+};
 
 export const sidebarRowLineSchema = z.enum(SIDEBAR_ROW_LINES);
 export const sidebarRowCollapsibleLineSchema = z.enum(

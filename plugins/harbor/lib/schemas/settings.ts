@@ -2,6 +2,32 @@
  * Shared Zod schemas and inferred DTO types for Harbor settings and preferences.
  */
 import { z } from "zod";
+import {
+  AGENT_ACCESS_TIERS,
+  CHILD_EXPANSION_OPTIONS,
+  DEFAULT_FEATURE_BASE_BRANCH,
+  DEFAULT_FEATURE_BRANCH_TEMPLATE,
+  DEFAULT_PAGE_SIZE,
+  FEATURE_ROW_ICON_OPTIONS,
+  FEATURES_SURFACE_MODES,
+  HEADER_WORKSPACE_TABS_OPTIONS,
+  MAX_FEATURE_TEMPLATE_LENGTH,
+  MAX_PAGE_SIZE,
+  MIN_PAGE_SIZE,
+  ORGANIZATION_MODES,
+  PALETTE_PRESET_OPTIONS,
+  PROJECT_BADGE_DISPLAY_OPTIONS,
+  PROJECT_SORT_MODES,
+  SCOPE_STRIP_MODES,
+  SIDEBAR_MODES,
+  SIDEBAR_PRESET_IDS,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
+  THREAD_SORT_MODES,
+  WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKTREE_GROUPING_OPTIONS,
+  WORKTREE_LABEL_OPTIONS,
+  WORKTREE_SORT_MODES,
+} from "../domain/constants.ts";
 import { featureStateSchema } from "./feature.ts";
 import { groupIconSchema } from "./sidebar.ts";
 import {
@@ -13,65 +39,37 @@ import {
   type StoredSidebarSectionLayout,
 } from "./sidebar-section-layout.ts";
 
-export type { StoredSidebarRowLayout, StoredSidebarSectionLayout };
+export {
+  AGENT_ACCESS_TIERS,
+  CHILD_EXPANSION_OPTIONS,
+  DEFAULT_FEATURE_BASE_BRANCH,
+  DEFAULT_FEATURE_BRANCH_TEMPLATE,
+  DEFAULT_PAGE_SIZE,
+  FEATURE_ROW_ICON_OPTIONS,
+  FEATURES_SURFACE_MODES,
+  HEADER_WORKSPACE_TABS_OPTIONS,
+  MAX_FEATURE_TEMPLATE_LENGTH,
+  MAX_PAGE_SIZE,
+  MIN_PAGE_SIZE,
+  ORGANIZATION_MODES,
+  PALETTE_PRESET_OPTIONS,
+  PROJECT_BADGE_DISPLAY_OPTIONS,
+  PROJECT_SORT_MODES,
+  SCOPE_STRIP_MODES,
+  SIDEBAR_MODES,
+  SIDEBAR_PRESET_IDS,
+  SIDEBAR_TEXT_SIZE_OPTIONS,
+  THREAD_SORT_MODES,
+  WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKTREE_GROUPING_OPTIONS,
+  WORKTREE_LABEL_OPTIONS,
+  WORKTREE_SORT_MODES,
+  type StoredSidebarRowLayout,
+  type StoredSidebarSectionLayout,
+};
 
-export const AGENT_ACCESS_TIERS = ["off", "read-only", "full"] as const;
 export const agentAccessTierSchema = z.enum(AGENT_ACCESS_TIERS);
 export type AgentAccessTier = z.infer<typeof agentAccessTierSchema>;
-
-export const PALETTE_PRESET_OPTIONS = [
-  "Default",
-  "High contrast",
-  "Colorblind-friendly",
-] as const;
-export const SIDEBAR_TEXT_SIZE_OPTIONS = ["compact", "default", "large"] as const;
-export const FEATURES_SURFACE_MODES = ["auto", "always", "off"] as const;
-export const WORKTREE_LABEL_OPTIONS = [
-  "alias-over-branch",
-  "alias-and-branch",
-  "branch-only",
-] as const;
-export const CHILD_EXPANSION_OPTIONS = ["expanded", "collapsed"] as const;
-export const PROJECT_BADGE_DISPLAY_OPTIONS = ["icon", "swatch", "dot", "off"] as const;
-export const HEADER_WORKSPACE_TABS_OPTIONS = ["auto", "always", "off"] as const;
-export const WORKSPACE_OWNERSHIP_OPTIONS = ["filesystem", "claimed"] as const;
-
-export const PROJECT_SORT_MODES = [
-  "manual",
-  "name-asc",
-  "name-desc",
-  "threads-desc",
-  "updated-desc",
-  "status",
-] as const;
-export const THREAD_SORT_MODES = [
-  "manual",
-  "created-desc",
-  "created-asc",
-  "updated-desc",
-  "updated-asc",
-  "attention-desc",
-  "name-asc",
-  "status",
-] as const;
-export const WORKTREE_SORT_MODES = [
-  "manual",
-  "name-asc",
-  "updated-desc",
-  "threads-desc",
-  "status",
-] as const;
-export const ORGANIZATION_MODES = ["project", "machine"] as const;
-export const SIDEBAR_MODES = ["threads", "workspaces", "focus"] as const;
-export const SCOPE_STRIP_MODES = ["auto", "labels"] as const;
-export const WORKTREE_GROUPING_OPTIONS = ["flat", "always", "multi-only"] as const;
-export const SIDEBAR_PRESET_IDS = [
-  "work-cockpit",
-  "workspace-board",
-  "focus-stream",
-  "clean-slate",
-  "clean-workspaces",
-] as const;
 
 export type PalettePreset = (typeof PALETTE_PRESET_OPTIONS)[number];
 export type SidebarTextSize = (typeof SIDEBAR_TEXT_SIZE_OPTIONS)[number];
@@ -92,20 +90,7 @@ export type OrganizationMode = (typeof ORGANIZATION_MODES)[number];
 export type SidebarMode = (typeof SIDEBAR_MODES)[number];
 export type ScopeStripMode = (typeof SCOPE_STRIP_MODES)[number];
 
-export const FEATURE_ROW_ICON_OPTIONS = [
-  "repoCount",
-  "newThread",
-  "hub",
-  "disclosure",
-] as const;
 export type FeatureRowIcon = (typeof FEATURE_ROW_ICON_OPTIONS)[number];
-
-export const DEFAULT_PAGE_SIZE = 5;
-export const MIN_PAGE_SIZE = 1;
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_FEATURE_BRANCH_TEMPLATE = "feat/{slug}";
-export const DEFAULT_FEATURE_BASE_BRANCH = "";
-export const MAX_FEATURE_TEMPLATE_LENGTH = 200;
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
 

@@ -6,7 +6,7 @@ import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { DialogError } from "@/components/ui/control";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
-import type { ParkFeatureInput } from "@/hooks/use-features";
+import type { ParkFeatureInput } from "@/hooks/use-harbor-mutations";
 import {
   MAX_PARK_NOTE_LENGTH,
   MAX_PARK_REASON_LENGTH,

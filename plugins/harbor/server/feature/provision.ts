@@ -1,10 +1,9 @@
 /**
  * Feature creation, root resolution, and adding worktree members.
  */
+import { featureRootParent } from "../../lib/domain/feature-root.ts";
 import {
-  featureRootParent,
-} from "../../lib/domain/feature-root.ts";
-import {
+  childDirectoryFor,
   planMaterialize,
   validBranchName,
 } from "../../lib/domain/feature-materialize.ts";
@@ -17,11 +16,11 @@ import {
   type Feature,
   type FeatureRefLink,
 } from "../../lib/domain/features.ts";
-import { messageOf } from "./removal-ops.ts";
-import { planFeatureRepository } from "./repositories.ts";
 import {
   CREATE_TIMEOUT_MS,
   FeatureError,
+  type HostCall,
+  messageOf,
   PROBE_TIMEOUT_MS,
   type FeatureServiceCore,
   type FeatureSnapshot,
@@ -46,9 +45,7 @@ async function mapConcurrent<T, R>(
       results[idx] = await worker(item);
     }
   };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, () => run()),
-  );
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
   return results;
 }
 
@@ -85,9 +82,7 @@ export function createFeatureProvisioner(input: {
   };
 
   const isRefLinked = (featureId: string, directory: string): boolean =>
-    repoStore.refLinks
-      .list(featureId)
-      .some((link) => link.directory === directory);
+    repoStore.refLinks.list(featureId).some((link) => link.directory === directory);
 
   /** Read what adding one repository would do, without touching anything. */
   const plan = (args: {
@@ -128,10 +123,8 @@ export function createFeatureProvisioner(input: {
       args.repositories,
       PROVISION_CONCURRENCY,
       async (repoInput): Promise<RepositoryResult> => {
-        const requestedRole: "worktree" | "ref" =
-          repoInput.role === "ref" ? "ref" : "worktree";
-        const effectiveBaseBranch =
-          repoInput.baseBranch ?? args.baseBranch ?? null;
+        const requestedRole: "worktree" | "ref" = repoInput.role === "ref" ? "ref" : "worktree";
+        const effectiveBaseBranch = repoInput.baseBranch ?? args.baseBranch ?? null;
         const planned = await plan({
           featureId: args.featureId,
           projectId: repoInput.projectId,
@@ -298,27 +291,18 @@ export function createFeatureProvisioner(input: {
     return results;
   };
 
-  const addReferenceRepo = async (args: {
-    featureId: string;
-    projectId: string;
-  }) => {
+  const addReferenceRepo = async (args: { featureId: string; projectId: string }) => {
     const [result] = await addRepositories({
       featureId: args.featureId,
       repositories: [{ projectId: args.projectId, branch: null, role: "ref" }],
     });
     if (result === undefined || result.outcome === "blocked") {
-      throw new FeatureError(
-        result?.reason ?? "Could not attach reference repository.",
-        "invalid",
-      );
+      throw new FeatureError(result?.reason ?? "Could not attach reference repository.", "invalid");
     }
     return result;
   };
 
-  const removeReferenceRepo = async (args: {
-    featureId: string;
-    directory: string;
-  }) => {
+  const removeReferenceRepo = async (args: { featureId: string; directory: string }) => {
     const feature = requireFeature(args.featureId);
     if (feature.rootPath === null || feature.hostId === null) {
       throw new FeatureError("Feature has no folder on disk.", "invalid");
@@ -333,10 +317,7 @@ export function createFeatureProvisioner(input: {
       PROBE_TIMEOUT_MS,
     );
     if (answer.status === "failed") {
-      throw new FeatureError(
-        answer.message ?? "Could not unlink reference repository.",
-        "invalid",
-      );
+      throw new FeatureError(answer.message ?? "Could not unlink reference repository.", "invalid");
     }
     const removed = repoStore.refLinks.remove(args.featureId, args.directory);
     await refresh();
@@ -612,5 +593,141 @@ export function createFeatureProvisioner(input: {
     removeReferenceRepo,
     upgradeReferenceRepo,
     create,
+  };
+}
+
+export interface RepositoryPlan {
+  readonly projectId: string;
+  readonly repository: string;
+  readonly branch: string;
+  readonly path: string;
+  readonly outcome: "create" | "reuse" | "blocked";
+  readonly newBranch: boolean;
+  readonly base: string | null;
+  readonly reason: string | null;
+  readonly role?: "worktree" | "ref";
+}
+
+async function planFeatureRepository(input: {
+  readonly args: {
+    readonly featureId: string;
+    readonly projectId: string;
+    readonly branch?: string | null;
+    readonly role?: "worktree" | "ref";
+    readonly baseBranch?: string | null;
+  };
+  readonly requireFeature: (featureId: string) => Feature;
+  readonly ensureRoot: (feature: Feature) => Promise<Feature>;
+  readonly projectSource: (projectId: string) => Promise<{ path: string; hostId: string } | null>;
+  readonly call: HostCall;
+  readonly timeoutMs: number;
+  readonly isRefLinked?: (featureId: string, directory: string) => boolean;
+}): Promise<
+  RepositoryPlan & {
+    mainRepoPath: string | null;
+    hostId: string;
+    role: "worktree" | "ref";
+    directory: string;
+    baseBranch: string | null;
+  }
+> {
+  const { args, requireFeature, ensureRoot, projectSource, call, timeoutMs, isRefLinked } = input;
+  const feature = await ensureRoot(requireFeature(args.featureId));
+  const source = await projectSource(args.projectId);
+  const role: "worktree" | "ref" = args.role === "ref" ? "ref" : "worktree";
+  const branch =
+    role === "ref" ? "(read-only ref)" : args.branch?.trim() || featureBranch(feature.slug);
+  const blocked = (reason: string, repository = "", path = "", directory = "") => ({
+    projectId: args.projectId,
+    repository,
+    branch,
+    path,
+    outcome: "blocked" as const,
+    newBranch: false,
+    base: null,
+    reason,
+    role,
+    mainRepoPath: null,
+    hostId: feature.hostId ?? "",
+    directory,
+    baseBranch: args.baseBranch ?? null,
+  });
+  if (source === null) return blocked("This project has no folder on a machine.");
+  const parts = source.path.replaceAll("\\", "/").split("/").filter(Boolean);
+  const repository = parts.at(-1) ?? "repo";
+  const directory = childDirectoryFor(repository);
+  if (feature.hostId !== source.hostId) {
+    return blocked(
+      "This repository lives on a different machine from the feature's folder.",
+      repository,
+      "",
+      directory,
+    );
+  }
+  const target = `${feature.rootPath}/${directory}`;
+  if (role === "ref") {
+    const alreadyLinked = isRefLinked?.(feature.id, directory) === true;
+    return {
+      projectId: args.projectId,
+      repository,
+      branch,
+      path: target,
+      outcome: alreadyLinked ? "reuse" : "create",
+      newBranch: false,
+      base: null,
+      reason: null,
+      role: "ref",
+      mainRepoPath: source.path,
+      hostId: source.hostId,
+      directory,
+      baseBranch: null,
+    };
+  }
+  if (!validBranchName(branch)) {
+    return blocked(`${branch} is not a valid branch name.`, repository, "", directory);
+  }
+  const probe = await call<
+    | {
+        status: "ok";
+        repository: boolean;
+        mainWorktree: boolean;
+        mainRepoPath: string | null;
+        worktrees: readonly { path: string; branch: string | null }[];
+        branchExists: boolean;
+        targetExists: boolean;
+        defaultBase: string;
+      }
+    | { status: "failed"; message: string }
+  >(
+    "probeFeatureWorktree",
+    { sourcePath: source.path, branch, targetPath: target },
+    source.hostId,
+    timeoutMs,
+  );
+  if (probe.status === "failed") return blocked(probe.message, repository, target, directory);
+  const isOwnRef = isRefLinked?.(feature.id, directory) === true;
+  const decision = planMaterialize({
+    featureDirectory: feature.rootPath ?? "",
+    repositoryName: repository,
+    branch,
+    probe: isOwnRef ? { ...probe, targetExists: false } : probe,
+  });
+  return {
+    projectId: args.projectId,
+    repository,
+    branch,
+    path: decision.path,
+    outcome: decision.status,
+    newBranch: decision.status === "create" ? decision.newBranch : false,
+    base:
+      decision.status === "create" && decision.newBranch
+        ? (args.baseBranch ?? probe.defaultBase)
+        : null,
+    reason: decision.status === "blocked" ? decision.reason : null,
+    role: "worktree",
+    mainRepoPath: probe.mainRepoPath,
+    hostId: source.hostId,
+    directory,
+    baseBranch: args.baseBranch ?? null,
   };
 }

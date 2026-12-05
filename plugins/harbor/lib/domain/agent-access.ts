@@ -12,16 +12,13 @@
  * session cannot invoke, and `read-only` never exposes a mutating tool.
  */
 
-import {
-  AGENT_ACCESS_TIERS,
-  type AgentAccessTier,
-} from "../schemas/settings.ts";
+import { AGENT_ACCESS_TIERS } from "./constants.ts";
+import type { AgentAccessTier } from "../schemas/settings.ts";
 
 export { AGENT_ACCESS_TIERS, type AgentAccessTier };
 
 export const DEFAULT_AGENT_ACCESS_TIER: AgentAccessTier = "read-only";
 export const AGENT_ACCESS_KV_KEY = "agentAccess:v1";
-export const AGENT_ACCESS_CHANNEL = "agent-access";
 
 export type AgentToolScope = "global" | "feature-inside";
 export type AgentToolMinTier = Exclude<AgentAccessTier, "off">;

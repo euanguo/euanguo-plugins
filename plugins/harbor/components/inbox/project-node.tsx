@@ -7,7 +7,9 @@ import {
 } from "@/components/inbox/batch-prune-worktrees-dialog";
 import {
   clearDropIndicator,
+  dropEdgePosition,
   parseDraggedFamily,
+  parseDraggedProject,
   setDropIndicator,
 } from "@/components/inbox/drop-indicator";
 import { InFeaturesLine } from "@/components/inbox/feature-tree-panel";
@@ -17,11 +19,7 @@ import { PageControls } from "@/components/inbox/page-controls";
 import { visibleRows } from "@/lib/domain/paging";
 import { cn } from "@/lib/ui/utils";
 import { changeCountFor } from "@/lib/ui/workspace-change-counts";
-import {
-  RowActionButton,
-  RowActions,
-  RowDisclosure,
-} from "@/components/inbox/row-actions";
+import { RowActionButton, RowActions, RowDisclosure } from "@/components/inbox/row-actions";
 import { RowMenu, RowMenuButton } from "@/components/inbox/row-context-menu";
 import { InfoCard } from "@/components/ui/hover-card";
 import { Icon } from "@bb-ui/icon";
@@ -31,16 +29,10 @@ import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import { usePagedRows } from "@/hooks/use-paged-rows";
 import { FlatFamilies } from "@/components/inbox/family-row";
 import { WorkspaceRow } from "@/components/inbox/workspace-row";
-import {
-  useTreeActions,
-  useTreeLiveState,
-} from "@/components/inbox/tree-row-handlers-context";
+import { useTreeActions, useTreeLiveState } from "@/components/inbox/tree-row-handlers-context";
 import { rollupSignalCount } from "@/lib/domain/rollup";
 import { isSidebarSectionVisible } from "@/lib/domain/sidebar-section-layout";
-import type {
-  ProjectNode as ProjectNodeModel,
-  WorkspaceNode,
-} from "@/lib/domain/tree";
+import type { ProjectNode as ProjectNodeModel, WorkspaceNode } from "@/lib/domain/tree";
 import type { ProjectGroup } from "@/lib/domain/groups";
 import {
   automaticProjectColor,
@@ -85,11 +77,7 @@ export const ProjectNode = memo(function ProjectNode({
   projectReorder: {
     enabled: boolean;
     next: (projectId: string, delta: -1 | 1) => void;
-    drop: (
-      sourceProjectId: string,
-      targetProjectId: string,
-      position: "before" | "after",
-    ) => void;
+    drop: (sourceProjectId: string, targetProjectId: string, position: "before" | "after") => void;
   };
 }) {
   const treeActions = useTreeActions();
@@ -98,8 +86,7 @@ export const ProjectNode = memo(function ProjectNode({
   const viewState = useHarborViewState();
   const workspacesMode = treeActions.firstLevel === "workspaces";
   const expanded = !viewState.isProjectCollapsed(node.project.id);
-  const setExpanded = (open: boolean) =>
-    viewState.setProjectCollapsed(node.project.id, !open);
+  const setExpanded = (open: boolean) => viewState.setProjectCollapsed(node.project.id, !open);
   const listId = useId();
   const attachListAutoAnimateRef = useListAutoAnimate<HTMLDivElement>();
   const dragStarted = useRef(false);
@@ -162,10 +149,7 @@ export const ProjectNode = memo(function ProjectNode({
     );
   const showRollup =
     !expanded ||
-    (!workspacesMode &&
-      (node.showWorkspaces
-        ? hasCollapsedAttentionWorkspace
-        : paged.hasMore));
+    (!workspacesMode && (node.showWorkspaces ? hasCollapsedAttentionWorkspace : paged.hasMore));
 
   const preview = buildProjectHoverPreview({
     projectName: node.project.name,
@@ -199,12 +183,8 @@ export const ProjectNode = memo(function ProjectNode({
     statusSummary: preview.summary ?? null,
     onToggleExpanded: () => setExpanded(!expanded),
     onToggleArchivedShelf: () =>
-      viewState.setArchivedShelf(
-        node.project.id,
-        !viewState.isArchivedShelfOn(node.project.id),
-      ),
-    onNewThread: () =>
-      onNewThreadInProject(node.project.id, node.project.name),
+      viewState.setArchivedShelf(node.project.id, !viewState.isArchivedShelfOn(node.project.id)),
+    onNewThread: () => onNewThreadInProject(node.project.id, node.project.name),
     onNewWorktree: () => onNewWorktree(node.project.id, node.project.name),
     onAssignGroup: (groupId) => onAssignGroup(node.project.id, groupId),
   });
@@ -215,9 +195,7 @@ export const ProjectNode = memo(function ProjectNode({
       items={projectMenu.items}
       dialog={projectMenu.dialog}
     >
-    <div
-      className="group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/60"
-    >
+      <div className="group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/60">
         <button
           type="button"
           draggable={projectReorder.enabled}
@@ -257,10 +235,7 @@ export const ProjectNode = memo(function ProjectNode({
             if (!event.altKey) return;
             if (event.key === "ArrowUp" || event.key === "ArrowDown") {
               event.preventDefault();
-              projectReorder.next(
-                node.project.id,
-                event.key === "ArrowUp" ? -1 : 1,
-              );
+              projectReorder.next(node.project.id, event.key === "ArrowUp" ? -1 : 1);
             }
           }}
           className="absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -305,9 +280,7 @@ export const ProjectNode = memo(function ProjectNode({
                 <RowActionButton
                   label={`New thread in ${node.project.name}`}
                   icon="Plus"
-                  onClick={() =>
-                    onNewThreadInProject(node.project.id, node.project.name)
-                  }
+                  onClick={() => onNewThreadInProject(node.project.id, node.project.name)}
                 />
                 <RowMenuButton
                   label={`Actions for ${node.project.name}`}
@@ -323,7 +296,7 @@ export const ProjectNode = memo(function ProjectNode({
             ) : null}
           </RowActions>
         ) : null}
-    </div>
+      </div>
     </RowMenu>
   );
 
@@ -350,25 +323,17 @@ export const ProjectNode = memo(function ProjectNode({
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
         if (projectDrag) {
-          const bounds = event.currentTarget.firstElementChild?.getBoundingClientRect();
-          const position =
-            bounds && event.clientY >= bounds.top + bounds.height / 2
-              ? "after"
-              : "before";
+          const header = event.currentTarget.firstElementChild;
+          const position = header ? dropEdgePosition(header, event.clientY) : "before";
           setDropIndicator("project", event.currentTarget, position);
         }
       }}
       onDrop={(event) => {
         clearDropIndicator("project");
-        const bounds = event.currentTarget.firstElementChild?.getBoundingClientRect();
-        const position =
-          bounds && event.clientY >= bounds.top + bounds.height / 2
-            ? "after"
-            : "before";
+        const header = event.currentTarget.firstElementChild;
+        const position = header ? dropEdgePosition(header, event.clientY) : "before";
 
-        const projectRaw = event.dataTransfer.getData(
-          "application/x-harbor-project",
-        );
+        const projectRaw = event.dataTransfer.getData("application/x-harbor-project");
         if (projectRaw.length > 0) {
           const dragged = parseDraggedProject(projectRaw);
           if (dragged === null || !projectReorder.enabled) return;
@@ -441,10 +406,7 @@ export const ProjectNode = memo(function ProjectNode({
           key="workspaces"
           id={listId}
           ref={attachListAutoAnimateRef}
-          className={cn(
-            "flex flex-col gap-0.5",
-            expanded && "mt-0.5",
-          )}
+          className={cn("flex flex-col gap-0.5", expanded && "mt-0.5")}
         >
           {expanded
             ? node.workspaces.map((workspace) => (
@@ -467,10 +429,7 @@ export const ProjectNode = memo(function ProjectNode({
         ) : null
       ) : (
         <div key="threads" id={listId} className={cn(expanded && "mt-0.5")}>
-          <FlatFamilies
-            families={expanded ? visibleFamilies : []}
-            projectId={node.project.id}
-          />
+          <FlatFamilies families={expanded ? visibleFamilies : []} projectId={node.project.id} />
           {expanded && !live.searching && (paged.hasMore || paged.page > 1) ? (
             <PageControls {...paged.controlsProps} className="ml-4" />
           ) : null}
@@ -492,10 +451,7 @@ export const ProjectNode = memo(function ProjectNode({
         />
       ) : null}
       {expanded &&
-      isSidebarSectionVisible(
-        treeActions.preferences.sidebarSectionLayout,
-        "featuresSwitch",
-      ) &&
+      isSidebarSectionVisible(treeActions.preferences.sidebarSectionLayout, "featuresSwitch") &&
       treeActions.preferences.showFeatureLinkRow &&
       inFeatures !== null ? (
         <InFeaturesLine
@@ -563,9 +519,7 @@ function InactiveWorkspacesDisclosure({
   }
 
   const count = inactiveWorkspaces.length;
-  const summaryParts = [
-    `${count} inactive ${count === 1 ? "worktree" : "worktrees"}`,
-  ];
+  const summaryParts = [`${count} inactive ${count === 1 ? "worktree" : "worktrees"}`];
   if (modifiedCount > 0) summaryParts.push(`${modifiedCount} modified`);
   else if (danglingCount > 0) summaryParts.push(`${danglingCount} missing`);
 
@@ -665,11 +619,7 @@ export function ProjectBadge({
           ),
         className,
       )}
-      style={
-        showImage
-          ? undefined
-          : ({ "--harbor-badge-accent": accentColor } as CSSProperties)
-      }
+      style={showImage ? undefined : ({ "--harbor-badge-accent": accentColor } as CSSProperties)}
     >
       {showImage ? (
         <img
@@ -683,26 +633,4 @@ export function ProjectBadge({
       )}
     </span>
   );
-}
-
-/**
- * Which group this project lives in, plus the escape hatch back to ungrouped.
- * A plain popover rather than a nested menu: there is one decision to make.
- */
-function parseDraggedProject(raw: string): { projectId: string } | null {
-  if (raw.length === 0 || raw.length > 500) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("projectId" in parsed) ||
-      typeof parsed.projectId !== "string"
-    ) {
-      return null;
-    }
-    return { projectId: parsed.projectId };
-  } catch {
-    return null;
-  }
 }

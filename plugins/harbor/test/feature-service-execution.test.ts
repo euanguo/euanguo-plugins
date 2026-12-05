@@ -11,7 +11,7 @@ import {
   FEATURE_REPOSITORY_MIGRATIONS,
 } from "../lib/stores/feature-repository.ts";
 import { createFeatureStore } from "../lib/stores/feature-store.ts";
-import { FEATURE_CHANNEL } from "../lib/realtime-channels.ts";
+import { FEATURES_CHANNEL } from "../lib/realtime-channels.ts";
 import {
   createFeatureService,
   FeatureError,
@@ -334,7 +334,7 @@ describe("feature service execution", () => {
       assert.equal(created.feature.state, "active");
       assert.equal(harness.countCalls("ensureFeatureDirectory"), 1);
       assert.equal(harness.countCalls("writeFeatureContext"), 1);
-      assert.ok(harness.publishes.includes(FEATURE_CHANNEL));
+      assert.ok(harness.publishes.includes(FEATURES_CHANNEL));
 
       memberPresent = true;
       harness.setEnvList([

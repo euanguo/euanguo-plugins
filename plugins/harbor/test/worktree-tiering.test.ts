@@ -45,7 +45,7 @@ import {
 } from "../lib/stores/project-icon-store.ts";
 import { createRepoFactsCache, type WorkspaceProbe } from "../lib/stores/repo-facts.ts";
 import { createLifecycleService } from "../server/lifecycle-service.ts";
-import { projectIconHandlers, PROJECT_ICON_MISS_TTL_MS } from "../server/rpc/settings.ts";
+import { createProjectIconReader, PROJECT_ICON_MISS_TTL_MS } from "../server/rpc/settings.ts";
 import { createSidebarIndexService } from "../server/sidebar-index-service.ts";
 import { createWorkspaceService } from "../server/workspace-service.ts";
 import { createWorktreeRemovalService } from "../server/worktree-removal-service.ts";
@@ -1074,7 +1074,7 @@ describe("batchSurveyWorktrees, batchRemoveWorktrees, and P1 backend fixes", () 
     let hostCalls = 0;
 
     try {
-      const handlers = projectIconHandlers({
+      const iconReader = createProjectIconReader({
         bb: { realtime: { publish() {} } } as unknown as BbPluginApi,
         projectIcons,
         worktreeHost: {
@@ -1106,7 +1106,7 @@ describe("batchSurveyWorktrees, batchRemoveWorktrees, and P1 backend fixes", () 
         },
         Date.now() - 1_000,
       );
-      const fresh = await handlers.detectProjectIcon({ projectId: "proj_fresh" });
+      const fresh = await iconReader.detectProjectIcon("proj_fresh");
       assert.equal(fresh.icon, null);
       assert.equal(hostCalls, 0);
 
@@ -1119,7 +1119,7 @@ describe("batchSurveyWorktrees, batchRemoveWorktrees, and P1 backend fixes", () 
         },
         Date.now() - PROJECT_ICON_MISS_TTL_MS - 1_000,
       );
-      const expired = await handlers.detectProjectIcon({ projectId: "proj_expired" });
+      const expired = await iconReader.detectProjectIcon("proj_expired");
       assert.equal(hostCalls, 1);
       assert.equal(expired.icon?.label, "favicon.png");
     } finally {

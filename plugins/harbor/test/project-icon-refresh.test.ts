@@ -21,7 +21,7 @@ import {
   PROJECT_ICON_MTIME_MIGRATION,
   createProjectIconStore,
 } from "../lib/stores/project-icon-store.ts";
-import { projectIconHandlers } from "../server/rpc/settings.ts";
+import { createProjectIconReader, type ProjectIconDeps } from "../server/rpc/settings.ts";
 
 const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
@@ -112,7 +112,7 @@ function makeHarness(
   host: (input: HostInput) => HostResult,
 ): {
   dispose: () => void;
-  handlers: ReturnType<typeof projectIconHandlers>;
+  handlers: ReturnType<typeof createProjectIconReader>;
   inputs: HostInput[];
   published: string[];
   store: ReturnType<typeof createProjectIconStore>;
@@ -145,10 +145,10 @@ function makeHarness(
     },
     appearance: { get: async () => ({ autoProjectIcons: true }) },
     projectSource: async () => ({ path: "/repos/acme-app", hostId: "host_a" }),
-  } as unknown as Parameters<typeof projectIconHandlers>[0];
+  } as unknown as ProjectIconDeps;
   return {
     dispose: () => db.close(),
-    handlers: projectIconHandlers(deps),
+    handlers: createProjectIconReader(deps),
     inputs,
     published,
     store,
@@ -171,9 +171,7 @@ describe("projectIconHandlers cache invalidation", () => {
     try {
       seedHit(h.store);
       const before = h.store.get("proj_a")?.updatedAt;
-      const result = await h.handlers.detectProjectIcon({
-        projectId: "proj_a",
-      });
+      const result = await h.handlers.detectProjectIcon("proj_a");
       assert.equal(result.icon?.src, OLD_ICON);
       assert.equal(h.store.get("proj_a")?.updatedAt, before);
       assert.equal(h.inputs[0]?.knownLabel, "assets/icon.png");
@@ -194,9 +192,7 @@ describe("projectIconHandlers cache invalidation", () => {
     }));
     try {
       seedHit(h.store);
-      const result = await h.handlers.detectProjectIcon({
-        projectId: "proj_a",
-      });
+      const result = await h.handlers.detectProjectIcon("proj_a");
       assert.equal(result.icon?.src, NEW_ICON);
       assert.equal(h.store.get("proj_a")?.sourceMtime, 2_000);
       assert.deepEqual(h.published, ["proj_a"]);
@@ -215,7 +211,7 @@ describe("projectIconHandlers cache invalidation", () => {
     }));
     try {
       seedHit(h.store);
-      const outcome = await h.handlers.refreshProjectIcons({});
+      const outcome = await h.handlers.refreshProjectIcons();
       assert.equal(h.inputs.length, 2);
       for (const input of h.inputs) {
         assert.equal(input.knownLabel, null);
@@ -237,11 +233,12 @@ describe("projectIconHandlers cache invalidation", () => {
     }));
     try {
       seedHit(h.store);
-      const result = await h.handlers.detectProjectIcon({
-        projectId: "proj_a",
-      });
+      const result = await h.handlers.detectProjectIcon("proj_a");
       assert.equal(result.icon?.src, OLD_ICON);
-      assert.match(result.diagnostic ?? "", /limit is 1024 KB/u);
+      assert.match(
+        "diagnostic" in result ? (result.diagnostic ?? "") : "",
+        /limit is 1024 KB/u,
+      );
       assert.deepEqual(h.published, []);
     } finally {
       h.dispose();
@@ -264,9 +261,7 @@ describe("projectIconHandlers cache invalidation", () => {
         sourceHostId: "host_a",
       });
       assert.equal(h.store.get("proj_a")?.sourceMtime, null);
-      const result = await h.handlers.detectProjectIcon({
-        projectId: "proj_a",
-      });
+      const result = await h.handlers.detectProjectIcon("proj_a");
       assert.equal(result.icon?.src, NEW_ICON);
       assert.equal(h.store.get("proj_a")?.sourceMtime, 3_000);
     } finally {

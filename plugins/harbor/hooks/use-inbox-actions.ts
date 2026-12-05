@@ -1,12 +1,10 @@
 import { useCallback } from "react";
-
 import type { useRpc } from "@get-bb/plugin-sdk/app";
-
 import type { harborRpcContract } from "@/server/contract";
-import type { useAppearance } from "@/hooks/use-appearance";
-import type { useGroups } from "@/hooks/use-groups";
-import type { SidebarPresetsApi } from "@/hooks/use-sidebar-presets";
-import type { useViewPreferences } from "@/hooks/use-view-preferences";
+import type { useAppearance } from "@/hooks/use-harbor-state";
+import type { useGroups } from "@/hooks/use-harbor-state";
+import type { SidebarPresetsApi } from "@/hooks/use-harbor-state";
+import type { useViewPreferences } from "@/hooks/use-harbor-state";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import {
   ALL_FEATURE_ROW_ICONS_PATCH,
@@ -26,15 +24,9 @@ import {
   featuresSurfaceModeFromLayout,
   resolveSidebarSectionLayout,
 } from "@/lib/domain/sidebar-section-layout";
-import {
-  SIDEBAR_PRESET_IDS,
-  type AppearanceKey,
-  type SidebarPresetId,
-} from "@/lib/schemas/settings";
-import {
-  UNGROUPED_SCOPE_KEY,
-  type HarborViewState,
-} from "@/lib/ui/view-state";
+import { SIDEBAR_PRESET_IDS } from "@/lib/domain/constants";
+import type { AppearanceKey, SidebarPresetId } from "@/lib/schemas/settings";
+import { UNGROUPED_SCOPE_KEY, type HarborViewState } from "@/lib/ui/view-state";
 
 export interface InboxActions {
   assignGroup(projectId: string, groupId: string | null): void;
@@ -88,14 +80,13 @@ export function useInboxActions(input: {
   const { groups, refresh } = groupsApi;
 
   const report = useCallback(
-    (fallback: string) => (error: unknown) =>
-      announce(errorMessage(error, fallback)),
+    (fallback: string) => (error: unknown) => announce(errorMessage(error, fallback)),
     [announce],
   );
 
   const assignGroup = useCallback(
     (projectId: string, groupId: string | null) => {
-      void call("assignProjectToGroup", { projectId, groupId })
+      void call("mutateGroup", { action: "assignProject", projectId, groupId })
         .then(() => refresh())
         .catch(report("Could not file the project."));
     },
@@ -104,7 +95,7 @@ export function useInboxActions(input: {
 
   const renameGroup = useCallback(
     (groupId: string, name: string) => {
-      void call("renameGroup", { groupId, name })
+      void call("mutateGroup", { action: "rename", groupId, name })
         .then(() => refresh())
         .catch(report("Could not rename the group."));
     },
@@ -113,7 +104,7 @@ export function useInboxActions(input: {
 
   const removeGroup = useCallback(
     (groupId: string) => {
-      void call("deleteGroup", { groupId })
+      void call("mutateGroup", { action: "delete", groupId })
         .then(() => refresh())
         .catch(report("Could not delete the group."));
     },
@@ -129,7 +120,7 @@ export function useInboxActions(input: {
       const next = [...ids];
       next.splice(from, 1);
       next.splice(to, 0, groupId);
-      void call("reorderGroups", { groupIds: next })
+      void call("mutateGroup", { action: "reorder", groupIds: next })
         .then(() => refresh())
         .catch(report("Could not reorder groups."));
     },
@@ -138,24 +129,27 @@ export function useInboxActions(input: {
 
   const renameWorktree = useCallback(
     (environmentId: string, name: string) => {
-      void call("renameEnvironment", { environmentId, name })
-        .catch(report("Could not rename the workspace."));
+      void call("renameEnvironment", { environmentId, name }).catch(
+        report("Could not rename the workspace."),
+      );
     },
     [call, report],
   );
 
   const setGroupByRepository = useCallback(
     (groupByRepository: boolean) => {
-      void call("setAppearance", { groupByRepository })
-        .catch(report("Could not update repository grouping."));
+      void call("setAppearance", { groupByRepository }).catch(
+        report("Could not update repository grouping."),
+      );
     },
     [call, report],
   );
 
   const setShowUnregisteredWorktrees = useCallback(
     (showUnregisteredWorktrees: boolean) => {
-      void call("setAppearance", { showUnregisteredWorktrees })
-        .catch(report("Could not update untracked worktrees setting."));
+      void call("setAppearance", { showUnregisteredWorktrees }).catch(
+        report("Could not update untracked worktrees setting."),
+      );
     },
     [call, report],
   );
@@ -194,9 +188,7 @@ export function useInboxActions(input: {
         }
         if (
           featuresSurfaceModeFromLayout(
-            resolveSidebarSectionLayout(
-              userPreset.snapshot.blocks.sidebarSectionLayout,
-            ),
+            resolveSidebarSectionLayout(userPreset.snapshot.blocks.sidebarSectionLayout),
           ) === "off"
         ) {
           patchViewState({ surface: "projects" });
@@ -219,13 +211,7 @@ export function useInboxActions(input: {
       sidebarPresets.setLastAppliedPresetId(preset.id);
       announce(`Applied ${preset.label} preset.`);
     },
-    [
-      announce,
-      patchViewState,
-      setAppearance,
-      sidebarPresets,
-      viewPreferences,
-    ],
+    [announce, patchViewState, setAppearance, sidebarPresets, viewPreferences],
   );
 
   const saveSidebarPresetFromCurrent = useCallback(
@@ -283,13 +269,7 @@ export function useInboxActions(input: {
       expandedFeatures: [],
       expandedInactiveProjects: [],
     });
-  }, [
-    featureIds,
-    groups,
-    machineSectionKeys,
-    patchViewState,
-    unfilteredProjectGroups,
-  ]);
+  }, [featureIds, groups, machineSectionKeys, patchViewState, unfilteredProjectGroups]);
 
   const resetView = useCallback(() => {
     patchViewState({ filter: "all" });

@@ -15,7 +15,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import type { HarborAgentActions, SpawnThreadInput } from "../lib/agent/actions.ts";
-import { GROUP_CHANNEL } from "../lib/realtime-channels.ts";
+import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 import type { createBulkDeleteService } from "./bulk-delete-service.ts";
 import type { createLifecycleService } from "./lifecycle-service.ts";
 import type { createWorktreeRemovalService } from "./worktree-removal-service.ts";
@@ -129,7 +129,7 @@ export function createHarborAgentActions(input: {
       // worktree's display name. The publish is what makes every sidebar row
       // for that worktree pick the new name up.
       const environment = await bb.sdk.environments.update({ environmentId, name: alias });
-      bb.realtime.publish(GROUP_CHANNEL, {});
+      bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["groups"] });
       void refreshIndex();
       return environment.name;
     },

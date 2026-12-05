@@ -4,21 +4,17 @@ import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
 import {
   clearDropIndicator,
+  dropEdgePosition,
+  parseDraggedWorkspace,
   setDropIndicator,
 } from "@/components/inbox/drop-indicator";
 import { buildWorkspaceHoverPreview } from "@/components/inbox/hover-preview-builders";
-import {
-  useTreeActions,
-  useTreeLiveState,
-} from "@/components/inbox/tree-row-handlers-context";
+import { useTreeActions, useTreeLiveState } from "@/components/inbox/tree-row-handlers-context";
 import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useWorkspaceRowMenuModel } from "@/components/inbox/workspace-row-menu";
 import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import {
-  layoutHostVisibility,
-  shouldShowHostBadge,
-} from "@/lib/domain/host-identity";
+import { layoutHostVisibility, shouldShowHostBadge } from "@/lib/domain/host-identity";
 import { layoutStatusDisplay } from "@/lib/domain/status-slot";
 import { isSidebarRowItemVisible } from "@/lib/domain/thread-row-layout";
 import { lastActiveFor } from "@/lib/ui/last-active";
@@ -30,31 +26,6 @@ import type { Workspace } from "@/lib/domain/workspace-index";
 import { workspaceGlyphKind, workspaceOpenTarget } from "@/lib/domain/workspace-view";
 
 const WORKSPACE_DRAG_TYPE = "application/x-harbor-workspace";
-
-function parseDraggedWorkspace(
-  raw: string,
-): { projectId: string; workspaceKey: string } | null {
-  if (raw.length === 0 || raw.length > 500) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("projectId" in parsed) ||
-      !("workspaceKey" in parsed) ||
-      typeof parsed.projectId !== "string" ||
-      typeof parsed.workspaceKey !== "string"
-    ) {
-      return null;
-    }
-    return {
-      projectId: parsed.projectId,
-      workspaceKey: parsed.workspaceKey,
-    };
-  } catch {
-    return null;
-  }
-}
 
 export function useWorkspaceRow({
   node,
@@ -92,12 +63,9 @@ export function useWorkspaceRow({
       expanded: open,
     });
 
-  const canReorder =
-    treeActions.workspaceReorderEnabled && ref.kind === "git-worktree" && !coarse;
+  const canReorder = treeActions.workspaceReorderEnabled && ref.kind === "git-worktree" && !coarse;
   const canRename =
-    ref.environmentId !== null &&
-    ref.kind !== "unresolved" &&
-    ref.kind !== "personal";
+    ref.environmentId !== null && ref.kind !== "unresolved" && ref.kind !== "personal";
   const canRemove = ref.environmentId !== null && ref.kind === "git-worktree";
   const threadCount = node.families.reduce(
     (total, family) => total + 1 + family.children.length,
@@ -109,9 +77,7 @@ export function useWorkspaceRow({
       ? ref.path
       : (live.paths.environments[ref.environmentId]?.path ?? ref.path);
   const active =
-    variant === "card" &&
-    live.activeWorkspaceKey !== null &&
-    live.activeWorkspaceKey === ref.key;
+    variant === "card" && live.activeWorkspaceKey !== null && live.activeWorkspaceKey === ref.key;
   const pullRequest =
     ref.environmentIds
       .map((id) => live.pullRequests.get(id))
@@ -119,8 +85,7 @@ export function useWorkspaceRow({
   const rowLayout = treeActions.preferences.sidebarRowLayout;
   const changes = changeCountFor(live.workspaceChanges, ref.environmentIds);
   const showDiffCounts = isSidebarRowItemVisible(rowLayout, "diff");
-  const showPullRequest =
-    isSidebarRowItemVisible(rowLayout, "pullRequest") && pullRequest !== null;
+  const showPullRequest = isSidebarRowItemVisible(rowLayout, "pullRequest") && pullRequest !== null;
   const showThreadCount = treeActions.preferences.workspaceShowThreadCount;
   const showQuickActions = treeActions.preferences.workspaceShowQuickActions;
   const enableHoverPreview = treeActions.preferences.enableHoverPreview;
@@ -130,23 +95,16 @@ export function useWorkspaceRow({
     hasPullRequest: showPullRequest,
   });
 
-  const latestThreadUpdatedAt = node.families.reduce<number | null>(
-    (latest, family) => {
-      let next =
-        latest === null
-          ? family.root.updatedAt
-          : Math.max(latest, family.root.updatedAt);
-      for (const child of family.children) {
-        next = Math.max(next, child.updatedAt);
-      }
-      return next;
-    },
-    null,
-  );
+  const latestThreadUpdatedAt = node.families.reduce<number | null>((latest, family) => {
+    let next = latest === null ? family.root.updatedAt : Math.max(latest, family.root.updatedAt);
+    for (const child of family.children) {
+      next = Math.max(next, child.updatedAt);
+    }
+    return next;
+  }, null);
 
   const repoInfo = treeActions.repoByProject?.get(projectId);
-  const hostMeta =
-    ref.hostId === null ? null : (treeActions.hostsById?.[ref.hostId] ?? null);
+  const hostMeta = ref.hostId === null ? null : (treeActions.hostsById?.[ref.hostId] ?? null);
   const hostName =
     ref.hostId === null
       ? null
@@ -194,8 +152,7 @@ export function useWorkspaceRow({
     repoKey: ref.repoKey ?? repoInfo?.repoKey ?? null,
     remoteUrl: repoInfo?.remoteUrl ?? null,
     hostName,
-    onToggleExpanded:
-      variant === "group" ? () => setExpanded(!expanded) : () => undefined,
+    onToggleExpanded: variant === "group" ? () => setExpanded(!expanded) : () => undefined,
     onRename: () => setRenaming(true),
     onArchiving: () => setArchiving(true),
     onRemoving: () => setRemoving(true),
@@ -237,11 +194,10 @@ export function useWorkspaceRow({
     if (!event.dataTransfer.types.includes(WORKSPACE_DRAG_TYPE)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    const bounds = (rowRef.current ?? event.currentTarget).getBoundingClientRect();
     setDropIndicator(
       "workspace",
       event.currentTarget,
-      event.clientY >= bounds.top + bounds.height / 2 ? "after" : "before",
+      dropEdgePosition(rowRef.current ?? event.currentTarget, event.clientY),
     );
   };
 
@@ -254,14 +210,12 @@ export function useWorkspaceRow({
     if (dragged === null) return;
     event.preventDefault();
     event.stopPropagation();
-    const bounds = (rowRef.current ?? event.currentTarget).getBoundingClientRect();
     treeActions.onWorkspaceReorder({
       sourceProjectId: dragged.projectId,
       sourceKey: dragged.workspaceKey,
       targetProjectId: projectId,
       targetKey: ref.key,
-      position:
-        event.clientY >= bounds.top + bounds.height / 2 ? "after" : "before",
+      position: dropEdgePosition(rowRef.current ?? event.currentTarget, event.clientY),
     });
   };
 
@@ -282,11 +236,7 @@ export function useWorkspaceRow({
     if (!event.altKey || !canReorder) return;
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
-    treeActions.onWorkspaceKeyboardMove(
-      projectId,
-      ref.key,
-      event.key === "ArrowUp" ? -1 : 1,
-    );
+    treeActions.onWorkspaceKeyboardMove(projectId, ref.key, event.key === "ArrowUp" ? -1 : 1);
   };
 
   return {

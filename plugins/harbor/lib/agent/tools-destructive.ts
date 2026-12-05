@@ -10,7 +10,7 @@
 import { z } from "zod";
 import type { AgentToolDeps } from "./actions.ts";
 import { quoteName } from "./instructions.ts";
-import type { AgentToolRegistry } from "./toolkit.ts";
+import { confirmStepGate, type AgentToolRegistry } from "./toolkit.ts";
 
 const ADMIN_DELETE_ACTIONS = [
   "thread_delete",
@@ -35,10 +35,7 @@ function previewText(preview: {
     ),
   ];
   if (preview.skipped.length > 0) {
-    lines.push(
-      "Kept:",
-      ...preview.skipped.map((root) => `- ${root.id}: ${root.message}`),
-    );
+    lines.push("Kept:", ...preview.skipped.map((root) => `- ${root.id}: ${root.message}`));
   }
   if (preview.token !== null) {
     lines.push(`Preview token: ${preview.token}`);
@@ -51,18 +48,13 @@ function previewText(preview: {
   return lines.join("\n");
 }
 
-export function registerDestructiveTools(
-  registry: AgentToolRegistry,
-  deps: AgentToolDeps,
-): void {
+export function registerDestructiveTools(registry: AgentToolRegistry, deps: AgentToolDeps): void {
   registry.register({
     name: "harbor_admin_delete",
     description:
       "Permanently delete threads (thread_ids), a project (project_id, expected_name), a group (group_id), or remove a worktree (environment_id, delete_directory). Every action requires two-step confirmation: call first with acknowledged false to preview, show the user, then call again with acknowledged true. Manual ordering cannot be changed here.",
     parameters: z.object({
-      action: z
-        .enum(ADMIN_DELETE_ACTIONS)
-        .describe("The destructive action to run."),
+      action: z.enum(ADMIN_DELETE_ACTIONS).describe("The destructive action to run."),
       thread_ids: z
         .array(z.string().min(1))
         .min(1)
@@ -131,13 +123,12 @@ export function registerDestructiveTools(
           if (params.project_id === undefined || params.expected_name === undefined) {
             return "project_id and expected_name are required for project_delete.";
           }
-          if (!acknowledged) {
-            return `This would delete ${quoteName(params.expected_name)} (${params.project_id}) and every thread in it, permanently. Call again with acknowledged true and the same expected_name to proceed.`;
-          }
-          const removed = await deps.actions.removeProject(
-            params.project_id,
-            params.expected_name,
+          const gate = confirmStepGate(
+            acknowledged,
+            `This would delete ${quoteName(params.expected_name)} (${params.project_id}) and every thread in it, permanently. Call again with acknowledged true and the same expected_name to proceed.`,
           );
+          if (gate !== null) return gate;
+          const removed = await deps.actions.removeProject(params.project_id, params.expected_name);
           if (!removed) {
             return `Did not delete ${params.project_id}: its name is not ${quoteName(params.expected_name)} any more, or it is gone. Re-read harbor_sidebar_map.`;
           }
@@ -148,9 +139,11 @@ export function registerDestructiveTools(
           if (params.group_id === undefined) {
             return "group_id is required for group_delete.";
           }
-          if (!acknowledged) {
-            return `This would delete the group ${params.group_id}; its projects fall back to Ungrouped. Call again with acknowledged true to proceed.`;
-          }
+          const gate = confirmStepGate(
+            acknowledged,
+            `This would delete the group ${params.group_id}; its projects fall back to Ungrouped. Call again with acknowledged true to proceed.`,
+          );
+          if (gate !== null) return gate;
           const removed = await deps.actions.deleteGroup(params.group_id);
           return removed
             ? `Deleted the group ${params.group_id}. Its projects are under Ungrouped now.`
@@ -161,9 +154,11 @@ export function registerDestructiveTools(
           if (params.environment_id === undefined) {
             return "environment_id is required for worktree_remove.";
           }
-          if (!acknowledged) {
-            return `This would archive the threads of ${params.environment_id} and release the environment${params.delete_directory ? " (and permanently delete its directory on disk)" : " (keeping its directory)"}. Call again with acknowledged true after confirming with the user.`;
-          }
+          const gate = confirmStepGate(
+            acknowledged,
+            `This would archive the threads of ${params.environment_id} and release the environment${params.delete_directory ? " (and permanently delete its directory on disk)" : " (keeping its directory)"}. Call again with acknowledged true after confirming with the user.`,
+          );
+          if (gate !== null) return gate;
           const outcome = await deps.actions.removeWorkspace({
             environmentId: params.environment_id,
             deleteDirectory: params.delete_directory,

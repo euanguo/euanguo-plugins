@@ -11,17 +11,19 @@ import {
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
-  type ChildExpansionOption,
-  type FeatureRowIcon,
-  type HeaderWorkspaceTabsMode,
-  type PalettePreset,
-  type ProjectBadgeDisplayMode,
-  type SidebarTextSize,
-  type StoredSidebarRowLayout,
-  type StoredSidebarSectionLayout,
-  type WorkspaceOwnershipMode,
-  type WorktreeGroupingMode,
-  type WorktreeLabelOption,
+} from "./constants.ts";
+import type {
+  ChildExpansionOption,
+  FeatureRowIcon,
+  HeaderWorkspaceTabsMode,
+  PalettePreset,
+  ProjectBadgeDisplayMode,
+  SidebarTextSize,
+  StoredSidebarRowLayout,
+  StoredSidebarSectionLayout,
+  WorkspaceOwnershipMode,
+  WorktreeGroupingMode,
+  WorktreeLabelOption,
 } from "../schemas/settings.ts";
 import { resolvePageSize } from "./paging.ts";
 import {

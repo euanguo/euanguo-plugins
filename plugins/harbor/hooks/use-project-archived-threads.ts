@@ -22,12 +22,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  useRpc,
-  type PluginSidebarThread,
-} from "@get-bb/plugin-sdk/app";
+import { useRpc, useRealtime, type PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { harborRpcContract } from "@/server/contract";
-import { useCoalescedRealtime } from "@/hooks/use-coalesced-realtime";
+import { SIDEBAR_CHANNEL } from "@/lib/realtime-channels";
 import { announceToSidebar } from "@/lib/ui/clipboard";
 import { toArchivedThread, type RecoveryThreadRow } from "@/lib/domain/recovery-threads";
 import type { WorkspaceEnvironmentDescriptor } from "@/lib/domain/workspace";
@@ -55,9 +52,9 @@ export function useProjectArchivedThreads({
   limit: number;
 }): ProjectArchivedThreadsApi {
   const rpc = useRpc<typeof harborRpcContract>();
-  const [byProject, setByProject] = useState<
-    ReadonlyMap<string, readonly PluginSidebarThread[]>
-  >(new Map());
+  const [byProject, setByProject] = useState<ReadonlyMap<string, readonly PluginSidebarThread[]>>(
+    new Map(),
+  );
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -74,11 +71,10 @@ export function useProjectArchivedThreads({
     () =>
       new Map(
         projectIds.map((projectId) => {
-          const owned = Object.values(environments).filter(
-            (environment) =>
-              ownership === undefined
-                ? environment.projectId === projectId
-                : ownership[environment.id]?.ownerProjectId === projectId,
+          const owned = Object.values(environments).filter((environment) =>
+            ownership === undefined
+              ? environment.projectId === projectId
+              : ownership[environment.id]?.ownerProjectId === projectId,
           );
           const environmentIds = owned.map((environment) => environment.id);
           const actualProjectIds = [
@@ -102,11 +98,7 @@ export function useProjectArchivedThreads({
       const request = requestByProject.get(projectId);
       return request === undefined
         ? projectId
-        : [
-            projectId,
-            request.projectIds.join(","),
-            request.environmentIds.join(","),
-          ].join("|");
+        : [projectId, request.projectIds.join(","), request.environmentIds.join(",")].join("|");
     })
     .join("\u0000");
 
@@ -123,25 +115,20 @@ export function useProjectArchivedThreads({
     }
     const results = await Promise.all(
       ids.map(
-        async (
-          encoded,
-        ): Promise<readonly [string, readonly PluginSidebarThread[] | null]> => {
+        async (encoded): Promise<readonly [string, readonly PluginSidebarThread[] | null]> => {
           const projectId = encoded.split("|")[0] ?? encoded;
           const request = requestByProject.get(projectId);
           try {
             const result = await rpc.call("listProjectArchivedThreads", {
               projectId,
-              ownershipMode:
-                ownership === undefined ? "claimed" : "filesystem",
+              ownershipMode: ownership === undefined ? "claimed" : "filesystem",
               projectIds: request?.projectIds,
               environmentIds: request?.environmentIds,
               limit,
             });
             return [
               projectId,
-              (result.threads as readonly RecoveryThreadRow[]).map(
-                toArchivedThread,
-              ),
+              (result.threads as readonly RecoveryThreadRow[]).map(toArchivedThread),
             ] as const;
           } catch {
             // A project whose archive could not be read draws no shelf rather
@@ -167,7 +154,10 @@ export function useProjectArchivedThreads({
 
   // Unarchiving publishes on the lifecycle channel, so the shelf re-reads itself
   // rather than depending on the caller to remember to refresh it.
-  useCoalescedRealtime("lifecycle", read);
+  useRealtime(SIDEBAR_CHANNEL, (payload: unknown) => {
+    const scopes = (payload as { scopes?: string[] } | null)?.scopes;
+    if (!scopes || scopes.includes("lifecycle")) void read();
+  });
 
   const unarchive = useCallback(
     (threadId: string) => {
@@ -189,9 +179,9 @@ export function useProjectArchivedThreads({
       // prompt is not always raised (it can time out, or be dismissed) — so the
       // outcome is announced as well rather than assumed.
       void rpc
-        .call("unsettle", { threadId })
+        .call("mutateThreadLifecycle", { action: "unsettle", threadId })
         .then((result) => {
-          if (result.message !== null) {
+          if (result.message !== null && result.message !== undefined) {
             announceToSidebar(
               `Could not unarchive this thread: ${result.message}. It is still in bb's archived view.`,
             );

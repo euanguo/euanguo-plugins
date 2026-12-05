@@ -10,7 +10,7 @@ import {
 import { formatWakeLabel, parkReasonLabel } from "@/components/inbox/feature-parked-shelf";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import type { Feature } from "@/lib/domain/features";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/utils";

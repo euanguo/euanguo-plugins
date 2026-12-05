@@ -227,22 +227,27 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
         Object.keys(harborRpcContract).sort(),
       );
 
-      const appearance = (await rpc.getAppearance?.({})) as {
-        palettePreset: string;
-        sidebarTextSize: string;
-        sidebarRowLayout: Record<string, unknown>;
+      const bootstrap = (await rpc.getSidebarBootstrap?.({})) as {
+        appearance: {
+          palettePreset: string;
+          sidebarTextSize: string;
+          sidebarRowLayout: Record<string, unknown>;
+        };
+        nestMigration: { sourceFound: boolean; showTip: boolean };
+        agentAccess: { tier: string };
+        groups: { groups: { id: string; name: string }[]; assignment: Record<string, string> };
+        order: { revision: number; projects: Record<string, unknown> };
+        viewPreferences: { projectSort: string; sidebarMode: string };
+        features: { features: unknown[] };
+        presets: { presets: unknown[] };
       };
-      assert.equal(appearance.palettePreset, "Default");
-      assert.equal(appearance.sidebarTextSize, "default");
-      assert.deepEqual(appearance.sidebarRowLayout, {});
+      assert.equal(bootstrap.appearance.palettePreset, "Default");
+      assert.equal(bootstrap.appearance.sidebarTextSize, "default");
+      assert.deepEqual(bootstrap.appearance.sidebarRowLayout, {});
 
-      const migPreview = (await rpc.previewNestMigration?.({})) as {
-        sourceFound: boolean;
-        showTip: boolean;
-      };
-      assert.equal(migPreview.sourceFound, false);
-      assert.equal(migPreview.showTip, false);
-      assert.deepEqual(await rpc.dismissNestMigrationTip?.({}), { ok: true });
+      assert.equal(bootstrap.nestMigration.sourceFound, false);
+      assert.equal(bootstrap.nestMigration.showTip, false);
+      assert.deepEqual(await rpc.nestMigration?.({ action: "dismissTip" }), { ok: true });
 
       const updatedAppearance = (await rpc.setAppearance?.({
         palettePreset: "High contrast",
@@ -255,79 +260,67 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(updatedAppearance.palettePreset, "High contrast");
       assert.equal(updatedAppearance.sidebarTextSize, "compact");
 
-      assert.deepEqual(await rpc.getAgentAccess?.({}), { tier: "read-only" });
-      assert.deepEqual(await rpc.setAgentAccess?.({ tier: "full" }), { tier: "full" });
+      assert.deepEqual(await rpc.agentAccess?.({ action: "get" }), { tier: "read-only" });
+      assert.deepEqual(await rpc.agentAccess?.({ action: "set", tier: "full" }), { tier: "full" });
 
-      const initialGroups = (await rpc.listGroups?.({})) as {
-        groups: unknown[];
-        assignment: Record<string, string>;
+      assert.deepEqual(bootstrap.groups.groups, []);
+      assert.deepEqual(bootstrap.groups.assignment, {});
+
+      const createdGroup = (await rpc.mutateGroup?.({ action: "create", name: "Core" })) as {
+        group?: { id: string; name: string };
       };
-      assert.deepEqual(initialGroups.groups, []);
-      assert.deepEqual(initialGroups.assignment, {});
+      assert.equal(createdGroup.group?.name, "Core");
 
-      const created = (await rpc.createGroup?.({ name: "Core" })) as {
-        id: string;
-        name: string;
+      const afterGroups = (await rpc.getSidebarBootstrap?.({ scopes: ["groups"] })) as {
+        groups: { groups: { id: string; name: string }[] };
       };
-      assert.equal(created.name, "Core");
+      assert.equal(afterGroups.groups.groups.length, 1);
+      assert.equal(afterGroups.groups.groups[0]?.name, "Core");
 
-      const afterGroups = (await rpc.listGroups?.({})) as {
-        groups: { id: string; name: string }[];
+      assert.equal(bootstrap.order.revision, 0);
+      assert.deepEqual(bootstrap.order.projects, {});
+
+      assert.equal(bootstrap.viewPreferences.projectSort, "manual");
+      assert.equal(bootstrap.viewPreferences.sidebarMode, "threads");
+
+      const workspaceState = (await rpc.getWorkspaceState?.({})) as {
+        paths: { environments: Record<string, unknown>; projects: Record<string, unknown> };
       };
-      assert.equal(afterGroups.groups.length, 1);
-      assert.equal(afterGroups.groups[0]?.name, "Core");
+      assert.deepEqual(workspaceState.paths.environments, {});
+      assert.deepEqual(workspaceState.paths.projects, {});
 
-      const order = (await rpc.listManualOrder?.({})) as {
-        revision: number;
-        projects: Record<string, unknown>;
-      };
-      assert.equal(order.revision, 0);
-      assert.deepEqual(order.projects, {});
-
-      const prefs = (await rpc.getViewPreferences?.({})) as {
-        projectSort: string;
-        sidebarMode: string;
-      };
-      assert.equal(prefs.projectSort, "manual");
-      assert.equal(prefs.sidebarMode, "threads");
-
-      const paths = (await rpc.listWorkspacePaths?.({})) as {
-        environments: Record<string, unknown>;
-        projects: Record<string, unknown>;
-      };
-      assert.deepEqual(paths.environments, {});
-      assert.deepEqual(paths.projects, {});
-
-      const features = (await rpc.listFeatures?.({})) as { features: unknown[] };
-      assert.deepEqual(features.features, []);
+      assert.deepEqual(bootstrap.features.features, []);
 
       // Settle + unsnooze preserves settled state; thread.deleted cleans up row.
-      const settled = (await rpc.settle?.({ threadId: "thr_smoke_1" })) as {
+      const settled = (await rpc.mutateThreadLifecycle?.({
+        action: "settle",
+        threadId: "thr_smoke_1",
+      })) as {
         ok: boolean;
         archived: boolean;
       };
       assert.deepEqual(settled, { ok: true, archived: true });
       assert.deepEqual(harness.archivedCalls, ["thr_smoke_1"]);
 
-      await rpc.unsnooze?.({ threadId: "thr_smoke_1" });
-      const lifecycle = (await rpc.listLifecycle?.({})) as {
-        rows: { threadId: string; settledAt: number | null }[];
+      await rpc.mutateThreadLifecycle?.({ action: "unsnooze", threadId: "thr_smoke_1" });
+      const lifecycleBoot = (await rpc.getSidebarBootstrap?.({ scopes: ["lifecycle"] })) as {
+        lifecycle: { rows: { threadId: string; settledAt: number | null }[] };
       };
-      assert.equal(lifecycle.rows.length, 1);
-      assert.ok(lifecycle.rows[0]?.settledAt !== null);
+      assert.equal(lifecycleBoot.lifecycle.rows.length, 1);
+      assert.ok(lifecycleBoot.lifecycle.rows[0]?.settledAt !== null);
 
       for (const onDeleted of harness.eventHandlers.get("thread.deleted") ?? []) {
         onDeleted({ thread: { id: "thr_smoke_1" } });
       }
-      const afterDelete = (await rpc.listLifecycle?.({})) as { rows: unknown[] };
-      assert.equal(afterDelete.rows.length, 0);
-
-      const initialPresets = (await rpc.listSidebarPresets?.({})) as {
-        presets: unknown[];
+      const afterDelete = (await rpc.getSidebarBootstrap?.({ scopes: ["lifecycle"] })) as {
+        lifecycle: { rows: unknown[] };
       };
-      assert.deepEqual(initialPresets.presets, []);
+      assert.equal(afterDelete.lifecycle.rows.length, 0);
 
-      const savedPreset = (await rpc.saveSidebarPreset?.({
+      assert.deepEqual(bootstrap.presets.presets, []);
+
+      const savedPreset = (await rpc.mutateSidebarPreset?.({
+        action: "save",
         name: "Smoke Focus",
         description: "Clean test layout",
         snapshot: {
@@ -384,13 +377,15 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(savedPreset.preset.name, "Smoke Focus");
       assert.equal(savedPreset.presets.length, 1);
 
-      const renamedPreset = (await rpc.renameSidebarPreset?.({
+      const renamedPreset = (await rpc.mutateSidebarPreset?.({
+        action: "rename",
         id: savedPreset.preset.id,
         name: "Smoke Focus 2",
       })) as { preset: { id: string; name: string }; presets: unknown[] };
       assert.equal(renamedPreset.preset.name, "Smoke Focus 2");
 
-      const deletedPreset = (await rpc.deleteSidebarPreset?.({
+      const deletedPreset = (await rpc.mutateSidebarPreset?.({
+        action: "delete",
         id: savedPreset.preset.id,
       })) as { presets: unknown[] };
       assert.equal(deletedPreset.presets.length, 0);

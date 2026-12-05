@@ -4,29 +4,42 @@ import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Switch } from "@bb-ui/switch";
-
-export type StudioBlockCategory =
-  | "containers"
-  | "features"
-  | "defaults"
-  | "all";
 import {
   type SettingsSetter,
   SettingsRowLabel,
   SettingsToggle,
 } from "@/components/ui/settings-row";
-import {
-  MAX_PAGE_SIZE,
-  MIN_PAGE_SIZE,
-  resolvePageSize,
-} from "@/lib/domain/paging";
+import { MAX_PAGE_SIZE, MIN_PAGE_SIZE, resolvePageSize } from "@/lib/domain/paging";
 import type { HarborPreferences } from "@/lib/domain/preferences";
+import type { ControlOption } from "@/lib/ui/appearance-controls";
+import { WORKSPACE_OWNERSHIP_SEGMENT_OPTIONS } from "@/lib/ui/appearance-controls";
 import { cn } from "@/lib/ui/utils";
 import type { harborRpcContract } from "@/server/contract";
 
-export interface SegmentedOption<T extends string> {
-  readonly value: T;
+export type StudioBlockCategory = "containers" | "features" | "defaults" | "all";
+export type GroupId = Exclude<StudioBlockCategory, "all">;
+export type SegmentedOption<T extends string> = ControlOption<T>;
+
+export const CATEGORY_TABS: readonly {
+  readonly id: StudioBlockCategory;
   readonly label: string;
+}[] = [
+  { id: "containers", label: "Trees & Cards" },
+  { id: "features", label: "Features" },
+  { id: "defaults", label: "Defaults & Workbench" },
+  { id: "all", label: "All rules" },
+];
+
+export interface ChipBlockItem {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly changed?: boolean;
+  readonly quickFixLabel?: string;
+  readonly onQuickFix?: () => void;
+  readonly onToggle: () => void;
 }
 
 export function SegmentedChoice<T extends string>({
@@ -105,19 +118,7 @@ export function SegmentedChoice<T extends string>({
   );
 }
 
-export interface ChipBlockItem {
-  readonly id: string;
-  readonly label: string;
-  readonly hint: string;
-  readonly checked: boolean;
-  readonly disabled?: boolean;
-  readonly changed?: boolean;
-  readonly quickFixLabel?: string;
-  readonly onQuickFix?: () => void;
-  readonly onToggle: () => void;
-}
-
-/** Compact 2-column visual toggle chip grid for fast scannable customization. */
+/** Compact multi-column toggle chip grid. */
 export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockItem[] }) {
   if (items.length === 0) return null;
   return (
@@ -127,9 +128,7 @@ export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockI
           key={item.id}
           className={cn(
             "flex flex-col justify-between gap-2 rounded-lg border p-3 transition-colors",
-            item.checked
-              ? "border-border bg-muted/25"
-              : "border-border/60 bg-background/50",
+            item.checked ? "border-border bg-muted/25" : "border-border/60 bg-background/50",
             item.disabled && "opacity-60",
           )}
         >
@@ -142,9 +141,7 @@ export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockI
               className="min-w-0 flex-1 text-left focus-visible:outline-none"
             >
               <div className="flex items-center gap-1.5">
-                <span className="text-sm font-medium text-foreground">
-                  {item.label}
-                </span>
+                <span className="text-sm font-medium text-foreground">{item.label}</span>
                 {item.changed ? (
                   <span
                     className="size-1.5 shrink-0 rounded-full bg-primary"
@@ -152,9 +149,7 @@ export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockI
                   />
                 ) : null}
               </div>
-              <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
-                {item.hint}
-              </p>
+              <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{item.hint}</p>
             </button>
             <Switch
               checked={item.checked}
@@ -178,18 +173,6 @@ export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockI
     </div>
   );
 }
-
-export type GroupId = Exclude<StudioBlockCategory, "all">;
-
-export const CATEGORY_TABS: readonly {
-  readonly id: StudioBlockCategory;
-  readonly label: string;
-}[] = [
-  { id: "containers", label: "Trees & Cards" },
-  { id: "features", label: "Features" },
-  { id: "defaults", label: "Defaults & Workbench" },
-  { id: "all", label: "All rules" },
-];
 
 export function CollapsibleBlockGroup({
   title,
@@ -238,9 +221,38 @@ export function CollapsibleBlockGroup({
   );
 }
 
-/**
- * Pagination, project icon discovery, worktree matching, and title-bar settings.
- */
+const DEFAULT_TOGGLE_SPECS = [
+  {
+    id: "autoProjectIcons" as const,
+    terms: "Automatic project icons monogram badge favicon",
+    label: "Automatic project icons",
+    hint: "Generate monogram color badges when a project has no custom icon.",
+    read: (p: HarborPreferences) => p.autoProjectIcons,
+  },
+  {
+    id: "groupByRepository" as const,
+    terms: "Group threads by repository shared git repo",
+    label: "Group threads by repository",
+    hint: "Organize worktrees under shared Git repository sections.",
+    read: (p: HarborPreferences) => p.groupByRepository,
+  },
+  {
+    id: "showUnregisteredWorktrees" as const,
+    terms: "Show unregistered worktrees git",
+    label: "Show unregistered worktrees",
+    hint: "Surface Git worktrees found on disk even before Harbor creates an environment.",
+    read: (p: HarborPreferences) => p.showUnregisteredWorktrees,
+  },
+  {
+    id: "showTitleAttention" as const,
+    terms: "Show attention strip in title bar",
+    label: "Show attention strip in title bar",
+    hint: "Display compact waiting or unread thread chips in the top app bar.",
+    read: (p: HarborPreferences) => p.showTitleAttention,
+  },
+];
+
+/** Pagination, project icon discovery, worktree matching, and title-bar settings. */
 export function SidebarDefaultsGroup({
   preferences,
   expanded,
@@ -257,13 +269,9 @@ export function SidebarDefaultsGroup({
   readonly setAppearance: SettingsSetter;
 }) {
   const rpc = useRpc<typeof harborRpcContract>();
-  const [pageSizeDraft, setPageSizeDraft] = useState(
-    String(preferences.pageSize),
-  );
+  const [pageSizeDraft, setPageSizeDraft] = useState(String(preferences.pageSize));
   const [refreshingIcons, setRefreshingIcons] = useState(false);
-  const [iconRefreshResult, setIconRefreshResult] = useState<string | null>(
-    null,
-  );
+  const [iconRefreshResult, setIconRefreshResult] = useState<string | null>(null);
 
   useEffect(() => {
     setPageSizeDraft(String(preferences.pageSize));
@@ -277,27 +285,25 @@ export function SidebarDefaultsGroup({
     }
     const clamped = resolvePageSize(parsed);
     setPageSizeDraft(String(clamped));
-    if (clamped !== preferences.pageSize) {
-      setAppearance({ pageSize: clamped });
-    }
+    if (clamped !== preferences.pageSize) setAppearance({ pageSize: clamped });
   };
 
   const refreshProjectIcons = async () => {
     setRefreshingIcons(true);
     setIconRefreshResult(null);
     try {
-      const outcome = await rpc.call("refreshProjectIcons", {});
+      const out = (await rpc.call("mutateProjectBadge", { action: "refreshIcons" })) as {
+        refreshed: number;
+        unchanged: number;
+        diagnostics: readonly string[];
+      };
       const issues =
-        outcome.diagnostics.length > 0
-          ? ` · ${outcome.diagnostics.length} issue(s): ${outcome.diagnostics[0]}`
+        out.diagnostics.length > 0
+          ? ` · ${out.diagnostics.length} issue(s): ${out.diagnostics[0]}`
           : "";
-      setIconRefreshResult(
-        `${outcome.refreshed} refreshed · ${outcome.unchanged} unchanged${issues}`,
-      );
+      setIconRefreshResult(`${out.refreshed} refreshed · ${out.unchanged} unchanged${issues}`);
     } catch (error) {
-      setIconRefreshResult(
-        error instanceof Error ? error.message : "Could not re-detect icons.",
-      );
+      setIconRefreshResult(error instanceof Error ? error.message : "Could not re-detect icons.");
     } finally {
       setRefreshingIcons(false);
     }
@@ -337,12 +343,10 @@ export function SidebarDefaultsGroup({
               min={MIN_PAGE_SIZE}
               max={MAX_PAGE_SIZE}
               value={pageSizeDraft}
-              onChange={(event) => setPageSizeDraft(event.target.value)}
-              onBlur={(event) => commitPageSize(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  commitPageSize(event.currentTarget.value);
-                }
+              onChange={(e) => setPageSizeDraft(e.target.value)}
+              onBlur={(e) => commitPageSize(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitPageSize(e.currentTarget.value);
               }}
               className="h-8 w-16 text-center font-mono text-xs"
             />
@@ -359,17 +363,6 @@ export function SidebarDefaultsGroup({
             </Button>
           </div>
         </div>
-      ) : null}
-      {matchesFilter(
-        "autoProjectIcons",
-        "Automatic project icons monogram badge favicon",
-      ) ? (
-        <SettingsToggle
-          label="Automatic project icons"
-          hint="Generate monogram color badges when a project has no custom icon."
-          value={preferences.autoProjectIcons}
-          onChange={(autoProjectIcons) => setAppearance({ autoProjectIcons })}
-        />
       ) : null}
       {matchesFilter("refreshProjectIcons", "Re-detect project icons") ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -389,67 +382,31 @@ export function SidebarDefaultsGroup({
               {refreshingIcons ? "Checking…" : "Re-detect"}
             </Button>
             {iconRefreshResult !== null ? (
-              <span className="text-xs text-muted-foreground">
-                {iconRefreshResult}
-              </span>
+              <span className="text-xs text-muted-foreground">{iconRefreshResult}</span>
             ) : null}
           </div>
         </div>
       ) : null}
-      {matchesFilter(
-        "groupByRepository",
-        "Group threads by repository shared git repo",
-      ) ? (
-        <SettingsToggle
-          label="Group threads by repository"
-          hint="Organize worktrees under shared Git repository sections."
-          value={preferences.groupByRepository}
-          onChange={(groupByRepository) => setAppearance({ groupByRepository })}
-        />
-      ) : null}
-      {matchesFilter(
-        "showUnregisteredWorktrees",
-        "Show unregistered worktrees git",
-      ) ? (
-        <SettingsToggle
-          label="Show unregistered worktrees"
-          hint="Surface Git worktrees found on disk even before Harbor creates an environment."
-          value={preferences.showUnregisteredWorktrees}
-          onChange={(showUnregisteredWorktrees) =>
-            setAppearance({ showUnregisteredWorktrees })
-          }
-        />
-      ) : null}
-      {matchesFilter(
-        "workspaceOwnership",
-        "Workspace ownership filesystem claimed",
-      ) ? (
+      {matchesFilter("workspaceOwnership", "Workspace ownership filesystem claimed") ? (
         <SegmentedChoice
           label="Workspace ownership"
           hint="Match worktrees by disk path or only workspaces explicitly claimed by bb."
           value={preferences.workspaceOwnership}
-          options={[
-            { value: "filesystem", label: "Filesystem" },
-            { value: "claimed", label: "Claimed only" },
-          ]}
-          onChange={(workspaceOwnership) =>
-            setAppearance({ workspaceOwnership })
-          }
+          options={WORKSPACE_OWNERSHIP_SEGMENT_OPTIONS}
+          onChange={(workspaceOwnership) => setAppearance({ workspaceOwnership })}
         />
       ) : null}
-      {matchesFilter(
-        "showTitleAttention",
-        "Show attention strip in title bar",
-      ) ? (
-        <SettingsToggle
-          label="Show attention strip in title bar"
-          hint="Display compact waiting or unread thread chips in the top app bar."
-          value={preferences.showTitleAttention}
-          onChange={(showTitleAttention) =>
-            setAppearance({ showTitleAttention })
-          }
-        />
-      ) : null}
+      {DEFAULT_TOGGLE_SPECS.map((spec) =>
+        matchesFilter(spec.id, spec.terms) ? (
+          <SettingsToggle
+            key={spec.id}
+            label={spec.label}
+            hint={spec.hint}
+            value={spec.read(preferences)}
+            onChange={(val) => setAppearance({ [spec.id]: val })}
+          />
+        ) : null,
+      )}
     </CollapsibleBlockGroup>
   );
 }

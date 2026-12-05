@@ -16,13 +16,15 @@
 /** What bb can tell us about one workspace before anything is touched. */
 import {
   MAX_BATCH_WORKTREES,
-  type BatchRemoveWorktreesResult,
-  type BatchWorktreeRemovalItem,
-  type BatchWorktreeSurveyItem,
-  type RemovalWarning,
-  type WorkspaceRemovalOutcome,
-  type WorktreeRemovalPlan,
-  type WorktreeSurvey,
+} from "./constants.ts";
+import type {
+  BatchRemoveWorktreesResult,
+  BatchWorktreeRemovalItem,
+  BatchWorktreeSurveyItem,
+  RemovalWarning,
+  WorkspaceRemovalOutcome,
+  WorktreeRemovalPlan,
+  WorktreeSurvey,
 } from "../schemas/workspace.ts";
 
 export {

@@ -3,48 +3,25 @@
  * identity/ownership, worktree removal, and host directory/worktree contracts.
  */
 import { z } from "zod";
+import {
+  MAX_BATCH_WORKTREES,
+  MAX_FACTS_PATHS,
+  OWNERSHIP_CONFIDENCES,
+  REPO_DIAGNOSTIC_CODES,
+  REPO_KINDS,
+  WORKSPACE_DISPLAY_KINDS,
+  WORKSPACE_KINDS,
+} from "../domain/constants.ts";
 
-export const MAX_FACTS_PATHS = 500;
-export const MAX_BATCH_WORKTREES = 200;
-
-export const WORKSPACE_DISPLAY_KINDS = [
-  "managed-worktree",
-  "unmanaged-worktree",
-  "other",
-] as const;
-
-export const WORKSPACE_KINDS = [
-  "project-checkout",
-  "git-worktree",
-  "nested-checkout",
-  "external-checkout",
-  "external-directory",
-  "personal",
-  "unresolved",
-] as const;
-
-export const REPO_DIAGNOSTIC_CODES = [
-  "split-repo",
-  "multi-repo-project",
-  "orphan-workspace",
-  "ownership-conflict",
-  "ambiguous-owner",
-  "dangling-path",
-  "duplicate-path",
-  "unseen-worktree",
-  "path-not-canonical",
-] as const;
-
-export const REPO_KINDS = ["git-remote", "git-local", "directory"] as const;
-
-export const OWNERSHIP_CONFIDENCES = [
-  "exact-source",
-  "local-repository",
-  "shared-remote",
-  "contained",
-  "claimed",
-  "unresolved",
-] as const;
+export {
+  MAX_BATCH_WORKTREES,
+  MAX_FACTS_PATHS,
+  OWNERSHIP_CONFIDENCES,
+  REPO_DIAGNOSTIC_CODES,
+  REPO_KINDS,
+  WORKSPACE_DISPLAY_KINDS,
+  WORKSPACE_KINDS,
+};
 
 export const workspaceDisplayKindSchema = z.enum(WORKSPACE_DISPLAY_KINDS);
 export const workspaceKindSchema = z.enum(WORKSPACE_KINDS);

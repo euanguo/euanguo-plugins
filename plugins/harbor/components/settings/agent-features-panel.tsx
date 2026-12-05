@@ -10,10 +10,7 @@ import {
   SettingsToggle,
 } from "@/components/ui/settings-row";
 import { TruncateStart } from "@bb-ui/truncate-start";
-import {
-  useFeatureCockpitMutations,
-  useFeaturePresets,
-} from "@/hooks/use-feature-cockpit";
+import { useFeatureCockpitMutations, useFeaturePresets } from "@/hooks/use-feature-cockpit";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import {
   canonicalPresetName,
@@ -34,10 +31,7 @@ import {
   visibleFeatureRowIconCount,
 } from "@/lib/domain/preferences";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
-import {
-  type AgentAccessTier,
-  toolsForAccessTier,
-} from "@/lib/domain/agent-access";
+import { type AgentAccessTier, toolsForAccessTier } from "@/lib/domain/agent-access";
 import { automaticProjectColor } from "@/lib/domain/project-colors";
 import { cn, formatHomePathForDisplay } from "@/lib/ui/utils";
 
@@ -50,21 +44,18 @@ export interface AgentAccessSectionProps {
   onChangeTier: (tier: AgentAccessTier) => void;
 }
 
-interface TierOption {
+const TIER_OPTIONS: readonly {
   readonly value: AgentAccessTier;
   readonly label: string;
   readonly description: string;
   readonly badgeText: string;
-  readonly badgeVariant: "secondary" | "emphasis" | "outline";
+  readonly badgeVariant: "secondary" | "outline";
   readonly icon: IconName;
-}
-
-const TIER_OPTIONS: readonly TierOption[] = [
+}[] = [
   {
     value: "off",
     label: "Off",
-    description:
-      "Agents receive no Harbor MCP tools or Harbor system instructions.",
+    description: "Agents receive no Harbor MCP tools or Harbor system instructions.",
     badgeText: "0 context",
     badgeVariant: "secondary",
     icon: "CircleX",
@@ -95,82 +86,80 @@ export function AgentAccessSection({
   error = null,
   onChangeTier,
 }: AgentAccessSectionProps) {
+  const activeTools = toolsForAccessTier(tier, { insideFeature: true });
   return (
     <section className="space-y-2.5">
       <div>
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Agent Access
+          Agent Sidebar Access
         </h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Control how much Harbor context and tooling agents receive on every
-          turn.
+          Controls Harbor instructions and MCP tools injected into agent threads.
         </p>
       </div>
-
-      {error !== null && error.trim().length > 0 ? (
-        <p
-          role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
-          {error}
-        </p>
-      ) : null}
-
-      <div className="grid gap-2.5 sm:grid-cols-3">
-        {TIER_OPTIONS.map((option) => {
-          const active = option.value === tier;
-          const allowedTools = toolsForAccessTier(option.value);
+      <div className="grid gap-2">
+        {TIER_OPTIONS.map((opt) => {
+          const active = opt.value === tier;
           return (
             <button
-              key={option.value}
+              key={opt.value}
               type="button"
-              aria-pressed={active}
               disabled={busy}
+              aria-pressed={active}
               onClick={() => {
-                if (!active) onChangeTier(option.value);
+                if (!active) onChangeTier(opt.value);
               }}
               className={cn(
-                "flex flex-col items-start gap-2 rounded-lg border p-3 text-left transition-colors disabled:opacity-60",
+                "flex items-start justify-between gap-3 rounded-lg border p-3 text-left transition-colors",
                 active
                   ? "border-primary bg-primary/5"
                   : "border-border/70 bg-background/60 hover:border-border hover:bg-muted/30",
+                busy && "opacity-60",
               )}
             >
-              <div className="flex w-full flex-col items-start gap-1">
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
-                    <Icon
-                      name={option.icon}
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    {option.label}
-                  </span>
-                  <span className="shrink-0 whitespace-nowrap text-[10px] font-medium text-muted-foreground/80">
-                    {allowedTools.length === 0
-                      ? "0 tools"
-                      : `${allowedTools.length} ${allowedTools.length === 1 ? "tool" : "tools"}`}
-                  </span>
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Icon
+                  name={opt.icon}
+                  className={cn(
+                    "mt-0.5 size-4 shrink-0",
+                    active ? "text-primary" : "text-muted-foreground",
+                  )}
+                  aria-hidden
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground">{opt.label}</div>
+                  <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
+                    {opt.description}
+                  </p>
                 </div>
-                <Pill
-                  variant={option.badgeVariant}
-                  size="sm"
-                  className={
-                    option.value === "read-only"
-                      ? "border-primary/40 bg-primary/10 font-medium text-foreground"
-                      : undefined
-                  }
-                >
-                  {option.badgeText}
-                </Pill>
               </div>
-              <p className="text-[11px] leading-snug text-muted-foreground">
-                {option.description}
-              </p>
+              <Pill variant={opt.badgeVariant} size="sm" className="shrink-0">
+                {opt.badgeText}
+              </Pill>
             </button>
           );
         })}
       </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span>Active tools ({activeTools.length}):</span>
+        {activeTools.length === 0 ? (
+          <span>none</span>
+        ) : (
+          activeTools.map((tool) => (
+            <code
+              key={tool}
+              className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+            >
+              {tool}
+            </code>
+          ))
+        )}
+      </div>
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -198,12 +187,9 @@ export function AgentFeaturesPanel({
   members,
   featuresReady,
 }: AgentFeaturesPanelProps) {
-  const [branchDraft, setBranchDraft] = useState(
-    preferences.featureBranchTemplate,
-  );
+  const [branchDraft, setBranchDraft] = useState(preferences.featureBranchTemplate);
   const [baseDraft, setBaseDraft] = useState(preferences.featureDefaultBase);
   const [copiedRoot, setCopiedRoot] = useState<string | null>(null);
-
   const presetsQuery = useFeaturePresets(true);
   const { savePreset, deletePreset } = useFeatureCockpitMutations();
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
@@ -215,75 +201,48 @@ export function AgentFeaturesPanel({
   useEffect(() => {
     setBranchDraft(preferences.featureBranchTemplate);
   }, [preferences.featureBranchTemplate]);
-
   useEffect(() => {
     setBaseDraft(preferences.featureDefaultBase);
   }, [preferences.featureDefaultBase]);
-
   useEffect(() => {
     if (copiedRoot === null) return;
-    const handle = setTimeout(() => setCopiedRoot(null), 1800);
-    return () => clearTimeout(handle);
+    const h = setTimeout(() => setCopiedRoot(null), 1800);
+    return () => clearTimeout(h);
   }, [copiedRoot]);
 
   const featureCounts = useMemo(() => {
-    let active = 0;
-    let parked = 0;
-    let archived = 0;
+    let active = 0,
+      parked = 0,
+      archived = 0;
     const roots = new Set<string>();
-    for (const feature of features) {
-      if (feature.state === "active") active += 1;
-      else if (feature.state === "parked") parked += 1;
+    for (const f of features) {
+      if (f.state === "active") active += 1;
+      else if (f.state === "parked") parked += 1;
       else archived += 1;
-      if (feature.rootPath !== null && feature.rootPath.trim().length > 0) {
-        roots.add(featureRootParent(feature.rootPath));
-      }
+      if (f.rootPath?.trim()) roots.add(featureRootParent(f.rootPath));
     }
-    return {
-      active,
-      parked,
-      archived,
-      roots: [...roots].sort(),
-    };
+    return { active, parked, archived, roots: [...roots].sort() };
   }, [features]);
 
-  const commitBranchTemplate = (raw: string) => {
-    const trimmed = raw.trim();
-    const next = normalizeFeatureBranchTemplate(
-      trimmed.length === 0 ? DEFAULT_FEATURE_BRANCH_TEMPLATE : trimmed,
-    );
-    if (next === null) {
-      setBranchDraft(preferences.featureBranchTemplate);
-      return;
+  const commitDraft = (kind: "branch" | "base", raw: string) => {
+    if (kind === "branch") {
+      const next = normalizeFeatureBranchTemplate(raw.trim() || DEFAULT_FEATURE_BRANCH_TEMPLATE);
+      if (!next) {
+        setBranchDraft(preferences.featureBranchTemplate);
+        return;
+      }
+      setBranchDraft(next);
+      if (next !== preferences.featureBranchTemplate)
+        setAppearance({ featureBranchTemplate: next });
+    } else {
+      const next = normalizeFeatureDefaultBase(raw);
+      if (next === null) {
+        setBaseDraft(preferences.featureDefaultBase);
+        return;
+      }
+      setBaseDraft(next);
+      if (next !== preferences.featureDefaultBase) setAppearance({ featureDefaultBase: next });
     }
-    setBranchDraft(next);
-    if (next !== preferences.featureBranchTemplate) {
-      setAppearance({ featureBranchTemplate: next });
-    }
-  };
-
-  const commitBaseBranch = (raw: string) => {
-    const next = normalizeFeatureDefaultBase(raw);
-    if (next === null) {
-      setBaseDraft(preferences.featureDefaultBase);
-      return;
-    }
-    setBaseDraft(next);
-    if (next !== preferences.featureDefaultBase) {
-      setAppearance({ featureDefaultBase: next });
-    }
-  };
-
-  const handleCopyRoot = async (rootPath: string) => {
-    const ok = await copyWithAnnouncement(rootPath, "Feature root path");
-    if (ok) setCopiedRoot(rootPath);
-  };
-
-  const startEditingPreset = (preset: FeaturePreset) => {
-    setConfirmDeleteId(null);
-    setPresetError(null);
-    setEditingPresetId(preset.id);
-    setPresetNameDraft(preset.name);
   };
 
   const commitPresetRename = async (preset: FeaturePreset) => {
@@ -303,7 +262,7 @@ export function AgentFeaturesPanel({
         id: preset.id,
         name: nextName,
         baseBranch: preset.baseBranch || null,
-        repos: preset.repos.map((repo) => ({ ...repo })),
+        repos: preset.repos.map((r) => ({ ...r })),
       });
       setEditingPresetId(null);
       await presetsQuery.refetch();
@@ -331,9 +290,9 @@ export function AgentFeaturesPanel({
   const presets = presetsQuery.data?.presets ?? [];
   const rowIcons = preferences.featureRowIcons;
   const visibleIconCount = visibleFeatureRowIconCount(rowIcons);
-  const hiddenRowIconLabels = FEATURE_ROW_ICON_ITEMS.filter(
-    (item) => !rowIcons[item.id],
-  ).map((item) => item.shortLabel);
+  const hiddenLabels = FEATURE_ROW_ICON_ITEMS.filter((i) => !rowIcons[i.id]).map(
+    (i) => i.shortLabel,
+  );
 
   return (
     <div className="space-y-8">
@@ -350,83 +309,64 @@ export function AgentFeaturesPanel({
             Feature Workspace Defaults
           </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Applied when creating new multi-repository features from the Feature
-            Hub.
+            Applied when creating new multi-repository features from the Feature Hub.
           </p>
         </div>
-
         <div className="divide-y divide-border/40">
-          <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-            <SettingsRowLabel
-              htmlFor="harbor-feature-branch-template"
-              label="Default branch template"
-              hint="Supports {slug}; defaults to feat/{slug}."
-            />
-            <div className="flex items-center gap-1.5">
-              <Input
-                id="harbor-feature-branch-template"
-                value={branchDraft}
-                onChange={(event) => setBranchDraft(event.target.value)}
-                onBlur={(event) => commitBranchTemplate(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    commitBranchTemplate(event.currentTarget.value);
-                  }
-                }}
-                placeholder={DEFAULT_FEATURE_BRANCH_TEMPLATE}
-                className="h-7 w-48 font-mono text-xs"
-              />
-              {preferences.featureBranchTemplate !==
-              DEFAULT_FEATURE_BRANCH_TEMPLATE ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs"
-                  onClick={() =>
-                    commitBranchTemplate(DEFAULT_FEATURE_BRANCH_TEMPLATE)
-                  }
-                >
-                  Reset
-                </Button>
-              ) : null}
+          {[
+            {
+              id: "harbor-feature-branch-template",
+              label: "Default branch template",
+              hint: "Supports {slug}; defaults to feat/{slug}.",
+              val: branchDraft,
+              set: setBranchDraft,
+              ph: DEFAULT_FEATURE_BRANCH_TEMPLATE,
+              kind: "branch" as const,
+              dirty: preferences.featureBranchTemplate !== DEFAULT_FEATURE_BRANCH_TEMPLATE,
+              resetLabel: "Reset",
+              defVal: DEFAULT_FEATURE_BRANCH_TEMPLATE,
+            },
+            {
+              id: "harbor-feature-default-base",
+              label: "Default base branch",
+              hint: "Leave blank to detect each repository's HEAD or default branch.",
+              val: baseDraft,
+              set: setBaseDraft,
+              ph: "Auto-detect",
+              kind: "base" as const,
+              dirty: preferences.featureDefaultBase !== DEFAULT_FEATURE_BASE_BRANCH,
+              resetLabel: "Clear",
+              defVal: DEFAULT_FEATURE_BASE_BRANCH,
+            },
+          ].map((f) => (
+            <div key={f.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+              <SettingsRowLabel htmlFor={f.id} label={f.label} hint={f.hint} />
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id={f.id}
+                  value={f.val}
+                  onChange={(e) => f.set(e.target.value)}
+                  onBlur={(e) => commitDraft(f.kind, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitDraft(f.kind, e.currentTarget.value);
+                  }}
+                  placeholder={f.ph}
+                  className="h-7 w-48 font-mono text-xs"
+                />
+                {f.dirty ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => commitDraft(f.kind, f.defVal)}
+                  >
+                    {f.resetLabel}
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-            <SettingsRowLabel
-              htmlFor="harbor-feature-default-base"
-              label="Default base branch"
-              hint="Leave blank to detect each repository's HEAD or default branch."
-            />
-            <div className="flex items-center gap-1.5">
-              <Input
-                id="harbor-feature-default-base"
-                value={baseDraft}
-                onChange={(event) => setBaseDraft(event.target.value)}
-                onBlur={(event) => commitBaseBranch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    commitBaseBranch(event.currentTarget.value);
-                  }
-                }}
-                placeholder="Auto-detect"
-                className="h-7 w-48 font-mono text-xs"
-              />
-              {preferences.featureDefaultBase !==
-              DEFAULT_FEATURE_BASE_BRANCH ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => commitBaseBranch(DEFAULT_FEATURE_BASE_BRANCH)}
-                >
-                  Clear
-                </Button>
-              ) : null}
-            </div>
-          </div>
+          ))}
         </div>
       </section>
 
@@ -437,9 +377,8 @@ export function AgentFeaturesPanel({
               Feature Row Icons
             </h3>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Choose which trailing icons stay on Feature rows. Hidden actions
-              stay in the right-click menu; repository counts stay in hover
-              previews.
+              Choose which trailing icons stay on Feature rows. Hidden actions stay in the
+              right-click menu; repository counts stay in hover previews.
             </p>
           </div>
           {visibleIconCount < FEATURE_ROW_ICON_ITEMS.length ? (
@@ -454,15 +393,12 @@ export function AgentFeaturesPanel({
             </Button>
           ) : null}
         </div>
-
         <div
           data-testid="feature-row-icons-preview"
           className="rounded-lg border border-border/60 bg-muted/20 p-3"
         >
           <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span className="font-medium uppercase tracking-wider">
-              Row preview
-            </span>
+            <span className="font-medium uppercase tracking-wider">Row preview</span>
             <span className="font-mono tabular-nums">
               {visibleIconCount}/{FEATURE_ROW_ICON_ITEMS.length} inline
             </span>
@@ -479,41 +415,33 @@ export function AgentFeaturesPanel({
             </span>
             {rowIcons.repoCount ? (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs tabular-nums text-muted-foreground/75">
-                <Icon
-                  name="FolderGit"
-                  className="size-2.5 opacity-70"
-                  aria-hidden
-                />
-                2
+                <Icon name="FolderGit" className="size-2.5 opacity-70" aria-hidden />2
               </span>
             ) : null}
-            {rowIcons.newThread || rowIcons.hub || rowIcons.disclosure ? (
-              <span className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
-                {rowIcons.newThread ? (
-                  <span className="flex size-5 items-center justify-center rounded-md">
-                    <Icon name="Plus" className="size-3" aria-hidden />
-                  </span>
-                ) : null}
-                {rowIcons.hub ? (
-                  <span className="flex size-5 items-center justify-center rounded-md">
-                    <Icon name="Layers" className="size-3" aria-hidden />
-                  </span>
-                ) : null}
-                {rowIcons.disclosure ? (
-                  <span className="flex size-5 items-center justify-center rounded-md">
-                    <Icon name="ChevronDown" className="size-3" aria-hidden />
-                  </span>
-                ) : null}
-              </span>
-            ) : null}
+            <span className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+              {rowIcons.newThread ? (
+                <span className="flex size-5 items-center justify-center rounded-md">
+                  <Icon name="Plus" className="size-3" aria-hidden />
+                </span>
+              ) : null}
+              {rowIcons.hub ? (
+                <span className="flex size-5 items-center justify-center rounded-md">
+                  <Icon name="Layers" className="size-3" aria-hidden />
+                </span>
+              ) : null}
+              {rowIcons.disclosure ? (
+                <span className="flex size-5 items-center justify-center rounded-md">
+                  <Icon name="ChevronDown" className="size-3" aria-hidden />
+                </span>
+              ) : null}
+            </span>
           </div>
           <p className="mt-1.5 text-[11px] text-muted-foreground">
-            {hiddenRowIconLabels.length === 0
+            {hiddenLabels.length === 0
               ? "All 4 icons shown inline on Feature rows."
-              : `Hidden on row (right-click / hover): ${hiddenRowIconLabels.join(", ")}`}
+              : `Hidden on row (right-click / hover): ${hiddenLabels.join(", ")}`}
           </p>
         </div>
-
         <div className="divide-y divide-border/40">
           {FEATURE_ROW_ICON_ITEMS.map((item) => (
             <SettingsToggle
@@ -521,9 +449,7 @@ export function AgentFeaturesPanel({
               label={item.label}
               hint={item.hint}
               value={rowIcons[item.id]}
-              onChange={(visible) =>
-                setAppearance(featureRowIconPatch(item.id, visible))
-              }
+              onChange={(visible) => setAppearance(featureRowIconPatch(item.id, visible))}
             />
           ))}
         </div>
@@ -558,57 +484,45 @@ export function AgentFeaturesPanel({
             <span className="text-xs text-muted-foreground">Loading...</span>
           )}
         </div>
-
         {featureCounts.roots.length === 0 ? (
           <p className="rounded-md border border-dashed border-border/70 px-3 py-3 text-xs text-muted-foreground">
-            Feature folders are created under your bb data directory (
-            <code>harbor-features/</code>) when you create your first feature.
+            Feature folders are created under your bb data directory (<code>harbor-features/</code>)
+            when you create your first feature.
           </p>
         ) : (
           <div className="divide-y divide-border/40 rounded-lg border border-border/60">
-            {featureCounts.roots.map((rootPath) => {
-              const display = formatHomePathForDisplay(rootPath);
-              const copied = copiedRoot === rootPath;
-              return (
-                <div
-                  key={rootPath}
-                  className="flex items-center justify-between gap-2 px-3 py-2"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Icon
-                      name="FolderGit"
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <TruncateStart
-                      title={rootPath}
-                      className="font-mono text-xs text-foreground"
-                    >
-                      {display}
-                    </TruncateStart>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 shrink-0 px-2 text-xs"
-                    onClick={() => void handleCopyRoot(rootPath)}
-                  >
-                    {copied ? (
-                      <>
-                        <Icon name="Check" className="mr-1 size-3" aria-hidden />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Icon name="Copy" className="mr-1 size-3" aria-hidden />
-                        Copy
-                      </>
-                    )}
-                  </Button>
+            {featureCounts.roots.map((rootPath) => (
+              <div key={rootPath} className="flex items-center justify-between gap-2 px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Icon
+                    name="FolderGit"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <TruncateStart title={rootPath} className="font-mono text-xs text-foreground">
+                    {formatHomePathForDisplay(rootPath)}
+                  </TruncateStart>
                 </div>
-              );
-            })}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  onClick={() =>
+                    void copyWithAnnouncement(rootPath, "Feature root path").then((ok) => {
+                      if (ok) setCopiedRoot(rootPath);
+                    })
+                  }
+                >
+                  <Icon
+                    name={copiedRoot === rootPath ? "Check" : "Copy"}
+                    className="mr-1 size-3"
+                    aria-hidden
+                  />
+                  {copiedRoot === rootPath ? "Copied" : "Copy"}
+                </Button>
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -620,8 +534,7 @@ export function AgentFeaturesPanel({
               Saved Feature Presets
             </h3>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Reusable multi-repo templates saved from Feature creation or
-              Workspace imports.
+              Reusable multi-repo templates saved from Feature creation or Workspace imports.
             </p>
           </div>
           {presets.length > 0 ? (
@@ -630,8 +543,7 @@ export function AgentFeaturesPanel({
             </Pill>
           ) : null}
         </div>
-
-        {presetError !== null ? (
+        {presetError ? (
           <p
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
@@ -639,14 +551,11 @@ export function AgentFeaturesPanel({
             {presetError}
           </p>
         ) : null}
-
         {presetsQuery.isLoading ? (
           <p className="text-xs text-muted-foreground">Loading presets...</p>
-        ) : presetsQuery.error !== null && presetsQuery.error !== undefined ? (
+        ) : presetsQuery.error ? (
           <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            <span>
-              {errorMessage(presetsQuery.error, "Failed to load feature presets")}
-            </span>
+            <span>{errorMessage(presetsQuery.error, "Failed to load feature presets")}</span>
             <Button
               type="button"
               size="sm"
@@ -659,33 +568,28 @@ export function AgentFeaturesPanel({
           </div>
         ) : presets.length === 0 ? (
           <p className="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground">
-            No saved feature presets yet. Save a repository selection when
-            creating a feature.
+            No saved feature presets yet. Save a repository selection when creating a feature.
           </p>
         ) : (
           <div className="divide-y divide-border/40 rounded-lg border border-border/60">
             {presets.map((preset) => {
-              const isEditing = editingPresetId === preset.id;
-              const isConfirmingDelete = confirmDeleteId === preset.id;
-              const isBusy = busyPresetId === preset.id;
-
+              const editing = editingPresetId === preset.id;
+              const confirming = confirmDeleteId === preset.id;
+              const busy = busyPresetId === preset.id;
               return (
                 <div
                   key={preset.id}
                   className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
                 >
-                  {isEditing ? (
+                  {editing ? (
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <Input
                         value={presetNameDraft}
                         aria-label={`Rename preset ${preset.name}`}
-                        onChange={(event) =>
-                          setPresetNameDraft(event.target.value)
-                        }
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            void commitPresetRename(preset);
-                          } else if (event.key === "Escape") {
+                        onChange={(e) => setPresetNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void commitPresetRename(preset);
+                          else if (e.key === "Escape") {
                             setEditingPresetId(null);
                             setPresetError(null);
                           }
@@ -696,7 +600,7 @@ export function AgentFeaturesPanel({
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={isBusy}
+                        disabled={busy}
                         onClick={() => void commitPresetRename(preset)}
                         className="h-7 px-2 text-xs"
                       >
@@ -707,7 +611,7 @@ export function AgentFeaturesPanel({
                         type="button"
                         size="icon"
                         variant="ghost"
-                        disabled={isBusy}
+                        disabled={busy}
                         aria-label="Cancel preset rename"
                         onClick={() => {
                           setEditingPresetId(null);
@@ -730,25 +634,22 @@ export function AgentFeaturesPanel({
                           {preset.name}
                         </span>
                         <Pill variant="outline" size="sm">
-                          {preset.repos.length}{" "}
-                          {preset.repos.length === 1 ? "repo" : "repos"}
+                          {preset.repos.length} {preset.repos.length === 1 ? "repo" : "repos"}
                         </Pill>
-                        {preset.baseBranch !== null &&
-                        preset.baseBranch.length > 0 ? (
+                        {preset.baseBranch ? (
                           <Pill variant="secondary" size="sm">
                             {preset.baseBranch}
                           </Pill>
                         ) : null}
                       </div>
-
                       <div className="flex shrink-0 items-center gap-1">
-                        {isConfirmingDelete ? (
+                        {confirming ? (
                           <>
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={isBusy}
+                              disabled={busy}
                               onClick={() => setConfirmDeleteId(null)}
                               className="h-7 px-2 text-xs"
                             >
@@ -758,11 +659,11 @@ export function AgentFeaturesPanel({
                               type="button"
                               size="sm"
                               variant="destructive"
-                              disabled={isBusy}
+                              disabled={busy}
                               onClick={() => void handleDeletePreset(preset.id)}
                               className="h-7 px-2 text-xs"
                             >
-                              {isBusy ? "Deleting..." : "Confirm"}
+                              {busy ? "Deleting..." : "Confirm"}
                             </Button>
                           </>
                         ) : (
@@ -771,9 +672,14 @@ export function AgentFeaturesPanel({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              disabled={isBusy}
+                              disabled={busy}
                               aria-label={`Rename preset ${preset.name}`}
-                              onClick={() => startEditingPreset(preset)}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setPresetError(null);
+                                setEditingPresetId(preset.id);
+                                setPresetNameDraft(preset.name);
+                              }}
                               className="h-7 px-2 text-xs"
                             >
                               Rename
@@ -782,7 +688,7 @@ export function AgentFeaturesPanel({
                               type="button"
                               size="icon"
                               variant="ghost"
-                              disabled={isBusy}
+                              disabled={busy}
                               aria-label={`Delete preset ${preset.name}`}
                               onClick={() => {
                                 setEditingPresetId(null);

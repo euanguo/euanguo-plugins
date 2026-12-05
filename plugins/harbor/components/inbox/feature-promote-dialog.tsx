@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PluginSidebarProject } from "@get-bb/plugin-sdk/app";
-
+import {
+  RepoPickAndRoleSection,
+  validateBranchMapError,
+  validateFeatureSlugError,
+} from "@/components/inbox/inbox-dialog-shell";
 import { RepositoryResults } from "@/components/inbox/repository-results";
-import { RepositoryPicker } from "@/components/inbox/repository-picker";
-import { RepoRoleBranchList } from "@/components/inbox/repo-role-branch-list";
 import { Button } from "@bb-ui/button";
 import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { DialogActions, DialogError, Field } from "@/components/ui/control";
@@ -11,20 +13,14 @@ import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
-import type {
-  FeaturesApi,
-  RepositoryResult,
-} from "@/hooks/use-features";
-import { asciiSlug, validFeatureSlug, type Feature } from "@/lib/domain/features";
-import { validBranchName } from "@/lib/domain/feature-materialize";
+import type { FeaturesApi, RepositoryResult } from "@/hooks/use-harbor-mutations";
+import { asciiSlug, type Feature } from "@/lib/domain/features";
 
-function humanizeWorkspaceName(raw: string): string {
-  const cleaned = raw
+const humanizeWorkspaceName = (raw: string) =>
+  raw
     .replace(/^bb\//u, "")
     .replace(/[-_]thr_[a-z0-9]+$/u, "")
-    .trim();
-  return cleaned.length > 0 ? cleaned : raw;
-}
+    .trim() || raw;
 
 export function FeaturePromoteDialog({
   open,
@@ -60,7 +56,7 @@ export function FeaturePromoteDialog({
   const task = useDialogTask<unknown>();
 
   useEffect(() => {
-    if (!open || source === null) return;
+    if (!open || !source) return;
     const readable = humanizeWorkspaceName(source.workspaceLabel);
     setName(readable);
     setSlug(asciiSlug(readable).slice(0, 40));
@@ -74,37 +70,16 @@ export function FeaturePromoteDialog({
   }, [open, source?.environmentId]);
 
   const candidates = useMemo(
-    () =>
-      projects.filter(
-        (project) => source === null || project.id !== source.projectId,
-      ),
+    () => projects.filter((p) => !source || p.id !== source.projectId),
     [projects, source],
   );
+  if (!open || !source) return null;
 
-  if (!open || source === null) return null;
-
-  const slugError =
-    slug.trim().length > 0 && !validFeatureSlug(slug.trim())
-      ? "Lowercase letters, digits and single dashes."
-      : null;
-  const branchError = repositories
-    .filter((id) => (roles[id] ?? "worktree") !== "ref")
-    .map((id) => branches[id]?.trim() ?? "")
-    .find((val) => val.length > 0 && !validBranchName(val));
-  const branchErrorText =
-    branchError === undefined
-      ? null
-      : `${branchError} is not a valid branch name.`;
+  const slugError = validateFeatureSlugError(slug);
+  const branchErrorText = validateBranchMapError(repositories, roles, (id) => branches[id] ?? "");
 
   const submit = () => {
-    if (
-      task.busy ||
-      name.trim().length === 0 ||
-      slugError !== null ||
-      branchErrorText !== null
-    ) {
-      return;
-    }
+    if (task.busy || !name.trim() || slugError || branchErrorText) return;
     void task.run(async () => {
       const outcome = await onPromote({
         environmentId: source.environmentId,
@@ -116,15 +91,12 @@ export function FeaturePromoteDialog({
           return {
             projectId,
             role,
-            branch:
-              role === "ref"
-                ? null
-                : branches[projectId]?.trim() || null,
+            branch: role === "ref" ? null : branches[projectId]?.trim() || null,
             baseBranch: baseBranch.trim() || null,
           };
         }),
       });
-      if (outcome.repositories.some((item) => item.outcome === "blocked")) {
+      if (outcome.repositories.some((i) => i.outcome === "blocked")) {
         setResults(outcome);
         return;
       }
@@ -132,7 +104,7 @@ export function FeaturePromoteDialog({
     }, "Could not promote workspace.");
   };
 
-  if (results !== null) {
+  if (results) {
     return (
       <Modal
         open
@@ -170,11 +142,7 @@ export function FeaturePromoteDialog({
           cancelLabel="Cancel"
           submitLabel={task.busy ? "Promoting…" : "Promote to Feature"}
           busy={task.busy}
-          disabled={
-            name.trim().length === 0 ||
-            slugError !== null ||
-            branchErrorText !== null
-          }
+          disabled={!name.trim() || slugError !== null || branchErrorText !== null}
           onSubmit={submit}
           onCancel={onClose}
         />
@@ -184,11 +152,10 @@ export function FeaturePromoteDialog({
         <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs">
           <Icon name="FolderGit" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-medium text-foreground">
-              {source.workspaceLabel}
-            </p>
+            <p className="truncate font-medium text-foreground">{source.workspaceLabel}</p>
             <p className="whitespace-normal text-2xs leading-snug text-muted-foreground">
-              {source.branch ? `Branch ${source.branch} · ` : ""}Existing conversation history preserved
+              {source.branch ? `Branch ${source.branch} · ` : ""}Existing conversation history
+              preserved
             </p>
           </div>
         </div>
@@ -198,12 +165,10 @@ export function FeaturePromoteDialog({
             value={name}
             maxLength={60}
             disabled={task.busy}
-            onChange={(event) => {
-              const nextName = event.currentTarget.value;
-              setName(nextName);
-              if (!slugTouched) {
-                setSlug(asciiSlug(nextName).slice(0, 40));
-              }
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              setName(v);
+              if (!slugTouched) setSlug(asciiSlug(v).slice(0, 40));
             }}
           />
         </Field>
@@ -213,9 +178,9 @@ export function FeaturePromoteDialog({
             maxLength={40}
             disabled={task.busy}
             className="font-mono text-2xs"
-            onChange={(event) => {
+            onChange={(e) => {
               setSlugTouched(true);
-              setSlug(event.currentTarget.value.toLowerCase());
+              setSlug(e.currentTarget.value.toLowerCase());
             }}
           />
         </Field>
@@ -226,7 +191,7 @@ export function FeaturePromoteDialog({
             disabled={task.busy}
             placeholder="e.g. main"
             className="font-mono text-2xs"
-            onChange={(event) => setBaseBranch(event.currentTarget.value)}
+            onChange={(e) => setBaseBranch(e.currentTarget.value)}
           />
         </Field>
         <Field label="Bring sibling repositories along (optional)">
@@ -234,34 +199,23 @@ export function FeaturePromoteDialog({
             <p className="-mt-1 text-2xs text-muted-foreground">
               Checked repositories can be attached as writable Worktrees or read-only Refs.
             </p>
-            <RepositoryPicker
+            <RepoPickAndRoleSection
               projects={candidates}
-              selected={repositories}
-              onChange={(next) => setRepositories(next)}
-              disabled={task.busy}
-              maxHeightClassName="max-h-36"
-            />
-            <RepoRoleBranchList
-              projectIds={repositories}
-              projects={candidates}
+              repositories={repositories}
               roles={roles}
-              getBranch={(projectId) => branches[projectId] ?? ""}
               placeholderBranch={source.branch ?? "auto"}
               disabled={task.busy}
-              listClassName="max-h-28"
-              onRoleChange={(projectId, choice) =>
-                setRoles((prev) => ({ ...prev, [projectId]: choice }))
-              }
-              onBranchChange={(projectId, value) =>
-                setBranches((prev) => ({ ...prev, [projectId]: value }))
-              }
+              pickerMaxHeightClass="max-h-36"
+              listMaxHeightClass="max-h-28"
+              getBranch={(id) => branches[id] ?? ""}
+              branchErrorText={branchErrorText}
+              onSelectedChange={setRepositories}
+              onRoleChange={(id, r) => setRoles((p) => ({ ...p, [id]: r }))}
+              onBranchChange={(id, v) => setBranches((p) => ({ ...p, [id]: v }))}
             />
-            {branchErrorText === null ? null : (
-              <p className="text-2xs text-destructive">{branchErrorText}</p>
-            )}
           </div>
         </Field>
-        {task.error === null ? null : <DialogError>{task.error}</DialogError>}
+        {task.error ? <DialogError>{task.error}</DialogError> : null}
       </div>
     </Modal>
   );

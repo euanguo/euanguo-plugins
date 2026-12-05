@@ -1,25 +1,20 @@
 /**
  * Last known good lifecycle shelves and providers, warm-started from memory and
- * `localStorage` via `snapshot.ts` + Zod schemas.
+ * `localStorage` via `snapshot.ts` without dragging `zod` into browser code.
  */
-import { z } from "zod";
 import {
   parkedFromRow,
   rowFromParked,
   type ThreadLifecycleRow,
 } from "../domain/lifecycle.ts";
-import {
-  lifecycleRowSchema,
-  providerSchema,
-  type WarmStartProvider,
-} from "../schemas/sidebar.ts";
+import type { WarmStartProvider } from "../schemas/sidebar.ts";
 import {
   MAX_PERSISTED_ENTRY_CHARS,
   defineSnapshot,
+  jsonCodec,
   readSnapshotWithStorage,
   resetSnapshotsForTests,
   writeSnapshotWithStorage,
-  zodCodec,
   type SnapshotStorage,
 } from "./snapshot.ts";
 
@@ -37,31 +32,51 @@ export function resetWarmStartMemoryForTests(): void {
 export const MAX_WARM_START_ROWS = 200;
 export const MAX_WARM_START_ENTRY_CHARS = MAX_PERSISTED_ENTRY_CHARS;
 
-const warmStartTimestampSchema = z
-  .number()
-  .refine((value) => Number.isSafeInteger(value) && value > 0)
-  .nullable()
-  .optional()
-  .transform((value) => value ?? null);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const warmStartRowSchema = lifecycleRowSchema
-  .extend({
-    threadId: z.string().refine((value) => value.trim().length > 0),
-    settledAt: warmStartTimestampSchema,
-    snoozedUntil: warmStartTimestampSchema,
-    snoozedAt: warmStartTimestampSchema,
-  })
-  .transform((row): ThreadLifecycleRow => {
-    const parked = parkedFromRow(row);
-    // Repair pre-invariant both-parked rows so snooze wins and settled columns clear.
-    return parked?.kind === "snoozed" && row.settledAt !== null
-      ? rowFromParked(row, parked)
-      : row;
-  });
+function decodeOptionalTimestamp(
+  value: unknown,
+): { readonly ok: true; readonly value: number | null } | { readonly ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+    return { ok: true, value };
+  }
+  return { ok: false };
+}
 
-const warmStartRowsSchema = z
-  .array(warmStartRowSchema)
-  .max(MAX_WARM_START_ROWS);
+function decodeWarmStartRow(raw: unknown): ThreadLifecycleRow | null {
+  if (!isRecord(raw) || typeof raw.threadId !== "string" || raw.threadId.trim().length === 0) {
+    return null;
+  }
+  const settledAt = decodeOptionalTimestamp(raw.settledAt);
+  const snoozedUntil = decodeOptionalTimestamp(raw.snoozedUntil);
+  const snoozedAt = decodeOptionalTimestamp(raw.snoozedAt);
+  if (!settledAt.ok || !snoozedUntil.ok || !snoozedAt.ok) return null;
+  const row: ThreadLifecycleRow = {
+    threadId: raw.threadId,
+    settledAt: settledAt.value,
+    snoozedUntil: snoozedUntil.value,
+    snoozedAt: snoozedAt.value,
+  };
+  const parked = parkedFromRow(row);
+  // Repair pre-invariant both-parked rows so snooze wins and settled columns clear.
+  return parked?.kind === "snoozed" && row.settledAt !== null
+    ? rowFromParked(row, parked)
+    : row;
+}
+
+function decodeWarmStartRowsList(raw: unknown): ThreadLifecycleRow[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_WARM_START_ROWS) return null;
+  const rows: ThreadLifecycleRow[] = [];
+  for (const item of raw) {
+    const row = decodeWarmStartRow(item);
+    if (row === null) return null;
+    rows.push(row);
+  }
+  return rows;
+}
 
 function parkedAt(row: ThreadLifecycleRow): number {
   return Math.max(row.settledAt ?? 0, row.snoozedAt ?? 0);
@@ -85,8 +100,8 @@ function selectWarmStartRows(
     }));
 }
 
-const rowsCodec = zodCodec<ThreadLifecycleRow[], readonly ThreadLifecycleRow[]>(
-  warmStartRowsSchema,
+const rowsCodec = jsonCodec<ThreadLifecycleRow[], readonly ThreadLifecycleRow[]>(
+  decodeWarmStartRowsList,
   {
     maxChars: MAX_WARM_START_ENTRY_CHARS,
     prepare: selectWarmStartRows,
@@ -146,14 +161,30 @@ function decodeLogoUrl(value: unknown): string | null {
   return `${resolved.pathname}${resolved.search}`;
 }
 
-const warmStartProviderSchema = providerSchema.extend({
-  id: z.string().min(1),
-  displayName: z.string().refine((value) => value.trim().length > 0),
-  logoUrl: z.unknown().transform(decodeLogoUrl),
-});
+function decodeWarmStartProvidersList(raw: unknown): WarmStartProvider[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: WarmStartProvider[] = [];
+  for (const item of raw) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      item.id.length === 0 ||
+      typeof item.displayName !== "string" ||
+      item.displayName.trim().length === 0
+    ) {
+      return null;
+    }
+    out.push({
+      id: item.id,
+      displayName: item.displayName,
+      logoUrl: decodeLogoUrl(item.logoUrl),
+    });
+  }
+  return out;
+}
 
-const providersCodec = zodCodec<WarmStartProvider[], readonly WarmStartProvider[]>(
-  z.array(warmStartProviderSchema),
+const providersCodec = jsonCodec<WarmStartProvider[], readonly WarmStartProvider[]>(
+  decodeWarmStartProvidersList,
   {
     maxChars: MAX_WARM_START_ENTRY_CHARS,
     prepare: (providers) =>

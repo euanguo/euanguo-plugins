@@ -34,7 +34,7 @@ export function wireFeatures(input: {
   ) => Promise<{ path: string; hostId: string } | null>;
   readonly lifecycle: ReturnType<typeof createLifecycleService>;
 }) {
-  const { db, bb, worktreeHost, projectSource, lifecycle } = input;
+  const { db, bb, worktreeHost, projectSource } = input;
   const store = createFeatureStore(db);
   const metaStore = createFeatureMetaStore(db);
   const presets = createFeaturePresetStore(db);
@@ -159,6 +159,6 @@ export function wireFeatures(input: {
     service,
     agentPort,
     spawnPort,
-    handlers: featureHandlers({ bb, service, presets, lifecycle }),
+    handlers: featureHandlers({ bb, service, presets }),
   };
 }

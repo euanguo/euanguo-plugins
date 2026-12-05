@@ -13,10 +13,7 @@ import {
   type PalettePreset,
   resolvePalette,
 } from "@/lib/domain/preferences";
-import {
-  automaticProjectColor,
-  projectBadgeLetter,
-} from "@/lib/domain/project-colors";
+import { automaticProjectColor, projectBadgeLetter } from "@/lib/domain/project-colors";
 import { cn } from "@/lib/ui/utils";
 
 export interface ProjectsPanelProps {
@@ -31,13 +28,17 @@ export interface ProjectsPanelProps {
 }
 
 const PRESET_DESCRIPTIONS: Record<PalettePreset, string> = {
-  Default: "Balanced tones aligned with your host theme.",
-  "High contrast": "Stronger saturation and separation across status states.",
-  "Colorblind-friendly":
-    "Okabe-Ito palette tuned to avoid red-green ambiguity.",
+  Default: "Balanced blues, greens, and ambers tuned for daily triage.",
+  "High contrast": "Sharper luminance separation between waiting, working, and idle.",
+  "Colorblind-friendly": "Okabe-Ito palette distinguishable across red-green deficiencies.",
 };
 
-const COLOR_DEBOUNCE_MS = 250;
+const dropKey = <T extends string>(prev: Record<string, T>, key: string) => {
+  if (!(key in prev)) return prev;
+  const next = { ...prev };
+  delete next[key];
+  return next;
+};
 
 export function ProjectsPanel({
   values,
@@ -50,125 +51,62 @@ export function ProjectsPanel({
   onResetAllAppearance,
 }: ProjectsPanelProps) {
   const [filterQuery, setFilterQuery] = useState("");
-  const [pendingColors, setPendingColors] = useState<Record<string, string>>(
-    {},
-  );
+  const [pendingColors, setPendingColors] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [resettingAll, setResettingAll] = useState(false);
   const [resetAllError, setResetAllError] = useState<string | null>(null);
+  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
-    new Map(),
+  useEffect(
+    () => () => {
+      for (const h of timersRef.current.values()) clearTimeout(h);
+      timersRef.current.clear();
+    },
+    [],
   );
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => {
-      for (const handle of timers.values()) {
-        clearTimeout(handle);
-      }
-      timers.clear();
-    };
-  }, []);
-
-  const clearPendingTimer = (projectId: string) => {
-    const existing = timersRef.current.get(projectId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      timersRef.current.delete(projectId);
+  const clearTimer = (id: string) => {
+    const h = timersRef.current.get(id);
+    if (h !== undefined) {
+      clearTimeout(h);
+      timersRef.current.delete(id);
     }
   };
 
-  const handleColorPick = (projectId: string, color: string) => {
-    setPendingColors((prev) => ({ ...prev, [projectId]: color }));
-    setRowErrors((prev) => {
-      if (!(projectId in prev)) return prev;
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
-
-    clearPendingTimer(projectId);
-    const timer = setTimeout(() => {
-      timersRef.current.delete(projectId);
-      setSavingId(projectId);
-      void setProjectColor(projectId, color)
-        .then(() => {
-          setPendingColors((prev) => {
-            if (!(projectId in prev)) return prev;
-            const next = { ...prev };
-            delete next[projectId];
-            return next;
-          });
-        })
-        .catch((err) => {
-          setPendingColors((prev) => {
-            if (!(projectId in prev)) return prev;
-            const next = { ...prev };
-            delete next[projectId];
-            return next;
-          });
-          setRowErrors((prev) => ({
-            ...prev,
-            [projectId]: errorMessage(err, "Failed to update project color"),
-          }));
-        })
-        .finally(() => {
-          setSavingId((current) => (current === projectId ? null : current));
-        });
-    }, COLOR_DEBOUNCE_MS);
-    timersRef.current.set(projectId, timer);
+  const runColorOp = (projectId: string, fn: () => Promise<unknown>, fallbackErr: string) => {
+    setSavingId(projectId);
+    void fn()
+      .then(() => setPendingColors((p) => dropKey(p, projectId)))
+      .catch((err) => {
+        setPendingColors((p) => dropKey(p, projectId));
+        setRowErrors((p) => ({ ...p, [projectId]: errorMessage(err, fallbackErr) }));
+      })
+      .finally(() => setSavingId((c) => (c === projectId ? null : c)));
   };
 
-  const handleResetProject = (projectId: string) => {
-    clearPendingTimer(projectId);
-    setPendingColors((prev) => {
-      if (!(projectId in prev)) return prev;
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
-    setSavingId(projectId);
-    setRowErrors((prev) => {
-      if (!(projectId in prev)) return prev;
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
-    void resetProjectColor(projectId)
-      .catch((err) => {
-        setRowErrors((prev) => ({
-          ...prev,
-          [projectId]: errorMessage(err, "Failed to reset project color"),
-        }));
-      })
-      .finally(() => {
-        setSavingId((current) => (current === projectId ? null : current));
-      });
+  const handlePick = (projectId: string, color: string) => {
+    setPendingColors((p) => ({ ...p, [projectId]: color }));
+    setRowErrors((p) => dropKey(p, projectId));
+    clearTimer(projectId);
+    timersRef.current.set(
+      projectId,
+      setTimeout(() => {
+        timersRef.current.delete(projectId);
+        runColorOp(
+          projectId,
+          () => setProjectColor(projectId, color),
+          "Failed to update project color",
+        );
+      }, 250),
+    );
   };
 
   const filteredProjects = useMemo(() => {
-    const query = filterQuery.trim().toLowerCase();
-    if (!query) return projects;
-    return projects.filter((project) =>
-      project.name.toLowerCase().includes(query),
-    );
+    const q = filterQuery.trim().toLowerCase();
+    return q ? projects.filter((p) => p.name.toLowerCase().includes(q)) : projects;
   }, [projects, filterQuery]);
-
-  const handleResetAllConfirm = async () => {
-    setResettingAll(true);
-    setResetAllError(null);
-    try {
-      await onResetAllAppearance();
-      setConfirmResetAll(false);
-    } catch (err) {
-      setResetAllError(errorMessage(err, "Failed to reset appearance"));
-    } finally {
-      setResettingAll(false);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -178,11 +116,9 @@ export function ProjectsPanel({
             Status Palette
           </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Choose a curated status color preset for thread indicators and PR
-            states.
+            Choose a curated status color preset for thread indicators and PR states.
           </p>
         </div>
-
         <div className="grid gap-2.5 sm:grid-cols-3">
           {PALETTE_PRESET_OPTIONS.map((preset) => {
             const active = values.palettePreset === preset;
@@ -203,9 +139,7 @@ export function ProjectsPanel({
                 )}
               >
                 <div className="flex w-full items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-foreground">
-                    {preset}
-                  </span>
+                  <span className="text-xs font-semibold text-foreground">{preset}</span>
                   {active ? (
                     <Pill variant="emphasis" size="sm">
                       Active
@@ -215,10 +149,7 @@ export function ProjectsPanel({
                 <p className="text-[11px] leading-snug text-muted-foreground">
                   {PRESET_DESCRIPTIONS[preset]}
                 </p>
-                <div
-                  aria-hidden="true"
-                  className="mt-auto flex items-center gap-1.5 pt-1"
-                >
+                <div aria-hidden="true" className="mt-auto flex items-center gap-1.5 pt-1">
                   {PALETTE_PREVIEW_ROLES.map((item) => (
                     <span
                       key={item.role}
@@ -248,18 +179,16 @@ export function ProjectsPanel({
             <span className="text-[11px] text-muted-foreground">Loading...</span>
           ) : null}
         </div>
-
         {projects.length > 8 ? (
           <Input
             type="search"
             value={filterQuery}
-            onChange={(event) => setFilterQuery(event.target.value)}
+            onChange={(e) => setFilterQuery(e.target.value)}
             placeholder="Filter projects..."
             aria-label="Filter projects"
             className="h-8 text-xs"
           />
         ) : null}
-
         {filteredProjects.length === 0 ? (
           <p className="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground">
             {projects.length === 0
@@ -269,26 +198,17 @@ export function ProjectsPanel({
         ) : (
           <div className="divide-y divide-border/40 rounded-lg border border-border/60">
             {filteredProjects.map((project) => {
-              const savedOverride = overrides.get(project.id);
+              const saved = overrides.get(project.id);
               const pending = pendingColors[project.id];
-              const effectiveColor =
-                pending ?? savedOverride ?? automaticProjectColor(project.id);
-              const isCustomized =
-                pending !== undefined || savedOverride !== undefined;
-              const isSaving = savingId === project.id;
+              const color = pending ?? saved ?? automaticProjectColor(project.id);
+              const customized = pending !== undefined || saved !== undefined;
+              const saving = savingId === project.id;
               const rowError = rowErrors[project.id];
-
               return (
-                <div
-                  key={project.id}
-                  className="flex flex-col gap-1.5 px-3 py-2"
-                >
+                <div key={project.id} className="flex flex-col gap-1.5 px-3 py-2">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <BadgeSwatch
-                        backgroundColor={effectiveColor}
-                        className="size-6 shrink-0 text-[11px]"
-                      >
+                      <BadgeSwatch backgroundColor={color} className="size-6 shrink-0 text-[11px]">
                         {projectBadgeLetter(project.name)}
                       </BadgeSwatch>
                       <div className="min-w-0">
@@ -296,32 +216,33 @@ export function ProjectsPanel({
                           {project.name}
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground">
-                          {effectiveColor} ·{" "}
-                          {isSaving
-                            ? "Saving..."
-                            : isCustomized
-                              ? "Custom"
-                              : "Automatic"}
+                          {color} · {saving ? "Saving..." : customized ? "Custom" : "Automatic"}
                         </div>
                       </div>
                     </div>
-
                     <div className="flex shrink-0 items-center gap-1.5">
                       <input
                         type="color"
-                        value={effectiveColor}
+                        value={color}
                         aria-label={`Badge color for ${project.name}`}
-                        onChange={(event) =>
-                          handleColorPick(project.id, event.target.value)
-                        }
+                        onChange={(e) => handlePick(project.id, e.target.value)}
                         className="size-7 cursor-pointer rounded border border-border/70 bg-transparent p-0.5"
                       />
                       <Button
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={!isCustomized || isSaving}
-                        onClick={() => handleResetProject(project.id)}
+                        disabled={!customized || saving}
+                        onClick={() => {
+                          clearTimer(project.id);
+                          setPendingColors((p) => dropKey(p, project.id));
+                          setRowErrors((p) => dropKey(p, project.id));
+                          runColorOp(
+                            project.id,
+                            () => resetProjectColor(project.id),
+                            "Failed to reset project color",
+                          );
+                        }}
                         className="h-7 px-2 text-xs"
                       >
                         <Icon name="ArchiveRestore" className="mr-1 size-3" aria-hidden />
@@ -329,11 +250,8 @@ export function ProjectsPanel({
                       </Button>
                     </div>
                   </div>
-                  {rowError !== undefined ? (
-                    <p
-                      role="alert"
-                      className="text-[11px] text-destructive"
-                    >
+                  {rowError ? (
+                    <p role="alert" className="text-[11px] text-destructive">
                       {rowError}
                     </p>
                   ) : null}
@@ -347,12 +265,10 @@ export function ProjectsPanel({
       <section className="rounded-lg border border-border/60 bg-muted/20 p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-foreground">
-              Reset appearance to defaults
-            </div>
+            <div className="text-xs font-medium text-foreground">Reset appearance to defaults</div>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              Restores sidebar layout, palette preset, and feature template
-              settings. Custom project badge colors are preserved.
+              Restores sidebar layout, palette preset, and feature template settings. Custom project
+              badge colors are preserved.
             </p>
           </div>
           {confirmResetAll ? (
@@ -375,7 +291,16 @@ export function ProjectsPanel({
                 size="sm"
                 variant="destructive"
                 disabled={resettingAll}
-                onClick={() => void handleResetAllConfirm()}
+                onClick={() => {
+                  setResettingAll(true);
+                  setResetAllError(null);
+                  void onResetAllAppearance()
+                    .then(() => setConfirmResetAll(false))
+                    .catch((err) =>
+                      setResetAllError(errorMessage(err, "Failed to reset appearance")),
+                    )
+                    .finally(() => setResettingAll(false));
+                }}
                 className="h-7 text-xs"
               >
                 {resettingAll ? "Resetting..." : "Confirm reset"}
@@ -393,7 +318,7 @@ export function ProjectsPanel({
             </Button>
           )}
         </div>
-        {resetAllError !== null ? (
+        {resetAllError ? (
           <p role="alert" className="mt-2 text-xs text-destructive">
             {resetAllError}
           </p>

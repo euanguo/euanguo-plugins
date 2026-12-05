@@ -7,15 +7,7 @@
  * - Importing existing `.code-workspace` files
  */
 import { existsSync } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readlink,
-  stat,
-  symlink,
-  unlink,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, stat, symlink, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import type {
@@ -33,7 +25,7 @@ import {
   statusFromPorcelainXY,
   unquoteGitPath,
 } from "./feature-git-parse.ts";
-import { runGit } from "./git.ts";
+import { gitVerifyRef, mapPool, runGit } from "./git.ts";
 
 const MAX_CODE_WORKSPACE_BYTES = 256 * 1024;
 const MAX_DIFF_FILES = 100;
@@ -74,36 +66,13 @@ export async function countCommitsNotOnRemotes(
   timeoutMs = 15_000,
   signal?: AbortSignal,
 ): Promise<number | null> {
-  const aheadRes = await runGit(
-    ["rev-list", "--count", "HEAD", "--not", "--remotes"],
-    repoPath,
-    { timeoutMs, signal },
-  );
+  const aheadRes = await runGit(["rev-list", "--count", "HEAD", "--not", "--remotes"], repoPath, {
+    timeoutMs,
+    signal,
+  });
   if (aheadRes.exitCode !== 0) return null;
   const parsed = Number.parseInt(aheadRes.stdout.trim(), 10);
   return Number.isNaN(parsed) ? null : parsed;
-}
-
-async function mapPool<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const run = async (): Promise<void> => {
-    while (nextIndex < items.length) {
-      const idx = nextIndex;
-      nextIndex += 1;
-      const item = items[idx];
-      if (item === undefined) continue;
-      results[idx] = await worker(item);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, () => run()),
-  );
-  return results;
 }
 
 async function resolveCompareBase(
@@ -113,12 +82,7 @@ async function resolveCompareBase(
 ): Promise<string | null> {
   if (typeof requestedBase === "string" && requestedBase.trim().length > 0) {
     const trimmedBase = requestedBase.trim();
-    const verified = await runGit(
-      ["rev-parse", "--verify", "--quiet", trimmedBase],
-      repoPath,
-      { timeoutMs: 10_000, signal },
-    );
-    if (verified.exitCode === 0) return trimmedBase;
+    if (await gitVerifyRef(repoPath, trimmedBase, 10_000, signal)) return trimmedBase;
   }
   const upstream = await runGit(
     ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
@@ -139,20 +103,12 @@ async function resolveCompareBase(
   }
   candidates.push("origin/main", "origin/master", "main", "master");
   for (const ref of candidates) {
-    const verify = await runGit(
-      ["rev-parse", "--verify", "--quiet", ref],
-      repoPath,
-      { timeoutMs: 10_000, signal },
-    );
-    if (verify.exitCode === 0) return ref;
+    if (await gitVerifyRef(repoPath, ref, 10_000, signal)) return ref;
   }
   return null;
 }
 
-async function countUntrackedLines(
-  repoPath: string,
-  paths: readonly string[],
-): Promise<number> {
+async function countUntrackedLines(repoPath: string, paths: readonly string[]): Promise<number> {
   let total = 0;
   for (const relPath of paths.slice(0, 60)) {
     const abs = join(repoPath, relPath);
@@ -185,7 +141,10 @@ async function readSubmodules(
   for (const line of res.stdout.split(/\r?\n/u)) {
     if (line.length < 2) continue;
     const marker = line[0] ?? " ";
-    const match = line.slice(1).trim().match(/^([0-9a-f]+)\s+([^\s]+)(?:\s+\((.+)\))?$/iu);
+    const match = line
+      .slice(1)
+      .trim()
+      .match(/^([0-9a-f]+)\s+([^\s]+)(?:\s+\((.+)\))?$/iu);
     if (match === null) continue;
     const commit = match[1] ?? null;
     const subPath = match[2] ?? "";
@@ -232,11 +191,7 @@ async function inspectOneRepo(input: {
     };
   }
 
-  const statusResult = await inspectPorcelainWorktreeStatus(
-    input.path,
-    20_000,
-    input.signal,
-  );
+  const statusResult = await inspectPorcelainWorktreeStatus(input.path, 20_000, input.signal);
   if (!statusResult.ok) {
     return {
       directory: input.directory,
@@ -262,41 +217,39 @@ async function inspectOneRepo(input: {
   }
 
   const parsedStatus = statusResult.parsed;
-  const headCheck = await runGit(
-    ["rev-parse", "--verify", "--quiet", "HEAD"],
-    input.path,
-    { timeoutMs: 10_000, signal: input.signal },
-  );
+  const headCheck = await runGit(["rev-parse", "--verify", "--quiet", "HEAD"], input.path, {
+    timeoutMs: 10_000,
+    signal: input.signal,
+  });
   const hasHead = headCheck.exitCode === 0;
 
-  const [numstatRes, lastSubjectRes, baseRef, submodules, untrackedLines] =
-    await Promise.all([
-      hasHead
-        ? runGit(["diff", "--numstat", "HEAD"], input.path, {
-            timeoutMs: 20_000,
-            signal: input.signal,
-          })
-        : runGit(["diff", "--numstat", "--cached"], input.path, {
-            timeoutMs: 20_000,
-            signal: input.signal,
-          }),
-      hasHead
-        ? runGit(["log", "-1", "--format=%s"], input.path, {
-            timeoutMs: 10_000,
-            signal: input.signal,
-          })
-        : Promise.resolve({
-            exitCode: 1,
-            spawnErrorCode: null,
-            stdout: "",
-            stderr: "",
-          }),
-      hasHead
-        ? resolveCompareBase(input.path, input.baseBranch, input.signal)
-        : Promise.resolve(null),
-      readSubmodules(input.path, input.signal),
-      countUntrackedLines(input.path, parsedStatus.untrackedPaths),
-    ]);
+  const [numstatRes, lastSubjectRes, baseRef, submodules, untrackedLines] = await Promise.all([
+    hasHead
+      ? runGit(["diff", "--numstat", "HEAD"], input.path, {
+          timeoutMs: 20_000,
+          signal: input.signal,
+        })
+      : runGit(["diff", "--numstat", "--cached"], input.path, {
+          timeoutMs: 20_000,
+          signal: input.signal,
+        }),
+    hasHead
+      ? runGit(["log", "-1", "--format=%s"], input.path, {
+          timeoutMs: 10_000,
+          signal: input.signal,
+        })
+      : Promise.resolve({
+          exitCode: 1,
+          spawnErrorCode: null,
+          stdout: "",
+          stderr: "",
+        }),
+    hasHead
+      ? resolveCompareBase(input.path, input.baseBranch, input.signal)
+      : Promise.resolve(null),
+    readSubmodules(input.path, input.signal),
+    countUntrackedLines(input.path, parsedStatus.untrackedPaths),
+  ]);
 
   const parsedDiff =
     numstatRes.exitCode === 0
@@ -319,11 +272,7 @@ async function inspectOneRepo(input: {
       if (Number.isNaN(aheadCommits)) aheadCommits = null;
     }
   } else if (hasHead) {
-    aheadCommits = await countCommitsNotOnRemotes(
-      input.path,
-      15_000,
-      input.signal,
-    );
+    aheadCommits = await countCommitsNotOnRemotes(input.path, 15_000, input.signal);
   }
 
   return {
@@ -343,10 +292,7 @@ async function inspectOneRepo(input: {
     aheadCommits,
     behindCommits,
     clean: parsedStatus.changedFiles === 0 && parsedStatus.untrackedFiles === 0,
-    lastCommitSubject:
-      lastSubjectRes.exitCode === 0
-        ? lastSubjectRes.stdout.trim() || null
-        : null,
+    lastCommitSubject: lastSubjectRes.exitCode === 0 ? lastSubjectRes.stdout.trim() || null : null,
     submodules,
   };
 }
@@ -421,11 +367,7 @@ export async function readRepoDiff(input: {
       files: [],
     };
   }
-  const statusResult = await inspectPorcelainWorktreeStatus(
-    input.path,
-    20_000,
-    input.signal,
-  );
+  const statusResult = await inspectPorcelainWorktreeStatus(input.path, 20_000, input.signal);
   if (!statusResult.ok) {
     return {
       status: "failed",
@@ -436,11 +378,10 @@ export async function readRepoDiff(input: {
   }
 
   const parsedStatus = statusResult.parsed;
-  const headCheck = await runGit(
-    ["rev-parse", "--verify", "--quiet", "HEAD"],
-    input.path,
-    { timeoutMs: 10_000, signal: input.signal },
-  );
+  const headCheck = await runGit(["rev-parse", "--verify", "--quiet", "HEAD"], input.path, {
+    timeoutMs: 10_000,
+    signal: input.signal,
+  });
   const hasHead = headCheck.exitCode === 0;
   const numstatRes = hasHead
     ? await runGit(["diff", "--numstat", "HEAD"], input.path, {
@@ -451,8 +392,7 @@ export async function readRepoDiff(input: {
         timeoutMs: 20_000,
         signal: input.signal,
       });
-  const numstat =
-    numstatRes.exitCode === 0 ? parseNumstat(numstatRes.stdout).byPath : new Map();
+  const numstat = numstatRes.exitCode === 0 ? parseNumstat(numstatRes.stdout).byPath : new Map();
 
   const includeUntracked = input.includeUntracked !== false;
   const entries: {
@@ -484,11 +424,7 @@ export async function readRepoDiff(input: {
     STATUS_CONCURRENCY,
     async (entry): Promise<DiffFileEntry> => {
       if (entry.status === "untracked") {
-        const untracked = await readUntrackedDiffEntry(
-          input.path,
-          entry.filePath,
-          input.signal,
-        );
+        const untracked = await readUntrackedDiffEntry(input.path, entry.filePath, input.signal);
         return {
           filePath: entry.filePath,
           status: entry.status,
@@ -508,9 +444,7 @@ export async function readRepoDiff(input: {
         signal: input.signal,
       });
       const clamped =
-        patchRes.exitCode === 0
-          ? clampPatch(patchRes.stdout)
-          : { patch: "", truncated: false };
+        patchRes.exitCode === 0 ? clampPatch(patchRes.stdout) : { patch: "", truncated: false };
       return {
         filePath: entry.filePath,
         status: entry.status,
@@ -541,20 +475,16 @@ export async function pushRepoBranch(input: {
   if (!existsSync(input.path)) {
     return { status: "failed", message: `Directory does not exist: ${input.path}` };
   }
-  const branchRes = await runGit(
-    ["rev-parse", "--abbrev-ref", "HEAD"],
-    input.path,
-    { timeoutMs: 10_000, signal: input.signal },
-  );
+  const branchRes = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], input.path, {
+    timeoutMs: 10_000,
+    signal: input.signal,
+  });
   const branch =
-    branchRes.exitCode === 0 && branchRes.stdout.trim() !== "HEAD"
-      ? branchRes.stdout.trim()
-      : null;
-  const pushRes = await runGit(
-    ["push", "-u", "origin", "HEAD"],
-    input.path,
-    { timeoutMs: 60_000, signal: input.signal },
-  );
+    branchRes.exitCode === 0 && branchRes.stdout.trim() !== "HEAD" ? branchRes.stdout.trim() : null;
+  const pushRes = await runGit(["push", "-u", "origin", "HEAD"], input.path, {
+    timeoutMs: 60_000,
+    signal: input.signal,
+  });
   if (pushRes.exitCode !== 0) {
     return {
       status: "failed",
@@ -578,7 +508,9 @@ export async function linkFeatureReference(input: {
   readonly featureDirectory: string;
   readonly directory: string;
   readonly sourcePath: string;
-}): Promise<{ status: "ok"; readonly path: string } | { status: "failed"; readonly message: string }> {
+}): Promise<
+  { status: "ok"; readonly path: string } | { status: "failed"; readonly message: string }
+> {
   if (!isAbsolute(input.featureDirectory) || !isAbsolute(input.sourcePath)) {
     return { status: "failed", message: "Feature and reference paths must be absolute." };
   }
@@ -595,10 +527,7 @@ export async function linkFeatureReference(input: {
     if (existsSync(linkPath)) {
       const linkStats = await lstat(linkPath);
       if (linkStats.isSymbolicLink()) {
-        const currentTarget = resolve(
-          input.featureDirectory,
-          await readlink(linkPath),
-        );
+        const currentTarget = resolve(input.featureDirectory, await readlink(linkPath));
         if (resolve(input.sourcePath) === currentTarget) {
           return { status: "ok", path: linkPath };
         }
@@ -681,9 +610,7 @@ export async function readCodeWorkspaceFile(input: {
     return {
       status: "failed",
       message:
-        code === "ENOENT"
-          ? "Workspace file does not exist."
-          : "Could not read workspace file.",
+        code === "ENOENT" ? "Workspace file does not exist." : "Could not read workspace file.",
     };
   }
 }

@@ -1,7 +1,7 @@
 import {
   MAX_PROJECT_COLOR_ROWS,
   MAX_PROJECT_ID_LENGTH,
-} from "../schemas/sidebar.ts";
+} from "./constants.ts";
 
 export { MAX_PROJECT_COLOR_ROWS, MAX_PROJECT_ID_LENGTH };
 

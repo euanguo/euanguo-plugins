@@ -13,11 +13,7 @@
  * than importing the frontend view state into the server bundle.
  */
 
-import {
-  MAX_ORDER_ID_LENGTH,
-  MAX_ORDER_ITEMS,
-  MAX_ORDER_SCOPES,
-} from "../schemas/sidebar.ts";
+import { MAX_ORDER_ID_LENGTH, MAX_ORDER_ITEMS, MAX_ORDER_SCOPES } from "./constants.ts";
 
 export { MAX_ORDER_ID_LENGTH, MAX_ORDER_ITEMS, MAX_ORDER_SCOPES };
 
@@ -63,9 +59,7 @@ export function validOrderMap(value: unknown): value is ManualOrderMap {
   }
   const entries = Object.entries(value);
   if (entries.length > MAX_ORDER_SCOPES) return false;
-  return entries.every(
-    ([scopeId, items]) => validOrderId(scopeId) && validOrderItems(items),
-  );
+  return entries.every(([scopeId, items]) => validOrderId(scopeId) && validOrderItems(items));
 }
 
 /**
@@ -101,4 +95,40 @@ export function normalizeOrderMap(value: unknown): Record<string, string[]> {
     count += 1;
   }
   return normalized;
+}
+
+/** Moves `source` immediately before or after `target` inside `items`. */
+export function spliceReorder(
+  items: readonly string[],
+  source: string,
+  target: string,
+  position: "before" | "after",
+): string[] {
+  const sourceIndex = items.indexOf(source);
+  const order = [...items];
+  order.splice(sourceIndex, 1);
+  const currentTargetIndex = order.indexOf(target);
+  order.splice(currentTargetIndex + (position === "after" ? 1 : 0), 0, source);
+  return order;
+}
+
+/** Sorts `items` by rank in `storedIds`, preserving original relative order for unlisted entries. */
+export function applyStoredRankOrder<T>(
+  items: readonly T[],
+  storedIds: readonly string[],
+  keyOf: (item: T) => string,
+  originalIndexOf: (item: T) => number = (item) => items.indexOf(item),
+): T[] {
+  const rank = new Map(storedIds.map((id, index) => [id, index]));
+  return [...items].sort((left, right) => {
+    const leftRank = rank.get(keyOf(left));
+    const rightRank = rank.get(keyOf(right));
+    if (leftRank !== undefined || rightRank !== undefined) {
+      return (
+        (leftRank ?? storedIds.length + originalIndexOf(left)) -
+        (rightRank ?? storedIds.length + originalIndexOf(right))
+      );
+    }
+    return originalIndexOf(left) - originalIndexOf(right);
+  });
 }

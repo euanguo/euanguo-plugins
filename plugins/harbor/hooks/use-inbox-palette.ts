@@ -7,7 +7,7 @@ import {
   type PublishedHarborActions,
 } from "@/lib/ui/palette-bridge";
 import { resolveSnoozePresets } from "@/lib/domain/lifecycle";
-import type { LifecycleApi } from "@/hooks/use-lifecycle";
+import type { LifecycleApi } from "@/hooks/use-harbor-state";
 import type { HarborViewState } from "@/lib/ui/view-state";
 
 export function useInboxPalette(input: {

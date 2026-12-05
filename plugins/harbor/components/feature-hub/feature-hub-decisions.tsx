@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@bb-ui/button";
 import { Input } from "@bb-ui/input";
 import { Textarea } from "@bb-ui/textarea";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import type { FeatureDecision } from "@/lib/domain/feature-meta";
 import { cn } from "@/lib/ui/utils";
 

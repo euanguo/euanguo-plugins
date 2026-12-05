@@ -1,7 +1,7 @@
 import { FeatureHubContent } from "@/components/feature-hub/feature-hub-panel";
 import type { FeatureHubSection } from "@/components/feature-hub/hub-tab-ref";
 import { Modal } from "@/components/ui/modal";
-import { useFeatures } from "@/hooks/use-features";
+import { useFeatures } from "@/hooks/use-harbor-mutations";
 
 /**
  * Thin responsive modal shell over {@link FeatureHubContent} for 0-thread,

@@ -1,7 +1,7 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
-import type { LifecycleApi } from "@/hooks/use-lifecycle";
+import type { LifecycleApi } from "@/hooks/use-harbor-state";
 import type { HostSummary } from "@/lib/domain/host-identity";
 import type { SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";

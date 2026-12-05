@@ -13,8 +13,8 @@ import type {
   FeaturesApi,
   RepositoryPlan,
   RepositoryResult,
-} from "@/hooks/use-features";
-import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
+} from "@/hooks/use-harbor-mutations";
+import { useWorkspacePaths } from "@/hooks/use-harbor-state";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import { validBranchName } from "@/lib/domain/feature-materialize";
 import type { FeatureGitSummary } from "@/lib/domain/feature-git";

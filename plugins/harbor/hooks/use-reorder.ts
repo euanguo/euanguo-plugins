@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import type { HarborViewStateApi } from "@/components/inbox/view-state-context";
-import type { useHarborOrder } from "@/hooks/use-harbor-order";
-import type { useViewPreferences } from "@/hooks/use-view-preferences";
+import type { useHarborOrder } from "@/hooks/use-harbor-mutations";
+import type { useViewPreferences } from "@/hooks/use-harbor-state";
 import { useScopedReorder, type ScopedMovePlan } from "@/hooks/use-scoped-reorder";
 import {
   keyboardFamilyMove,

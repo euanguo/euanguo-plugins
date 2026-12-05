@@ -14,7 +14,7 @@ import {
   hubDirectoryForWorkspace,
 } from "@/components/feature-hub/hub-tab-ref";
 import { useParkConversation } from "@/components/header/use-park-conversation";
-import { useThreadShelves } from "@/hooks/use-lifecycle";
+import { useThreadShelves } from "@/hooks/use-harbor-state";
 import type { harborRpcContract } from "@/server/contract";
 import { WorkspaceMenu } from "@/components/header/WorkspaceMenu";
 import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
@@ -189,13 +189,18 @@ export function WorkspaceTabs({
         onCloseTabs={closeTabs}
         onBatchSettleIdle={(threadIds) => {
           void rpc
-            .call("batchSettleIdleThreads", { threadIds: [...threadIds] })
+            .call("mutateThreadLifecycle", {
+              action: "batchSettleIdle",
+              threadIds: [...threadIds],
+            })
             .then((result) => {
-              if (result.settled.length > 0) {
-                toast.success(`Settled ${result.settled.length} idle conversations.`);
+              const settled = result.settled ?? [];
+              const failed = result.failed ?? [];
+              if (settled.length > 0) {
+                toast.success(`Settled ${settled.length} idle conversations.`);
               }
-              if (result.failed.length > 0) {
-                toast.error(`Could not settle ${result.failed.length} conversations.`);
+              if (failed.length > 0) {
+                toast.error(`Could not settle ${failed.length} conversations.`);
               }
             })
             .catch(() => toast.error("Could not batch settle idle conversations."));

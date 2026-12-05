@@ -1,5 +1,3 @@
-import type { z } from "zod";
-
 export type SnapshotPolicy = "reject-all" | "drop-entries" | "per-field";
 
 export interface SnapshotCodec<T> {
@@ -292,11 +290,11 @@ export function resetStoreSnapshotsForTests(): void {
 }
 
 /**
- * Schema-backed JSON snapshot codec with UTF-16 size guard and fail-closed
- * null decoding (never throws inside React render initializers).
+ * Pure JSON snapshot codec with UTF-16 size guard and fail-closed null decoding
+ * (never throws inside React render initializers and brings zero `zod` runtime).
  */
-export function zodCodec<T, Input = T>(
-  schema: z.ZodType<T>,
+export function jsonCodec<T, Input = T>(
+  decodeParsed: (parsed: unknown) => T | null,
   options?: {
     readonly maxChars?: number;
     readonly prepare?: (value: Input) => unknown;
@@ -317,8 +315,7 @@ export function zodCodec<T, Input = T>(
       } catch {
         return null;
       }
-      const result = schema.safeParse(parsed);
-      return result.success ? result.data : null;
+      return decodeParsed(parsed);
     },
   };
 }

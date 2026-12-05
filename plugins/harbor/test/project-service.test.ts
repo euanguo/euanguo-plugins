@@ -17,8 +17,8 @@ import {
 import { canonicalGroupIcon } from "../lib/domain/group-icons.ts";
 import { createProjectService, type ProjectService } from "../server/project-service.ts";
 import { createHarborAgentActions } from "../server/agent-actions.ts";
-import { projectHandlers } from "../server/rpc/workspaces.ts";
-import { GROUP_CHANNEL, ORDER_CHANNEL } from "../lib/realtime-channels.ts";
+import { workspaceHandlers } from "../server/rpc/workspaces.ts";
+import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 
 const PROJECT_ID = "proj_work";
 
@@ -101,7 +101,7 @@ describe("the shared project and group write service", () => {
 
     assert.equal(name, "After");
     assert.deepEqual(fakeBb.calls, ["update"]);
-    assert.deepEqual(fakeBb.channels, [GROUP_CHANNEL]);
+    assert.deepEqual(fakeBb.channels, [SIDEBAR_CHANNEL]);
     assert.equal(refreshes, 1);
   });
 
@@ -128,7 +128,7 @@ describe("the shared project and group write service", () => {
 
     assert.equal(ok, true);
     assert.equal(fakeBb.wasDeleted(), true);
-    assert.deepEqual(fakeBb.channels, [GROUP_CHANNEL, ORDER_CHANNEL]);
+    assert.deepEqual(fakeBb.channels, [SIDEBAR_CHANNEL]);
     assert.equal(refreshes, 1);
     assert.deepEqual(groups.assignments(), {});
     assert.deepEqual(orders.list().families, {});
@@ -186,7 +186,7 @@ describe("the shared project and group write service", () => {
     assert.equal(ok, true);
     assert.deepEqual(groups.list(), []);
     assert.deepEqual(orders.list().projects, {});
-    assert.deepEqual(fakeBb.channels, [GROUP_CHANNEL, ORDER_CHANNEL]);
+    assert.deepEqual(fakeBb.channels, [SIDEBAR_CHANNEL]);
     assert.equal(refreshes, 1);
     db.close();
   });
@@ -219,11 +219,17 @@ describe("the shared project and group write service", () => {
     const { service: spy, calls: spyCalls } = spyService();
     const { bb } = bbFixture({ id: PROJECT_ID, name: "Project" });
     const refreshIndex = async () => undefined;
-    const handlers = projectHandlers({
+    const handlers = workspaceHandlers({
       bb,
       projects: spy,
       harborAgentActions: new Proxy({}, { get: () => () => undefined }) as never,
+      readWorkspaceDescriptors: async () => ({
+        environments: {},
+        projects: {},
+        truncated: false,
+      }),
       refreshSidebarIndex: async () => null,
+      removal: new Proxy({}, { get: () => async () => undefined }) as never,
     });
     const actions = createHarborAgentActions({
       bb,
@@ -234,7 +240,8 @@ describe("the shared project and group write service", () => {
       refreshIndex,
     });
 
-    const rpcRemove = await handlers.removeProject({
+    const rpcRemove = await handlers.mutateProject({
+      action: "remove",
       projectId: PROJECT_ID,
       expectedName: "Project",
     });

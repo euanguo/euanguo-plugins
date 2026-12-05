@@ -8,13 +8,12 @@
  * (`before`, `after`), or disabled completely (`hidden`).
  */
 
-import {
-  SIDEBAR_SECTION_IDS,
-  SIDEBAR_SECTION_ZONES,
-  type SidebarSectionForm,
-  type SidebarSectionId,
-  type SidebarSectionZone,
-  type StoredSidebarSectionLayout,
+import { SIDEBAR_SECTION_IDS, SIDEBAR_SECTION_ZONES } from "./constants.ts";
+import type {
+  SidebarSectionForm,
+  SidebarSectionId,
+  SidebarSectionZone,
+  StoredSidebarSectionLayout,
 } from "../schemas/sidebar-section-layout.ts";
 
 export {
@@ -56,16 +55,14 @@ export const SIDEBAR_SECTIONS: readonly SidebarSectionDefinition[] = [
     label: "Group tabs bar",
     shortLabel: "Group tabs",
     scopeTag: "Projects view",
-    description:
-      "Horizontal All / Group scope filter tabs with optional toolbar controls.",
+    description: "Horizontal All / Group scope filter tabs with optional toolbar controls.",
   },
   {
     id: "working",
     label: "Active strip",
     shortLabel: "Active",
     scopeTag: "Tree mode",
-    description:
-      "Live working and needs-you threads collected into a quick strip.",
+    description: "Live working and needs-you threads collected into a quick strip.",
   },
   {
     id: "snoozed",
@@ -121,16 +118,11 @@ const FORM_LABELS_BY_ID: Readonly<
   },
 };
 
-export function sidebarSectionFormLabel(
-  id: SidebarSectionId,
-  form: SidebarSectionForm,
-): string {
+export function sidebarSectionFormLabel(id: SidebarSectionId, form: SidebarSectionForm): string {
   return FORM_LABELS_BY_ID[id]?.[form] ?? form;
 }
 
-export function sidebarSectionForms(
-  id: SidebarSectionId,
-): readonly SidebarSectionForm[] {
+export function sidebarSectionForms(id: SidebarSectionId): readonly SidebarSectionForm[] {
   return SIDEBAR_SECTION_FORMS_MAP[id] ?? [];
 }
 
@@ -142,13 +134,8 @@ const FALLBACK_SECTION_DEFINITION: SidebarSectionDefinition = {
   description: "Top Features | Projects switcher and Feature cockpit surface.",
 };
 
-export function sidebarSectionMeta(
-  id: SidebarSectionId,
-): SidebarSectionDefinition {
-  return (
-    SIDEBAR_SECTIONS.find((section) => section.id === id) ??
-    FALLBACK_SECTION_DEFINITION
-  );
+export function sidebarSectionMeta(id: SidebarSectionId): SidebarSectionDefinition {
+  return SIDEBAR_SECTIONS.find((section) => section.id === id) ?? FALLBACK_SECTION_DEFINITION;
 }
 
 export interface SidebarSectionToken {
@@ -161,9 +148,7 @@ export type SidebarSectionLayout = Readonly<
 >;
 
 type MutableSectionLayout = Record<SidebarSectionZone, SidebarSectionToken[]>;
-type DefaultStoredSectionLayout = Readonly<
-  Record<SidebarSectionZone, readonly string[]>
->;
+type DefaultStoredSectionLayout = Readonly<Record<SidebarSectionZone, readonly string[]>>;
 
 export const DEFAULT_STORED_SECTION_LAYOUT: DefaultStoredSectionLayout = {
   top: ["featuresSwitch:always", "pinned:all-groups", "groupTabs:always"],
@@ -184,9 +169,7 @@ function parseSectionToken(raw: string): SidebarSectionToken | null {
     return { id, form: null };
   }
   const matched =
-    rawForm !== undefined
-      ? allowed.find((candidate) => candidate === rawForm)
-      : undefined;
+    rawForm !== undefined ? allowed.find((candidate) => candidate === rawForm) : undefined;
   return {
     id,
     form: matched ?? allowed[0] ?? null,
@@ -245,8 +228,7 @@ export function resolveSidebarSectionLayout(
   return layout;
 }
 
-export const DEFAULT_SIDEBAR_SECTION_LAYOUT: SidebarSectionLayout =
-  resolveSidebarSectionLayout({});
+export const DEFAULT_SIDEBAR_SECTION_LAYOUT: SidebarSectionLayout = resolveSidebarSectionLayout({});
 
 function toStoredZones(layout: SidebarSectionLayout): StoredSidebarSectionLayout {
   return {
@@ -274,9 +256,7 @@ export function storedSidebarSectionLayout(
   layout: SidebarSectionLayout,
   defaults: DefaultStoredSectionLayout = DEFAULT_STORED_SECTION_LAYOUT,
 ): StoredSidebarSectionLayout {
-  return isDefaultSidebarSectionLayout(layout, defaults)
-    ? {}
-    : toStoredZones(layout);
+  return isDefaultSidebarSectionLayout(layout, defaults) ? {} : toStoredZones(layout);
 }
 
 /** Validates and normalizes untrusted stored macro section layout objects. */
@@ -307,9 +287,7 @@ export function sameStoredSidebarSectionLayout(
 ): boolean {
   const a = toStoredZones(resolveSidebarSectionLayout(left));
   const b = toStoredZones(resolveSidebarSectionLayout(right));
-  return SIDEBAR_SECTION_ZONES.every(
-    (zone) => (a[zone] ?? []).join() === (b[zone] ?? []).join(),
-  );
+  return SIDEBAR_SECTION_ZONES.every((zone) => (a[zone] ?? []).join() === (b[zone] ?? []).join());
 }
 
 export function findSidebarSectionPlacement(
@@ -346,6 +324,19 @@ export function sidebarSectionForm(
   return findSidebarSectionPlacement(layout, id).token.form;
 }
 
+function mapZones(
+  layout: SidebarSectionLayout,
+  mapper: (tokens: readonly SidebarSectionToken[]) => SidebarSectionToken[],
+): MutableSectionLayout {
+  return {
+    top: mapper(layout.top),
+    before: mapper(layout.before),
+    after: mapper(layout.after),
+    bottom: mapper(layout.bottom),
+    hidden: mapper(layout.hidden),
+  };
+}
+
 export function moveSidebarSection(
   layout: SidebarSectionLayout,
   id: SidebarSectionId,
@@ -353,16 +344,9 @@ export function moveSidebarSection(
   index: number,
 ): SidebarSectionLayout {
   const current = findSidebarSectionPlacement(layout, id);
-  const next: MutableSectionLayout = {
-    top: layout.top.filter((token) => token.id !== id),
-    before: layout.before.filter((token) => token.id !== id),
-    after: layout.after.filter((token) => token.id !== id),
-    bottom: layout.bottom.filter((token) => token.id !== id),
-    hidden: layout.hidden.filter((token) => token.id !== id),
-  };
+  const next = mapZones(layout, (tokens) => tokens.filter((token) => token.id !== id));
   const target = next[zone];
-  const clamped = Math.max(0, Math.min(index, target.length));
-  target.splice(clamped, 0, current.token);
+  target.splice(Math.max(0, Math.min(index, target.length)), 0, current.token);
   return next;
 }
 
@@ -376,13 +360,7 @@ export function setSidebarSectionForm(
   const current = findSidebarSectionPlacement(layout, id);
   if (current.token.form === form) return layout;
   const updated: SidebarSectionToken = { id, form };
-  return {
-    top: layout.top.map((t) => (t.id === id ? updated : t)),
-    before: layout.before.map((t) => (t.id === id ? updated : t)),
-    after: layout.after.map((t) => (t.id === id ? updated : t)),
-    bottom: layout.bottom.map((t) => (t.id === id ? updated : t)),
-    hidden: layout.hidden.map((t) => (t.id === id ? updated : t)),
-  };
+  return mapZones(layout, (tokens) => tokens.map((t) => (t.id === id ? updated : t)));
 }
 
 /** Toggle visibility of a macro section block, preserving/restoring its default zone when re-enabled. */
@@ -398,8 +376,7 @@ export function setSidebarSectionVisible(
     return moveSidebarSection(layout, id, "hidden", layout.hidden.length);
   }
   const def = findSidebarSectionPlacement(DEFAULT_SIDEBAR_SECTION_LAYOUT, id);
-  const restoreZone: SidebarSectionZone =
-    def.zone !== "hidden" ? def.zone : "before";
+  const restoreZone: SidebarSectionZone = def.zone !== "hidden" ? def.zone : "before";
   const restoreIndex =
     def.zone !== "hidden"
       ? Math.min(def.index, layout[restoreZone].length)
@@ -409,36 +386,25 @@ export function setSidebarSectionVisible(
 
 export type PinnedSectionScope = "off" | "all-groups" | "active-group";
 
-export function featuresSurfaceModeFromLayout(
+function readSectionChoice<A extends string, B extends string>(
   layout: SidebarSectionLayout,
-): "always" | "auto" | "off" {
-  const placement = findSidebarSectionPlacement(layout, "featuresSwitch");
+  id: SidebarSectionId,
+  altForm: A,
+  defaultForm: B,
+): "off" | A | B {
+  const placement = findSidebarSectionPlacement(layout, id);
   if (placement.zone === "hidden") return "off";
-  return placement.token.form === "auto" ? "auto" : "always";
+  return placement.token.form === altForm ? altForm : defaultForm;
 }
 
-export function pinnedScopeFromLayout(
-  layout: SidebarSectionLayout,
-): PinnedSectionScope {
-  const placement = findSidebarSectionPlacement(layout, "pinned");
-  if (placement.zone === "hidden") return "off";
-  return placement.token.form === "active-group"
-    ? "active-group"
-    : "all-groups";
-}
+export const featuresSurfaceModeFromLayout = (layout: SidebarSectionLayout) =>
+  readSectionChoice(layout, "featuresSwitch", "auto", "always");
 
-export function groupTabsVisibilityFromLayout(
-  layout: SidebarSectionLayout,
-): "off" | "always" | "with-groups" {
-  const placement = findSidebarSectionPlacement(layout, "groupTabs");
-  if (placement.zone === "hidden") return "off";
-  return placement.token.form === "with-groups" ? "with-groups" : "always";
-}
+export const pinnedScopeFromLayout = (layout: SidebarSectionLayout): PinnedSectionScope =>
+  readSectionChoice(layout, "pinned", "active-group", "all-groups");
 
-export function modeSwitcherStyleFromLayout(
-  layout: SidebarSectionLayout,
-): "off" | "full" | "compact" {
-  const placement = findSidebarSectionPlacement(layout, "modeSwitcher");
-  if (placement.zone === "hidden") return "off";
-  return placement.token.form === "compact" ? "compact" : "full";
-}
+export const groupTabsVisibilityFromLayout = (layout: SidebarSectionLayout) =>
+  readSectionChoice(layout, "groupTabs", "with-groups", "always");
+
+export const modeSwitcherStyleFromLayout = (layout: SidebarSectionLayout) =>
+  readSectionChoice(layout, "modeSwitcher", "compact", "full");

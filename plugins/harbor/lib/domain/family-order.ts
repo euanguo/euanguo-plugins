@@ -1,8 +1,7 @@
 import type { ThreadFamily } from "./inbox.ts";
+import { applyStoredRankOrder, spliceReorder, validOrderId } from "./manual-order.ts";
 
 export const MAX_ORDER_ROOTS = 500;
-const MAX_ID_LENGTH = 200;
-const SAFE_ID = /^[^\u0000-\u001F\u007F]+$/;
 
 export type FamilyOrderState = Readonly<Record<string, readonly string[]>>;
 
@@ -23,25 +22,20 @@ export function applyFamilyOrder(
   families: readonly ThreadFamily[],
   storedRootIds: readonly string[] | undefined,
 ): ThreadFamily[] {
-  if (storedRootIds === undefined || !validStoredIds(storedRootIds)) {
+  if (storedRootIds === undefined || !validExactOrder(storedRootIds)) {
     return [...families];
   }
-  const rank = new Map(storedRootIds.map((id, index) => [id, index]));
-  const orderedPartition = (partition: readonly ThreadFamily[]) =>
-    [...partition].sort((left, right) => {
-      const leftRank = rank.get(left.root.id);
-      const rightRank = rank.get(right.root.id);
-      if (leftRank !== undefined || rightRank !== undefined) {
-        return (
-          (leftRank ?? storedRootIds.length + families.indexOf(left)) -
-          (rightRank ?? storedRootIds.length + families.indexOf(right))
-        );
-      }
-      return families.indexOf(left) - families.indexOf(right);
-    });
+  const indexMap = new Map(families.map((f, i) => [f, i]));
+  const sortPart = (part: readonly ThreadFamily[]) =>
+    applyStoredRankOrder(
+      part,
+      storedRootIds,
+      (f) => f.root.id,
+      (f) => indexMap.get(f) ?? 0,
+    );
   const pinned = families.filter((family) => family.root.isPinned);
   const unpinned = families.filter((family) => !family.root.isPinned);
-  return [...orderedPartition(pinned), ...orderedPartition(unpinned)];
+  return [...sortPart(pinned), ...sortPart(unpinned)];
 }
 
 export function moveProjectFamily({
@@ -66,27 +60,21 @@ export function moveProjectFamily({
   if (sourceProjectId !== projectId || targetProjectId !== projectId) {
     return { ok: false, reason: "cross-project" };
   }
-  if (![projectId, sourceRootId, targetRootId].every(validId)) {
+  if (![projectId, sourceRootId, targetRootId].every(validOrderId)) {
     return { ok: false, reason: "invalid-id" };
   }
   if (sourceRootId === targetRootId) return { ok: false, reason: "same-root" };
   if (!validExactOrder(rootIds) || !validPinnedPartition(rootIds, pinnedRootIds)) {
     return { ok: false, reason: "incomplete-order" };
   }
-  const sourceIndex = rootIds.indexOf(sourceRootId);
-  const targetIndex = rootIds.indexOf(targetRootId);
-  if (sourceIndex < 0 || targetIndex < 0) {
+  if (!rootIds.includes(sourceRootId) || !rootIds.includes(targetRootId)) {
     return { ok: false, reason: "missing-root" };
   }
   const pinned = new Set(pinnedRootIds);
   if (pinned.has(sourceRootId) !== pinned.has(targetRootId)) {
     return { ok: false, reason: "pinned-boundary" };
   }
-  const order = [...rootIds];
-  order.splice(sourceIndex, 1);
-  const currentTargetIndex = order.indexOf(targetRootId);
-  order.splice(currentTargetIndex + (position === "after" ? 1 : 0), 0, sourceRootId);
-  return { ok: true, order };
+  return { ok: true, order: spliceReorder(rootIds, sourceRootId, targetRootId, position) };
 }
 
 export function keyboardFamilyMove(
@@ -114,14 +102,8 @@ export function keyboardFamilyMove(
 
 function validExactOrder(ids: readonly string[]): boolean {
   return (
-    ids.length <= MAX_ORDER_ROOTS &&
-    ids.every(validId) &&
-    new Set(ids).size === ids.length
+    ids.length <= MAX_ORDER_ROOTS && ids.every(validOrderId) && new Set(ids).size === ids.length
   );
-}
-
-function validStoredIds(ids: readonly string[]): boolean {
-  return validExactOrder(ids);
 }
 
 function validPinnedPartition(
@@ -131,16 +113,5 @@ function validPinnedPartition(
   if (!validExactOrder(pinnedRootIds)) return false;
   const pinned = new Set(pinnedRootIds);
   if (pinnedRootIds.some((id) => !rootIds.includes(id))) return false;
-  return rootIds.every(
-    (id, index) => (index < pinnedRootIds.length) === pinned.has(id),
-  );
-}
-
-function validId(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= MAX_ID_LENGTH &&
-    value.trim() === value &&
-    SAFE_ID.test(value)
-  );
+  return rootIds.every((id, index) => index < pinnedRootIds.length === pinned.has(id));
 }

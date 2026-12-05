@@ -1,19 +1,19 @@
-import {
-  type DragEvent,
-  memo,
-} from "react";
-import {
-  experimental_useSidebarThreadSplit as useSidebarThreadSplit,
-} from "@get-bb/plugin-sdk/app";
+import { type DragEvent, memo } from "react";
+import { experimental_useSidebarThreadSplit as useSidebarThreadSplit } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-ui/icon";
 import { DiscCluster } from "@/components/inbox/disc";
-import { clearDropIndicator, parseDraggedFamily, setDropIndicator } from "@/components/inbox/drop-indicator";
+import {
+  clearDropIndicator,
+  dropEdgePosition,
+  parseDraggedFamily,
+  setDropIndicator,
+} from "@/components/inbox/drop-indicator";
 import {
   FamilyStatusIcon,
   STATE_CHIP_CLASS,
   familyStatusColor,
 } from "@/components/inbox/family-status";
-import { ProviderGlyph } from "@/components/inbox/provider-glyph";
+import { ProviderGlyph, type ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import { useRowReveal } from "@/components/inbox/row-actions";
 import { ParkButton, PinButton } from "@/components/inbox/row-controls";
 import {
@@ -27,26 +27,14 @@ import {
 import { StatusOrTime } from "@/components/inbox/status-slot";
 import { ChildThreadRow } from "@/components/inbox/thread-child-row";
 import { ThreadRowMenu } from "@/components/inbox/thread-menu-items";
-import {
-  ThreadRowLines,
-  type ThreadRowTokenSlots,
-} from "@/components/inbox/thread-row-lines";
+import { ThreadRowLines, type ThreadRowTokenSlots } from "@/components/inbox/thread-row-lines";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
-import {
-  useTreeActions,
-  useTreeLiveState,
-} from "@/components/inbox/tree-row-handlers-context";
+import { useTreeActions, useTreeLiveState } from "@/components/inbox/tree-row-handlers-context";
 import { HarborTooltip } from "@/components/ui/tooltip";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useThreadCardModel } from "@/hooks/use-thread-card-model";
-import {
-  familyStatusPresentation,
-  familyTitleClass,
-} from "@/lib/domain/family-status";
-import {
-  type ThreadFamily,
-  threadDisplayTitle,
-} from "@/lib/domain/inbox";
+import { familyStatusPresentation, familyTitleClass } from "@/lib/domain/family-status";
+import { type ThreadFamily, threadDisplayTitle } from "@/lib/domain/inbox";
 import { resolveSnoozePresets } from "@/lib/domain/lifecycle";
 import { PINNED_DRAG_TYPE, encodeDraggedPinned } from "@/lib/domain/pinned";
 import {
@@ -106,9 +94,7 @@ export const ThreadCard = memo(function ThreadCard({
     workspaceChanges,
   } = live;
   const reorderEnabled = pinned ? pinnedReorderEnabled : familyReorderEnabled;
-  const reorderDisabledReason = pinned
-    ? pinnedReorderDisabledReason
-    : familyReorderDisabledReason;
+  const reorderDisabledReason = pinned ? pinnedReorderDisabledReason : familyReorderDisabledReason;
   const canPark = lifecycle.canPark(thread);
   const selected = selectedRootIds.has(thread.id);
   const eligibility = bulkEligibility(family, activeThreadId);
@@ -116,24 +102,18 @@ export const ThreadCard = memo(function ThreadCard({
     ? null
     : BULK_PROTECTION_LABELS[eligibility.reason];
   const envId = thread.environment?.id ?? null;
-  const pullRequest =
-    envId === null ? null : (pullRequests.get(envId) ?? null);
-  const changes =
-    envId === null ? null : changeCountFor(workspaceChanges, [envId]);
+  const pullRequest = envId === null ? null : (pullRequests.get(envId) ?? null);
+  const changes = envId === null ? null : changeCountFor(workspaceChanges, [envId]);
   const hasConflict = envId !== null && activeConflictEnvIds.has(envId);
   const projectIdentity = projectById?.get(projectId);
   const resolvedHostName =
     thread.host?.name ??
-    (thread.host?.id !== undefined
-      ? hostNameById?.get(thread.host.id)
-      : undefined) ??
+    (thread.host?.id !== undefined ? hostNameById?.get(thread.host.id) : undefined) ??
     null;
-  const hostMeta =
-    thread.host?.id !== undefined ? (hostsById?.[thread.host.id] ?? null) : null;
+  const hostMeta = thread.host?.id !== undefined ? (hostsById?.[thread.host.id] ?? null) : null;
   const onSettle = () => lifecycle.settle(thread.id);
   const onSnooze = (until: number) => lifecycle.snooze(thread.id, until);
-  const onToggleSelected = (intent: RootSelectionIntent) =>
-    onToggleRoot(thread.id, intent);
+  const onToggleSelected = (intent: RootSelectionIntent) => onToggleRoot(thread.id, intent);
   const onMoveByKeyboard = (direction: -1 | 1) =>
     pinned
       ? onPinnedKeyboardMove(thread.id, direction)
@@ -159,11 +139,10 @@ export const ThreadCard = memo(function ThreadCard({
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     }
-    const bounds = event.currentTarget.getBoundingClientRect();
     setDropIndicator(
       "family",
       event.currentTarget,
-      event.clientY < bounds.top + bounds.height / 2 ? "before" : "after",
+      dropEdgePosition(event.currentTarget, event.clientY),
     );
   };
   const onReorderDrop = (event: DragEvent<HTMLLIElement>) => {
@@ -171,17 +150,14 @@ export const ThreadCard = memo(function ThreadCard({
     if (pinned) return;
     event.preventDefault();
     event.stopPropagation();
-    const dragged = parseDraggedFamily(
-      event.dataTransfer.getData("application/x-harbor-family"),
-    );
+    const dragged = parseDraggedFamily(event.dataTransfer.getData("application/x-harbor-family"));
     if (dragged === null) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
     onReorder({
       sourceProjectId: dragged.projectId,
       sourceRootId: dragged.rootId,
       targetProjectId: projectId,
       targetRootId: thread.id,
-      position: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after",
+      position: dropEdgePosition(event.currentTarget, event.clientY),
     });
   };
 
@@ -252,23 +228,15 @@ export const ThreadCard = memo(function ThreadCard({
   const childChipLabel = selectionMode
     ? `${childThreads.length} child threads; exit selection mode to ${expanded ? "hide" : "show"}${childProviderNames ? `; providers: ${childProviderNames}` : ""}`
     : childDisclosureLabel;
-  const togglePin = () =>
-    void actions.setPinned(thread.id, !thread.isPinned);
+  const togglePin = () => void actions.setPinned(thread.id, !thread.isPinned);
 
   const actionsOverlay = rowActionsRevealed ? (
     <span
       data-harbor-root-actions=""
-      className={cn(
-        interactiveTokenClass,
-        "flex shrink-0 items-center gap-0.5 whitespace-nowrap",
-      )}
+      className={cn(interactiveTokenClass, "flex shrink-0 items-center gap-0.5 whitespace-nowrap")}
     >
       {!showRootPin ? null : (
-        <PinButton
-          pinned={thread.isPinned}
-          onToggle={togglePin}
-          className="mr-0"
-        />
+        <PinButton pinned={thread.isPinned} onToggle={togglePin} className="mr-0" />
       )}
       {showRootSnoozeAction || showRootSettleAction ? (
         <span data-harbor-park-actions="" className="flex items-center gap-0.5">
@@ -286,12 +254,7 @@ export const ThreadCard = memo(function ThreadCard({
             />
           ) : null}
           {showRootSettleAction ? (
-            <ParkButton
-              tone="settle"
-              label="Settle thread"
-              icon="Archive"
-              onActivate={onSettle}
-            />
+            <ParkButton tone="settle" label="Settle thread" icon="Archive" onActivate={onSettle} />
           ) : null}
         </span>
       ) : null}
@@ -356,10 +319,7 @@ export const ThreadCard = memo(function ThreadCard({
       </span>
     ),
     time: showRootTime ? (
-      <span
-        data-harbor-root-time=""
-        className="flex h-4 shrink-0 items-center whitespace-nowrap"
-      >
+      <span data-harbor-root-time="" className="flex h-4 shrink-0 items-center whitespace-nowrap">
         <StatusOrTime
           thread={thread}
           now={now}
@@ -417,10 +377,7 @@ export const ThreadCard = memo(function ThreadCard({
     pullRequest:
       showPrElement && pullRequest !== null ? (
         <span className={interactiveTokenClass}>
-          <PullRequestMetadata
-            pullRequest={pullRequest}
-            interactive={!selectionMode}
-          />
+          <PullRequestMetadata pullRequest={pullRequest} interactive={!selectionMode} />
         </span>
       ) : null,
     subagents: showSubagentElement ? (
@@ -436,22 +393,12 @@ export const ThreadCard = memo(function ThreadCard({
         >
           <DiscCluster threads={childThreads} compact />
           <span className="tabular-nums">{childThreads.length}</span>
-          <span className="sr-only">
-            {" "}
-            child thread{childThreads.length === 1 ? "" : "s"}
-          </span>
+          <span className="sr-only"> child thread{childThreads.length === 1 ? "" : "s"}</span>
           {showProviderElement ? (
-            <span className="flex items-center -space-x-0.5">
-              {childProviderIds.map((providerId) => (
-                <ProviderGlyph
-                  key={providerId}
-                  providerId={providerId}
-                  provider={providerInfoById.get(providerId)}
-                  className="size-3"
-                  interactive={false}
-                />
-              ))}
-            </span>
+            <ChildProviderCluster
+              providerIds={childProviderIds}
+              providerInfoById={providerInfoById}
+            />
           ) : null}
         </span>
       ) : (
@@ -480,17 +427,10 @@ export const ThreadCard = memo(function ThreadCard({
             <DiscCluster threads={childThreads} compact />
             <span className="tabular-nums">{childThreads.length}</span>
             {showProviderElement ? (
-              <span className="flex items-center -space-x-0.5">
-                {childProviderIds.map((providerId) => (
-                  <ProviderGlyph
-                    key={providerId}
-                    providerId={providerId}
-                    provider={providerInfoById.get(providerId)}
-                    className="size-3"
-                    interactive={false}
-                  />
-                ))}
-              </span>
+              <ChildProviderCluster
+                providerIds={childProviderIds}
+                providerInfoById={providerInfoById}
+              />
             ) : null}
             <Icon
               name="ChevronDown"
@@ -524,9 +464,7 @@ export const ThreadCard = memo(function ThreadCard({
           ? `${selected ? "Deselect" : "Select"} ${title}`
           : `${title} cannot be selected: ${selectionDisabledReason}`
       }
-      aria-describedby={
-        selectionDisabledReason === null ? selectionHintId : undefined
-      }
+      aria-describedby={selectionDisabledReason === null ? selectionHintId : undefined}
       title={selectionDisabledReason ?? "Shift+click to select a range"}
       disabled={selectionDisabledReason !== null}
       onClick={(event) => {
@@ -535,9 +473,7 @@ export const ThreadCard = memo(function ThreadCard({
       onChange={(event) => {
         onToggleSelected({
           selected: event.currentTarget.checked,
-          shiftKey:
-            "shiftKey" in event.nativeEvent &&
-            event.nativeEvent.shiftKey === true,
+          shiftKey: "shiftKey" in event.nativeEvent && event.nativeEvent.shiftKey === true,
         });
       }}
       className={cn(
@@ -573,9 +509,7 @@ export const ThreadCard = memo(function ThreadCard({
           className={cn(
             "group/root @container relative flex min-w-0 flex-col justify-center overflow-hidden rounded-md pl-1.5 pr-2 transition-colors duration-150 ease-out motion-reduce:transition-none",
             compactRow ? "min-h-6.5 py-0.5" : "min-h-[2.625rem] py-1",
-            rootIsActive
-              ? "bg-sidebar-accent"
-              : "hover:bg-sidebar-accent/60",
+            rootIsActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
             !rootIsActive && layout !== null && "bg-sidebar-accent/30",
           )}
         >
@@ -588,15 +522,9 @@ export const ThreadCard = memo(function ThreadCard({
                   ? `${selected ? "Deselect" : "Select"} ${title}`
                   : `${title} cannot be selected: ${selectionDisabledReason}`
               }
-              aria-pressed={
-                selectionDisabledReason === null ? selected : undefined
-              }
-              aria-describedby={
-                selectionDisabledReason === null ? selectionHintId : undefined
-              }
-              title={
-                selectionDisabledReason ?? "Shift+click to select a range"
-              }
+              aria-pressed={selectionDisabledReason === null ? selected : undefined}
+              aria-describedby={selectionDisabledReason === null ? selectionHintId : undefined}
+              title={selectionDisabledReason ?? "Shift+click to select a range"}
               disabled={selectionDisabledReason !== null}
               onClick={(event) => {
                 onToggleSelected({
@@ -606,9 +534,7 @@ export const ThreadCard = memo(function ThreadCard({
               }}
               className={cn(
                 "absolute inset-0 z-[1] rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                selectionDisabledReason === null
-                  ? "cursor-pointer"
-                  : "cursor-not-allowed",
+                selectionDisabledReason === null ? "cursor-pointer" : "cursor-not-allowed",
               )}
             />
           ) : (
@@ -638,10 +564,7 @@ export const ThreadCard = memo(function ThreadCard({
           className={cn(
             "ml-3 transition-colors duration-150 ease-out motion-reduce:transition-none sm:ml-[14px]",
             expanded && "border-l-[1.5px] pb-0.5 pl-2 sm:pl-3",
-            expanded &&
-              (waitingForAgents
-                ? "border-current"
-                : "border-sidebar-border"),
+            expanded && (waitingForAgents ? "border-current" : "border-sidebar-border"),
           )}
           style={
             expanded && waitingForAgents
@@ -670,3 +593,25 @@ export const ThreadCard = memo(function ThreadCard({
     </ThreadRowMenu>
   );
 });
+
+function ChildProviderCluster({
+  providerIds,
+  providerInfoById,
+}: {
+  readonly providerIds: readonly string[];
+  readonly providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
+}) {
+  return (
+    <span className="flex items-center -space-x-0.5">
+      {providerIds.map((providerId) => (
+        <ProviderGlyph
+          key={providerId}
+          providerId={providerId}
+          provider={providerInfoById.get(providerId)}
+          className="size-3"
+          interactive={false}
+        />
+      ))}
+    </span>
+  );
+}

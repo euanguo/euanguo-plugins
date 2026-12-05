@@ -9,34 +9,37 @@ import {
 import type { harborRpcContract } from "@/server/contract";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import type { HarborViewStateApi } from "@/components/inbox/view-state-context";
-import { useAppearance } from "@/hooks/use-appearance";
-import { useGroups } from "@/hooks/use-groups";
-
-import { useFeatures, type FeaturesApi } from "@/hooks/use-features";
+import {
+  useAppearance,
+  useGroups,
+  useLifecycle,
+  useProjectColors,
+  useProjectIcons,
+  useRepoFacts,
+  useSettledThreads,
+  useSidebarPresets,
+  useViewPreferences,
+  useWorkspacePaths,
+  type LifecycleApi,
+  type SidebarPresetsApi,
+  type ViewPreferencesApi,
+} from "@/hooks/use-harbor-state";
+import {
+  useFeatures,
+  useHarborOrder,
+  type FeaturesApi,
+  type HarborOrderApi,
+} from "@/hooks/use-harbor-mutations";
 import { useInboxViewState } from "@/hooks/use-inbox-view-state";
-import { useLifecycle, type LifecycleApi } from "@/hooks/use-lifecycle";
-import { useHarborOrder, type HarborOrderApi } from "@/hooks/use-harbor-order";
 import { useNewThread, type NewThreadApi } from "@/hooks/use-new-thread";
-import { useProjectColors } from "@/hooks/use-project-colors";
-import { useProjectIcons } from "@/hooks/use-project-icons";
-import { useRepoFacts } from "@/hooks/use-repo-facts";
-import { useSettledThreads } from "@/hooks/use-settled-threads";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useThreadView } from "@/hooks/use-thread-view";
-import { useViewPreferences, type ViewPreferencesApi } from "@/hooks/use-view-preferences";
-import { useSidebarPresets, type SidebarPresetsApi } from "@/hooks/use-sidebar-presets";
 import { useWorkingSince } from "@/hooks/use-working-since";
-import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import { useWorkspacePullRequests } from "@/lib/ui/workspace-pull-requests";
-import {
-  mergeSettledThreads,
-} from "@/lib/domain/settled-threads";
+import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { threadViewNotice } from "@/lib/domain/thread-snapshot";
 import type { HarborViewState } from "@/lib/ui/view-state";
-import type {
-  UnseenOwnedWorkspace,
-  WorkspaceOwnershipMap,
-} from "@/lib/domain/workspace-ownership";
+import type { UnseenOwnedWorkspace, WorkspaceOwnershipMap } from "@/lib/domain/workspace-ownership";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
 import type { WorkingSince } from "@/lib/ui/working-since";
 
@@ -62,9 +65,7 @@ export interface InboxSources {
   readonly paths: ReturnType<typeof useWorkspacePaths>;
   readonly repoFacts: ReturnType<typeof useRepoFacts>;
   readonly workspaceOwnership: WorkspaceOwnershipMap | undefined;
-  readonly unseenWorkspaces:
-    | Readonly<Record<string, readonly UnseenOwnedWorkspace[]>>
-    | undefined;
+  readonly unseenWorkspaces: Readonly<Record<string, readonly UnseenOwnedWorkspace[]>> | undefined;
   readonly viewStateStore: ReturnType<typeof useInboxViewState>;
   readonly viewState: HarborViewState;
   readonly viewStateApi: HarborViewStateApi;
@@ -90,10 +91,7 @@ export function useInboxSources(input: {
   const rpc = useRpc<typeof harborRpcContract>();
   const { preferences, set: setAppearance } = useAppearance();
   const { overrides: projectColorOverrides } = useProjectColors();
-  const projectIds = useMemo(
-    () => projects.map((project) => project.id),
-    [projects],
-  );
+  const projectIds = useMemo(() => projects.map((project) => project.id), [projects]);
   const { icons: projectIcons } = useProjectIcons({
     projectIds,
     enabled: preferences.autoProjectIcons,
@@ -103,20 +101,16 @@ export function useInboxSources(input: {
   const paths = useWorkspacePaths();
   const repoFacts = useRepoFacts();
   const workspaceOwnership =
-    preferences.workspaceOwnership === "filesystem"
-      ? repoFacts.workspaceOwnership
-      : undefined;
+    preferences.workspaceOwnership === "filesystem" ? repoFacts.workspaceOwnership : undefined;
   const unseenWorkspaces =
-    workspaceOwnership === undefined ||
-    !preferences.showUnregisteredWorktrees
+    workspaceOwnership === undefined || !preferences.showUnregisteredWorktrees
       ? undefined
       : repoFacts.unseenWorkspaces;
   const environmentIds = useMemo(
     () => [
       ...new Set(
         hostThreads.flatMap((thread) =>
-          thread.environment?.id === undefined ||
-          thread.environment?.id === null
+          thread.environment?.id === undefined || thread.environment?.id === null
             ? []
             : [thread.environment.id],
         ),
@@ -127,8 +121,7 @@ export function useInboxSources(input: {
   const pullRequests = useWorkspacePullRequests(environmentIds);
   const viewStateStore = useInboxViewState();
   const sidebarActions = useThreadActions();
-  const { threads: settledThreads, rowsPending: settledRowsPending } =
-    useSettledThreads(input.now);
+  const { threads: settledThreads, rowsPending: settledRowsPending } = useSettledThreads(input.now);
   const threads = useMemo(
     () => mergeSettledThreads(hostThreads, settledThreads),
     [hostThreads, settledThreads],
@@ -144,9 +137,7 @@ export function useInboxSources(input: {
   const order = useHarborOrder();
   const viewPreferences = useViewPreferences();
   const sidebarPresets = useSidebarPresets();
-  const providerInfoById = useMemo<
-    ReadonlyMap<string, ProviderGlyphInfo>
-  >(
+  const providerInfoById = useMemo<ReadonlyMap<string, ProviderGlyphInfo>>(
     () =>
       new Map(
         providers.map((provider) => [

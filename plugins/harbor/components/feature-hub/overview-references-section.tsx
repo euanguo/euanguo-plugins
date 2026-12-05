@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import {
   MAX_REF_ID_LENGTH,
   MAX_REF_TITLE_LENGTH,

@@ -27,10 +27,7 @@ export function setDropIndicator(
     clearDropIndicator(channel);
     activeTargets.set(channel, element);
     const onDragLeave = (leaveEvent: globalThis.DragEvent) => {
-      if (
-        leaveEvent.relatedTarget instanceof Node &&
-        element.contains(leaveEvent.relatedTarget)
-      ) {
+      if (leaveEvent.relatedTarget instanceof Node && element.contains(leaveEvent.relatedTarget)) {
         return;
       }
       clearDropIndicator(channel);
@@ -47,29 +44,46 @@ export function setDropIndicator(
   }
   element.setAttribute("data-harbor-drop-position", position);
   element.style.boxShadow =
-    position === "before"
-      ? "inset 0 2px 0 0 var(--primary)"
-      : "inset 0 -2px 0 0 var(--primary)";
+    position === "before" ? "inset 0 2px 0 0 var(--primary)" : "inset 0 -2px 0 0 var(--primary)";
 }
 
-export function parseDraggedFamily(
+/** Resolves whether a pointer Y coordinate falls in the upper or lower half of `element`. */
+export function dropEdgePosition(element: Element, clientY: number): "before" | "after" {
+  const bounds = element.getBoundingClientRect();
+  return clientY >= bounds.top + bounds.height / 2 ? "after" : "before";
+}
+
+function parseDragPayload<K extends string>(
   raw: string,
-): { projectId: string; rootId: string } | null {
-  if (raw.length === 0 || raw.length > 1_000) return null;
+  maxLength: number,
+  keys: readonly K[],
+): Record<K, string> | null {
+  if (raw.length === 0 || raw.length > maxLength) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("projectId" in parsed) ||
-      !("rootId" in parsed) ||
-      typeof parsed.projectId !== "string" ||
-      typeof parsed.rootId !== "string"
-    ) {
-      return null;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const out = {} as Record<K, string>;
+    for (const key of keys) {
+      const value = (parsed as Record<string, unknown>)[key];
+      if (typeof value !== "string") return null;
+      out[key] = value;
     }
-    return { projectId: parsed.projectId, rootId: parsed.rootId };
+    return out;
   } catch {
     return null;
   }
+}
+
+export function parseDraggedFamily(raw: string): { projectId: string; rootId: string } | null {
+  return parseDragPayload(raw, 1_000, ["projectId", "rootId"]);
+}
+
+export function parseDraggedProject(raw: string): { projectId: string } | null {
+  return parseDragPayload(raw, 500, ["projectId"]);
+}
+
+export function parseDraggedWorkspace(
+  raw: string,
+): { projectId: string; workspaceKey: string } | null {
+  return parseDragPayload(raw, 500, ["projectId", "workspaceKey"]);
 }

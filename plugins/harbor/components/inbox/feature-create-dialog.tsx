@@ -1,48 +1,29 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PluginSidebarProject } from "@get-bb/plugin-sdk/app";
-
 import { FeatureCreatePresetBar } from "@/components/inbox/feature-create-preset-bar";
 import { FeatureCreateWorkspaceImport } from "@/components/inbox/feature-create-workspace-import";
-import { RepositoryPicker } from "@/components/inbox/repository-picker";
+import {
+  RepoPickAndRoleSection,
+  validateBranchMapError,
+  validateFeatureSlugError,
+} from "@/components/inbox/inbox-dialog-shell";
 import { RepositoryResultsModal } from "@/components/inbox/repository-results";
-import { RepoRoleBranchList } from "@/components/inbox/repo-role-branch-list";
 import { Checkbox } from "@bb-ui/checkbox";
 import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { Field } from "@/components/ui/control";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
 import { useFeatureCockpitMutations, useFeaturePresets } from "@/hooks/use-feature-cockpit";
-import type { FeaturesApi, RepositoryResult } from "@/hooks/use-features";
+import type { FeaturesApi, RepositoryResult } from "@/hooks/use-harbor-mutations";
 import {
   asciiSlug,
   featureBranch,
   generateDraftFeatureName,
-  validFeatureSlug,
   type Feature,
 } from "@/lib/domain/features";
-import { validBranchName } from "@/lib/domain/feature-materialize";
 import type { FeaturePreset } from "@/lib/domain/feature-presets";
-
-function RerollIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-3.5"
-      aria-hidden
-    >
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M8 16H3v5" />
-    </svg>
-  );
-}
 
 export function FeatureCreateDialog({
   open,
@@ -62,9 +43,10 @@ export function FeatureCreateDialog({
   const startChatId = useId();
   const discussFirstId = useId();
   const takenNames = useMemo(() => new Set(existingNames), [existingNames]);
-  const takenNamesRef = useRef(takenNames);
-  takenNamesRef.current = takenNames;
+  const takenRef = useRef(takenNames);
+  takenRef.current = takenNames;
   const wasOpenRef = useRef(false);
+
   const [name, setName] = useState("");
   const [draftName, setDraftName] = useState(() => generateDraftFeatureName());
   const [discussFirst, setDiscussFirst] = useState(true);
@@ -79,19 +61,23 @@ export function FeatureCreateDialog({
   const [importOpen, setImportOpen] = useState(false);
   const [workspacePath, setWorkspacePath] = useState("");
   const [unmatchedPaths, setUnmatchedPaths] = useState<string[]>([]);
+  const [results, setResults] = useState<{
+    feature: Feature;
+    repositories: readonly RepositoryResult[];
+  } | null>(null);
+
   const task = useDialogTask<unknown>();
   const presetsQuery = useFeaturePresets(open);
   const { savePreset, deletePreset, importWorkspace } = useFeatureCockpitMutations();
   const busy = task.busy;
   const resetTask = task.reset;
-  const [results, setResults] = useState<{ feature: Feature; repositories: readonly RepositoryResult[] } | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
     setName("");
-    setDraftName(generateDraftFeatureName(takenNamesRef.current));
+    setDraftName(generateDraftFeatureName(takenRef.current));
     setDiscussFirst(true);
     setSlug("");
     setBaseBranch("");
@@ -108,34 +94,18 @@ export function FeatureCreateDialog({
     setResults(null);
   }, [open, resetTask]);
 
-  const effectiveName = name.trim().length > 0 ? name.trim() : draftName;
+  const effectiveName = name.trim() || draftName;
   const defaultRole: "worktree" | "ref" = discussFirst ? "ref" : "worktree";
-  const roleOf = (projectId: string): "worktree" | "ref" => roles[projectId] ?? defaultRole;
+  const roleOf = (id: string): "worktree" | "ref" => roles[id] ?? defaultRole;
   const hasWritableRepo = repositories.some((id) => roleOf(id) === "worktree");
   const showBranchOptions = !discussFirst || hasWritableRepo;
 
   const suggested = asciiSlug(effectiveName);
-  const effectiveSlug = slug.trim().length > 0 ? slug.trim() : suggested.length >= 2 ? suggested : null;
-  const slugError =
-    showBranchOptions && slug.trim().length > 0 && !validFeatureSlug(slug.trim())
-      ? "Lowercase letters, digits and single dashes."
-      : null;
+  const effectiveSlug = slug.trim() || (suggested.length >= 2 ? suggested : null);
+  const slugError = validateFeatureSlugError(slug, showBranchOptions);
   const suggestedBranch = effectiveSlug === null ? "" : featureBranch(effectiveSlug);
-  const branchOf = (projectId: string) => branches[projectId] ?? suggestedBranch;
-  const branchError = repositories
-    .filter((id) => roleOf(id) !== "ref")
-    .map((id) => branchOf(id).trim())
-    .find((v) => v.length > 0 && !validBranchName(v));
-  const branchErrorText =
-    branchError === undefined ? null : `${branchError} is not a valid branch name.`;
-
-  const handleDiscussFirstToggle = (checked: boolean) => {
-    setDiscussFirst(checked);
-    const targetRole: "worktree" | "ref" = checked ? "ref" : "worktree";
-    setRoles(
-      Object.fromEntries(repositories.map((id) => [id, targetRole])),
-    );
-  };
+  const branchOf = (id: string) => branches[id] ?? suggestedBranch;
+  const branchErrorText = validateBranchMapError(repositories, roles, branchOf, defaultRole);
 
   const applyPreset = (preset: FeaturePreset) => {
     const known = new Set(projects.map((p) => p.id));
@@ -144,25 +114,22 @@ export function FeatureCreateDialog({
     setBaseBranch(preset.baseBranch ?? "");
     const nextRoles: Record<string, "worktree" | "ref"> = {};
     const nextBranches: Record<string, string> = {};
-    const templateSlug = effectiveSlug ?? asciiSlug(preset.name);
-    for (const repo of kept) {
-      nextRoles[repo.projectId] = repo.role;
-      if (repo.branchTemplate) {
-        nextBranches[repo.projectId] = templateSlug
-          ? repo.branchTemplate.replaceAll("{slug}", templateSlug)
-          : repo.branchTemplate;
-      }
+    const tSlug = effectiveSlug ?? asciiSlug(preset.name);
+    for (const r of kept) {
+      nextRoles[r.projectId] = r.role;
+      if (r.branchTemplate)
+        nextBranches[r.projectId] = tSlug
+          ? r.branchTemplate.replaceAll("{slug}", tSlug)
+          : r.branchTemplate;
     }
     setRoles(nextRoles);
     setBranches(nextBranches);
-    if (kept.length > 0) {
-      setDiscussFirst(kept.every((r) => r.role === "ref"));
-    }
+    if (kept.length > 0) setDiscussFirst(kept.every((r) => r.role === "ref"));
   };
 
   const handleSavePreset = () => {
     const clean = presetName.trim();
-    if (clean.length === 0 || repositories.length === 0) return;
+    if (!clean || repositories.length === 0) return;
     void task.run(async () => {
       await savePreset.mutate({
         name: clean,
@@ -182,7 +149,7 @@ export function FeatureCreateDialog({
   const handleImportWorkspace = (hostId: string, filePath: string) => {
     void task.run(async () => {
       const imported = await importWorkspace.mutate({ hostId, filePath });
-      if (name.trim().length === 0 && imported.name.trim().length > 0) setName(imported.name);
+      if (!name.trim() && imported.name.trim()) setName(imported.name);
       const matchedIds = imported.matched.map((item) => item.projectId);
       setRepositories(matchedIds);
       setRoles(Object.fromEntries(matchedIds.map((id) => [id, defaultRole])));
@@ -192,13 +159,12 @@ export function FeatureCreateDialog({
   };
 
   const create = () => {
-    if (slugError !== null || branchErrorText !== null || busy) return;
+    if (slugError || branchErrorText || busy) return;
     void task.run(async () => {
       const base = showBranchOptions ? baseBranch.trim() || null : null;
-      const customSlug = showBranchOptions && slug.trim().length > 0 ? slug.trim() : null;
       const created = await onCreate({
         name: effectiveName,
-        slug: customSlug,
+        slug: showBranchOptions && slug.trim() ? slug.trim() : null,
         baseBranch: base,
         repositories: repositories.map((projectId) => {
           const role = roleOf(projectId);
@@ -218,7 +184,7 @@ export function FeatureCreateDialog({
     }, "That did not work.");
   };
 
-  if (results !== null) {
+  if (results) {
     return (
       <RepositoryResultsModal
         open={open}
@@ -234,7 +200,9 @@ export function FeatureCreateDialog({
   return (
     <Modal
       open={open}
-      onClose={() => { if (!busy) onClose(); }}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
       title="New feature"
       subtitle="Start immediately with a draft name and read-only refs, or set up branches upfront."
       icon="Layers"
@@ -269,20 +237,18 @@ export function FeatureCreateDialog({
               }}
               className="min-w-0 flex-1"
             />
-            {name.trim().length === 0 ? (
+            {!name.trim() ? (
               <button
                 type="button"
                 disabled={busy}
                 aria-label="Generate random draft name"
                 title="Roll another draft name"
                 onClick={() =>
-                  setDraftName(
-                    generateDraftFeatureName(new Set([...takenNames, draftName])),
-                  )
+                  setDraftName(generateDraftFeatureName(new Set([...takenNames, draftName])))
                 }
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
-                <RerollIcon />
+                <Icon name="ArrowTurnBackward" className="size-3.5" aria-hidden />
               </button>
             ) : null}
           </div>
@@ -297,7 +263,11 @@ export function FeatureCreateDialog({
             id={discussFirstId}
             checked={discussFirst}
             disabled={busy}
-            onCheckedChange={(v) => handleDiscussFirstToggle(v === true)}
+            onCheckedChange={(v) => {
+              const c = v === true;
+              setDiscussFirst(c);
+              setRoles(Object.fromEntries(repositories.map((id) => [id, c ? "ref" : "worktree"])));
+            }}
             className="mt-0.5"
           />
           <span className="min-w-0 flex-1">
@@ -305,7 +275,10 @@ export function FeatureCreateDialog({
               Discuss first — link repos as read-only refs, branch after alignment
             </span>
             <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
-              Starts chat using <span className="font-medium text-foreground/85">{effectiveName}</span> with zero premature branches. Once aligned, ask the agent to update Feature Info or initialize worktrees in Feature Hub.
+              Starts chat using{" "}
+              <span className="font-medium text-foreground/85">{effectiveName}</span> with zero
+              premature branches. Once aligned, ask the agent to update Feature Info or initialize
+              worktrees in Feature Hub.
             </span>
           </span>
         </label>
@@ -339,8 +312,9 @@ export function FeatureCreateDialog({
                 "No Latin letters found for an auto slug; a short random slug will be generated unless specified."
               ) : (
                 <>
-                  Suggested branch <span className="font-mono text-foreground/80">{suggestedBranch}</span>; worktrees branch from{" "}
-                  {baseBranch.trim() || "default HEAD"}.
+                  Suggested branch{" "}
+                  <span className="font-mono text-foreground/80">{suggestedBranch}</span>; worktrees
+                  branch from {baseBranch.trim() || "default HEAD"}.
                 </>
               )}
             </p>
@@ -359,7 +333,9 @@ export function FeatureCreateDialog({
             onPresetNameChange={setPresetName}
             onApplyPreset={applyPreset}
             onSavePreset={handleSavePreset}
-            onDeletePreset={(id) => void deletePreset.mutate({ id }).then(() => presetsQuery.refetch())}
+            onDeletePreset={(id) =>
+              void deletePreset.mutate({ id }).then(() => presetsQuery.refetch())
+            }
           />
           <FeatureCreateWorkspaceImport
             dialogOpen={open}
@@ -371,46 +347,45 @@ export function FeatureCreateDialog({
             onImport={handleImportWorkspace}
           />
         </div>
+
         <Field label="Repositories (optional)">
-          <div className="grid min-w-0 gap-2">
-            <RepositoryPicker
-              projects={projects}
-              selected={repositories}
-              onChange={(next) => {
-                setRepositories(next);
-                setRoles((cur) => {
-                  const updated: Record<string, "worktree" | "ref"> = {};
-                  for (const id of next) updated[id] = cur[id] ?? defaultRole;
-                  return updated;
-                });
-                setBranches((cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => next.includes(id))));
-              }}
-              disabled={busy}
-              maxHeightClassName="max-h-40"
-            />
-            <RepoRoleBranchList
-              projectIds={repositories}
-              projects={projects}
-              roles={roles}
-              getBranch={branchOf}
-              placeholderBranch={suggestedBranch || "branch"}
-              disabled={busy}
-              listClassName="max-h-32"
-              onRoleChange={(id, choice) => {
-                const nextRoles = { ...roles, [id]: choice };
-                setRoles(nextRoles);
-                setDiscussFirst(
-                  repositories.length > 0 &&
-                    repositories.every((repoId) => (nextRoles[repoId] ?? defaultRole) === "ref"),
-                );
-              }}
-              onBranchChange={(id, val) => setBranches((cur) => ({ ...cur, [id]: val }))}
-            />
-            {branchErrorText === null ? null : <p className="text-2xs text-destructive">{branchErrorText}</p>}
-          </div>
+          <RepoPickAndRoleSection
+            projects={projects}
+            repositories={repositories}
+            roles={roles}
+            placeholderBranch={suggestedBranch || "branch"}
+            disabled={busy}
+            getBranch={branchOf}
+            branchErrorText={branchErrorText}
+            onSelectedChange={(next) => {
+              setRepositories(next);
+              setRoles((cur) => Object.fromEntries(next.map((id) => [id, cur[id] ?? defaultRole])));
+              setBranches((cur) =>
+                Object.fromEntries(Object.entries(cur).filter(([id]) => next.includes(id))),
+              );
+            }}
+            onRoleChange={(id, choice) => {
+              const nextRoles = { ...roles, [id]: choice };
+              setRoles(nextRoles);
+              setDiscussFirst(
+                repositories.length > 0 &&
+                  repositories.every((rid) => (nextRoles[rid] ?? defaultRole) === "ref"),
+              );
+            }}
+            onBranchChange={(id, val) => setBranches((cur) => ({ ...cur, [id]: val }))}
+          />
         </Field>
-        <label htmlFor={startChatId} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-          <Checkbox id={startChatId} checked={start} disabled={busy} onCheckedChange={(v) => setStart(v === true)} />
+
+        <label
+          htmlFor={startChatId}
+          className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+        >
+          <Checkbox
+            id={startChatId}
+            checked={start}
+            disabled={busy}
+            onCheckedChange={(v) => setStart(v === true)}
+          />
           Start a conversation in it
         </label>
       </div>

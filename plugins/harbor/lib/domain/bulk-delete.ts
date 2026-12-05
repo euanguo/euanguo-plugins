@@ -1,9 +1,11 @@
 import {
   MAX_BULK_DELETE_ROOTS,
-  type BulkDeleteFailedRoot,
-  type BulkDeleteIncludedRoot,
-  type BulkDeleteSkipReason,
-  type BulkDeleteSkippedRoot,
+} from "./constants.ts";
+import type {
+  BulkDeleteFailedRoot,
+  BulkDeleteIncludedRoot,
+  BulkDeleteSkipReason,
+  BulkDeleteSkippedRoot,
 } from "../schemas/sidebar.ts";
 
 export {

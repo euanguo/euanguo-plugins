@@ -22,9 +22,9 @@ import {
 } from "../../lib/domain/features.ts";
 import type { FeatureRefLinkStore } from "../../lib/stores/feature-ref-link-store.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
-import type { HostCall } from "./containers.ts";
 import {
   FeatureError,
+  type HostCall,
   PROBE_TIMEOUT_MS,
   SCAN_TIMEOUT_MS,
   type FeatureSnapshot,
@@ -73,16 +73,12 @@ export function createFeatureGitOps(input: {
     readonly hostId: string;
   }
 
-  const resolveFeatureRepos = async (
-    feature: Feature,
-  ): Promise<ResolvedCockpitRepo[]> => {
+  const resolveFeatureRepos = async (feature: Feature): Promise<ResolvedCockpitRepo[]> => {
     const resolved: ResolvedCockpitRepo[] = [];
     const seenPaths = new Set<string>();
     const seenDirectories = new Set<string>();
     const trackedRefs = new Set(
-      refLinks
-        .list(feature.id)
-        .map((link) => normalizeFeaturePath(link.sourcePath)),
+      refLinks.list(feature.id).map((link) => normalizeFeaturePath(link.sourcePath)),
     );
 
     // Check adopted external worktrees first so promoted worktrees remain
@@ -93,9 +89,7 @@ export function createFeatureGitOps(input: {
       .map(([envId]) => envId);
     const adoptedPaths = new Set<string>();
     if (adoptedIds.length > 0 && feature.hostId !== null) {
-      const envs = await bb.sdk.environments
-        .list({ limit: 1_000 })
-        .catch(() => []);
+      const envs = await bb.sdk.environments.list({ limit: 1_000 }).catch(() => []);
       for (const env of envs) {
         if (!adoptedIds.includes(env.id) || typeof env.path !== "string") {
           continue;
@@ -120,14 +114,13 @@ export function createFeatureGitOps(input: {
     for (const member of membersOf(feature.id)) {
       const targetNorm = normalizeFeaturePath(member.repositoryPath);
       const isAdopted = adoptedPaths.has(targetNorm);
-      const role: CockpitRepoRole =
-        isAdopted
-          ? "worktree"
-          : member.role === "ref" || trackedRefs.has(targetNorm)
-            ? "ref"
-            : member.role === "submodule"
-              ? "submodule"
-              : "worktree";
+      const role: CockpitRepoRole = isAdopted
+        ? "worktree"
+        : member.role === "ref" || trackedRefs.has(targetNorm)
+          ? "ref"
+          : member.role === "submodule"
+            ? "submodule"
+            : "worktree";
       const realNorm = isAdopted ? targetNorm : normalizeFeaturePath(member.path);
       if (
         seenDirectories.has(member.directory) ||
@@ -243,10 +236,7 @@ export function createFeatureGitOps(input: {
     const repos = await resolveFeatureRepos(feature);
     const target = repos.find((repo) => repo.directory === directory);
     if (target === undefined) {
-      throw new FeatureError(
-        `Repository "${directory}" is not part of this feature.`,
-        "not-found",
-      );
+      throw new FeatureError(`Repository "${directory}" is not part of this feature.`, "not-found");
     }
     return { feature, repo: target };
   };
@@ -298,14 +288,10 @@ export function createFeatureGitOps(input: {
   }) => {
     const { repo } = await requireMemberRepo(args.featureId, args.directory);
     if (repo.role === "ref") {
-      throw new FeatureError(
-        `${args.directory} is attached as a read-only reference.`,
-        "blocked",
-      );
+      throw new FeatureError(`${args.directory} is attached as a read-only reference.`, "blocked");
     }
     const answer = await call<
-      | { status: "pushed"; branch: string | null }
-      | { status: "failed"; message: string }
+      { status: "pushed"; branch: string | null } | { status: "failed"; message: string }
     >("pushRepoBranch", { path: repo.path }, repo.hostId, 60_000);
     if (answer.status === "failed") {
       throw new FeatureError(answer.message, "unavailable");
@@ -319,10 +305,7 @@ export function createFeatureGitOps(input: {
     readonly deletesBranches: boolean;
   }): Promise<FeatureHealthReport> => {
     const feature = requireFeature(args.featureId);
-    if (
-      feature.hostId !== null &&
-      getCached().memberScanFailures.includes(feature.hostId)
-    ) {
+    if (feature.hostId !== null && getCached().memberScanFailures.includes(feature.hostId)) {
       throw new FeatureError(
         `Could not reach ${feature.name}'s machine to verify git health.`,
         "unavailable",
@@ -365,14 +348,8 @@ export function createFeatureGitOps(input: {
     readonly filePath: string;
   }) => {
     const file = await call<
-      | { status: "ok"; content: string }
-      | { status: "failed"; message: string }
-    >(
-      "readCodeWorkspaceFile",
-      { path: args.filePath },
-      args.hostId,
-      PROBE_TIMEOUT_MS,
-    );
+      { status: "ok"; content: string } | { status: "failed"; message: string }
+    >("readCodeWorkspaceFile", { path: args.filePath }, args.hostId, PROBE_TIMEOUT_MS);
     if (file.status === "failed") {
       throw new FeatureError(file.message, "not-found");
     }

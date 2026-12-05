@@ -1,34 +1,73 @@
 // bb-plugin-harbor — a project-first replacement for bb's sidebar thread
 // list. Root threads keep a stable position and expand their child agents in
 // place, so activity changes state without moving the user's navigation.
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp,
+  type ExperimentalAppOverlayProps,
+  type ExperimentalThreadContextCardProps,
+  type ExperimentalThreadInfoProps,
+  type ExperimentalThreadTabProps,
+  type PluginNavPanelProps,
+  type PluginPendingInteractionProps,
+  type PluginSettingsSectionProps,
+} from "@get-bb/plugin-sdk/app";
 import "@/components/ui/semantic-tones.css";
+import { lazySlot } from "@/components/ui/lazy-slot";
 import { ThreadInbox } from "@/components/inbox/thread-inbox";
 import {
   FamilySegment,
   useFamilySegmentVisible,
 } from "@/components/thread-context/family-segment";
 import { WorkspaceBreadcrumb } from "@/components/header/WorkspaceBreadcrumb";
-import { NewChatPage } from "@/app/new-chat/NewChatPage";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
-import { SidebarStudioPage } from "@/app/studio/SidebarStudioPage";
 import { SIDEBAR_STUDIO_PANEL_PATH } from "@/app/studio/route";
 import { WorkspaceTabs } from "@/components/header/WorkspaceTabs";
 import { AppBridgeOverlay } from "@/components/AppBridgeOverlay";
 import { forkToNewWorkspace } from "@/app/fork";
-import { HarborSettingsSection } from "@/components/settings/harbor-settings";
 import { harborActions } from "@/lib/ui/palette-bridge";
 import { UNARCHIVE_RETRY_RENDERER_ID } from "@/lib/domain/unarchive-retry";
-import { UnarchiveRetryPrompt } from "@/components/inbox/unarchive-retry-prompt";
 import { mountHarborRowStatus } from "@/lib/ui/row-status-mount";
-import { TitleAttention } from "@/components/title-attention";
-import { FeatureHubPanel } from "@/components/feature-hub/feature-hub-panel";
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import { useFeatureHubVisible } from "@/components/feature-hub/use-thread-feature";
-import {
-  FeatureContextCardSummaryRow,
-  FeatureInfoSummaryRow,
-} from "@/components/thread-context/feature-context-card";
+
+const NewChatPage = lazySlot<PluginNavPanelProps>(() =>
+  import("@/app/new-chat/NewChatPage").then((m) => ({ default: m.NewChatPage })),
+);
+const SidebarStudioPage = lazySlot<PluginNavPanelProps>(() =>
+  import("@/app/studio/SidebarStudioPage").then((m) => ({
+    default: m.SidebarStudioPage,
+  })),
+);
+const HarborSettingsSection = lazySlot<PluginSettingsSectionProps>(() =>
+  import("@/components/settings/harbor-settings").then((m) => ({
+    default: m.HarborSettingsSection,
+  })),
+);
+const FeatureHubPanel = lazySlot<ExperimentalThreadTabProps>(() =>
+  import("@/components/feature-hub/feature-hub-panel").then((m) => ({
+    default: m.FeatureHubPanel,
+  })),
+);
+const TitleAttention = lazySlot<ExperimentalAppOverlayProps>(() =>
+  import("@/components/title-attention").then((m) => ({
+    default: m.TitleAttention,
+  })),
+);
+const UnarchiveRetryPrompt = lazySlot<PluginPendingInteractionProps>(() =>
+  import("@/components/inbox/unarchive-retry-prompt").then((m) => ({
+    default: m.UnarchiveRetryPrompt,
+  })),
+);
+const FeatureContextCardSummaryRow = lazySlot<ExperimentalThreadContextCardProps>(() =>
+  import("@/components/thread-context/feature-context-card").then((m) => ({
+    default: m.FeatureContextCardSummaryRow,
+  })),
+);
+const FeatureInfoSummaryRow = lazySlot<ExperimentalThreadInfoProps>(() =>
+  import("@/components/thread-context/feature-context-card").then((m) => ({
+    default: m.FeatureInfoSummaryRow,
+  })),
+);
 
 export default definePluginApp((app) => {
   /**

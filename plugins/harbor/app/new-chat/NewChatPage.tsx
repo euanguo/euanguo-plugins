@@ -15,8 +15,8 @@ import { FeatureHubModal } from "@/components/feature-hub/feature-hub-modal";
 import { useParkConversation } from "@/components/header/use-park-conversation";
 import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
 import { Icon } from "@bb-ui/icon";
-import { useFeatures } from "@/hooks/use-features";
-import { useThreadShelves } from "@/hooks/use-lifecycle";
+import { useFeatures } from "@/hooks/use-harbor-mutations";
+import { useThreadShelves } from "@/hooks/use-harbor-state";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import {
   useWorkspaceSpawn,

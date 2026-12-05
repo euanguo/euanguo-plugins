@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 
 import { resolveThreadFeature } from "@/components/feature-hub/hub-tab-ref";
-import { useFeatures } from "@/hooks/use-features";
+import { useFeatures } from "@/hooks/use-harbor-mutations";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 
 export function useThreadFeature(

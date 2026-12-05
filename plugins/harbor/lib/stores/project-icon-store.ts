@@ -5,7 +5,7 @@ import {
   canonicalProjectIcon,
   type ProjectIcon,
 } from "../domain/project-icons.ts";
-import { collectValidRows, readTableCount, rowExists } from "./sqlite-helpers.ts";
+import { collectValidRows, ensureInsertCapacity } from "./sqlite-helpers.ts";
 
 /**
  * A `src` of NULL is a row that says "probed, found nothing". Storing the miss
@@ -36,8 +36,7 @@ export const PROJECT_ICON_MIGRATION = `CREATE TABLE IF NOT EXISTS project_icons 
  * an older build" and forces one re-probe, so the cache stops trusting bytes
  * whose source file may since have changed.
  */
-export const PROJECT_ICON_MTIME_MIGRATION =
-  `ALTER TABLE project_icons ADD COLUMN source_mtime INTEGER`;
+export const PROJECT_ICON_MTIME_MIGRATION = `ALTER TABLE project_icons ADD COLUMN source_mtime INTEGER`;
 
 export interface ProjectIconRecord {
   projectId: string;
@@ -68,8 +67,7 @@ function readRow(row: ProjectIconDbRow): StoredProjectIconRow | null {
   if (!validProjectId(row.project_id)) return null;
   const updatedAt = typeof row.updated_at === "number" ? row.updated_at : 0;
   const sourcePath = typeof row.source_path === "string" ? row.source_path : null;
-  const sourceHostId =
-    typeof row.source_host_id === "string" ? row.source_host_id : null;
+  const sourceHostId = typeof row.source_host_id === "string" ? row.source_host_id : null;
   const sourceMtime =
     typeof row.source_mtime === "number" && Number.isFinite(row.source_mtime)
       ? row.source_mtime
@@ -103,9 +101,7 @@ function readRow(row: ProjectIconDbRow): StoredProjectIconRow | null {
 }
 
 export function createProjectIconStore(db: Database.Database) {
-  const existsStmt = db.prepare(
-    `SELECT 1 FROM project_icons WHERE project_id = ?`,
-  );
+  const existsStmt = db.prepare(`SELECT 1 FROM project_icons WHERE project_id = ?`);
 
   /** Every row this build can still read, newest first under the cap. */
   const list = (): StoredProjectIconRow[] => {
@@ -134,19 +130,18 @@ export function createProjectIconStore(db: Database.Database) {
     return row === undefined ? undefined : (readRow(row) ?? undefined);
   };
 
-  const set = (
-    row: ProjectIconRecord,
-    now = Date.now(),
-  ): StoredProjectIconRow => {
+  const set = (row: ProjectIconRecord, now = Date.now()): StoredProjectIconRow => {
     if (!validProjectId(row.projectId)) {
       throw new Error("Invalid project id.");
     }
-    if (
-      !rowExists(existsStmt, row.projectId) &&
-      readTableCount(db, "project_icons") >= MAX_PROJECT_ICON_ROWS
-    ) {
-      throw new Error("Project icon limit reached.");
-    }
+    ensureInsertCapacity(
+      db,
+      "project_icons",
+      existsStmt,
+      row.projectId,
+      MAX_PROJECT_ICON_ROWS,
+      "Project icon limit reached.",
+    );
     db.prepare(
       `INSERT INTO project_icons
          (project_id, src, label, source, source_path, source_host_id,
@@ -175,10 +170,7 @@ export function createProjectIconStore(db: Database.Database) {
 
   const drop = (projectId: string): boolean => {
     if (!validProjectId(projectId)) return false;
-    return (
-      db.prepare(`DELETE FROM project_icons WHERE project_id = ?`).run(projectId)
-        .changes > 0
-    );
+    return db.prepare(`DELETE FROM project_icons WHERE project_id = ?`).run(projectId).changes > 0;
   };
 
   return { drop, get, list, set };

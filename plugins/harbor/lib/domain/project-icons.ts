@@ -14,8 +14,10 @@ import {
   MAX_PROJECT_ICON_LABEL_LENGTH,
   MAX_PROJECT_ICON_ROWS,
   PROJECT_ICON_SOURCES,
-  type ProjectIcon,
-  type ProjectIconSource,
+} from "./constants.ts";
+import type {
+  ProjectIcon,
+  ProjectIconSource,
 } from "../schemas/sidebar.ts";
 
 export {

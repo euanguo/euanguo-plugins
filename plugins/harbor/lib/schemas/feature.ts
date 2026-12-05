@@ -3,53 +3,74 @@
  * (brief, refs, decisions), feature presets, and Multi-Repo Git Cockpit.
  */
 import { z } from "zod";
+import {
+  COCKPIT_REPO_ROLES,
+  DECISION_AUTHORS,
+  DECISION_STATUSES,
+  DIFF_FILE_STATUSES,
+  FEATURE_REPO_ROLES,
+  FEATURE_STATES,
+  MAX_BRIEF_FIELD_LENGTH,
+  MAX_BRIEF_ITEM_LENGTH,
+  MAX_BRIEF_ITEMS,
+  MAX_DECISION_ALTERNATIVE_LENGTH,
+  MAX_DECISION_ALTERNATIVES,
+  MAX_DECISION_CHOICE_LENGTH,
+  MAX_DECISION_IMPACT_LENGTH,
+  MAX_DECISION_RATIONALE_LENGTH,
+  MAX_DECISION_TITLE_LENGTH,
+  MAX_DECISIONS,
+  MAX_FEATURE_ID_LENGTH,
+  MAX_FEATURE_NAME_LENGTH,
+  MAX_FEATURE_SLUG_LENGTH,
+  MAX_FEATURES,
+  MAX_PARK_NOTE_LENGTH,
+  MAX_PARK_REASON_LENGTH,
+  MAX_PRESET_NAME_LENGTH,
+  MAX_PRESET_REPOS,
+  MAX_PRESETS,
+  MAX_REF_ID_LENGTH,
+  MAX_REF_TITLE_LENGTH,
+  MAX_REF_URL_LENGTH,
+  MAX_REFS,
+  PARK_REASON_PRESETS,
+  REF_KINDS,
+} from "../domain/constants.ts";
 import { projectIdSchema } from "./sidebar.ts";
 
-export const MAX_FEATURES = 500;
-export const MAX_FEATURE_NAME_LENGTH = 60;
-export const MAX_FEATURE_ID_LENGTH = 100;
-export const MAX_FEATURE_SLUG_LENGTH = 40;
-export const MAX_PARK_REASON_LENGTH = 60;
-export const MAX_PARK_NOTE_LENGTH = 240;
-
-export const MAX_BRIEF_FIELD_LENGTH = 4_000;
-export const MAX_BRIEF_ITEM_LENGTH = 500;
-export const MAX_BRIEF_ITEMS = 20;
-export const MAX_REF_TITLE_LENGTH = 300;
-export const MAX_REF_ID_LENGTH = 200;
-export const MAX_REF_URL_LENGTH = 2_000;
-export const MAX_REFS = 20;
-export const MAX_DECISION_TITLE_LENGTH = 200;
-export const MAX_DECISION_CHOICE_LENGTH = 4_000;
-export const MAX_DECISION_RATIONALE_LENGTH = 8_000;
-export const MAX_DECISION_IMPACT_LENGTH = 2_000;
-export const MAX_DECISION_ALTERNATIVE_LENGTH = 500;
-export const MAX_DECISION_ALTERNATIVES = 10;
-export const MAX_DECISIONS = 200;
-
-export const MAX_PRESET_NAME_LENGTH = 60;
-export const MAX_PRESETS = 50;
-export const MAX_PRESET_REPOS = 20;
-
-export const FEATURE_STATES = ["active", "parked", "archived"] as const;
-export const PARK_REASON_PRESETS = [
-  "waiting-qa",
-  "waiting-backend",
-  "waiting-release",
-  "deferred",
-] as const;
-export const REF_KINDS = ["ticket", "document", "link"] as const;
-export const DECISION_STATUSES = ["draft", "confirmed", "superseded"] as const;
-export const DECISION_AUTHORS = ["human", "agent"] as const;
-export const COCKPIT_REPO_ROLES = ["worktree", "ref", "submodule"] as const;
-export const FEATURE_REPO_ROLES = ["worktree", "ref"] as const;
-export const DIFF_FILE_STATUSES = [
-  "modified",
-  "added",
-  "deleted",
-  "renamed",
-  "untracked",
-] as const;
+export {
+  COCKPIT_REPO_ROLES,
+  DECISION_AUTHORS,
+  DECISION_STATUSES,
+  DIFF_FILE_STATUSES,
+  FEATURE_REPO_ROLES,
+  FEATURE_STATES,
+  MAX_BRIEF_FIELD_LENGTH,
+  MAX_BRIEF_ITEM_LENGTH,
+  MAX_BRIEF_ITEMS,
+  MAX_DECISION_ALTERNATIVE_LENGTH,
+  MAX_DECISION_ALTERNATIVES,
+  MAX_DECISION_CHOICE_LENGTH,
+  MAX_DECISION_IMPACT_LENGTH,
+  MAX_DECISION_RATIONALE_LENGTH,
+  MAX_DECISION_TITLE_LENGTH,
+  MAX_DECISIONS,
+  MAX_FEATURE_ID_LENGTH,
+  MAX_FEATURE_NAME_LENGTH,
+  MAX_FEATURE_SLUG_LENGTH,
+  MAX_FEATURES,
+  MAX_PARK_NOTE_LENGTH,
+  MAX_PARK_REASON_LENGTH,
+  MAX_PRESET_NAME_LENGTH,
+  MAX_PRESET_REPOS,
+  MAX_PRESETS,
+  MAX_REF_ID_LENGTH,
+  MAX_REF_TITLE_LENGTH,
+  MAX_REF_URL_LENGTH,
+  MAX_REFS,
+  PARK_REASON_PRESETS,
+  REF_KINDS,
+};
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
 

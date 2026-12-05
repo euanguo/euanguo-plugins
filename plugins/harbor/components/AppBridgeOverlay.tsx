@@ -2,9 +2,11 @@ import { useEffect } from "react";
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 
 import { setAppBridge } from "@/app/bridge";
+import { useHarborRealtimeBridge } from "@/hooks/use-harbor-store";
 
-/** Publishes the SDK and navigate handles to the non-React slots. */
+/** Publishes the SDK/navigate handles and mounts the global realtime bridge. */
 export function AppBridgeOverlay() {
+  useHarborRealtimeBridge();
   const sdk = useSdk();
   const navigate = useBbNavigate();
   useEffect(() => {

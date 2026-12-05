@@ -10,8 +10,8 @@
 import { validBranchName } from "../../lib/domain/feature-materialize.ts";
 import type { Feature, FeatureMember } from "../../lib/domain/features.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
-import type { HostCall } from "./containers.ts";
-import { messageOf } from "./removal-ops.ts";
+import type { HostCall } from "./types.ts";
+import { messageOf } from "./types.ts";
 
 /**
  * Rename one member's branch, keeping its commits and its worktree.
@@ -98,10 +98,12 @@ export async function renameFeatureMemberBranch(
     return { ok: false, reason: answer.message ?? "git refused to rename the branch." };
   }
   if (member.branch !== null) {
-    const recorded = store.branches(feature.id).some(
-      (candidate) =>
-        candidate.repositoryPath === member.repositoryPath && candidate.branch === member.branch,
-    );
+    const recorded = store
+      .branches(feature.id)
+      .some(
+        (candidate) =>
+          candidate.repositoryPath === member.repositoryPath && candidate.branch === member.branch,
+      );
     if (recorded) {
       store.forgetBranch({
         featureId: feature.id,

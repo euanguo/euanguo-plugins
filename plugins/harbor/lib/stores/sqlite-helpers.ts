@@ -1,5 +1,6 @@
 /**
- * Shared SQLite row-reading and JSON-parsing helpers for Harbor stores.
+ * Shared SQLite row-reading, capacity-checking, JSON-parsing, and serialized KV
+ * queue helpers for Harbor stores.
  */
 import type Database from "better-sqlite3";
 
@@ -25,17 +26,27 @@ export function readTableCount(db: Database.Database, table: string): number {
   if (!SQL_IDENTIFIER.test(table)) {
     throw new Error(`Invalid SQLite table name: ${table}`);
   }
-  const row = db
-    .prepare(`SELECT COUNT(*) AS count FROM ${table}`)
-    .get() as { count: number } | undefined;
+  const row = db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as
+    | { count: number }
+    | undefined;
   return row?.count ?? 0;
 }
 
-export function rowExists(
-  stmt: Database.Statement,
-  ...params: unknown[]
-): boolean {
+export function rowExists(stmt: Database.Statement, ...params: unknown[]): boolean {
   return stmt.get(...params) !== undefined;
+}
+
+export function ensureInsertCapacity(
+  db: Database.Database,
+  table: string,
+  existsStmt: Database.Statement,
+  key: string,
+  maxRows: number,
+  errorMessage: string,
+): void {
+  if (!rowExists(existsStmt, key) && readTableCount(db, table) >= maxRows) {
+    throw new Error(errorMessage);
+  }
 }
 
 export function collectValidRows<Row, Out>(
@@ -51,4 +62,17 @@ export function collectValidRows<Row, Out>(
     if (out.length === limit) break;
   }
   return out;
+}
+
+/** Serializes async read-modify-write KV operations onto one sequential chain. */
+export function createSerializedQueue(): <T>(operation: () => Promise<T>) => Promise<T> {
+  let queue: Promise<void> = Promise.resolve();
+  return <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = queue.then(operation, operation);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 }

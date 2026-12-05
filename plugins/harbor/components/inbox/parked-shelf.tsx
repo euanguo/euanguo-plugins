@@ -4,7 +4,7 @@ import { CompactThreadRow } from "@/components/inbox/compact-thread-row";
 import { PageControls } from "@/components/inbox/page-controls";
 import { TRAILING_GLYPH_BOX_CLASS } from "@/components/inbox/status-slot";
 import { Icon } from "@bb-ui/icon";
-import type { useLifecycle } from "@/hooks/use-lifecycle";
+import type { useLifecycle } from "@/hooks/use-harbor-state";
 import { useListAutoAnimate } from "@/hooks/use-list-auto-animate";
 import { usePagedRows } from "@/hooks/use-paged-rows";
 import { visibleRows } from "@/lib/domain/paging";

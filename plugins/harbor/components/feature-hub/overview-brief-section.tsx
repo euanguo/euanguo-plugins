@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Textarea } from "@bb-ui/textarea";
-import type { BriefInput } from "@/hooks/use-features";
+import type { BriefInput } from "@/hooks/use-harbor-mutations";
 import { EMPTY_BRIEF, type FeatureBrief } from "@/lib/domain/feature-meta";
 import { cn } from "@/lib/ui/utils";
 

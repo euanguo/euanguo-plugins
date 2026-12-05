@@ -64,11 +64,18 @@ interface PreferenceRow {
   value: unknown;
 }
 
+const VALID_PREFERENCE_CHECKS = {
+  projectSort: validProjectSort,
+  threadSort: validThreadSort,
+  worktreeSort: validWorktreeSort,
+  organizationMode: (v: string): v is OrganizationMode => v === "project" || v === "machine",
+  sidebarMode: validSidebarMode,
+  scopeStrip: validScopeStripMode,
+} as const;
+
 export function createViewPreferenceStore(db: Database.Database) {
   const readAll = (): Record<string, string> => {
-    const rows = db
-      .prepare(`SELECT key, value FROM view_preferences`)
-      .all() as PreferenceRow[];
+    const rows = db.prepare(`SELECT key, value FROM view_preferences`).all() as PreferenceRow[];
     const values: Record<string, string> = {};
     for (const row of rows) {
       if (typeof row.key === "string" && typeof row.value === "string") {
@@ -81,33 +88,20 @@ export function createViewPreferenceStore(db: Database.Database) {
   const get = (): StoredViewPreferences => {
     const values = readAll();
     return {
-      projectSort: validProjectSort(values.projectSort)
-        ? values.projectSort
-        : DEFAULT_PROJECT_SORT,
-      threadSort: validThreadSort(values.threadSort)
-        ? values.threadSort
-        : DEFAULT_THREAD_SORT,
+      projectSort: validProjectSort(values.projectSort) ? values.projectSort : DEFAULT_PROJECT_SORT,
+      threadSort: validThreadSort(values.threadSort) ? values.threadSort : DEFAULT_THREAD_SORT,
       worktreeSort: validWorktreeSort(values.worktreeSort)
         ? values.worktreeSort
         : DEFAULT_WORKTREE_SORT,
       organizationMode: readOrganizationMode(values.organizationMode),
-      sidebarMode: validSidebarMode(values.sidebarMode)
-        ? values.sidebarMode
-        : DEFAULT_SIDEBAR_MODE,
+      sidebarMode: validSidebarMode(values.sidebarMode) ? values.sidebarMode : DEFAULT_SIDEBAR_MODE,
       scopeStrip: validScopeStripMode(values.scopeStrip)
         ? values.scopeStrip
         : DEFAULT_SCOPE_STRIP_MODE,
     };
   };
 
-  const set = (patch: {
-    projectSort?: ProjectSortMode;
-    threadSort?: ThreadSortMode;
-    worktreeSort?: WorktreeSortMode;
-    organizationMode?: OrganizationMode;
-    sidebarMode?: SidebarMode;
-    scopeStrip?: ScopeStripMode;
-  }): StoredViewPreferences => {
+  const set = (patch: Partial<StoredViewPreferences>): StoredViewPreferences => {
     const statement = db.prepare(
       `INSERT INTO view_preferences (key, value, updated_at)
        VALUES (?, ?, ?)
@@ -115,36 +109,17 @@ export function createViewPreferenceStore(db: Database.Database) {
          value = excluded.value, updated_at = excluded.updated_at`,
     );
     const now = Date.now();
-    const run = db.transaction(() => {
-      if (patch.projectSort !== undefined && validProjectSort(patch.projectSort)) {
-        statement.run("projectSort", patch.projectSort, now);
+    db.transaction(() => {
+      for (const [key, validate] of Object.entries(VALID_PREFERENCE_CHECKS) as [
+        keyof typeof VALID_PREFERENCE_CHECKS,
+        (v: string) => boolean,
+      ][]) {
+        const next = patch[key];
+        if (next !== undefined && validate(next)) {
+          statement.run(key, next, now);
+        }
       }
-      if (patch.threadSort !== undefined && validThreadSort(patch.threadSort)) {
-        statement.run("threadSort", patch.threadSort, now);
-      }
-      if (
-        patch.worktreeSort !== undefined &&
-        validWorktreeSort(patch.worktreeSort)
-      ) {
-        statement.run("worktreeSort", patch.worktreeSort, now);
-      }
-      if (
-        patch.organizationMode !== undefined &&
-        (patch.organizationMode === "project" || patch.organizationMode === "machine")
-      ) {
-        statement.run("organizationMode", patch.organizationMode, now);
-      }
-      if (patch.sidebarMode !== undefined && validSidebarMode(patch.sidebarMode)) {
-        statement.run("sidebarMode", patch.sidebarMode, now);
-      }
-      if (
-        patch.scopeStrip !== undefined &&
-        validScopeStripMode(patch.scopeStrip)
-      ) {
-        statement.run("scopeStrip", patch.scopeStrip, now);
-      }
-    });
-    run();
+    })();
     return get();
   };
 

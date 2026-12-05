@@ -4,7 +4,7 @@ import {
   canonicalProjectColor,
   validProjectId,
 } from "../domain/project-colors.ts";
-import { collectValidRows, readTableCount, rowExists } from "./sqlite-helpers.ts";
+import { collectValidRows, ensureInsertCapacity } from "./sqlite-helpers.ts";
 
 export const PROJECT_COLOR_MIGRATION = `CREATE TABLE IF NOT EXISTS project_badge_colors (
   project_id TEXT PRIMARY KEY,
@@ -23,9 +23,7 @@ interface ProjectColorRow {
 }
 
 export function createProjectColorStore(db: Database.Database) {
-  const existsStmt = db.prepare(
-    `SELECT 1 FROM project_badge_colors WHERE project_id = ?`,
-  );
+  const existsStmt = db.prepare(`SELECT 1 FROM project_badge_colors WHERE project_id = ?`);
 
   const list = (): StoredProjectColor[] => {
     const rows = db
@@ -44,21 +42,19 @@ export function createProjectColorStore(db: Database.Database) {
     });
   };
 
-  const set = (
-    projectId: string,
-    rawColor: string,
-    updatedAt = Date.now(),
-  ): StoredProjectColor => {
+  const set = (projectId: string, rawColor: string, updatedAt = Date.now()): StoredProjectColor => {
     const color = canonicalProjectColor(rawColor);
     if (!validProjectId(projectId) || color === null) {
       throw new Error("Invalid project badge color.");
     }
-    if (
-      !rowExists(existsStmt, projectId) &&
-      readTableCount(db, "project_badge_colors") >= MAX_PROJECT_COLOR_ROWS
-    ) {
-      throw new Error("Project badge color limit reached.");
-    }
+    ensureInsertCapacity(
+      db,
+      "project_badge_colors",
+      existsStmt,
+      projectId,
+      MAX_PROJECT_COLOR_ROWS,
+      "Project badge color limit reached.",
+    );
     db.prepare(
       `INSERT INTO project_badge_colors (project_id, color, updated_at)
        VALUES (?, ?, ?)
@@ -72,9 +68,7 @@ export function createProjectColorStore(db: Database.Database) {
   const reset = (projectId: string): boolean => {
     if (!validProjectId(projectId)) return false;
     return (
-      db
-        .prepare(`DELETE FROM project_badge_colors WHERE project_id = ?`)
-        .run(projectId).changes > 0
+      db.prepare(`DELETE FROM project_badge_colors WHERE project_id = ?`).run(projectId).changes > 0
     );
   };
 

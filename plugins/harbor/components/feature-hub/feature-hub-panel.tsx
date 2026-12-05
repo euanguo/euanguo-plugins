@@ -18,7 +18,7 @@ import {
 import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
 import { Icon } from "@bb-ui/icon";
 import { useFeatureGitStatus } from "@/hooks/use-feature-cockpit";
-import { useFeatures } from "@/hooks/use-features";
+import { useFeatures } from "@/hooks/use-harbor-mutations";
 import { cn } from "@/lib/ui/utils";
 
 export interface FeatureHubContentProps {

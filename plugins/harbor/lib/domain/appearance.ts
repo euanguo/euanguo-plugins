@@ -12,8 +12,10 @@ import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   MIN_PAGE_SIZE,
-  type AppearanceKey,
-  type AppearanceValues,
+} from "./constants.ts";
+import type {
+  AppearanceKey,
+  AppearanceValues,
 } from "../schemas/settings.ts";
 import { resolvePageSize } from "./paging.ts";
 import {

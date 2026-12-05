@@ -15,9 +15,11 @@ import {
   PROJECT_SORT_MODES,
   THREAD_SORT_MODES,
   WORKTREE_SORT_MODES,
-  type ProjectSortMode,
-  type ThreadSortMode,
-  type WorktreeSortMode,
+} from "./constants.ts";
+import type {
+  ProjectSortMode,
+  ThreadSortMode,
+  WorktreeSortMode,
 } from "../schemas/settings.ts";
 
 export {

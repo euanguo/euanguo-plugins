@@ -22,7 +22,7 @@ export function useParkConversation(): {
   const settle = useCallback(
     (threadId: string) => {
       void rpc
-        .call("settle", { threadId })
+        .call("mutateThreadLifecycle", { action: "settle", threadId })
         .then((result) => {
           if (!result.archived) {
             toast.error(
@@ -42,7 +42,11 @@ export function useParkConversation(): {
       );
       if (tomorrow === undefined) return;
       void rpc
-        .call("snooze", { threadId, snoozedUntil: tomorrow.snoozedUntil })
+        .call("mutateThreadLifecycle", {
+          action: "snooze",
+          threadId,
+          snoozedUntil: tomorrow.snoozedUntil,
+        })
         .then((result) => {
           if (!result.ok) {
             toast.error(

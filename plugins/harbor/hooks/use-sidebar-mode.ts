@@ -1,4 +1,4 @@
-import { readStoredSidebarMode } from "@/hooks/use-view-preferences";
+import { readStoredSidebarMode } from "@/hooks/use-harbor-state";
 import { DEFAULT_SIDEBAR_MODE, type SidebarMode } from "@/lib/domain/organization";
 import { useSharedSidebarMode } from "@/lib/ui/workspace-index-store";
 

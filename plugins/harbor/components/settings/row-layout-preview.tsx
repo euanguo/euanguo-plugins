@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@bb-ui/icon";
 import { STATE_CHIP_CLASS } from "@/components/inbox/family-status";
+import { useRowReveal } from "@/components/inbox/row-actions";
 import { ParkButton, PinButton } from "@/components/inbox/row-controls";
 import {
   ChangeCounts,
@@ -10,40 +11,47 @@ import {
   WorkspaceConflictBadge,
 } from "@/components/inbox/row-metadata";
 import "@/components/inbox/sidebar-geometry.css";
+import { ThreadRowLines, type ThreadRowTokenSlots } from "@/components/inbox/thread-row-lines";
 import {
-  ThreadRowLines,
-  type ThreadRowTokenSlots,
-} from "@/components/inbox/thread-row-lines";
+  buildSampleThreads,
+  type SampleThreadSpec,
+} from "@/components/settings/sidebar-preview-samples";
 import {
-  type HarborPreferences,
-  harborPreferenceStyle,
-} from "@/lib/domain/preferences";
+  type PreviewGroupTabId,
+  SidebarPreviewShell,
+} from "@/components/settings/sidebar-preview-shell";
+import { layoutHostVisibility } from "@/lib/domain/host-identity";
+import type { SidebarMode } from "@/lib/domain/organization";
+import { type HarborPreferences, harborPreferenceStyle } from "@/lib/domain/preferences";
+import {
+  isSidebarSectionVisible,
+  type SidebarSectionId,
+} from "@/lib/domain/sidebar-section-layout";
 import {
   layoutRowStatusLabel,
   layoutStatusDisplay,
   type RowStatusLabelMode,
   type StatusDisplay,
 } from "@/lib/domain/status-slot";
-import {
-  findSidebarRowItemPlacement,
-  isSidebarRowCompact,
-} from "@/lib/domain/thread-row-layout";
-import { layoutHostVisibility } from "@/lib/domain/host-identity";
-import type { SidebarMode } from "@/lib/domain/organization";
-import {
-  isSidebarSectionVisible,
-  type SidebarSectionId,
-} from "@/lib/domain/sidebar-section-layout";
-import {
-  SidebarPreviewShell,
-  type PreviewGroupTabId,
-} from "@/components/settings/sidebar-preview-shell";
-import {
-  buildSampleThreads,
-  type SampleThreadSpec,
-} from "@/components/settings/sidebar-preview-samples";
+import { findSidebarRowItemPlacement, isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
 import { cn } from "@/lib/ui/utils";
-import { useRowReveal } from "@/components/inbox/row-actions";
+
+const STATUS_VARS: Readonly<Record<SampleThreadSpec["statusKind"], string>> = {
+  working: "var(--harbor-status-working)",
+  waiting: "var(--harbor-status-waiting)",
+  unread: "var(--harbor-status-unread)",
+  idle: "var(--harbor-status-inactive)",
+};
+
+const STATUS_ICONS = {
+  working: "Loading",
+  waiting: "CircleQuestion",
+  unread: "Eye",
+} as const;
+
+const DEFAULT_PREVIEW_WIDTH = 304;
+const MIN_PREVIEW_WIDTH = 220;
+const MAX_PREVIEW_WIDTH = 440;
 
 function SampleStatusMark({
   kind,
@@ -53,14 +61,7 @@ function SampleStatusMark({
   readonly display: StatusDisplay;
 }) {
   if (display === "off") return null;
-  const colorVar =
-    kind === "working"
-      ? "var(--harbor-status-working)"
-      : kind === "waiting"
-        ? "var(--harbor-status-waiting)"
-        : kind === "unread"
-          ? "var(--harbor-status-unread)"
-          : "var(--harbor-status-inactive)";
+  const colorVar = STATUS_VARS[kind];
   if (display === "icon" && kind !== "idle") {
     return (
       <span
@@ -68,17 +69,7 @@ function SampleStatusMark({
         className="inline-flex size-4 shrink-0 items-center justify-center"
         style={{ color: colorVar }}
       >
-        <Icon
-          name={
-            kind === "working"
-              ? "Loading"
-              : kind === "waiting"
-                ? "CircleQuestion"
-                : "Eye"
-          }
-          className="size-3.5"
-          aria-hidden
-        />
+        <Icon name={STATUS_ICONS[kind]} className="size-3.5" aria-hidden />
       </span>
     );
   }
@@ -86,10 +77,7 @@ function SampleStatusMark({
     <span
       aria-hidden
       className="inline-block size-1.5 shrink-0 rounded-full"
-      style={{
-        backgroundColor: colorVar,
-        opacity: kind === "idle" ? 0.55 : 1,
-      }}
+      style={{ backgroundColor: colorVar, opacity: kind === "idle" ? 0.55 : 1 }}
     />
   );
 }
@@ -103,19 +91,14 @@ function SampleTimeSlot({
   readonly statusDisplay: StatusDisplay;
   readonly rowStatusLabel: RowStatusLabelMode;
 }) {
-  const showExplicitText =
-    sample.statusKind !== "idle" &&
-    (rowStatusLabel === "always" || statusDisplay === "off");
-  if (showExplicitText) {
-    const toneClass =
-      sample.statusKind === "waiting"
-        ? "bg-amber-500/12 text-[color:var(--harbor-status-waiting)]"
-        : "bg-primary/10 text-primary";
+  if (sample.statusKind !== "idle" && (rowStatusLabel === "always" || statusDisplay === "off")) {
     return (
       <span
         className={cn(
           "rounded px-1 text-2xs font-semibold whitespace-nowrap",
-          toneClass,
+          sample.statusKind === "waiting"
+            ? "bg-amber-500/12 text-[color:var(--harbor-status-waiting)]"
+            : "bg-primary/10 text-primary",
         )}
       >
         {sample.statusLabel}
@@ -136,16 +119,8 @@ function SampleTimeSlot({
       </span>
     );
   }
-  return (
-    <span className="text-2xs tabular-nums text-muted-foreground">
-      {sample.timeText}
-    </span>
-  );
+  return <span className="text-2xs tabular-nums text-muted-foreground">{sample.timeText}</span>;
 }
-
-const DEFAULT_PREVIEW_WIDTH = 304;
-const MIN_PREVIEW_WIDTH = 220;
-const MAX_PREVIEW_WIDTH = 440;
 
 function PreviewSampleCard({
   sample,
@@ -169,55 +144,32 @@ function PreviewSampleCard({
   const statusDisplay = layoutStatusDisplay(rowLayout);
   const rowStatusLabel = layoutRowStatusLabel(rowLayout);
   const hostVis = layoutHostVisibility(rowLayout);
-  const branchPlacement = findSidebarRowItemPlacement(rowLayout, "branch");
-  const projectPlacement = findSidebarRowItemPlacement(rowLayout, "project");
-  const childrenPlacement = findSidebarRowItemPlacement(rowLayout, "children");
-  const titleWrap =
-    findSidebarRowItemPlacement(rowLayout, "title").form === "wrap";
-  const compactRow = isSidebarRowCompact(rowLayout);
-  const showDiff = findSidebarRowItemPlacement(rowLayout, "diff").visible;
-  const showPr = findSidebarRowItemPlacement(rowLayout, "pullRequest").visible;
-  const showSubagents = findSidebarRowItemPlacement(
-    rowLayout,
-    "subagents",
-  ).visible;
-  const showProvider = findSidebarRowItemPlacement(
-    rowLayout,
-    "provider",
-  ).visible;
-  const showPin = findSidebarRowItemPlacement(rowLayout, "pin").visible;
-  const showConflict = findSidebarRowItemPlacement(
-    rowLayout,
-    "conflict",
-  ).visible;
-  const showTime = findSidebarRowItemPlacement(rowLayout, "time").visible;
+  const branchP = findSidebarRowItemPlacement(rowLayout, "branch");
+  const projectP = findSidebarRowItemPlacement(rowLayout, "project");
+  const childrenP = findSidebarRowItemPlacement(rowLayout, "children");
+  const vis = (
+    id: "diff" | "pullRequest" | "subagents" | "provider" | "pin" | "conflict" | "time",
+  ) => findSidebarRowItemPlacement(rowLayout, id).visible;
 
   const remoteHost = multipleMachines ? sample.remoteHost : null;
-  const hostName = remoteHost ?? sample.localHost;
   const showHost =
-    hostVis.mode === "always" ||
-    (hostVis.mode === "remote-only" && remoteHost !== null);
-
-  const showChildren = childrenPlacement.visible && sample.childCount > 0;
-  const showChildTree =
-    showChildren &&
-    (childrenPlacement.form ?? "tree") === "tree" &&
-    childExpanded;
+    hostVis.mode === "always" || (hostVis.mode === "remote-only" && remoteHost !== null);
+  const showChildren = childrenP.visible && sample.childCount > 0;
+  const showChildTree = showChildren && (childrenP.form ?? "tree") === "tree" && childExpanded;
 
   const slots: ThreadRowTokenSlots = {
-    status: (
-      <SampleStatusMark kind={sample.statusKind} display={statusDisplay} />
-    ),
+    status: <SampleStatusMark kind={sample.statusKind} display={statusDisplay} />,
     pin:
-      showPin &&
-      (sample.pinned || (reveal.revealed && preferences.showQuickActions)) ? (
+      vis("pin") && (sample.pinned || (reveal.revealed && preferences.showQuickActions)) ? (
         <PinButton pinned={sample.pinned} onToggle={() => undefined} />
       ) : null,
     title: (
       <span
         className={cn(
           "block text-sm",
-          titleWrap ? "line-clamp-2 break-words leading-snug" : "truncate",
+          findSidebarRowItemPlacement(rowLayout, "title").form === "wrap"
+            ? "line-clamp-2 break-words leading-snug"
+            : "truncate",
           sample.statusKind === "waiting" || sample.statusKind === "unread"
             ? "font-medium text-foreground"
             : sample.statusKind === "idle"
@@ -228,11 +180,8 @@ function PreviewSampleCard({
         {sample.title}
       </span>
     ),
-    time: showTime ? (
-      <span
-        data-harbor-root-time=""
-        className="flex h-4 shrink-0 items-center whitespace-nowrap"
-      >
+    time: vis("time") ? (
+      <span data-harbor-root-time="" className="flex h-4 shrink-0 items-center whitespace-nowrap">
         <SampleTimeSlot
           sample={sample}
           statusDisplay={statusDisplay}
@@ -241,16 +190,12 @@ function PreviewSampleCard({
       </span>
     ) : null,
     project:
-      projectPlacement.visible &&
-      (projectPlacement.form === "always" || sample.isCrossProject) ? (
-        <InlineProjectChip
-          name={sample.project.name}
-          color={sample.project.color}
-        />
+      projectP.visible && (projectP.form === "always" || sample.isCrossProject) ? (
+        <InlineProjectChip name={sample.project.name} color={sample.project.color} />
       ) : null,
     branch:
-      branchPlacement.visible && sample.branch !== null ? (
-        branchPlacement.form === "compact" ? (
+      branchP.visible && sample.branch !== null ? (
+        branchP.form === "compact" ? (
           <span
             title={`Branch: ${sample.branch}`}
             className="inline-flex shrink-0 items-center text-muted-foreground/75"
@@ -272,47 +217,40 @@ function PreviewSampleCard({
           </span>
         )
       ) : null,
-    conflict: showConflict && sample.conflict ? <WorkspaceConflictBadge /> : null,
+    conflict: vis("conflict") && sample.conflict ? <WorkspaceConflictBadge /> : null,
     host: showHost ? (
       <HostDeviceBadge
-        hostName={hostName}
+        hostName={remoteHost ?? sample.localHost}
         remote={remoteHost !== null}
         compact={hostVis.compact}
       />
     ) : null,
-    diff: showDiff ? <ChangeCounts changes={sample.diff} /> : null,
+    diff: vis("diff") ? <ChangeCounts changes={sample.diff} /> : null,
     pullRequest:
-      showPr && sample.pr !== null ? (
+      vis("pullRequest") && sample.pr !== null ? (
         <span
           className="font-mono text-2xs whitespace-nowrap"
           style={{
             color:
-              sample.pr.tone === "merged"
-                ? "var(--harbor-pr-merged)"
-                : "var(--harbor-pr-ready)",
+              sample.pr.tone === "merged" ? "var(--harbor-pr-merged)" : "var(--harbor-pr-ready)",
           }}
         >
           #{sample.pr.number}
         </span>
       ) : null,
     subagents:
-      showSubagents && sample.subagents > 0 ? (
-        <SubagentBadge count={sample.subagents} />
-      ) : null,
+      vis("subagents") && sample.subagents > 0 ? <SubagentBadge count={sample.subagents} /> : null,
     children: showChildren ? (
-      childrenPlacement.form === "chip" ? (
-        <span
-          className={STATE_CHIP_CLASS}
-          style={{ color: "var(--harbor-status-working)" }}
-        >
+      childrenP.form === "chip" ? (
+        <span className={STATE_CHIP_CLASS} style={{ color: "var(--harbor-status-working)" }}>
           <span className="size-1.5 rounded-full bg-current" />
           <span>{sample.childCount}</span>
         </span>
       ) : (
         <button
           type="button"
-          onClick={(event) => {
-            event.stopPropagation();
+          onClick={(e) => {
+            e.stopPropagation();
             onToggleExpandChildren();
           }}
           className={cn(
@@ -325,17 +263,14 @@ function PreviewSampleCard({
           <span>{sample.childCount}</span>
           <Icon
             name="ChevronDown"
-            className={cn(
-              "size-3 transition-transform",
-              childExpanded && "rotate-180",
-            )}
+            className={cn("size-3 transition-transform", childExpanded && "rotate-180")}
             aria-hidden
           />
         </button>
       )
     ) : null,
     provider:
-      showProvider && !showChildren ? (
+      vis("provider") && !showChildren ? (
         <span className="rounded bg-muted/70 px-1 py-0.5 text-2xs text-muted-foreground">
           {sample.provider}
         </span>
@@ -345,25 +280,11 @@ function PreviewSampleCard({
   const hoverActions =
     reveal.revealed && preferences.showQuickActions ? (
       <span className="pointer-events-auto relative z-20 flex items-center gap-0.5">
-        {showPin ? (
-          <PinButton
-            pinned={sample.pinned}
-            onToggle={() => undefined}
-            className="mr-0"
-          />
+        {vis("pin") ? (
+          <PinButton pinned={sample.pinned} onToggle={() => undefined} className="mr-0" />
         ) : null}
-        <ParkButton
-          tone="snooze"
-          label="Snooze"
-          icon="Clock"
-          onActivate={() => undefined}
-        />
-        <ParkButton
-          tone="settle"
-          label="Settle"
-          icon="Archive"
-          onActivate={() => undefined}
-        />
+        <ParkButton tone="snooze" label="Snooze" icon="Clock" onActivate={() => undefined} />
+        <ParkButton tone="settle" label="Settle" icon="Archive" onActivate={() => undefined} />
       </span>
     ) : null;
 
@@ -374,7 +295,7 @@ function PreviewSampleCard({
         {...reveal.handlers}
         className={cn(
           "group/root relative rounded-md pl-1.5 pr-2 transition-colors",
-          compactRow ? "min-h-6.5 py-0.5" : "min-h-[2.625rem] py-1",
+          isSidebarRowCompact(rowLayout) ? "min-h-6.5 py-0.5" : "min-h-[2.625rem] py-1",
           selected ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
         )}
       >
@@ -403,9 +324,7 @@ function PreviewSampleCard({
             <span className="min-w-0 flex-1 truncate font-medium text-foreground">
               Verify retry tests in worktree
             </span>
-            <span className="text-2xs tabular-nums text-muted-foreground">
-              1m
-            </span>
+            <span className="text-2xs tabular-nums text-muted-foreground">1m</span>
           </div>
         </div>
       ) : null}
@@ -413,10 +332,7 @@ function PreviewSampleCard({
   );
 }
 
-/**
- * Interactive preview rendering real `<ThreadRowLines>` rows inside a
- * resizable sidebar-width frame with machine count simulation & shuffle controls.
- */
+/** Interactive preview rendering real `<ThreadRowLines>` rows inside a resizable frame. */
 export function RowLayoutPreview({
   preferences,
   sidebarMode = "threads",
@@ -436,36 +352,30 @@ export function RowLayoutPreview({
   const [previewScope, setPreviewScope] = useState<"sidebar" | "rows">("sidebar");
   const [previewSurface, setPreviewSurface] = useState<"features" | "projects">("projects");
   const [previewTab, setPreviewTab] = useState<PreviewGroupTabId>("all");
-  const resizingRef = useRef<{ startX: number; startWidth: number } | null>(
-    null,
-  );
+  const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useEffect(() => {
     setChildExpanded(preferences.defaultChildrenExpanded);
   }, [preferences.defaultChildrenExpanded]);
 
   useEffect(() => {
-    const onPointerMove = (event: PointerEvent) => {
-      const active = resizingRef.current;
-      if (!active) return;
-      const delta = event.clientX - active.startX;
-      setPreviewWidth(
-        Math.max(
-          MIN_PREVIEW_WIDTH,
-          Math.min(MAX_PREVIEW_WIDTH, Math.round(active.startWidth + delta)),
-        ),
+    const onMove = (e: PointerEvent) => {
+      if (!resizingRef.current) return;
+      const w = Math.round(
+        resizingRef.current.startWidth + (e.clientX - resizingRef.current.startX),
       );
+      setPreviewWidth(Math.max(MIN_PREVIEW_WIDTH, Math.min(MAX_PREVIEW_WIDTH, w)));
     };
-    const onPointerUp = () => {
+    const onUp = () => {
       resizingRef.current = null;
     };
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, []);
 
@@ -474,7 +384,19 @@ export function RowLayoutPreview({
     preferences.sidebarSectionLayout,
     "featuresSwitch",
   );
-  const sidebarSamples = samples.slice(0, 3);
+  const renderCard = (sample: SampleThreadSpec) => (
+    <PreviewSampleCard
+      key={sample.id}
+      sample={sample}
+      selected={selectedId === sample.id}
+      multipleMachines={multipleMachines}
+      childExpanded={childExpanded}
+      preferences={preferences}
+      onToggleExpandChildren={() => setChildExpanded((p) => !p)}
+      onToggleSelect={() => setSelectedId((p) => (p === sample.id ? null : sample.id))}
+    />
+  );
+
   const mainBody = (
     <div className="space-y-1">
       {sidebarMode === "focus" ? (
@@ -484,39 +406,13 @@ export function RowLayoutPreview({
             <span className="h-px flex-1 bg-border/60" />
             <span className="tabular-nums text-muted-foreground">1</span>
           </div>
-          {sidebarSamples.slice(0, 1).map((sample) => (
-            <PreviewSampleCard
-              key={sample.id}
-              sample={sample}
-              selected={selectedId === sample.id}
-              multipleMachines={multipleMachines}
-              childExpanded={childExpanded}
-              preferences={preferences}
-              onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
-              onToggleSelect={() =>
-                setSelectedId((prev) => (prev === sample.id ? null : sample.id))
-              }
-            />
-          ))}
+          {samples.slice(0, 1).map(renderCard)}
           <div className="flex items-center gap-1.5 px-1 pt-0.5 text-2xs font-medium text-emerald-500">
             <span>Working</span>
             <span className="h-px flex-1 bg-border/60" />
             <span className="tabular-nums text-muted-foreground">2</span>
           </div>
-          {sidebarSamples.slice(1).map((sample) => (
-            <PreviewSampleCard
-              key={sample.id}
-              sample={sample}
-              selected={selectedId === sample.id}
-              multipleMachines={multipleMachines}
-              childExpanded={childExpanded}
-              preferences={preferences}
-              onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
-              onToggleSelect={() =>
-                setSelectedId((prev) => (prev === sample.id ? null : sample.id))
-              }
-            />
-          ))}
+          {samples.slice(1, 3).map(renderCard)}
         </>
       ) : sidebarMode === "workspaces" ? (
         <div className="space-y-1 pt-0.5">
@@ -547,17 +443,13 @@ export function RowLayoutPreview({
                   className="size-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: ws.status }}
                 />
-                <span className="truncate font-medium text-foreground">
-                  {ws.name}
-                </span>
+                <span className="truncate font-medium text-foreground">{ws.name}</span>
                 <span className="truncate font-mono text-2xs text-muted-foreground">
                   {ws.branch}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5 text-2xs">
-                {ws.diff ? (
-                  <span className="font-mono text-emerald-500">{ws.diff}</span>
-                ) : null}
+                {ws.diff ? <span className="font-mono text-emerald-500">{ws.diff}</span> : null}
                 {preferences.workspaceShowThreadCount ? (
                   <span className="rounded bg-muted px-1 tabular-nums text-muted-foreground">
                     {ws.count}
@@ -599,29 +491,10 @@ export function RowLayoutPreview({
               {previewTab === "personal" ? "side-notes" : "acme-app"}
             </span>
             {preferences.projectShowRollup ? (
-              <span className="ml-auto text-2xs tabular-nums text-muted-foreground">
-                3
-              </span>
+              <span className="ml-auto text-2xs tabular-nums text-muted-foreground">3</span>
             ) : null}
           </div>
-          <div className="space-y-0.5 pl-1">
-            {sidebarSamples.map((sample) => (
-              <PreviewSampleCard
-                key={sample.id}
-                sample={sample}
-                selected={selectedId === sample.id}
-                multipleMachines={multipleMachines}
-                childExpanded={childExpanded}
-                preferences={preferences}
-                onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
-                onToggleSelect={() =>
-                  setSelectedId((prev) =>
-                    prev === sample.id ? null : sample.id,
-                  )
-                }
-              />
-            ))}
-          </div>
+          <div className="space-y-0.5 pl-1">{samples.slice(0, 3).map(renderCard)}</div>
           {featuresModuleActive && preferences.showFeatureLinkRow ? (
             <div className="flex items-center gap-1 px-2 text-2xs text-muted-foreground">
               <Icon name="Puzzle" className="size-2.5 opacity-70" aria-hidden />
@@ -654,58 +527,55 @@ export function RowLayoutPreview({
             {previewWidth}px
           </button>
         </div>
-
         <div className="flex flex-wrap items-center gap-1.5">
           <fieldset className="m-0 inline-flex items-center rounded-md border border-border/70 bg-background/80 p-0.5 text-xs">
             <legend className="sr-only">Preview scope</legend>
             {[
               { value: "sidebar" as const, label: "Full sidebar" },
               { value: "rows" as const, label: "Rows only" },
-            ].map((option) => (
+            ].map((opt) => (
               <button
-                key={option.value}
+                key={opt.value}
                 type="button"
-                aria-pressed={previewScope === option.value}
-                onClick={() => setPreviewScope(option.value)}
+                aria-pressed={previewScope === opt.value}
+                onClick={() => setPreviewScope(opt.value)}
                 className={cn(
                   "rounded px-2 py-0.5 text-xs font-medium transition-colors",
-                  previewScope === option.value
+                  previewScope === opt.value
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {option.label}
+                {opt.label}
               </button>
             ))}
           </fieldset>
-
           <fieldset className="m-0 inline-flex items-center rounded-md border border-border/70 bg-background/80 p-0.5 text-xs">
             <legend className="sr-only">Preview host topology</legend>
             {[
               { value: false, label: "1 host" },
               { value: true, label: "Multi" },
-            ].map((option) => (
+            ].map((opt) => (
               <button
-                key={option.label}
+                key={opt.label}
                 type="button"
-                aria-pressed={multipleMachines === option.value}
-                onClick={() => setMultipleMachines(option.value)}
+                aria-pressed={multipleMachines === opt.value}
+                onClick={() => setMultipleMachines(opt.value)}
                 className={cn(
                   "rounded px-2 py-0.5 text-xs font-medium transition-colors",
-                  multipleMachines === option.value
+                  multipleMachines === opt.value
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {option.label}
+                {opt.label}
               </button>
             ))}
           </fieldset>
-
           <button
             type="button"
             title="Randomize sample titles"
-            onClick={() => setSeed((value) => value + 1)}
+            onClick={() => setSeed((v) => v + 1)}
             className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Icon name="ArrowTurnBackward" className="size-3" aria-hidden />
@@ -733,45 +603,23 @@ export function RowLayoutPreview({
               {mainBody}
             </SidebarPreviewShell>
           ) : (
-            <div className="space-y-0.5">
-              {samples.map((sample) => (
-                <PreviewSampleCard
-                  key={sample.id}
-                  sample={sample}
-                  selected={selectedId === sample.id}
-                  multipleMachines={multipleMachines}
-                  childExpanded={childExpanded}
-                  preferences={preferences}
-                  onToggleExpandChildren={() => setChildExpanded((prev) => !prev)}
-                  onToggleSelect={() =>
-                    setSelectedId((prev) =>
-                      prev === sample.id ? null : sample.id,
-                    )
-                  }
-                />
-              ))}
-            </div>
+            <div className="space-y-0.5">{samples.map(renderCard)}</div>
           )}
-
           <button
             type="button"
             aria-label="Resize sidebar preview width"
             title="Drag horizontally or press Left/Right arrow keys to test narrow vs wide sidebar widths"
-            onPointerDown={(event) => {
-              event.preventDefault();
-              resizingRef.current = {
-                startX: event.clientX,
-                startWidth: previewWidth,
-              };
+            onPointerDown={(e) => {
+              e.preventDefault();
+              resizingRef.current = { startX: e.clientX, startWidth: previewWidth };
             }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                event.preventDefault();
-                const delta = event.key === "ArrowRight" ? 12 : -12;
-                setPreviewWidth((prev) =>
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                e.preventDefault();
+                setPreviewWidth((p) =>
                   Math.max(
                     MIN_PREVIEW_WIDTH,
-                    Math.min(MAX_PREVIEW_WIDTH, prev + delta),
+                    Math.min(MAX_PREVIEW_WIDTH, p + (e.key === "ArrowRight" ? 12 : -12)),
                   ),
                 );
               }

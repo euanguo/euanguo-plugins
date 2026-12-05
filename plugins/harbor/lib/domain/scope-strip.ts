@@ -11,7 +11,9 @@
  */
 import {
   SCOPE_STRIP_MODES,
-  type ScopeStripMode,
+} from "./constants.ts";
+import type {
+  ScopeStripMode,
 } from "../schemas/settings.ts";
 
 export { SCOPE_STRIP_MODES, type ScopeStripMode };

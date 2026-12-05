@@ -19,9 +19,9 @@ import {
 } from "../../lib/domain/features.ts";
 import type { FeatureRefLinkStore } from "../../lib/stores/feature-ref-link-store.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
-import type { HostCall } from "./containers.ts";
 import {
   FeatureError,
+  type HostCall,
   PROBE_TIMEOUT_MS,
   type FeatureSnapshot,
   type RepositoryResult,
@@ -51,10 +51,7 @@ export function createFeaturePromoter(input: {
     }[];
   }) => Promise<readonly RepositoryResult[]>;
   readonly refresh: () => Promise<FeatureSnapshot>;
-  readonly writeContext: (
-    feature: Feature,
-    members: readonly FeatureMember[],
-  ) => Promise<boolean>;
+  readonly writeContext: (feature: Feature, members: readonly FeatureMember[]) => Promise<boolean>;
   readonly membersOf: (featureId: string) => readonly FeatureMember[];
   readonly publish: () => void;
   readonly invalidate: (tags: readonly string[]) => void;
@@ -91,10 +88,7 @@ export function createFeaturePromoter(input: {
   }> => {
     const cleanName = featureNameIntent(args.name);
     if (cleanName === null) {
-      throw new FeatureError(
-        "A feature needs a name of up to 60 characters.",
-        "invalid",
-      );
+      throw new FeatureError("A feature needs a name of up to 60 characters.", "invalid");
     }
 
     const environment = await bb.sdk.environments
@@ -132,16 +126,11 @@ export function createFeaturePromoter(input: {
       );
     }
     if (requestedSlug.length > 0 && takenSlugs.has(requestedSlug)) {
-      throw new FeatureError(
-        `Another feature already uses the slug ${requestedSlug}.`,
-        "conflict",
-      );
+      throw new FeatureError(`Another feature already uses the slug ${requestedSlug}.`, "conflict");
     }
 
     const slug =
-      requestedSlug.length > 0
-        ? requestedSlug
-        : suggestFeatureSlug(cleanName, takenSlugs);
+      requestedSlug.length > 0 ? requestedSlug : suggestFeatureSlug(cleanName, takenSlugs);
     const hostId = environment.hostId;
     const container = await featuresFolderOf(hostId);
     const rootPath = `${container}/${slug}`;
@@ -181,8 +170,7 @@ export function createFeaturePromoter(input: {
     ).catch(() => ({ status: "failed", message: "symlink skipped" }));
 
     const defaultBranch =
-      typeof environment.branchName === "string" &&
-      validBranchName(environment.branchName)
+      typeof environment.branchName === "string" && validBranchName(environment.branchName)
         ? environment.branchName
         : featureBranch(slug);
 
@@ -197,8 +185,7 @@ export function createFeaturePromoter(input: {
               projectId: repo.projectId,
               role: repo.role ?? "worktree",
               baseBranch: repo.baseBranch ?? args.baseBranch ?? null,
-              branch:
-                repo.branch ?? (repo.role === "ref" ? null : defaultBranch),
+              branch: repo.branch ?? (repo.role === "ref" ? null : defaultBranch),
             })),
           });
 

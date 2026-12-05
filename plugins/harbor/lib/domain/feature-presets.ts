@@ -7,8 +7,10 @@ import {
   MAX_PRESET_NAME_LENGTH,
   MAX_PRESET_REPOS,
   MAX_PRESETS,
-  type FeaturePreset,
-  type FeaturePresetRepo,
+} from "./constants.ts";
+import type {
+  FeaturePreset,
+  FeaturePresetRepo,
 } from "../schemas/feature.ts";
 
 export {

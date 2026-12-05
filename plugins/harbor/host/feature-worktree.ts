@@ -14,11 +14,8 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import {
-  countCommitsNotOnRemotes,
-  inspectPorcelainWorktreeStatus,
-} from "./feature-git.ts";
-import { runGit } from "./git.ts";
+import { countCommitsNotOnRemotes, inspectPorcelainWorktreeStatus } from "./feature-git.ts";
+import { gitVerifyRef, runGit } from "./git.ts";
 import { parseCommonDir, parseGitDirFile, parseHead } from "./workspace-facts.ts";
 
 import {
@@ -67,11 +64,10 @@ export async function ensureFeatureDirectory(input: {
   } catch (error) {
     return { status: "failed", message: messageOf(error) };
   }
-  const inside = await runGit(
-    ["rev-parse", "--is-inside-work-tree"],
-    input.path,
-    { timeoutMs: 10_000, signal: input.signal },
-  );
+  const inside = await runGit(["rev-parse", "--is-inside-work-tree"], input.path, {
+    timeoutMs: 10_000,
+    signal: input.signal,
+  });
   if (inside.exitCode === 0 && inside.stdout.trim() === "true") {
     return {
       status: "failed",
@@ -97,7 +93,11 @@ export interface ScannedMember {
 export async function scanFeatureDirectories(input: {
   readonly roots: readonly string[];
 }): Promise<
-  readonly { readonly root: string; readonly exists: boolean; readonly members: readonly ScannedMember[] }[]
+  readonly {
+    readonly root: string;
+    readonly exists: boolean;
+    readonly members: readonly ScannedMember[];
+  }[]
 > {
   return Promise.all(
     input.roots.map(async (root) => {
@@ -136,11 +136,9 @@ async function readReferenceLink(
     if (!targetInfo.isDirectory()) return null;
     const repositoryPath = await realpath(path);
     let branch: string | null = null;
-    const branchRes = await runGit(
-      ["rev-parse", "--abbrev-ref", "HEAD"],
-      repositoryPath,
-      { timeoutMs: 5_000 },
-    );
+    const branchRes = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], repositoryPath, {
+      timeoutMs: 5_000,
+    });
     if (branchRes.exitCode === 0) {
       const value = branchRes.stdout.trim();
       if (value.length > 0 && value !== "HEAD") branch = value;
@@ -156,9 +154,7 @@ async function readReferenceLink(
   }
 }
 
-async function readLinkedWorktree(
-  path: string,
-): Promise<Omit<ScannedMember, "directory"> | null> {
+async function readLinkedWorktree(path: string): Promise<Omit<ScannedMember, "directory"> | null> {
   try {
     const info = await lstat(path);
     if (!info.isDirectory()) return null;
@@ -209,11 +205,10 @@ export async function probeWorktree(input: {
   readonly signal?: AbortSignal;
 }): Promise<WorktreeProbeResult> {
   const { sourcePath, branch, targetPath } = input;
-  const inside = await runGit(
-    ["rev-parse", "--is-inside-work-tree"],
-    sourcePath,
-    { timeoutMs: 60_000, signal: input.signal },
-  );
+  const inside = await runGit(["rev-parse", "--is-inside-work-tree"], sourcePath, {
+    timeoutMs: 60_000,
+    signal: input.signal,
+  });
   if (inside.spawnErrorCode === "ENOENT") {
     return { status: "failed", message: "git is not installed on this machine." };
   }
@@ -234,20 +229,15 @@ export async function probeWorktree(input: {
       timeoutMs: 60_000,
       signal: input.signal,
     }),
-    runGit(
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      sourcePath,
-      { timeoutMs: 60_000, signal: input.signal },
-    ),
+    runGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], sourcePath, {
+      timeoutMs: 60_000,
+      signal: input.signal,
+    }),
     runGit(["worktree", "list", "--porcelain"], sourcePath, {
       timeoutMs: 60_000,
       signal: input.signal,
     }),
-    runGit(
-      ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
-      sourcePath,
-      { timeoutMs: 60_000, signal: input.signal },
-    ),
+    gitVerifyRef(sourcePath, `refs/heads/${branch}`, 60_000, input.signal),
     defaultBaseOf(sourcePath, input.signal),
   ]);
   if (list.exitCode !== 0) {
@@ -279,7 +269,7 @@ export async function probeWorktree(input: {
       samePath(topLevel.stdout.trim(), parseWorktreeList(list.stdout)[0]?.path ?? ""),
     mainRepoPath,
     worktrees,
-    branchExists: branchRef.exitCode === 0,
+    branchExists: branchRef,
     targetExists: existsSync(targetPath),
     defaultBase: base,
   };
@@ -310,12 +300,7 @@ async function defaultBaseOf(repo: string, signal?: AbortSignal): Promise<string
     return symbolic.stdout.trim();
   }
   for (const candidate of ["origin/main", "origin/master"]) {
-    const found = await runGit(
-      ["rev-parse", "--verify", "--quiet", candidate],
-      repo,
-      { timeoutMs: 60_000, signal },
-    );
-    if (found.exitCode === 0) return candidate;
+    if (await gitVerifyRef(repo, candidate, 60_000, signal)) return candidate;
   }
   return "HEAD";
 }
@@ -401,11 +386,10 @@ async function prepareWorktree(
         if (!(await lstat(source)).isFile()) continue;
         if (existsSync(join(path, entry))) continue;
         // Only what git does not carry: a tracked `.env.example` is already there.
-        const tracked = await runGit(
-          ["ls-files", "--error-unmatch", "--", entry],
-          mainRepoPath,
-          { timeoutMs: 60_000, signal },
-        );
+        const tracked = await runGit(["ls-files", "--error-unmatch", "--", entry], mainRepoPath, {
+          timeoutMs: 60_000,
+          signal,
+        });
         if (tracked.exitCode === 0) continue;
         await copyFile(source, join(path, entry));
         copied.push(entry);
@@ -418,11 +402,10 @@ async function prepareWorktree(
     // Unreadable main checkout leaves the worktree usable, just less ready.
   }
   if (existsSync(join(path, ".gitmodules"))) {
-    const submodules = await runGit(
-      ["submodule", "update", "--init", "--recursive"],
-      path,
-      { timeoutMs: 120_000, signal },
-    );
+    const submodules = await runGit(["submodule", "update", "--init", "--recursive"], path, {
+      timeoutMs: 120_000,
+      signal,
+    });
     done.push(
       submodules.exitCode === 0
         ? "Initialised submodules."
@@ -436,7 +419,8 @@ async function prepareWorktree(
 function installCommandFor(path: string): string | null {
   if (existsSync(join(path, "pnpm-lock.yaml"))) return "pnpm install";
   if (existsSync(join(path, "yarn.lock"))) return "yarn install";
-  if (existsSync(join(path, "bun.lockb")) || existsSync(join(path, "bun.lock"))) return "bun install";
+  if (existsSync(join(path, "bun.lockb")) || existsSync(join(path, "bun.lock")))
+    return "bun install";
   if (existsSync(join(path, "package-lock.json"))) return "npm ci";
   if (existsSync(join(path, "package.json"))) return "npm install";
   return null;
@@ -525,8 +509,7 @@ export async function writeFeatureContext(input: {
     repository: member.repository,
     branch: member.branch,
     ...(member.role === undefined ? {} : { role: member.role }),
-    install:
-      member.role === "ref" ? null : installCommandFor(member.path),
+    install: member.role === "ref" ? null : installCommandFor(member.path),
   }));
   const context = {
     id: input.id,
@@ -581,11 +564,10 @@ export async function renameBranch(input: {
 }): Promise<{ status: "renamed" } | { status: "failed"; message: string }> {
   const { repositoryPath, from, to } = input;
   if (from === to) return { status: "renamed" };
-  const result = await runGit(
-    ["branch", "-m", "--", from, to],
-    repositoryPath,
-    { timeoutMs: 60_000, signal: input.signal },
-  );
+  const result = await runGit(["branch", "-m", "--", from, to], repositoryPath, {
+    timeoutMs: 60_000,
+    signal: input.signal,
+  });
   return result.exitCode === 0
     ? { status: "renamed" }
     : { status: "failed", message: result.stderr.trim() || "git refused to rename the branch." };
@@ -597,11 +579,10 @@ export async function deleteBranch(input: {
   readonly branch: string;
   readonly signal?: AbortSignal;
 }): Promise<{ status: "deleted" | "kept"; reason: string | null }> {
-  const result = await runGit(
-    ["branch", "-D", "--", input.branch],
-    input.mainRepoPath,
-    { timeoutMs: 60_000, signal: input.signal },
-  );
+  const result = await runGit(["branch", "-D", "--", input.branch], input.mainRepoPath, {
+    timeoutMs: 60_000,
+    signal: input.signal,
+  });
   return result.exitCode === 0
     ? { status: "deleted", reason: null }
     : { status: "kept", reason: result.stderr.trim() || "git refused." };
@@ -663,7 +644,8 @@ function parseWorktreeList(stdout: string): { path: string; branch: string | nul
     let branch: string | null = null;
     for (const line of block.split("\n")) {
       if (line.startsWith("worktree ")) path = line.slice("worktree ".length);
-      else if (line.startsWith("branch refs/heads/")) branch = line.slice("branch refs/heads/".length);
+      else if (line.startsWith("branch refs/heads/"))
+        branch = line.slice("branch refs/heads/".length);
     }
     if (path !== null) worktrees.push({ path, branch });
   }

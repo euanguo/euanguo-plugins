@@ -19,20 +19,13 @@ export interface GitExecResult {
   readonly stderr: string;
 }
 
-export function scheduleGitTermination(
-  child: ChildProcess,
-  options: GitRunOptions,
-): () => void {
+export function scheduleGitTermination(child: ChildProcess, options: GitRunOptions): () => void {
   let termTimer: NodeJS.Timeout | undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let terminated = false;
 
   const terminate = () => {
-    if (
-      terminated ||
-      child.exitCode !== null ||
-      child.signalCode !== null
-    ) {
+    if (terminated || child.exitCode !== null || child.signalCode !== null) {
       return;
     }
     terminated = true;
@@ -107,4 +100,37 @@ export function runGit(
       done({ exitCode: code, spawnErrorCode: null, stdout, stderr });
     });
   });
+}
+
+export async function gitVerifyRef(
+  repoPath: string,
+  ref: string,
+  timeoutMs = 10_000,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const res = await runGit(["rev-parse", "--verify", "--quiet", ref], repoPath, {
+    timeoutMs,
+    signal,
+  });
+  return res.exitCode === 0;
+}
+
+export async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const run = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const item = items[idx];
+      if (item === undefined) continue;
+      results[idx] = await worker(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
+  return results;
 }

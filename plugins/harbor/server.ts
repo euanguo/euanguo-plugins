@@ -34,8 +34,7 @@ import {
   createViewPreferenceStore,
 } from "./lib/stores/view-preference-store.ts";
 import {
-  LIFECYCLE_CHANNEL,
-  ORDER_CHANNEL,
+  SIDEBAR_CHANNEL,
 } from "./lib/realtime-channels.ts";
 import { createRepoFactsCache, type WorkspaceProbe } from "./lib/stores/repo-facts.ts";
 import { createAgentAccessStore } from "./lib/stores/agent-access-store.ts";
@@ -77,6 +76,8 @@ const migrations = [
   PROJECT_ICON_MTIME_MIGRATION,
 ];
 
+export const HARBOR_MIGRATIONS: readonly string[] = migrations;
+
 // The RPC surface lives in `server/contract.ts` — it is the whole file there,
 // which is what lets a handler and the shape it promises be read together.
 import { createThreadReader } from "./server/thread-reader.ts";
@@ -95,6 +96,7 @@ import { registerStartupPrimeService } from "./server/startup-prime.ts";
 import { wireFeatures } from "./server/feature/wiring.ts";
 import { createAppearanceStore } from "./lib/stores/appearance-store.ts";
 import { createSidebarPresetStore } from "./lib/stores/sidebar-preset-store.ts";
+import { bootstrapHandlers } from "./server/rpc/bootstrap.ts";
 import { settingsHandlers } from "./server/rpc/settings.ts";
 import { sidebarHandlers } from "./server/rpc/sidebar.ts";
 import { workspaceHandlers } from "./server/rpc/workspaces.ts";
@@ -256,7 +258,7 @@ export default function plugin(bb: BbPluginApi) {
   };
 
   const orderOutcome = (result: OrderWrite) => {
-    if (result.ok) bb.realtime.publish(ORDER_CHANNEL, {});
+    if (result.ok) bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["order"] });
     if (result.ok) bb.rpc?.experimental_invalidate?.(["order"]);
     return {
       ok: result.ok,
@@ -274,6 +276,24 @@ export default function plugin(bb: BbPluginApi) {
    * not drawn.
    */
   bb.rpc.register(harborRpcContract, {
+    ...bootstrapHandlers({
+      bb,
+      db,
+      appearance,
+      viewPreferences,
+      groups,
+      orders,
+      projectColors,
+      projectIcons,
+      sidebarPresets,
+      agentAccess,
+      worktreeHost,
+      projectSource,
+      readAllLifecycle: readAll,
+      threads: threadReader,
+      listVisibleThreadRows: () => threadReader.listVisibleThreadRows(),
+      featureService: featureWiring.service,
+    }),
     ...settingsHandlers({
       bb,
       db,
@@ -331,7 +351,7 @@ export default function plugin(bb: BbPluginApi) {
   const onThreadActivity = ({ thread }: { thread: { id: string } }) => {
     void featureWiring.service.handleThreadActivity(thread.id);
     if (readOne(thread.id)?.settledAt == null) return;
-    bb.realtime.publish(LIFECYCLE_CHANNEL, { threadId: thread.id });
+    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["lifecycle"], threadId: thread.id });
   };
   bb.events.on("thread.active", onThreadActivity);
   bb.events.on("thread.idle", onThreadActivity);

@@ -12,9 +12,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { harborRpcContract } from "@/server/contract";
 import type { BulkDeletePreview } from "@/lib/domain/bulk-delete";
 import { errorMessage } from "@/lib/domain/rpc-error";
-import type {
-  ProjectThreadGroup,
-} from "@/lib/domain/inbox";
+import type { ProjectThreadGroup } from "@/lib/domain/inbox";
 import {
   applyRootSelection,
   pruneSelectedRootIds,
@@ -62,32 +60,18 @@ export function useInboxBulkDelete(input: {
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const [bulkOutcomes, setBulkOutcomes] = useState<BulkDeleteOutcome[]>([]);
   const anchorRootId = useRef<string | null>(null);
-  const {
-    inboxRef,
-    selectionMode,
-    setSelectionMode,
-    selectedRootIds,
-    setSelectedRootIds,
-  } = input;
+  const { inboxRef, selectionMode, setSelectionMode, selectedRootIds, setSelectedRootIds } = input;
 
   useEffect(() => {
     setSelectedRootIds((current) => {
-      const next = pruneSelectedRootIds(
-        current,
-        input.unfilteredProjectGroups,
-      );
+      const next = pruneSelectedRootIds(current, input.unfilteredProjectGroups);
       return setsEqual(current, next) ? current : next;
     });
   }, [input.unfilteredProjectGroups]);
 
   useEffect(() => {
     anchorRootId.current = null;
-  }, [
-    input.filterPreset,
-    input.searchQuery,
-    input.visibleRootOrderKey,
-    selectionMode,
-  ]);
+  }, [input.filterPreset, input.searchQuery, input.visibleRootOrderKey, selectionMode]);
 
   const clearMessages = useCallback(() => {
     setBulkMessage(null);
@@ -139,9 +123,7 @@ export function useInboxBulkDelete(input: {
   const selectAllVisible = () => {
     anchorRootId.current = null;
     clearMessages();
-    setSelectedRootIds((current) =>
-      new Set([...current, ...input.selectableVisibleRootIds]),
-    );
+    setSelectedRootIds((current) => new Set([...current, ...input.selectableVisibleRootIds]));
   };
 
   const previewSelectedDeletion = async () => {
@@ -149,10 +131,11 @@ export function useInboxBulkDelete(input: {
     setBulkBusy(true);
     clearMessages();
     try {
-      const preview = await rpc.call("previewBulkDelete", {
+      const preview = (await rpc.call("bulkDeleteThreads", {
+        action: "preview",
         threadIds: [...selectedRootIds],
         protectedThreadId: input.activeThreadId,
-      });
+      })) as BulkDeletePreview;
       if (preview.token === null) {
         setBulkMessage(
           `${preview.skipped.length} selected ${preview.skipped.length === 1 ? "family is" : "families are"} protected. Nothing can be deleted.`,
@@ -168,9 +151,7 @@ export function useInboxBulkDelete(input: {
         setBulkPreview(preview);
       }
     } catch (error) {
-      setBulkMessage(
-        errorMessage(error, "Could not update the selected threads."),
-      );
+      setBulkMessage(errorMessage(error, "Could not update the selected threads."));
     } finally {
       setBulkBusy(false);
     }
@@ -181,9 +162,10 @@ export function useInboxBulkDelete(input: {
     if (preview?.token == null || bulkBusy) return;
     setBulkBusy(true);
     try {
-      const result = await rpc.call("confirmBulkDelete", {
+      const result = (await rpc.call("bulkDeleteThreads", {
+        action: "confirm",
         token: preview.token,
-      });
+      })) as import("@/lib/domain/bulk-delete").BulkDeleteResult;
       const remaining = new Set(selectedRootIds);
       for (const threadId of result.deleted) remaining.delete(threadId);
       setSelectedRootIds(remaining);
@@ -208,9 +190,7 @@ export function useInboxBulkDelete(input: {
         })),
       ]);
       const summary = [
-        result.deleted.length > 0
-          ? `Deleted ${result.deleted.length}.`
-          : "Deleted none.",
+        result.deleted.length > 0 ? `Deleted ${result.deleted.length}.` : "Deleted none.",
         skippedCount > 0 ? `${skippedCount} protected.` : "",
         result.failed.length > 0 ? `${result.failed.length} failed.` : "",
       ]
@@ -220,9 +200,7 @@ export function useInboxBulkDelete(input: {
       if (remaining.size === 0) setSelectionMode(false);
     } catch (error) {
       setBulkPreview(null);
-      setBulkMessage(
-        errorMessage(error, "Could not update the selected threads."),
-      );
+      setBulkMessage(errorMessage(error, "Could not update the selected threads."));
       setBulkOutcomes([]);
     } finally {
       setBulkBusy(false);
@@ -248,19 +226,14 @@ export function useInboxBulkDelete(input: {
 function renderedSelectableRootIds(root: HTMLDivElement | null): string[] {
   if (root === null) return [];
   return Array.from(
-    root.querySelectorAll<HTMLInputElement>(
-      "input[data-harbor-select-root]:not(:disabled)",
-    ),
+    root.querySelectorAll<HTMLInputElement>("input[data-harbor-select-root]:not(:disabled)"),
   ).flatMap((input) => {
     const rootId = input.dataset.harborSelectRoot;
     return rootId && input.getClientRects().length > 0 ? [rootId] : [];
   });
 }
 
-function setsEqual(
-  left: ReadonlySet<string>,
-  right: ReadonlySet<string>,
-): boolean {
+function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left.size !== right.size) return false;
   return [...left].every((value) => right.has(value));
 }

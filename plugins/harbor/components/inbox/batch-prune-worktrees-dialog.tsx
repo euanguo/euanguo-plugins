@@ -7,8 +7,7 @@ import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
-import { triggerRepoFactsRefresh } from "@/hooks/use-repo-facts";
-import { triggerWorkspacePathsRefresh } from "@/hooks/use-workspace-paths";
+import { triggerRepoFactsRefresh, triggerWorkspacePathsRefresh } from "@/hooks/use-harbor-state";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import type {
   BatchRemoveWorktreesResult,
@@ -25,13 +24,7 @@ export interface BatchPruneCandidate {
   readonly dangling: boolean;
 }
 
-/**
- * Surveys and removes multiple inactive or dangling git worktrees in one flow.
- *
- * Pre-selects clean worktrees (including missing directories with no live
- * threads) while leaving dirty or active worktrees unchecked unless the user
- * opts in and confirms `force`.
- */
+/** Surveys and removes multiple inactive or dangling git worktrees in one flow. */
 export function BatchPruneWorktreesDialog({
   open,
   projectName,
@@ -44,8 +37,6 @@ export function BatchPruneWorktreesDialog({
   onClose: () => void;
 }) {
   const idPrefix = useId();
-  const deleteDirId = `${idPrefix}-delete-dir`;
-  const forceDirtyId = `${idPrefix}-force-dirty`;
   const rpc = useRpc<typeof harborRpcContract>();
   const [surveys, setSurveys] = useState<BatchWorktreeSurveyItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -55,11 +46,7 @@ export function BatchPruneWorktreesDialog({
   const [forceDirty, setForceDirty] = useState(false);
   const [result, setResult] = useState<BatchRemoveWorktreesResult | null>(null);
   const task = useDialogTask<void>();
-
-  const environmentIds = useMemo(
-    () => candidates.map((candidate) => candidate.environmentId),
-    [candidates],
-  );
+  const environmentIds = useMemo(() => candidates.map((c) => c.environmentId), [candidates]);
 
   const runSurvey = useCallback(() => {
     if (!open || environmentIds.length === 0) return () => undefined;
@@ -72,21 +59,17 @@ export function BatchPruneWorktreesDialog({
     setForceDirty(false);
     task.setError(null);
     rpc
-      .call("batchSurveyWorktrees", { environmentIds })
-      .then((response) => {
+      .call("worktreeAction", { action: "batchSurvey", environmentIds })
+      .then((raw) => {
         if (cancelled) return;
-        setSurveys(response.items);
+        const res = raw as { items: BatchWorktreeSurveyItem[] };
+        setSurveys(res.items);
         setSelectedIds(
-          new Set(
-            response.items
-              .filter((item) => item.ok && !item.dirty)
-              .map((item) => item.environmentId),
-          ),
+          new Set(res.items.filter((i) => i.ok && !i.dirty).map((i) => i.environmentId)),
         );
       })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setLoadError(errorMessage(error, "Could not inspect inactive worktrees."));
+      .catch((e: unknown) => {
+        if (!cancelled) setLoadError(errorMessage(e, "Could not inspect inactive worktrees."));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -99,37 +82,27 @@ export function BatchPruneWorktreesDialog({
   useEffect(() => runSurvey(), [runSurvey]);
 
   const surveyById = useMemo(
-    () => new Map(surveys.map((item) => [item.environmentId, item] as const)),
+    () => new Map(surveys.map((i) => [i.environmentId, i] as const)),
     [surveys],
   );
   const cleanIds = useMemo(
-    () => surveys.filter((item) => item.ok && !item.dirty).map((item) => item.environmentId),
+    () => surveys.filter((i) => i.ok && !i.dirty).map((i) => i.environmentId),
     [surveys],
   );
   const dirtySelectedCount = useMemo(
-    () =>
-      [...selectedIds].filter((id) => surveyById.get(id)?.dirty === true).length,
+    () => [...selectedIds].filter((id) => surveyById.get(id)?.dirty === true).length,
     [selectedIds, surveyById],
   );
 
-  const toggleCandidate = (environmentId: string) => {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(environmentId)) next.delete(environmentId);
-      else next.add(environmentId);
-      return next;
-    });
-  };
-
   const submit = () => {
-    if (task.busy || selectedIds.size === 0) return;
-    if (dirtySelectedCount > 0 && !forceDirty) return;
+    if (task.busy || selectedIds.size === 0 || (dirtySelectedCount > 0 && !forceDirty)) return;
     void task.run(async () => {
-      const outcome = await rpc.call("batchRemoveWorktrees", {
+      const outcome = (await rpc.call("worktreeAction", {
+        action: "batchRemove",
         environmentIds: [...selectedIds],
         deleteDirectory,
         force: forceDirty,
-      });
+      })) as BatchRemoveWorktreesResult;
       triggerRepoFactsRefresh();
       triggerWorkspacePathsRefresh();
       if (outcome.skippedCount === 0 && outcome.failedCount === 0) {
@@ -141,10 +114,7 @@ export function BatchPruneWorktreesDialog({
   };
 
   const canSubmit =
-    !loading &&
-    loadError === null &&
-    selectedIds.size > 0 &&
-    (dirtySelectedCount === 0 || forceDirty);
+    !loading && !loadError && selectedIds.size > 0 && (dirtySelectedCount === 0 || forceDirty);
 
   return (
     <Modal
@@ -159,7 +129,7 @@ export function BatchPruneWorktreesDialog({
       busy={task.busy}
       width="36rem"
       footer={
-        result !== null ? (
+        result ? (
           <DialogActions>
             <Button variant="default" size="sm" onClick={onClose}>
               Done
@@ -190,7 +160,7 @@ export function BatchPruneWorktreesDialog({
             Checking git status and open terminals across inactive worktrees…
           </p>
         ) : null}
-        {loadError !== null ? (
+        {loadError ? (
           <div className="space-y-2">
             <DialogError>{loadError}</DialogError>
             <Button variant="outline" size="sm" onClick={() => void runSurvey()}>
@@ -198,7 +168,7 @@ export function BatchPruneWorktreesDialog({
             </Button>
           </div>
         ) : null}
-        {result !== null ? (
+        {result ? (
           <div className="space-y-2">
             <p className="text-xs text-foreground">
               Removed {result.removedCount}, skipped {result.skippedCount}, failed{" "}
@@ -206,16 +176,14 @@ export function BatchPruneWorktreesDialog({
             </p>
             <ul className="max-h-60 space-y-1 overflow-y-auto rounded-md border border-border/70 p-2">
               {result.items.map((item) => {
-                const candidate = candidates.find(
-                  (entry) => entry.environmentId === item.environmentId,
-                );
+                const c = candidates.find((e) => e.environmentId === item.environmentId);
                 return (
                   <li
                     key={item.environmentId}
                     className="flex items-start justify-between gap-2 text-xs"
                   >
                     <span className="min-w-0 truncate font-mono text-2xs">
-                      {candidate?.branch ?? candidate?.label ?? item.environmentId}
+                      {c?.branch ?? c?.label ?? item.environmentId}
                     </span>
                     <span
                       className={cn(
@@ -235,7 +203,7 @@ export function BatchPruneWorktreesDialog({
               })}
             </ul>
           </div>
-        ) : !loading && loadError === null ? (
+        ) : !loading && !loadError ? (
           <>
             <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
               <span>
@@ -260,16 +228,14 @@ export function BatchPruneWorktreesDialog({
               </div>
             </div>
             <ul className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-border/70 p-1.5">
-              {candidates.map((candidate) => {
-                const survey = surveyById.get(candidate.environmentId);
-                const dirty = survey?.dirty === true;
-                const dangling =
-                  candidate.dangling || survey?.survey?.directoryExists === false;
-                const checked = selectedIds.has(candidate.environmentId);
-                const reason = survey?.blockedReason ?? survey?.error ?? null;
-                const itemId = `${idPrefix}-${candidate.environmentId}`;
+              {candidates.map((c) => {
+                const s = surveyById.get(c.environmentId);
+                const dirty = s?.dirty === true;
+                const dangling = c.dangling || s?.survey?.directoryExists === false;
+                const reason = s?.blockedReason ?? s?.error ?? null;
+                const itemId = `${idPrefix}-${c.environmentId}`;
                 return (
-                  <li key={candidate.environmentId}>
+                  <li key={c.environmentId}>
                     <label
                       htmlFor={itemId}
                       className={cn(
@@ -279,15 +245,22 @@ export function BatchPruneWorktreesDialog({
                     >
                       <Checkbox
                         id={itemId}
-                        checked={checked}
+                        checked={selectedIds.has(c.environmentId)}
                         disabled={task.busy}
-                        onCheckedChange={() => toggleCandidate(candidate.environmentId)}
+                        onCheckedChange={() =>
+                          setSelectedIds((cur) => {
+                            const n = new Set(cur);
+                            if (n.has(c.environmentId)) n.delete(c.environmentId);
+                            else n.add(c.environmentId);
+                            return n;
+                          })
+                        }
                         className="mt-0.5"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-mono text-xs text-foreground">
-                            {candidate.branch ?? candidate.label}
+                            {c.branch ?? c.label}
                           </span>
                           {dangling ? (
                             <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -304,12 +277,12 @@ export function BatchPruneWorktreesDialog({
                             </span>
                           )}
                         </div>
-                        {candidate.path !== null ? (
+                        {c.path ? (
                           <p className="truncate font-mono text-2xs text-muted-foreground">
-                            {formatHomePathForDisplay(candidate.path)}
+                            {formatHomePathForDisplay(c.path)}
                           </p>
                         ) : null}
-                        {reason !== null ? (
+                        {reason ? (
                           <p className="text-2xs text-warning-foreground">{reason}</p>
                         ) : null}
                       </div>
@@ -319,40 +292,37 @@ export function BatchPruneWorktreesDialog({
               })}
             </ul>
             <div className="space-y-1.5 pt-1 text-xs">
-              <label
-                htmlFor={deleteDirId}
-                className="flex cursor-pointer items-center gap-2"
-              >
+              <label htmlFor={`${idPrefix}-del`} className="flex cursor-pointer items-center gap-2">
                 <Checkbox
-                  id={deleteDirId}
+                  id={`${idPrefix}-del`}
                   checked={deleteDirectory}
                   disabled={task.busy}
-                  onCheckedChange={(value) => setDeleteDirectory(value === true)}
+                  onCheckedChange={(v) => setDeleteDirectory(v === true)}
                 />
                 <span>Delete worktree directories from disk</span>
               </label>
               {dirtySelectedCount > 0 ? (
                 <label
-                  htmlFor={forceDirtyId}
+                  htmlFor={`${idPrefix}-force`}
                   className="flex cursor-pointer items-center gap-2 text-destructive"
                 >
                   <Checkbox
-                    id={forceDirtyId}
+                    id={`${idPrefix}-force`}
                     checked={forceDirty}
                     disabled={task.busy}
-                    onCheckedChange={(value) => setForceDirty(value === true)}
+                    onCheckedChange={(v) => setForceDirty(v === true)}
                   />
                   <span>
                     Force remove {dirtySelectedCount} selected{" "}
-                    {dirtySelectedCount === 1 ? "worktree" : "worktrees"} with uncommitted
-                    or unmerged changes
+                    {dirtySelectedCount === 1 ? "worktree" : "worktrees"} with uncommitted or
+                    unmerged changes
                   </span>
                 </label>
               ) : null}
             </div>
           </>
         ) : null}
-        {task.error !== null ? <DialogError>{task.error}</DialogError> : null}
+        {task.error ? <DialogError>{task.error}</DialogError> : null}
       </div>
     </Modal>
   );

@@ -1,11 +1,15 @@
 import { useMemo } from "react";
 import { experimental_useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
 import {
   toPullRequestState,
   type WorkspacePullRequest,
 } from "../domain/pull-request.ts";
-import { defineRpcContract } from "../schemas/rpc-contract.ts";
+import { defineRpcContract } from "./standard-schema.ts";
+import {
+  isNonEmptyString,
+  isPlainObject,
+  standardSchema,
+} from "./standard-schema.ts";
 
 /**
  * Pull requests, keyed by environment.
@@ -18,25 +22,64 @@ import { defineRpcContract } from "../schemas/rpc-contract.ts";
 const GITHUB_PR_PLUGIN_ID = "bb--github-pr-status";
 const MAX_KEYS = 200;
 
-const keysInput = z.object({ keys: z.array(z.string().min(1)) });
+interface PullRequestRow {
+  readonly outcome: string;
+  readonly pullRequest?: {
+    readonly number: number;
+    readonly title: string;
+    readonly state: string;
+    readonly url: string;
+    readonly attention: string;
+  };
+}
 
-const pullRequestRowSchema = z.looseObject({
-  outcome: z.string(),
-  pullRequest: z
-    .looseObject({
-      number: z.number(),
-      title: z.string(),
-      state: z.string(),
-      url: z.string(),
-      attention: z.string(),
-    })
-    .optional(),
+const keysInput = standardSchema<{ readonly keys: string[] }>((raw) => {
+  if (!isPlainObject(raw) || !Array.isArray(raw.keys) || !raw.keys.every(isNonEmptyString)) {
+    return { ok: false, message: "Expected non-empty string keys array." };
+  }
+  return { ok: true, value: { keys: raw.keys } };
 });
+
+function parsePullRequestRow(raw: unknown): PullRequestRow | null {
+  if (!isPlainObject(raw) || typeof raw.outcome !== "string") return null;
+  if (raw.pullRequest === undefined) return { outcome: raw.outcome };
+  const pr = raw.pullRequest;
+  if (
+    !isPlainObject(pr) ||
+    typeof pr.number !== "number" ||
+    typeof pr.title !== "string" ||
+    typeof pr.state !== "string" ||
+    typeof pr.url !== "string" ||
+    typeof pr.attention !== "string"
+  ) {
+    return null;
+  }
+  return {
+    outcome: raw.outcome,
+    pullRequest: {
+      number: pr.number,
+      title: pr.title,
+      state: pr.state,
+      url: pr.url,
+      attention: pr.attention,
+    },
+  };
+}
 
 const pullRequestReadContract = defineRpcContract({
   pullRequests: {
     input: keysInput,
-    output: z.record(z.string(), pullRequestRowSchema),
+    output: standardSchema<Record<string, PullRequestRow>>((raw) => {
+      if (!isPlainObject(raw)) return { ok: false, message: "Expected PR status map." };
+      const out: Record<string, PullRequestRow> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === "__proto__") continue;
+        const row = parsePullRequestRow(v);
+        if (row === null) return { ok: false, message: `Invalid PR status row for ${k}.` };
+        out[k] = row;
+      }
+      return { ok: true, value: out };
+    }),
   },
 });
 

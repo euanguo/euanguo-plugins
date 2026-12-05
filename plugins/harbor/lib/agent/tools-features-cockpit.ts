@@ -7,8 +7,9 @@
 import { z } from "zod";
 import { quoteName } from "./instructions.ts";
 import { resolveProjects } from "./resolve-projects.ts";
-import type { AgentToolRegistry } from "./toolkit.ts";
+import { confirmStepGate, type AgentToolRegistry } from "./toolkit.ts";
 import {
+  applyFeatureBriefPatch,
   describeFeatureOutcomes,
   resolveFeatureTarget,
   type FeatureAgentPort,
@@ -32,7 +33,9 @@ const repoBranchSpecSchema = z.object({
   upgrade_ref: z
     .boolean()
     .optional()
-    .describe("When the member is a read-only ref, upgrade it to a writable worktree on this branch (default true)."),
+    .describe(
+      "When the member is a read-only ref, upgrade it to a writable worktree on this branch (default true).",
+    ),
   base_branch: z
     .string()
     .trim()
@@ -101,23 +104,7 @@ async function executeUpdateInfo(
   }
 
   if (hasBrief) {
-    const currentBrief = port.meta(featureId).brief;
-    const updatedFields = [
-      params.goal !== undefined ? "goal" : null,
-      params.non_goals !== undefined ? "non_goals" : null,
-      params.acceptance !== undefined ? "acceptance" : null,
-      params.notes !== undefined ? "notes" : null,
-      params.open_questions !== undefined ? "open_questions" : null,
-      params.blockers !== undefined ? "blockers" : null,
-    ].filter((field): field is string => field !== null);
-    await port.setBrief(featureId, {
-      goal: params.goal ?? currentBrief.goal,
-      nonGoals: params.non_goals ?? currentBrief.nonGoals,
-      acceptance: params.acceptance ?? currentBrief.acceptance,
-      notes: params.notes ?? currentBrief.notes,
-      openQuestions: params.open_questions ?? currentBrief.openQuestions,
-      blockers: params.blockers ?? currentBrief.blockers,
-    });
+    const updatedFields = await applyFeatureBriefPatch(port, featureId, params);
     lines.push(`- Requirement brief updated (${updatedFields.join(", ")})`);
   }
 
@@ -213,7 +200,10 @@ async function executeUpdateInfo(
       "Dependencies are not installed in newly initialized worktrees; AGENTS.md lists each repository's install command.",
     );
   }
-  return [`Updated Feature Info for ${quoteName(hasName ? nextName : currentName)}:`, ...lines].join("\n");
+  return [
+    `Updated Feature Info for ${quoteName(hasName ? nextName : currentName)}:`,
+    ...lines,
+  ].join("\n");
 }
 
 export function registerFeatureCockpitTools(
@@ -235,15 +225,14 @@ export function registerFeatureCockpitTools(
         .min(1)
         .max(200)
         .optional()
-        .describe("Fallback branch name to compare ahead/behind when no upstream tracking branch is set."),
+        .describe(
+          "Fallback branch name to compare ahead/behind when no upstream tracking branch is set.",
+        ),
     }),
     async execute({ feature_id, base_branch }, context) {
       const target = await resolveFeatureTarget(port, feature_id, context.threadId);
       if ("error" in target) return target.error;
-      const summary = await port.getFeatureGitStatus(
-        target.featureId,
-        base_branch ?? null,
-      );
+      const summary = await port.getFeatureGitStatus(target.featureId, base_branch ?? null);
       if (summary.repos.length === 0) {
         return `Feature ${quoteName(target.name)} has no repositories attached.`;
       }
@@ -276,15 +265,15 @@ export function registerFeatureCockpitTools(
     description:
       "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (atomic/coordinated Feature Info update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, or delete (requires acknowledged: true on second call).",
     parameters: z.object({
-      action: z
-        .enum(FEATURE_LIFECYCLE_ACTIONS)
-        .describe("The lifecycle action to perform."),
+      action: z.enum(FEATURE_LIFECYCLE_ACTIONS).describe("The lifecycle action to perform."),
       feature_id: z
         .string()
         .min(1)
         .nullable()
         .optional()
-        .describe("Feature id from harbor_feature_list. For 'adopt', pass null to release; omit inside a feature."),
+        .describe(
+          "Feature id from harbor_feature_list. For 'adopt', pass null to release; omit inside a feature.",
+        ),
       name: z
         .string()
         .trim()
@@ -299,14 +288,18 @@ export function registerFeatureCockpitTools(
       role: z
         .enum(["worktree", "ref"])
         .optional()
-        .describe("For create: initial repository role ('worktree' or read-only 'ref' for draft discussion)."),
+        .describe(
+          "For create: initial repository role ('worktree' or read-only 'ref' for draft discussion).",
+        ),
       branch: z
         .string()
         .trim()
         .min(1)
         .max(200)
         .optional()
-        .describe("For update_info: target branch applied to writable member worktrees (and initialized refs)."),
+        .describe(
+          "For update_info: target branch applied to writable member worktrees (and initialized refs).",
+        ),
       repo_branches: z
         .array(repoBranchSpecSchema)
         .max(20)
@@ -315,23 +308,46 @@ export function registerFeatureCockpitTools(
       initialize_refs: z
         .boolean()
         .optional()
-        .describe("For update_info: upgrade remaining read-only ref repositories into writable worktrees."),
+        .describe(
+          "For update_info: upgrade remaining read-only ref repositories into writable worktrees.",
+        ),
       goal: z.string().max(4000).optional().describe("For update_info: feature requirement goal."),
       non_goals: z.string().max(4000).optional().describe("For update_info: out-of-scope notes."),
       acceptance: z.string().max(4000).optional().describe("For update_info: acceptance criteria."),
       notes: z.string().max(4000).optional().describe("For update_info: additional brief notes."),
-      open_questions: z.array(z.string().max(500)).max(20).optional().describe("For update_info: open questions."),
-      blockers: z.array(z.string().max(500)).max(20).optional().describe("For update_info: blockers."),
-      ref_url: z.string().max(2000).optional().describe("For update_info: reference PRD or ticket URL."),
-      ref_id: z.string().max(200).optional().describe("For update_info: reference ticket or doc ID."),
+      open_questions: z
+        .array(z.string().max(500))
+        .max(20)
+        .optional()
+        .describe("For update_info: open questions."),
+      blockers: z
+        .array(z.string().max(500))
+        .max(20)
+        .optional()
+        .describe("For update_info: blockers."),
+      ref_url: z
+        .string()
+        .max(2000)
+        .optional()
+        .describe("For update_info: reference PRD or ticket URL."),
+      ref_id: z
+        .string()
+        .max(200)
+        .optional()
+        .describe("For update_info: reference ticket or doc ID."),
       ref_title: z.string().max(300).optional().describe("For update_info: reference link title."),
-      ref_kind: z.enum(["ticket", "document", "link"]).optional().describe("For update_info: reference link kind."),
+      ref_kind: z
+        .enum(["ticket", "document", "link"])
+        .optional()
+        .describe("For update_info: reference link kind."),
       base_branch: z
         .string()
         .min(1)
         .max(200)
         .optional()
-        .describe("Optional base branch to fork sibling branches from (for promote / update_info ref upgrades)."),
+        .describe(
+          "Optional base branch to fork sibling branches from (for promote / update_info ref upgrades).",
+        ),
       environment_id: z
         .string()
         .min(1)
@@ -394,11 +410,7 @@ export function registerFeatureCockpitTools(
           if (params.feature_id === null) {
             return "feature_id cannot be null for update_info.";
           }
-          const target = await resolveFeatureTarget(
-            port,
-            params.feature_id,
-            context.threadId,
-          );
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
           if ("error" in target) return target.error;
           return executeUpdateInfo(port, target.featureId, target.name, params);
         }
@@ -409,11 +421,7 @@ export function registerFeatureCockpitTools(
           if (params.feature_id === null) {
             return "feature_id cannot be null for rename.";
           }
-          const target = await resolveFeatureTarget(
-            port,
-            params.feature_id,
-            context.threadId,
-          );
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
           if ("error" in target) return target.error;
           const renamed = await port.rename(target.featureId, name);
           return renamed
@@ -425,11 +433,7 @@ export function registerFeatureCockpitTools(
           if (params.feature_id === null) {
             return "feature_id cannot be null for park.";
           }
-          const target = await resolveFeatureTarget(
-            port,
-            params.feature_id,
-            context.threadId,
-          );
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
           if ("error" in target) return target.error;
 
           let parsedWakeAt: number | null = null;
@@ -461,11 +465,7 @@ export function registerFeatureCockpitTools(
           if (params.feature_id === null) {
             return "feature_id cannot be null for unpark.";
           }
-          const target = await resolveFeatureTarget(
-            port,
-            params.feature_id,
-            context.threadId,
-          );
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
           if ("error" in target) return target.error;
           const updated = await port.unpark(target.featureId);
           return `Woke ${quoteName(updated.name)}; it is active again.`;
@@ -482,9 +482,7 @@ export function registerFeatureCockpitTools(
         case "promote": {
           const name = params.name?.trim() ?? "";
           if (name.length === 0) return "name is required for promote.";
-          const envId =
-            params.environment_id ??
-            (await port.threadEnvironmentId(context.threadId));
+          const envId = params.environment_id ?? (await port.threadEnvironmentId(context.threadId));
           if (envId === null) {
             return "This thread does not have an environment id to promote. Pass environment_id explicitly.";
           }
@@ -520,11 +518,7 @@ export function registerFeatureCockpitTools(
           let targetFeatureId: string | null;
           let targetName: string | null = null;
           if (params.feature_id === undefined) {
-            const located = await resolveFeatureTarget(
-              port,
-              undefined,
-              context.threadId,
-            );
+            const located = await resolveFeatureTarget(port, undefined, context.threadId);
             if ("error" in located) return located.error;
             targetFeatureId = located.featureId;
             targetName = located.name;
@@ -544,9 +538,11 @@ export function registerFeatureCockpitTools(
           if (typeof params.feature_id !== "string" || params.feature_id.length === 0) {
             return "feature_id is required for delete.";
           }
-          if (!params.acknowledged) {
-            return `This would delete the feature ${params.feature_id}, its worktrees and its folder, permanently. Call again with acknowledged true to proceed.`;
-          }
+          const gate = confirmStepGate(
+            params.acknowledged,
+            `This would delete the feature ${params.feature_id}, its worktrees and its folder, permanently. Call again with acknowledged true to proceed.`,
+          );
+          if (gate !== null) return gate;
           const result = await port.deleteFeature({
             featureId: params.feature_id,
             acknowledged: true,
@@ -554,9 +550,7 @@ export function registerFeatureCockpitTools(
           });
           return [
             `Deleted the feature: ${result.removedWorktrees} worktree${result.removedWorktrees === 1 ? "" : "s"} removed.`,
-            result.leftovers.length === 0
-              ? ""
-              : `Left on disk: ${result.leftovers.join(", ")}.`,
+            result.leftovers.length === 0 ? "" : `Left on disk: ${result.leftovers.join(", ")}.`,
             result.removedFolder
               ? "The folder was removed."
               : "The folder was kept because it still holds something Harbor did not write.",

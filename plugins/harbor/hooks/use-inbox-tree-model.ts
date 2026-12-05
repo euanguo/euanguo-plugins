@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo } from "react";
 
 import type { InboxSources } from "@/hooks/use-inbox-sources";
 import { useInboxViewSync } from "@/hooks/use-inbox-view-sync";
-import { usePinnedOrder } from "@/hooks/use-pinned-order";
+import { usePinnedOrder } from "@/hooks/use-harbor-mutations";
 import { useProjectArchivedThreads } from "@/hooks/use-project-archived-threads";
 import {
   orderPinnedFamilies,

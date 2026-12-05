@@ -6,15 +6,9 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import { renderFeatureSummary } from "../../lib/domain/feature-context.ts";
-import {
-  featureBranch,
-  type Feature,
-  type FeatureMember,
-} from "../../lib/domain/features.ts";
+import { featureBranch, type Feature, type FeatureMember } from "../../lib/domain/features.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
-import type { HostCall } from "./containers.ts";
-import { messageOf } from "./removal-ops.ts";
-import { PROBE_TIMEOUT_MS } from "./types.ts";
+import { type HostCall, messageOf, PROBE_TIMEOUT_MS } from "./types.ts";
 
 export function createFeatureContextWriter(input: {
   readonly bb: BbPluginApi;
@@ -92,10 +86,7 @@ export function createFeatureContextWriter(input: {
     return true;
   };
 
-  const writeContext = (
-    feature: Feature,
-    members: readonly FeatureMember[],
-  ): Promise<boolean> => {
+  const writeContext = (feature: Feature, members: readonly FeatureMember[]): Promise<boolean> => {
     const summary = renderFeatureSummary(metaStore.meta(feature.id));
     const key = contextSignature(feature, members, summary);
     const running = contextInFlight.get(feature.id);

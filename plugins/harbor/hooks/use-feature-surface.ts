@@ -8,19 +8,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 
-import {
-  featureNewChatSubPath,
-  NEW_CHAT_PANEL_PATH,
-} from "@/app/new-chat/route";
-import {
-  FEATURE_HUB_TAB_REF,
-  type FeatureHubSection,
-} from "@/components/feature-hub/hub-tab-ref";
+import { featureNewChatSubPath, NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
+import { FEATURE_HUB_TAB_REF, type FeatureHubSection } from "@/components/feature-hub/hub-tab-ref";
 import type { FeatureDialogState } from "@/components/inbox/feature-dialogs";
 import type { FeatureRowActions } from "@/components/inbox/feature-node";
 import type { TreeActions } from "@/components/inbox/tree-row-types";
 import { useFeatureCompose } from "@/hooks/use-feature-compose";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import type { HarborViewState } from "@/lib/ui/view-state";
 import {
   featureForPath,
@@ -32,11 +26,7 @@ import { featureOpenTarget } from "@/lib/domain/feature-view";
 import { threadFamilies } from "@/lib/domain/inbox";
 import { rollupThreads } from "@/lib/domain/rollup";
 import type { WorkspaceIndex } from "@/lib/domain/workspace-index";
-import {
-  featureLastActiveKey,
-  lastActiveFor,
-  recordLastActive,
-} from "@/lib/ui/last-active";
+import { featureLastActiveKey, lastActiveFor, recordLastActive } from "@/lib/ui/last-active";
 import type { harborRpcContract } from "@/server/contract";
 
 const HUB_PANEL_RETRY_MS = 50;
@@ -68,9 +58,7 @@ export function useFeatureSurface(input: {
   readonly now: number;
   readonly openThread: (threadId: string) => void;
   readonly onNavigate: () => void;
-  readonly patchViewStateWith: (
-    update: (current: HarborViewState) => HarborViewState,
-  ) => void;
+  readonly patchViewStateWith: (update: (current: HarborViewState) => HarborViewState) => void;
   readonly openDialog: (state: FeatureDialogState) => void;
 }) {
   const {
@@ -107,9 +95,7 @@ export function useFeatureSurface(input: {
   /** The repositories a feature can hold: everything but personal projects and the Features projects. */
   const repositoryProjects = useMemo(() => {
     const homes = new Set(Object.values(api.homeProjects));
-    return projects.filter(
-      (project) => !project.isPersonal && !homes.has(project.id),
-    );
+    return projects.filter((project) => !project.isPersonal && !homes.has(project.id));
   }, [api.homeProjects, projects]);
 
   /**
@@ -125,9 +111,7 @@ export function useFeatureSurface(input: {
         ...current,
         surface: "features",
         featureFilter: "all",
-        collapsedProjects: current.collapsedProjects.filter(
-          (id) => id !== featureId,
-        ),
+        collapsedProjects: current.collapsedProjects.filter((id) => id !== featureId),
         parkedFeaturesOpen: needsParkedShelf ? true : current.parkedFeaturesOpen,
       }));
       setPendingReveal(featureId);
@@ -179,12 +163,10 @@ export function useFeatureSurface(input: {
       const rootWorkspace =
         feature === null
           ? null
-          : (featureWorkspaces.find((ws) => isFeatureRoot(feature, ws.path)) ??
-            null);
+          : (featureWorkspaces.find((ws) => isFeatureRoot(feature, ws.path)) ?? null);
       const liveThreads = threads.filter(
         (thread) =>
-          !thread.isArchived &&
-          workspaceIndex.workspaceOfThread(thread)?.featureId === featureId,
+          !thread.isArchived && workspaceIndex.workspaceOfThread(thread)?.featureId === featureId,
       );
       const families = threadFamilies(liveThreads, () => featureId);
       const rootFamilies = families.filter((family) => {
@@ -193,21 +175,16 @@ export function useFeatureSurface(input: {
         return ws !== null && isFeatureRoot(feature, ws.path);
       });
       const rootFamilyIds = new Set(rootFamilies.map((f) => f.root.id));
-      const memberFamilies = families.filter(
-        (family) => !rootFamilyIds.has(family.root.id),
-      );
+      const memberFamilies = families.filter((family) => !rootFamilyIds.has(family.root.id));
       const allThreads = families.flatMap((f) => [f.root, ...f.children]);
       const rollup = rollupThreads(allThreads, now);
       const candidateKeys = [
         featureLastActiveKey(featureId),
         ...(rootWorkspace ? [rootWorkspace.key] : []),
-        ...featureWorkspaces
-          .filter((ws) => ws !== rootWorkspace)
-          .map((ws) => ws.key),
+        ...featureWorkspaces.filter((ws) => ws !== rootWorkspace).map((ws) => ws.key),
       ];
       const lastActiveThreadId =
-        candidateKeys.map((key) => lastActiveFor(key)).find((id) => id !== null) ??
-        null;
+        candidateKeys.map((key) => lastActiveFor(key)).find((id) => id !== null) ?? null;
 
       return featureOpenTarget({
         featureId,
@@ -314,14 +291,7 @@ export function useFeatureSurface(input: {
       setPendingHubOpen(null);
       openDialog({ kind: "hub", featureId, section, directory });
     },
-    [
-      activeFeatureId,
-      onNavigate,
-      openDialog,
-      openThread,
-      panel,
-      resolveFeatureTarget,
-    ],
+    [activeFeatureId, onNavigate, openDialog, openThread, panel, resolveFeatureTarget],
   );
 
   const workspaceHandlers: Pick<
@@ -349,19 +319,17 @@ export function useFeatureSurface(input: {
         };
       },
       onRevealFeature: reveal,
-      onAdoptWorkspace: (environmentId, featureId) =>
-        void adopt(environmentId, featureId),
+      onAdoptWorkspace: (environmentId, featureId) => void adopt(environmentId, featureId),
       adoptableFeatures: active.map((feature) => ({
         id: feature.id,
         name: feature.name,
       })),
-      onPromoteWorkspace: (source) =>
-        openDialog({ kind: "promote", ...source }),
+      onPromoteWorkspace: (source) => openDialog({ kind: "promote", ...source }),
       onActivateOrphanWorktree: (target) => {
         void rpc
-          .call("activateOrphanWorktree", target)
+          .call("worktreeAction", { action: "activateOrphan", ...target })
           .then((outcome) => {
-            if (outcome.threadId) {
+            if ("threadId" in outcome && outcome.threadId) {
               navigate.toThread(outcome.threadId);
             } else {
               toast.success("Workspace registered with BB.");
@@ -369,9 +337,7 @@ export function useFeatureSurface(input: {
           })
           .catch((error: unknown) =>
             toast.error(
-              error instanceof Error
-                ? error.message
-                : "Could not activate orphan worktree.",
+              error instanceof Error ? error.message : "Could not activate orphan worktree.",
             ),
           );
       },

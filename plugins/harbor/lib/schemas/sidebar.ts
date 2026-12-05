@@ -3,36 +3,40 @@
  * colors/icons, groups, manual order, bulk delete, thread rows, and lifecycle.
  */
 import { z } from "zod";
+import {
+  BULK_DELETE_SKIP_REASONS,
+  MAX_ARCHIVED_SHELF_ROWS,
+  MAX_BULK_DELETE_ROOTS,
+  MAX_GROUP_ID_LENGTH,
+  MAX_GROUP_NAME_LENGTH,
+  MAX_GROUPS,
+  MAX_ORDER_ID_LENGTH,
+  MAX_ORDER_ITEMS,
+  MAX_ORDER_SCOPES,
+  MAX_PROJECT_COLOR_ROWS,
+  MAX_PROJECT_ICON_LABEL_LENGTH,
+  MAX_PROJECT_ICON_ROWS,
+  MAX_PROJECT_ID_LENGTH,
+  PROJECT_ICON_SOURCES,
+} from "../domain/constants.ts";
 import { canonicalGroupIcon, validGroupIcon } from "../domain/group-icons.ts";
 
-export const MAX_PROJECT_COLOR_ROWS = 500;
-export const MAX_PROJECT_ID_LENGTH = 200;
-
-export const MAX_PROJECT_ICON_ROWS = 500;
-export const MAX_PROJECT_ICON_LABEL_LENGTH = 80;
-export const PROJECT_ICON_SOURCES = ["file", "favicon"] as const;
-
-export const MAX_GROUPS = 100;
-export const MAX_GROUP_NAME_LENGTH = 60;
-export const MAX_GROUP_ID_LENGTH = 100;
-
-export const MAX_ORDER_SCOPES = 200;
-export const MAX_ORDER_ITEMS = 500;
-export const MAX_ORDER_ID_LENGTH = 1024;
-
-export const MAX_BULK_DELETE_ROOTS = 50;
-export const MAX_ARCHIVED_SHELF_ROWS = 50;
-
-export const BULK_DELETE_SKIP_REASONS = [
-  "missing",
-  "current",
-  "working",
-  "waiting",
-  "unread",
-  "pinned",
-  "overlap",
-  "scope-changed",
-] as const;
+export {
+  BULK_DELETE_SKIP_REASONS,
+  MAX_ARCHIVED_SHELF_ROWS,
+  MAX_BULK_DELETE_ROOTS,
+  MAX_GROUP_ID_LENGTH,
+  MAX_GROUP_NAME_LENGTH,
+  MAX_GROUPS,
+  MAX_ORDER_ID_LENGTH,
+  MAX_ORDER_ITEMS,
+  MAX_ORDER_SCOPES,
+  MAX_PROJECT_COLOR_ROWS,
+  MAX_PROJECT_ICON_LABEL_LENGTH,
+  MAX_PROJECT_ICON_ROWS,
+  MAX_PROJECT_ID_LENGTH,
+  PROJECT_ICON_SOURCES,
+};
 
 const MAX_GROUP_ASSIGNMENT_ENTRIES = 1_000;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;

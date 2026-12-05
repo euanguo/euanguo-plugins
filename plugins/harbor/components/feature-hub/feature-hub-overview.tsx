@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { OverviewBriefSection } from "@/components/feature-hub/overview-brief-section";
 import { OverviewParkSection } from "@/components/feature-hub/overview-park-section";
 import { OverviewReferencesSection } from "@/components/feature-hub/overview-references-section";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import type { FeatureGitSummary } from "@/lib/domain/feature-git";
 import { EMPTY_BRIEF, type FeatureBrief, type FeatureRef } from "@/lib/domain/feature-meta";
 import type { Feature, FeatureMember, FeatureRefLink } from "@/lib/domain/features";

@@ -14,7 +14,7 @@ import {
   MenuSeparator,
 } from "@/components/ui/menu";
 import { ScrollStrip } from "@/components/ui/scroll-strip";
-import type { useViewPreferences } from "@/hooks/use-view-preferences";
+import type { useViewPreferences } from "@/hooks/use-harbor-state";
 import {
   FEATURE_ROW_ICON_ITEMS,
   visibleFeatureRowIconCount,

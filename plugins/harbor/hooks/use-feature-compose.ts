@@ -5,7 +5,7 @@ import {
   featureNewChatSubPath,
   NEW_CHAT_PANEL_PATH,
 } from "@/app/new-chat/route";
-import type { FeaturesApi } from "@/hooks/use-features";
+import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import type { Feature } from "@/lib/domain/features";
 import { featureRootParent, normalizePath } from "@/lib/domain/feature-root";
 

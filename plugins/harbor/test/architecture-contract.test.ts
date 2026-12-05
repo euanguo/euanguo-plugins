@@ -64,7 +64,7 @@ const isAppSdkRuntime = (specifier: string): boolean =>
   specifier.startsWith("@get-bb/plugin-sdk/app/");
 
 describe("architecture boundaries", () => {
-  it("keeps frontend code off the server entry point", async () => {
+  it("keeps frontend code off the server entry point and off runtime contract values", async () => {
     const files = [
       ...(await sourceFiles("components")),
       ...(await sourceFiles("hooks")),
@@ -72,12 +72,17 @@ describe("architecture boundaries", () => {
       "app.tsx",
     ];
     for (const file of files) {
-      for (const { specifier } of await moduleSpecifiers(file)) {
+      for (const { specifier, typeOnly } of await moduleSpecifiers(file)) {
         if (!specifier.startsWith("@/server")) continue;
         assert.equal(
           specifier,
           "@/server/contract",
           `${file} may import only the RPC contract`,
+        );
+        assert.equal(
+          typeOnly,
+          true,
+          `${file} must import @/server/contract as type-only so server schemas/zod never enter browser chunks`,
         );
       }
     }
@@ -268,6 +273,36 @@ describe("architecture boundaries", () => {
           true,
           `${file} may import only domain, schemas, ui, persistence, or realtime channels, got ${target}`,
         );
+      }
+    }
+  });
+
+  it("keeps browser-reachable code off zod and schema runtime imports", async () => {
+    const files = [
+      "app.tsx",
+      ...(await sourceFiles("app")),
+      ...(await sourceFiles("components")),
+      ...(await sourceFiles("hooks")),
+      ...(await sourceFiles("lib/ui")),
+      ...(await sourceFiles("lib/domain")),
+      ...(await sourceFiles("lib/persistence")),
+    ];
+    for (const file of files) {
+      for (const { specifier, typeOnly } of await moduleSpecifiers(file)) {
+        if (typeOnly) continue;
+        assert.equal(
+          specifier === "zod" || specifier.startsWith("zod/"),
+          false,
+          `${file} must not value-import zod (${specifier})`,
+        );
+        const target = resolvedLocalTarget(file, specifier);
+        if (target !== null) {
+          assert.equal(
+            target.startsWith("lib/schemas/"),
+            false,
+            `${file} must not value-import schema module ${target}`,
+          );
+        }
       }
     }
   });

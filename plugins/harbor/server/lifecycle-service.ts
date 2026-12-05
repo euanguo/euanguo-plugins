@@ -6,7 +6,7 @@ import {
   parseArchivedThreadIds,
   rowFromParked,
 } from "../lib/domain/lifecycle.ts";
-import { LIFECYCLE_CHANNEL } from "../lib/realtime-channels.ts";
+import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 import {
   UNARCHIVE_RETRY_RENDERER_ID,
   UNARCHIVE_RETRY_TIMEOUT_MS,
@@ -84,7 +84,7 @@ export function createLifecycleService(input: {
         ? null
         : JSON.stringify(archivedThreadIds),
     );
-    bb.realtime.publish(LIFECYCLE_CHANNEL, { threadId: normalized.threadId });
+    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["lifecycle"], threadId: normalized.threadId });
     bb.rpc?.experimental_invalidate?.(["lifecycle"]);
   };
 
@@ -92,7 +92,7 @@ export function createLifecycleService(input: {
     db.prepare(`DELETE FROM thread_lifecycle WHERE thread_id = ?`).run(
       threadId,
     );
-    bb.realtime.publish(LIFECYCLE_CHANNEL, { threadId });
+    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["lifecycle"], threadId });
     bb.rpc?.experimental_invalidate?.(["lifecycle"]);
   };
 

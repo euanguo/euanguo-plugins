@@ -7,13 +7,18 @@
  */
 import { z } from "zod";
 import {
+  MAX_SIDEBAR_PRESET_DESCRIPTION_LENGTH,
+  MAX_SIDEBAR_PRESET_ID_LENGTH,
+  MAX_SIDEBAR_PRESET_NAME_LENGTH,
+  SIDEBAR_PRESET_IDS,
   CHILD_EXPANSION_OPTIONS,
   HEADER_WORKSPACE_TABS_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
-  SIDEBAR_PRESET_IDS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
+} from "../domain/constants.ts";
+import {
   organizationModeSchema,
   projectSortSchema,
   scopeStripModeSchema,
@@ -24,10 +29,12 @@ import {
 import { storedSidebarRowLayoutSchema } from "./thread-row-layout.ts";
 import { storedSidebarSectionLayoutSchema } from "./sidebar-section-layout.ts";
 
+export {
+  MAX_SIDEBAR_PRESET_DESCRIPTION_LENGTH,
+  MAX_SIDEBAR_PRESET_ID_LENGTH,
+  MAX_SIDEBAR_PRESET_NAME_LENGTH,
+};
 export const MAX_SIDEBAR_PRESETS = 24;
-export const MAX_SIDEBAR_PRESET_ID_LENGTH = 64;
-export const MAX_SIDEBAR_PRESET_NAME_LENGTH = 40;
-export const MAX_SIDEBAR_PRESET_DESCRIPTION_LENGTH = 120;
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
 const RESERVED_BUILTIN_IDS = new Set<string>(SIDEBAR_PRESET_IDS);

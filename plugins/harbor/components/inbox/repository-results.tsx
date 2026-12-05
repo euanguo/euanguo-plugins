@@ -2,7 +2,7 @@ import { Button } from "@bb-ui/button";
 import { DialogActions } from "@/components/ui/control";
 import { Icon } from "@bb-ui/icon";
 import { Modal } from "@/components/ui/modal";
-import type { RepositoryResult } from "@/hooks/use-features";
+import type { RepositoryResult } from "@/hooks/use-harbor-mutations";
 import { cn } from "@/lib/ui/utils";
 
 /** What happened to each repository when creating/adding/promoting a feature. */

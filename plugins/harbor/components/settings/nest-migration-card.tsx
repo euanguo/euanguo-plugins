@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { NestMigrationModal } from "@/components/inbox/nest-migration-modal";
-import { useNestMigration } from "@/hooks/use-nest-migration";
+import { useNestMigration } from "@/hooks/use-harbor-mutations";
 
 function plural(
   count: number,

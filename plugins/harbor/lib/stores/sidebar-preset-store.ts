@@ -12,16 +12,20 @@ import {
   userSidebarPresetSchema,
 } from "../schemas/sidebar-preset.ts";
 
+import { createSerializedQueue } from "./sqlite-helpers.ts";
+
 export const SIDEBAR_PRESETS_KV_KEY = "sidebarPresets:v1";
 
 export interface SidebarPresetStore {
   list(): Promise<readonly UserSidebarPreset[]>;
-  save(
-    input: SaveSidebarPresetInput,
-  ): Promise<{ readonly preset: UserSidebarPreset; readonly presets: readonly UserSidebarPreset[] }>;
-  rename(
-    input: RenameSidebarPresetInput,
-  ): Promise<{ readonly preset: UserSidebarPreset; readonly presets: readonly UserSidebarPreset[] } | null>;
+  save(input: SaveSidebarPresetInput): Promise<{
+    readonly preset: UserSidebarPreset;
+    readonly presets: readonly UserSidebarPreset[];
+  }>;
+  rename(input: RenameSidebarPresetInput): Promise<{
+    readonly preset: UserSidebarPreset;
+    readonly presets: readonly UserSidebarPreset[];
+  } | null>;
   remove(
     id: string,
   ): Promise<{ readonly deleted: boolean; readonly presets: readonly UserSidebarPreset[] }>;
@@ -42,10 +46,7 @@ export function resolveStoredSidebarPresets(raw: unknown): UserSidebarPreset[] {
   return resolved;
 }
 
-function generatePresetId(
-  name: string,
-  existingIds: ReadonlySet<string>,
-): string {
+function generatePresetId(name: string, existingIds: ReadonlySet<string>): string {
   const baseSlug = name
     .trim()
     .toLowerCase()
@@ -62,113 +63,90 @@ function generatePresetId(
 }
 
 export function createSidebarPresetStore(bb: BbPluginApi): SidebarPresetStore {
-  let queue: Promise<void> = Promise.resolve();
+  const serialize = createSerializedQueue();
+  const readList = async () =>
+    resolveStoredSidebarPresets(await bb.storage.kv.get(SIDEBAR_PRESETS_KV_KEY));
 
-  const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
-    const run = queue.then(operation, operation);
-    queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+  const persist = async (next: readonly UserSidebarPreset[]) => {
+    await bb.storage.kv.set(SIDEBAR_PRESETS_KV_KEY, next);
+  };
+
+  const replaceAt = async (
+    current: UserSidebarPreset[],
+    index: number,
+    updated: UserSidebarPreset,
+  ) => {
+    const next = [...current];
+    next[index] = updated;
+    await persist(next);
+    return { preset: updated, presets: next };
   };
 
   return {
-    list() {
-      return serialize(async () =>
-        resolveStoredSidebarPresets(await bb.storage.kv.get(SIDEBAR_PRESETS_KV_KEY)),
-      );
-    },
+    list: () => serialize(readList),
 
-    save(input) {
-      return serialize(async () => {
-        const current = resolveStoredSidebarPresets(
-          await bb.storage.kv.get(SIDEBAR_PRESETS_KV_KEY),
-        );
+    save: (input) =>
+      serialize(async () => {
+        const current = await readList();
         const now = Date.now();
-        const trimmedName = input.name.trim();
-        const trimmedDescription = (input.description ?? "").trim();
+        const name = input.name.trim();
+        const description = (input.description ?? "").trim();
 
         if (input.id !== undefined) {
           const index = current.findIndex((preset) => preset.id === input.id);
-          if (index < 0) {
-            throw new Error(`Sidebar preset "${input.id}" was not found.`);
-          }
-          const existing = current[index];
+          const existing = index < 0 ? undefined : current[index];
           if (existing === undefined) {
             throw new Error(`Sidebar preset "${input.id}" was not found.`);
           }
-          const updated: UserSidebarPreset = userSidebarPresetSchema.parse({
+          const updated = userSidebarPresetSchema.parse({
             ...existing,
-            name: trimmedName,
-            description: trimmedDescription,
+            name,
+            description,
             snapshot: input.snapshot,
             updatedAt: now,
           });
-          const next = [...current];
-          next[index] = updated;
-          await bb.storage.kv.set(SIDEBAR_PRESETS_KV_KEY, next);
-          return { preset: updated, presets: next };
+          return replaceAt(current, index, updated);
         }
 
         if (current.length >= MAX_SIDEBAR_PRESETS) {
-          throw new Error(
-            `Cannot save more than ${MAX_SIDEBAR_PRESETS} custom sidebar presets.`,
-          );
+          throw new Error(`Cannot save more than ${MAX_SIDEBAR_PRESETS} custom sidebar presets.`);
         }
-        const existingIds = new Set(current.map((preset) => preset.id));
-        const id = generatePresetId(trimmedName, existingIds);
-        const created: UserSidebarPreset = userSidebarPresetSchema.parse({
-          id,
-          name: trimmedName,
-          description: trimmedDescription,
+        const created = userSidebarPresetSchema.parse({
+          id: generatePresetId(name, new Set(current.map((preset) => preset.id))),
+          name,
+          description,
           snapshot: input.snapshot,
           createdAt: now,
           updatedAt: now,
         });
         const next = [...current, created];
-        await bb.storage.kv.set(SIDEBAR_PRESETS_KV_KEY, next);
+        await persist(next);
         return { preset: created, presets: next };
-      });
-    },
+      }),
 
-    rename(input) {
-      return serialize(async () => {
-        const current = resolveStoredSidebarPresets(
-          await bb.storage.kv.get(SIDEBAR_PRESETS_KV_KEY),
-        );
+    rename: (input) =>
+      serialize(async () => {
+        const current = await readList();
         const index = current.findIndex((preset) => preset.id === input.id);
-        if (index < 0) return null;
-        const existing = current[index];
+        const existing = index < 0 ? undefined : current[index];
         if (existing === undefined) return null;
-        const updated: UserSidebarPreset = userSidebarPresetSchema.parse({
+        const updated = userSidebarPresetSchema.parse({
           ...existing,
           name: input.name.trim(),
           description:
-            input.description === undefined
-              ? existing.description
-              : input.description.trim(),
+            input.description === undefined ? existing.description : input.description.trim(),
           updatedAt: Date.now(),
         });
-        const next = [...current];
-        next[index] = updated;
-        await bb.storage.kv.set(SIDEBAR_PRESETS_KV_KEY, next);
-        return { preset: updated, presets: next };
-      });
-    },
+        return replaceAt(current, index, updated);
+      }),
 
-    remove(id) {
-      return serialize(async () => {
-        const current = resolveStoredSidebarPresets(
-          await bb.storage.kv.get(SIDEBAR_PRESETS_KV_KEY),
-        );
+    remove: (id) =>
+      serialize(async () => {
+        const current = await readList();
         const next = current.filter((preset) => preset.id !== id);
-        if (next.length === current.length) {
-          return { deleted: false, presets: current };
-        }
-        await bb.storage.kv.set(SIDEBAR_PRESETS_KV_KEY, next);
+        if (next.length === current.length) return { deleted: false, presets: current };
+        await persist(next);
         return { deleted: true, presets: next };
-      });
-    },
+      }),
   };
 }

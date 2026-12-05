@@ -25,8 +25,10 @@ import type { PluginSidebarProject } from "@get-bb/plugin-sdk";
 import {
   ORGANIZATION_MODES,
   SIDEBAR_MODES,
-  type OrganizationMode,
-  type SidebarMode,
+} from "./constants.ts";
+import type {
+  OrganizationMode,
+  SidebarMode,
 } from "../schemas/settings.ts";
 import { DEFAULT_GROUP_ICON, type GroupIconName } from "./group-icons.ts";
 import type { WorkspacePaths } from "./workspace.ts";

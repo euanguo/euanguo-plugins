@@ -1,11 +1,10 @@
 /**
- * Consolidated workspace and project RPC handlers: workspace paths, repository
- * facts, worktree inspection/removal, project rename/removal, thread spawn,
- * and provider listing.
+ * Consolidated workspace, project, worktree, and thread spawn RPC handlers.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { HarborAgentActions } from "../../lib/agent/actions.ts";
 import type { SidebarIndex } from "../../lib/agent/index-cache.ts";
+import { normalizeFeaturePath } from "../../lib/domain/features.ts";
 import { NO_REPO_FACTS } from "../../lib/domain/repo-identity.ts";
 import { environmentFiledUnder } from "../../lib/domain/workspace-ownership.ts";
 import type {
@@ -23,32 +22,144 @@ import type {
 import type { HarborRpcHandlers } from "../contract.ts";
 import type { ProjectService } from "../project-service.ts";
 
-export interface ProjectHandlerDeps {
+export interface WorkspaceHandlerDeps {
   readonly bb: BbPluginApi;
   readonly projects: ProjectService;
   readonly harborAgentActions: HarborAgentActions;
   readonly refreshSidebarIndex: () => Promise<SidebarIndex | null>;
+  readonly readWorkspaceDescriptors: () => Promise<{
+    environments: Readonly<Record<string, WorkspaceEnvironmentDescriptor>>;
+    projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+    hosts?: Readonly<Record<string, WorkspaceHostDescriptor>>;
+    localHostId?: string | null;
+    truncated: boolean;
+  }>;
+  readonly removal: {
+    inspect: (environmentId: string) => Promise<{
+      survey: WorktreeSurvey;
+      plan: WorktreeRemovalPlan;
+      digest: string;
+    }>;
+    remove: (request: {
+      environmentId: string;
+      deleteDirectory: boolean;
+      acknowledged: boolean;
+      expectedDigest: string | null;
+    }) => Promise<WorkspaceRemovalOutcome>;
+    batchSurvey: (
+      environmentIds: readonly string[],
+    ) => Promise<{ items: BatchWorktreeSurveyItem[] }>;
+    batchRemove: (request: {
+      environmentIds: readonly string[],
+      deleteDirectory: boolean;
+      force?: boolean;
+    }) => Promise<BatchRemoveWorktreesResult>;
+  };
 }
 
-export function projectHandlers(
-  deps: ProjectHandlerDeps,
+export function workspaceHandlers(
+  deps: WorkspaceHandlerDeps,
 ): HarborRpcHandlers<
-  "renameProject" | "renameEnvironment" | "removeProject" | "spawnThread" | "listProviders"
+  | "getWorkspaceState"
+  | "worktreeAction"
+  | "mutateProject"
+  | "renameEnvironment"
+  | "spawnThread"
 > {
-  const { bb, projects, harborAgentActions, refreshSidebarIndex } = deps;
+  const { bb, projects, harborAgentActions, readWorkspaceDescriptors, refreshSidebarIndex, removal } =
+    deps;
 
   return {
-    async renameProject({ projectId, name }) {
-      return { name: await projects.renameProject(projectId, name) };
+    async getWorkspaceState() {
+      const [paths, index] = await Promise.all([
+        readWorkspaceDescriptors(),
+        refreshSidebarIndex(),
+      ]);
+      const repoFacts =
+        index === null
+          ? NO_REPO_FACTS
+          : {
+              ...index.repoFacts,
+              ...(index.truncated ? { truncated: true } : {}),
+            };
+      return { paths, repoFacts };
+    },
+
+    async worktreeAction(input) {
+      switch (input.action) {
+        case "inspect":
+          return removal.inspect(input.environmentId);
+        case "remove":
+          return removal.remove({
+            environmentId: input.environmentId,
+            deleteDirectory: input.deleteDirectory,
+            acknowledged: input.acknowledged,
+            expectedDigest: input.expectedDigest,
+          });
+        case "batchSurvey":
+          return removal.batchSurvey(input.environmentIds);
+        case "batchRemove": {
+          const result = await removal.batchRemove({
+            environmentIds: input.environmentIds,
+            deleteDirectory: input.deleteDirectory,
+            force: input.force,
+          });
+          if (result.removedCount > 0) void refreshSidebarIndex();
+          return result;
+        }
+        case "activateOrphan": {
+          const normalizedTarget = normalizeFeaturePath(input.path);
+          const environments = await bb.sdk.environments
+            .list({ hostId: input.hostId, limit: 1_000 })
+            .catch(() => []);
+          const existingEnv = environments.find(
+            (candidate) =>
+              typeof candidate.path === "string" &&
+              normalizeFeaturePath(candidate.path) === normalizedTarget,
+          );
+          if (existingEnv !== undefined && (!input.prompt || input.prompt.trim().length === 0)) {
+            const threads = await bb.sdk.threads
+              .list({ environmentId: existingEnv.id, archived: false, limit: 200 })
+              .catch(() => []);
+            if (threads[0] !== undefined) {
+              return { environmentId: existingEnv.id, threadId: threads[0].id };
+            }
+          }
+          const launchedPrompt =
+            input.prompt?.trim() || `Review workspace at ${normalizedTarget}`;
+          const spawned = await bb.sdk.threads.spawn({
+            projectId: input.projectId,
+            prompt: launchedPrompt,
+            origin: "plugin",
+            ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+            environment:
+              existingEnv !== undefined
+                ? { type: "reuse", environmentId: existingEnv.id }
+                : {
+                    type: "host",
+                    hostId: input.hostId,
+                    workspace: { type: "unmanaged", path: normalizedTarget },
+                  },
+          } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+          const spawnedEnvId =
+            existingEnv?.id ??
+            ("environmentId" in spawned && typeof spawned.environmentId === "string"
+              ? spawned.environmentId
+              : null);
+          return { environmentId: spawnedEnvId, threadId: spawned.id ?? null };
+        }
+      }
+    },
+
+    async mutateProject(input) {
+      if (input.action === "rename") {
+        return { name: await projects.renameProject(input.projectId, input.name) };
+      }
+      return { ok: await projects.removeProject(input.projectId, input.expectedName) };
     },
 
     async renameEnvironment({ environmentId, name }) {
       return { name: await harborAgentActions.setWorkspaceAlias(environmentId, name) };
-    },
-
-    async removeProject({ projectId, expectedName }) {
-      const ok = await projects.removeProject(projectId, expectedName);
-      return { ok };
     },
 
     async spawnThread({ request }) {
@@ -87,10 +198,7 @@ export function projectHandlers(
           environment2 = { ...environment, environmentId: replacement };
         }
       }
-      // Forward the composer payload while ensuring execution defaults record for `app` origin.
-      const request2 = request as unknown as Parameters<
-        typeof bb.sdk.threads.spawn
-      >[0];
+      const request2 = request as unknown as Parameters<typeof bb.sdk.threads.spawn>[0];
       const spawned = await bb.sdk.threads.spawn({
         ...request2,
         ...(environment2 === environment ? {} : { environment: environment2 }),
@@ -107,110 +215,6 @@ export function projectHandlers(
       });
       return { threadId: spawned.id ?? null };
     },
-
-    async listProviders() {
-      const providers = await bb.sdk.providers.list();
-      return {
-        providers: providers.map(({ id, displayName, logoUrl }) => ({
-          id,
-          displayName,
-          logoUrl,
-        })),
-      };
-    },
-  };
-}
-
-export interface WorkspaceHandlerDeps extends ProjectHandlerDeps {
-  readonly readWorkspaceDescriptors: () => Promise<{
-    environments: Readonly<Record<string, WorkspaceEnvironmentDescriptor>>;
-    projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
-    hosts?: Readonly<Record<string, WorkspaceHostDescriptor>>;
-    localHostId?: string | null;
-    truncated: boolean;
-  }>;
-  readonly removal: {
-    inspect: (environmentId: string) => Promise<{
-      survey: WorktreeSurvey;
-      plan: WorktreeRemovalPlan;
-      digest: string;
-    }>;
-    remove: (request: {
-      environmentId: string;
-      deleteDirectory: boolean;
-      acknowledged: boolean;
-      expectedDigest: string | null;
-    }) => Promise<WorkspaceRemovalOutcome>;
-    batchSurvey: (
-      environmentIds: readonly string[],
-    ) => Promise<{ items: BatchWorktreeSurveyItem[] }>;
-    batchRemove: (request: {
-      environmentIds: readonly string[];
-      deleteDirectory: boolean;
-      force?: boolean;
-    }) => Promise<BatchRemoveWorktreesResult>;
-  };
-}
-
-export function workspaceHandlers(
-  deps: WorkspaceHandlerDeps,
-): HarborRpcHandlers<
-  | "listWorkspacePaths"
-  | "listRepoFacts"
-  | "inspectWorktree"
-  | "removeWorktree"
-  | "batchSurveyWorktrees"
-  | "batchRemoveWorktrees"
-  | "renameProject"
-  | "renameEnvironment"
-  | "removeProject"
-  | "spawnThread"
-  | "listProviders"
-> {
-  const { readWorkspaceDescriptors, refreshSidebarIndex, removal } = deps;
-
-  return {
-    async listWorkspacePaths() {
-      return readWorkspaceDescriptors();
-    },
-
-    async listRepoFacts() {
-      const index = await refreshSidebarIndex();
-      if (index === null) return NO_REPO_FACTS;
-      return {
-        ...index.repoFacts,
-        ...(index.truncated ? { truncated: true } : {}),
-      };
-    },
-
-    async inspectWorktree({ environmentId }) {
-      return removal.inspect(environmentId);
-    },
-
-    async removeWorktree({ environmentId, deleteDirectory, acknowledged, expectedDigest }) {
-      return removal.remove({
-        environmentId,
-        deleteDirectory,
-        acknowledged,
-        expectedDigest,
-      });
-    },
-
-    async batchSurveyWorktrees({ environmentIds }) {
-      return removal.batchSurvey(environmentIds);
-    },
-
-    async batchRemoveWorktrees({ environmentIds, deleteDirectory, force }) {
-      const result = await removal.batchRemove({
-        environmentIds,
-        deleteDirectory,
-        force,
-      });
-      if (result.removedCount > 0) void refreshSidebarIndex();
-      return result;
-    },
-
-    ...projectHandlers(deps),
   };
 }
 
