@@ -8,6 +8,7 @@ import {
   readThreadArtifactPreview,
   readThreadLocalTelemetry,
 } from "../telemetry-local.ts";
+import { isNativeSubagentActive, isNativeSubagentKilled } from "../telemetry-contract.ts";
 
 function setupTempAgyRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "agy-telemetry-local-"));
@@ -230,4 +231,68 @@ test("readThreadArtifactPreview enforces brain containment and previews text, tr
   });
   assert.equal(traversal.ok, false);
   assert.equal(traversal.content, null);
+});
+
+test("enrichSubagentsFromSqlite downgrades settled standby subagents from SUBAGENT_STATE_ALIVE to IDLE and tracks kills", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { root, convId, subagentsDir } = setupTempAgyRoot(t);
+
+  for (const [id, state, role] of [
+    ["sub_idle", "SUBAGENT_STATE_ALIVE", "Idle Auditor"],
+    ["sub_running", "SUBAGENT_STATE_ALIVE", "Active Runner"],
+    ["sub_killed", "SUBAGENT_STATE_KILLED", "Killed Worker"],
+  ]) {
+    writeFileSync(
+      join(subagentsDir, `${id}.json`),
+      JSON.stringify({
+        conversationId: id,
+        subagentDescriptor: { typeName: "self", role },
+        state,
+        spawnStepIndex: 10,
+        workspaceUris: ["file:///work/acme-app"],
+      }),
+      "utf8",
+    );
+  }
+
+  const db = new DatabaseSync(join(root, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      step_count INTEGER,
+      not_fully_idle INTEGER,
+      killed INTEGER,
+      agent_name TEXT,
+      parent_conversation_id TEXT
+    );
+  `);
+  const insert = db.prepare(
+    "INSERT INTO conversation_summaries (conversation_id, title, step_count, not_fully_idle, killed, agent_name, parent_conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  insert.run("sub_idle", "Idle Auditor", 42, 0, 0, "self", convId);
+  insert.run("sub_running", "Active Runner", 7, 1, 0, "self", convId);
+  insert.run("sub_killed", "Killed Worker", 12, 0, 1, "self", convId);
+  db.close();
+
+  const snapshot = await readThreadLocalTelemetry(convId, { appDataDir: root });
+  const byId = new Map(snapshot.subagents.map((s) => [s.conversationId, s]));
+
+  const idleEntry = byId.get("sub_idle");
+  assert.equal(idleEntry?.state, "IDLE");
+  assert.equal(idleEntry?.notFullyIdle, false);
+  assert.equal(idleEntry?.killed, false);
+  assert.equal(idleEntry?.stepCount, 42);
+  assert.equal(isNativeSubagentActive(idleEntry), false);
+
+  const runningEntry = byId.get("sub_running");
+  assert.equal(runningEntry?.state, "SUBAGENT_STATE_ALIVE");
+  assert.equal(runningEntry?.notFullyIdle, true);
+  assert.equal(isNativeSubagentActive(runningEntry), true);
+
+  const killedEntry = byId.get("sub_killed");
+  assert.equal(killedEntry?.state, "KILLED");
+  assert.equal(killedEntry?.killed, true);
+  assert.equal(isNativeSubagentKilled(killedEntry), true);
+  assert.equal(isNativeSubagentActive(killedEntry), false);
 });

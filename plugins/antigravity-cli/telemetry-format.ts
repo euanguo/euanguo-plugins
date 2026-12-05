@@ -1,5 +1,6 @@
 import {
   extractPlanSummaryLine,
+  isNativeSubagentActive,
   parsePlanStepsInput,
   summarizePlanSteps,
   type MilestoneEntry,
@@ -104,9 +105,7 @@ export function countActiveBackgroundItems(snapshot: ThreadTelemetrySnapshot): {
   activeChildren: number;
   totalActive: number;
 } {
-  const activeSubagents = snapshot.subagents.filter(
-    (s) => !s.killed && (s.notFullyIdle || s.state === "SUBAGENT_STATE_ALIVE"),
-  ).length;
+  const activeSubagents = snapshot.subagents.filter(isNativeSubagentActive).length;
   const activeTimers = snapshot.timers.filter((t) => t.status === "active").length;
   const activeChildren = snapshot.childThreads.filter(
     (c) =>

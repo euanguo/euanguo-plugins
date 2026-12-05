@@ -580,15 +580,24 @@ export function extractPlanSummaryLine(planMarkdown: string | null): string | nu
   return null;
 }
 
+export function isNativeSubagentKilled(sub: NativeSubagentEntry): boolean {
+  return sub.killed || sub.state === "SUBAGENT_STATE_KILLED" || sub.state === "KILLED";
+}
+
+export function isNativeSubagentActive(sub: NativeSubagentEntry): boolean {
+  if (isNativeSubagentKilled(sub)) return false;
+  if (sub.notFullyIdle) return true;
+  if (sub.stepCount !== null) return false;
+  return sub.state === "SUBAGENT_STATE_ALIVE";
+}
+
 export function toThreadBadgeSummary(
   snapshot: ThreadTelemetrySnapshot,
 ): ThreadBadgeSummary {
   const { plan, timers, subagents, childThreads, usage, pendingFeedback } = snapshot;
   const planActive =
     plan.inProgressCount > 0 || (plan.total > 0 && plan.pendingCount > 0);
-  const activeSubagents = subagents.filter(
-    (s) => !s.killed && (s.notFullyIdle || s.state === "SUBAGENT_STATE_ALIVE"),
-  ).length;
+  const activeSubagents = subagents.filter(isNativeSubagentActive).length;
   const activeTimers = timers.filter((t) => t.status === "active").length;
   const activeChildren = childThreads.filter(
     (c) => c.status === "active" || c.status === "running" || c.status === "starting" || c.status === "pending",

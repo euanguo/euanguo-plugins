@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyPlanSnapshot, emptyThreadTelemetrySnapshot } from "../telemetry-contract.ts";
+import {
+  emptyPlanSnapshot,
+  emptyThreadTelemetrySnapshot,
+  isNativeSubagentActive,
+  isNativeSubagentKilled,
+} from "../telemetry-contract.ts";
 import {
   alignMilestonesToOutline,
   buildSidebarBadgePills,
+  countActiveBackgroundItems,
   formatCacheRate,
   formatCompactNumber,
   formatPlanCardHeader,
@@ -77,7 +83,50 @@ test("telemetry-format formats numbers, models, plans, tool cards, sidebar pills
     ARTIFACTS_TAB_REF.experimental_target.validate({ section: "invalid" }),
     false,
   );
-  assert.ok(emptyThreadTelemetrySnapshot("thr_x", "antigravity-cli").updatedAt > 0);
+  const snap = emptyThreadTelemetrySnapshot("thr_x", "antigravity-cli");
+  snap.subagents = [
+    {
+      conversationId: "s_idle",
+      typeName: "self",
+      role: "Standby Subagent",
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 1,
+      title: null,
+      stepCount: 25,
+      workspaceUris: [],
+      notFullyIdle: false,
+      killed: false,
+    },
+    {
+      conversationId: "s_active",
+      typeName: "research",
+      role: "Running Subagent",
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 2,
+      title: null,
+      stepCount: 3,
+      workspaceUris: [],
+      notFullyIdle: true,
+      killed: false,
+    },
+    {
+      conversationId: "s_killed",
+      typeName: "self",
+      role: "Killed Subagent",
+      state: "SUBAGENT_STATE_KILLED",
+      spawnStepIndex: 3,
+      title: null,
+      stepCount: 9,
+      workspaceUris: [],
+      notFullyIdle: false,
+      killed: false,
+    },
+  ];
+  assert.equal(isNativeSubagentActive(snap.subagents[0]), false);
+  assert.equal(isNativeSubagentActive(snap.subagents[1]), true);
+  assert.equal(isNativeSubagentKilled(snap.subagents[2]), true);
+  assert.equal(countActiveBackgroundItems(snap).activeSubagents, 1);
+  assert.ok(snap.updatedAt > 0);
 });
 
 test("compiled dist/app.js registers all P0/P1/P2 BB plugin slots cleanly", async (t) => {

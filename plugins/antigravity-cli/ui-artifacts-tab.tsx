@@ -11,6 +11,8 @@ import {
   type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
 import {
+  isNativeSubagentActive,
+  isNativeSubagentKilled,
   telemetryRpcContract,
   type ArtifactEntry,
   type ArtifactPreviewResult,
@@ -787,9 +789,8 @@ export function AntigravityArtifactsTab({ threadId }: ExperimentalThreadTabProps
               ) : (
                 <div className="space-y-1.5">
                   {snapshot.subagents.map((sub) => {
-                    const isAlive =
-                      !sub.killed &&
-                      (sub.notFullyIdle || sub.state === "SUBAGENT_STATE_ALIVE");
+                    const killed = isNativeSubagentKilled(sub);
+                    const isAlive = isNativeSubagentActive(sub);
                     return (
                       <div
                         key={sub.conversationId}
@@ -800,8 +801,8 @@ export function AntigravityArtifactsTab({ threadId }: ExperimentalThreadTabProps
                             {sub.role ?? sub.typeName ?? sub.conversationId}
                           </span>
                           <TelemetryToneBadge
-                            text={sub.killed ? "已结束" : isAlive ? "运行中" : "空闲"}
-                            tone={sub.killed ? "neutral" : isAlive ? "active" : "good"}
+                            text={killed ? "已结束" : isAlive ? "运行中" : "空闲"}
+                            tone={killed ? "neutral" : isAlive ? "active" : "good"}
                           />
                         </div>
                         <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground">

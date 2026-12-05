@@ -17,10 +17,12 @@ import {
   type ExperimentalThreadRowMetadataDataInput,
   type ExperimentalThreadRowMetadataProps,
 } from "@get-bb/plugin-sdk/app";
-import type {
-  MilestoneEntry,
-  ThreadBadgeSummary,
-  ThreadTelemetrySnapshot,
+import {
+  isNativeSubagentActive,
+  isNativeSubagentKilled,
+  type MilestoneEntry,
+  type ThreadBadgeSummary,
+  type ThreadTelemetrySnapshot,
 } from "./telemetry-contract.ts";
 import {
   alignMilestonesToOutline,
@@ -450,13 +452,13 @@ export function AntigravityRuntimeDetails({
           <div className="text-[11px] font-medium text-muted-foreground">原生 Subagents</div>
           <div className="flex flex-wrap gap-1.5">
             {snapshot.subagents.map((sub) => {
-              const alive =
-                !sub.killed && (sub.notFullyIdle || sub.state === "SUBAGENT_STATE_ALIVE");
+              const killed = isNativeSubagentKilled(sub);
+              const alive = isNativeSubagentActive(sub);
               return (
                 <TelemetryToneBadge
                   key={sub.conversationId}
                   text={sub.role ?? sub.typeName ?? sub.conversationId.slice(0, 8)}
-                  tone={sub.killed ? "neutral" : alive ? "active" : "good"}
+                  tone={killed ? "neutral" : alive ? "active" : "good"}
                   title={`状态: ${sub.state}${sub.stepCount !== null ? ` · ${sub.stepCount} 步` : ""}`}
                 />
               );

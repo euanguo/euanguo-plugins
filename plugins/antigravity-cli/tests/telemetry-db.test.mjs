@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../server.ts";
 import { createTelemetryService } from "../telemetry-db.ts";
-import { emptyLocalThreadTelemetry } from "../telemetry-contract.ts";
+import { emptyLocalThreadTelemetry, isNativeSubagentActive } from "../telemetry-contract.ts";
 
 function makeEvent(seq, type, data, extra = {}) {
   return {
@@ -304,6 +304,29 @@ test("TelemetryService folds BB events incrementally, clears pending feedback on
   assert.equal(overridden.plan.doneCount, 3);
   assert.equal(overridden.plan.inProgressCount, 0);
   assert.equal(overridden.plan.source, "transcript");
+
+  // Settled parent thread settles stale JSON SUBAGENT_STATE_ALIVE when notFullyIdle is false
+  localSnapshot.subagents = [
+    {
+      conversationId: "sub_stale",
+      typeName: "self",
+      role: "Stale Standby",
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 10,
+      title: null,
+      stepCount: null,
+      workspaceUris: [],
+      notFullyIdle: false,
+      killed: false,
+    },
+  ];
+  fakeThreads.set("thr_main", { ...fakeThreads.get("thr_main"), status: "idle" });
+  service.invalidateThread("thr_main");
+  const settledSnapshot = await service.getThreadTelemetry("thr_main");
+  assert.equal(settledSnapshot.subagents[0]?.state, "IDLE");
+  assert.equal(isNativeSubagentActive(settledSnapshot.subagents[0]), false);
+  const settledBadges = await service.listThreadsBadgeTelemetry(["thr_main"]);
+  assert.equal(settledBadges.thr_main.activeBgCount, 1);
 });
 
 test("server.ts registers telemetry RPCs, new settings defaults, and invalidates tags on thread events", async () => {

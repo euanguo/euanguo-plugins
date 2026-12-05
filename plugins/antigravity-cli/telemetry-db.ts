@@ -440,7 +440,8 @@ function foldItemIntoState(
         if (
           timer.id === taskId ||
           timer.detail === taskId ||
-          (timer.detail && taskId.endsWith(`/${timer.detail}`))
+          (timer.detail &&
+            (taskId.endsWith(`/${timer.detail}`) || timer.detail.endsWith(`/${taskId}`)))
         ) {
           timer.status = "completed";
         }
@@ -962,6 +963,18 @@ export function createTelemetryService(options: {
     }
 
     const milestones = [...state.milestones].sort((a, b) => a.seq - b.seq);
+    const parentRunning = meta.status === "active" || meta.status === "starting";
+    const subagents = (local?.subagents ?? []).map((sub) => {
+      if (
+        !parentRunning &&
+        !sub.killed &&
+        !sub.notFullyIdle &&
+        sub.state === "SUBAGENT_STATE_ALIVE"
+      ) {
+        return { ...sub, state: "IDLE" };
+      }
+      return { ...sub };
+    });
 
     return {
       threadId,
@@ -974,7 +987,7 @@ export function createTelemetryService(options: {
       artifacts,
       pendingFeedback,
       skills,
-      subagents: local?.subagents ?? [],
+      subagents,
       childThreads,
       timers,
       messages: local?.messages ?? [],

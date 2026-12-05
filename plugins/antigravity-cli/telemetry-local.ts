@@ -523,17 +523,18 @@ function scanSubagentFiles(brainDir: string): NativeSubagentEntry[] {
         ? obj.spawnStepIndex
         : null;
 
+    const state = nonEmptyString(obj.state) ?? "UNKNOWN";
     results.push({
       conversationId,
       typeName: nonEmptyString(desc?.typeName),
       role: nonEmptyString(desc?.role),
-      state: nonEmptyString(obj.state) ?? "UNKNOWN",
+      state,
       spawnStepIndex,
       title: null,
       stepCount: null,
       workspaceUris,
       notFullyIdle: false,
-      killed: false,
+      killed: state === "SUBAGENT_STATE_KILLED" || state === "KILLED",
     });
   }
   return results;
@@ -574,10 +575,13 @@ async function enrichSubagentsFromSqlite(
       const title = nonEmptyString(row.title);
 
       if (prev) {
+        const isKilled =
+          killed || prev.state === "SUBAGENT_STATE_KILLED" || prev.state === "KILLED";
         prev.title = prev.title ?? title;
         prev.stepCount = stepCount;
         prev.notFullyIdle = notFullyIdle;
-        prev.killed = killed;
+        prev.killed = isKilled;
+        prev.state = isKilled ? "KILLED" : notFullyIdle ? "SUBAGENT_STATE_ALIVE" : "IDLE";
       } else {
         byId.set(cid, {
           conversationId: cid,
