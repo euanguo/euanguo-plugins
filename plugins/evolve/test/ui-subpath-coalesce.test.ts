@@ -98,6 +98,11 @@ describe("evolve UI routing & realtime coalescing", () => {
         /<DropdownMenuItem\b[^>]*\bonClick=/u,
         `${path.basename(file)} must use onSelect on DropdownMenuItem (onClick is ignored in @bb-ui compact mobile bottom-sheet menus)`,
       );
+      assert.doesNotMatch(
+        src,
+        /<TabsList\b[^>]*\bclassName="[^"]*\bh-(?:7|8|9)\b/u,
+        `${path.basename(file)} must use h-auto on TabsList so BB mobile coarse-pointer font scaling never pushes TabsTrigger off-center`,
+      );
     }
 
     const workbenchSrc = readFileSync(

@@ -655,7 +655,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
             >
               <TabsList
                 ref={tabsListRef}
-                className="inline-flex h-9 w-max min-w-full flex-nowrap items-center justify-start gap-1 sm:min-w-0 sm:w-fit"
+                className="inline-flex h-auto w-max min-w-full flex-nowrap items-stretch justify-start gap-1 sm:min-w-0 sm:w-fit"
               >
                 <TabsTrigger value="overview" className="shrink-0 px-2.5 text-xs sm:px-3">
                   总览

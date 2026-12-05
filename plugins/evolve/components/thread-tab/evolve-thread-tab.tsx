@@ -405,11 +405,11 @@ export function EvolveThreadTab({
               onValueChange={(v) => setActiveTab(v as ThreadCompanionTab)}
               className="space-y-2.5"
             >
-              <TabsList className="grid h-8 w-full grid-cols-3">
-                <TabsTrigger value="recall" className="text-[11px]">
+              <TabsList className="grid h-auto w-full grid-cols-3 items-stretch">
+                <TabsTrigger value="recall" className="py-1 text-[11px] leading-4">
                   检索 & 快记
                 </TabsTrigger>
-                <TabsTrigger value="triage" className="gap-1 text-[11px]">
+                <TabsTrigger value="triage" className="gap-1 py-1 text-[11px] leading-4">
                   <span>待审</span>
                   {snap.pendingCandidates > 0 ? (
                     <Badge
@@ -420,7 +420,7 @@ export function EvolveThreadTab({
                     </Badge>
                   ) : null}
                 </TabsTrigger>
-                <TabsTrigger value="context" className="text-[11px]">
+                <TabsTrigger value="context" className="py-1 text-[11px] leading-4">
                   注入透视
                 </TabsTrigger>
               </TabsList>
