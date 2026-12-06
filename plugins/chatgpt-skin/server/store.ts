@@ -10,6 +10,11 @@ export const SKIN_STORE_MIGRATION = `CREATE TABLE IF NOT EXISTS skin_kv (
 )`;
 
 const CONFIG_KEY = "skin_config_v1";
+const CORRUPT_BACKUP_PREFIX = "skin_config_v1__corrupt_";
+
+export interface SkinStoreLoggerLike {
+  warn(message: string): void;
+}
 
 export interface SkinConfigStore {
   getConfig(): ChatgptSkinConfig;
@@ -21,13 +26,44 @@ export interface SkinConfigStore {
   resetConfig(options?: { preserveCustomThemes?: boolean }): ChatgptSkinConfig;
 }
 
-export function createSkinConfigStore(db: Database): SkinConfigStore {
+export function createSkinConfigStore(
+  db: Database,
+  log?: SkinStoreLoggerLike,
+): SkinConfigStore {
   const selectStmt = db.prepare("SELECT value FROM skin_kv WHERE key = ?");
+  const findDuplicateBackupStmt = db.prepare(
+    "SELECT key FROM skin_kv WHERE key LIKE ? AND value = ? LIMIT 1",
+  );
   const upsertStmt = db.prepare(
     `INSERT INTO skin_kv (key, value, updated_at)
      VALUES (?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   );
+
+  function backupCorruptValue(rawValue: string, reason: string): void {
+    try {
+      const existing = findDuplicateBackupStmt.get(
+        `${CORRUPT_BACKUP_PREFIX}%`,
+        rawValue,
+      ) as { key: string } | undefined;
+      if (existing) {
+        log?.warn(
+          `chatgpt-skin: invalid persisted config (${reason}); existing backup preserved at ${existing.key}`,
+        );
+        return;
+      }
+      const now = Date.now();
+      const backupKey = `${CORRUPT_BACKUP_PREFIX}${now}`;
+      upsertStmt.run(backupKey, rawValue, now);
+      log?.warn(
+        `chatgpt-skin: invalid persisted config (${reason}); raw payload backed up to ${backupKey} before falling back to stock defaults`,
+      );
+    } catch (backupError) {
+      log?.warn(
+        `chatgpt-skin: failed to back up corrupt config (${reason}): ${String(backupError)}`,
+      );
+    }
+  }
 
   function getConfig(): ChatgptSkinConfig {
     const row = selectStmt.get(CONFIG_KEY) as { value: string } | undefined;
@@ -35,8 +71,9 @@ export function createSkinConfigStore(db: Database): SkinConfigStore {
     try {
       const parsed = chatgptSkinConfigSchema.safeParse(JSON.parse(row.value));
       if (parsed.success) return parsed.data;
-    } catch {
-      // Corrupt JSON falls back cleanly to stock defaults.
+      backupCorruptValue(row.value, "schema validation failed");
+    } catch (error) {
+      backupCorruptValue(row.value, `JSON parse error: ${String(error)}`);
     }
     return createDefaultSkinConfig();
   }

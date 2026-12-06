@@ -1,26 +1,26 @@
 {
-  "name": "ChatGPT Code Dark",
+  "name": "ChatGPT Skin ChatGPT Default (Dark)",
   "type": "dark",
   "colors": {
     "editor.background": "#181818",
     "editor.foreground": "#ffffff",
     "editorCursor.foreground": "#ffffff",
-    "editor.lineHighlightBackground": "#232323",
+    "editor.lineHighlightBackground": "#262626",
     "editor.selectionBackground": "#339cff38",
-    "editor.inactiveSelectionBackground": "#ffffff14",
+    "editor.inactiveSelectionBackground": "#ffffff18",
     "editor.findMatchBackground": "#339cff52",
     "editor.findMatchHighlightBackground": "#339cff29",
-    "editorLineNumber.foreground": "#808080",
+    "editorLineNumber.foreground": "#909090",
     "editorLineNumber.activeForeground": "#ffffff",
-    "editorIndentGuide.background": "#ffffff14",
-    "editorIndentGuide.activeBackground": "#ffffff2e",
+    "editorIndentGuide.background": "#ffffff16",
+    "editorIndentGuide.activeBackground": "#ffffff30",
     "editorBracketMatch.background": "#339cff24",
     "editorBracketMatch.border": "#339cff80",
     "editorGutter.addedBackground": "#40c977",
     "editorGutter.deletedBackground": "#fa423e",
     "editorGutter.modifiedBackground": "#339cff",
     "diffEditor.insertedTextBackground": "#40c97726",
-    "diffEditor.removedTextBackground": "#fa423e29",
+    "diffEditor.removedTextBackground": "#fa423e26",
     "scrollbarSlider.background": "#ffffff24",
     "scrollbarSlider.hoverBackground": "#ffffff40",
     "scrollbarSlider.activeBackground": "#ffffff59"
@@ -42,7 +42,7 @@
         "meta.diff.header.to-file"
       ],
       "settings": {
-        "foreground": "#b9b9b9",
+        "foreground": "#a4a4a4",
         "fontStyle": "italic"
       }
     },
@@ -61,7 +61,7 @@
         "markup.heading"
       ],
       "settings": {
-        "foreground": "#f8a6c8"
+        "foreground": "#ad7bf9"
       }
     },
     {
@@ -76,7 +76,7 @@
         "meta.property-value.css"
       ],
       "settings": {
-        "foreground": "#83d197"
+        "foreground": "#40c977"
       }
     },
     {
@@ -94,7 +94,7 @@
         "markup.underline.link"
       ],
       "settings": {
-        "foreground": "#63a8f8"
+        "foreground": "#339cff"
       }
     },
     {
@@ -109,7 +109,7 @@
         "meta.property-name"
       ],
       "settings": {
-        "foreground": "#b897f4"
+        "foreground": "#708cfc"
       }
     },
     {
@@ -119,12 +119,14 @@
         "constant.language",
         "constant.character",
         "constant.character.escape",
-        "support.constant",
+        "constant.other",
         "constant.other.color",
+        "support.constant",
+        "entity.name.constant",
         "markup.inline.raw"
       ],
       "settings": {
-        "foreground": "#f1a275"
+        "foreground": "#fb5551"
       }
     },
     {
@@ -134,10 +136,14 @@
         "entity.other.attribute-name.id.css",
         "meta.attribute",
         "meta.object-literal.key",
-        "support.type.property-name.json"
+        "support.type.property-name",
+        "support.type.property-name.json",
+        "support.variable.property",
+        "string.regexp",
+        "meta.embedded"
       ],
       "settings": {
-        "foreground": "#f9dc78"
+        "foreground": "#ff8549"
       }
     },
     {
@@ -148,7 +154,7 @@
         "meta.delimiter"
       ],
       "settings": {
-        "foreground": "#b9b9b9"
+        "foreground": "#bababa"
       }
     },
     {
@@ -159,7 +165,7 @@
         "markup.deleted"
       ],
       "settings": {
-        "foreground": "#ff8583"
+        "foreground": "#fa423e"
       }
     },
     {

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-chatgpt-skin",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, 29 official presets, and custom theme studio.",
   "keywords": [
     "bb",
@@ -81,6 +81,8 @@
   },
   "scripts": {
     "audit:source": "node scripts/audit-bb-source.mjs",
+    "sync:tokens": "node --experimental-strip-types scripts/sync-theme-tokens.mjs",
+    "check:tokens": "node --experimental-strip-types scripts/sync-theme-tokens.mjs --check",
     "build": "bb plugin build",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types test/*.test.mjs test/*.test.ts"

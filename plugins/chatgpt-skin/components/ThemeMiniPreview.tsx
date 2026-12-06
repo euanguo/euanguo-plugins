@@ -100,8 +100,8 @@ export function ThemeMiniPreview({
             Active thread
           </div>
           <div
-            className="rounded-md px-2 py-1 text-[11px] opacity-65"
-            style={{ color: v["--ink"] }}
+            className="rounded-md px-2 py-1 text-[11px]"
+            style={{ color: v["--muted-foreground"] }}
           >
             Feature review
           </div>
@@ -131,7 +131,10 @@ export function ThemeMiniPreview({
                 }}
               >
                 <span className="font-medium">Assistant</span>
-                <span className="ml-1.5 opacity-70">
+                <span
+                  className="ml-1.5"
+                  style={{ color: v["--muted-foreground"] }}
+                >
                   surface &amp; accent tokens live preview
                 </span>
               </div>
@@ -159,7 +162,7 @@ export function ThemeMiniPreview({
                 const{" "}
               </span>
               <span style={{ color: v["--ink"] }}>theme</span>
-              <span className="opacity-60"> = </span>
+              <span style={{ color: v["--subtle-foreground"] }}> = </span>
               <span style={{ color: derived.codeHighlightVars["--sh-string"] }}>
                 "{config.presetId}"
               </span>
@@ -178,7 +181,10 @@ export function ThemeMiniPreview({
               backdropFilter: config.opaqueWindows ? "none" : "blur(12px)",
             }}
           >
-            <span className="truncate text-[11px] opacity-60">
+            <span
+              className="truncate text-[11px]"
+              style={{ color: v["--subtle-foreground"] }}
+            >
               Ask anything in BB...
             </span>
             <span

@@ -2,8 +2,9 @@
  * Managed BB custom-theme synchronization for ChatGPT Skin Studio.
  *
  * Writes the compiled `theme.css`, `pierre-light.json`, and `pierre-dark.json`
- * into BB's official user theme directory (`<themeRoot>/chatgpt-skin/`) and
- * invokes `bb.sdk.theme.set(...)` whenever ChatGPT Skin is active.
+ * into BB's official user theme directory (`<themeRoot>/ChatGPT-Studio/`) only
+ * when non-stock presets/overrides are active, and invokes `bb.sdk.theme.set(...)`
+ * whenever ChatGPT Skin is active.
  *
  * Going through BB's native theme pipeline ensures:
  *   1. `#bb-app-theme` updates atomically and increments `appThemeEpoch` so
@@ -12,14 +13,17 @@
  *      Editor and `@pierre/diffs` repaint live with the preset's authentic
  *      canvas background and syntax palette instead of static `#ffffff`/`#181818`.
  *   3. Plugin source files inside the package directory remain strictly immutable.
+ *   4. Stock resets clean up the managed directory so Settings -> Appearance
+ *      does not accumulate duplicate or legacy entries.
  */
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   CHATGPT_THEME_ID,
+  LEGACY_MANAGED_CUSTOM_THEME_ID,
   MANAGED_CUSTOM_THEME_ID,
 } from "../lib/constants.ts";
 import {
@@ -46,11 +50,14 @@ export interface SyncManagedThemeResult {
   synced: boolean;
   filesWritten: boolean;
   activeThemeId: string | null;
+  error?: string;
 }
+
+export type SkinConfigInput = ChatgptSkinConfig | (() => ChatgptSkinConfig);
 
 export interface ManagedThemeSync {
   syncConfig(
-    config: ChatgptSkinConfig,
+    configOrReader: SkinConfigInput,
     options?: { forceActivate?: boolean },
   ): Promise<SyncManagedThemeResult>;
 }
@@ -115,7 +122,37 @@ export async function writeManagedThemeFiles(
 export function isChatgptManagedOrPluginThemeId(
   themeId: string | null | undefined,
 ): boolean {
-  return themeId === CHATGPT_THEME_ID || themeId === MANAGED_CUSTOM_THEME_ID;
+  return (
+    themeId === CHATGPT_THEME_ID ||
+    themeId === MANAGED_CUSTOM_THEME_ID ||
+    themeId === LEGACY_MANAGED_CUSTOM_THEME_ID
+  );
+}
+
+async function removeManagedThemeDirIfExists(
+  themeRoot: string,
+  themeId: string,
+  log?: ThemeSyncLoggerLike,
+): Promise<boolean> {
+  // Verify exact-case directory entry via readdir so case-insensitive filesystems
+  // (macOS APFS / Windows NTFS) never delete a differently-cased sibling theme.
+  let entries: string[];
+  try {
+    entries = await readdir(themeRoot);
+  } catch {
+    return false;
+  }
+  if (!entries.includes(themeId)) return false;
+  const dir = path.join(themeRoot, themeId);
+  try {
+    await rm(dir, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    log?.warn(
+      `chatgpt-skin: failed to remove stale managed theme dir ${dir}: ${String(error)}`,
+    );
+    return false;
+  }
 }
 
 export function createManagedThemeSync(deps: {
@@ -134,9 +171,13 @@ export function createManagedThemeSync(deps: {
   }
 
   async function runSync(
-    config: ChatgptSkinConfig,
+    configOrReader: SkinConfigInput,
     options?: { forceActivate?: boolean },
   ): Promise<SyncManagedThemeResult> {
+    // Resolve latest persisted config when our turn runs inside the serialized
+    // queue so rapid edits cannot overwrite a newer state with a stale snapshot.
+    const config =
+      typeof configOrReader === "function" ? configOrReader() : configOrReader;
     const forceActivate = options?.forceActivate === true;
     const isStock = isStockSkinConfig(config);
     let catalog: {
@@ -147,18 +188,34 @@ export function createManagedThemeSync(deps: {
     try {
       catalog = await deps.sdk.theme.catalog();
     } catch (error) {
-      deps.log?.warn(
-        `chatgpt-skin: theme catalog unavailable during sync: ${String(error)}`,
-      );
+      const message = `theme catalog unavailable during sync: ${String(error)}`;
+      deps.log?.warn(`chatgpt-skin: ${message}`);
       if (forceActivate) {
-        await deps.sdk.theme.set(CHATGPT_THEME_ID);
-        return {
-          synced: false,
-          filesWritten: false,
-          activeThemeId: CHATGPT_THEME_ID,
-        };
+        try {
+          await deps.sdk.theme.set(CHATGPT_THEME_ID);
+          return {
+            synced: false,
+            filesWritten: false,
+            activeThemeId: CHATGPT_THEME_ID,
+            error: message,
+          };
+        } catch (setError) {
+          const setMessage = `failed to activate fallback plugin theme: ${String(setError)}`;
+          deps.log?.warn(`chatgpt-skin: ${setMessage}`);
+          return {
+            synced: false,
+            filesWritten: false,
+            activeThemeId: null,
+            error: setMessage,
+          };
+        }
       }
-      return { synced: false, filesWritten: false, activeThemeId: null };
+      return {
+        synced: false,
+        filesWritten: false,
+        activeThemeId: null,
+        error: message,
+      };
     }
 
     const activeId =
@@ -169,11 +226,69 @@ export function createManagedThemeSync(deps: {
       typeof catalog.dir === "string" && catalog.dir.trim().length > 0
         ? catalog.dir
         : null;
+    const isActive = isChatgptManagedOrPluginThemeId(activeId);
 
+    // Stock ChatGPT Default uses the declarative plugin theme directly; switch
+    // away from any managed theme FIRST before cleaning up managed directories.
+    if (isStock) {
+      if (!isActive && !forceActivate) {
+        let removed = false;
+        if (themeRoot !== null) {
+          const [r1, r2] = await Promise.all([
+            removeManagedThemeDirIfExists(themeRoot, MANAGED_CUSTOM_THEME_ID, deps.log),
+            removeManagedThemeDirIfExists(themeRoot, LEGACY_MANAGED_CUSTOM_THEME_ID, deps.log),
+          ]);
+          removed = r1 || r2;
+        }
+        return {
+          synced: false,
+          filesWritten: removed,
+          activeThemeId: activeId,
+        };
+      }
+
+      if (forceActivate || activeId !== CHATGPT_THEME_ID) {
+        try {
+          await deps.sdk.theme.set(CHATGPT_THEME_ID);
+        } catch (error) {
+          const message = `failed to switch to stock plugin theme: ${String(error)}`;
+          deps.log?.warn(`chatgpt-skin: ${message}`);
+          return {
+            synced: false,
+            filesWritten: false,
+            activeThemeId: activeId,
+            error: message,
+          };
+        }
+      }
+
+      let removed = false;
+      if (themeRoot !== null) {
+        const [r1, r2] = await Promise.all([
+          removeManagedThemeDirIfExists(themeRoot, MANAGED_CUSTOM_THEME_ID, deps.log),
+          removeManagedThemeDirIfExists(themeRoot, LEGACY_MANAGED_CUSTOM_THEME_ID, deps.log),
+        ]);
+        removed = r1 || r2;
+      }
+
+      return {
+        synced: true,
+        filesWritten: removed,
+        activeThemeId: CHATGPT_THEME_ID,
+      };
+    }
+
+    // Non-stock presets/overrides: materialize managed directory only when
+    // ChatGPT Skin is active, being activated, or already materialized on disk.
     let filesWritten = false;
     let managedReady = false;
+    const shouldMaterialize =
+      themeRoot !== null &&
+      (isActive ||
+        forceActivate ||
+        existsSync(path.join(themeRoot, MANAGED_CUSTOM_THEME_ID)));
 
-    if (themeRoot !== null) {
+    if (shouldMaterialize && themeRoot !== null) {
       try {
         const baseCss = await readBaseCss();
         const written = await writeManagedThemeFiles(themeRoot, baseCss, config);
@@ -186,8 +301,14 @@ export function createManagedThemeSync(deps: {
       }
     }
 
-    const isActive = isChatgptManagedOrPluginThemeId(activeId);
     if (!isActive && !forceActivate) {
+      if (themeRoot !== null) {
+        await removeManagedThemeDirIfExists(
+          themeRoot,
+          LEGACY_MANAGED_CUSTOM_THEME_ID,
+          deps.log,
+        );
+      }
       return {
         synced: false,
         filesWritten,
@@ -195,15 +316,35 @@ export function createManagedThemeSync(deps: {
       };
     }
 
-    const targetThemeId =
-      !isStock && managedReady ? MANAGED_CUSTOM_THEME_ID : CHATGPT_THEME_ID;
+    const targetThemeId = managedReady
+      ? MANAGED_CUSTOM_THEME_ID
+      : CHATGPT_THEME_ID;
     const shouldPushTheme =
       forceActivate ||
       activeId !== targetThemeId ||
       (targetThemeId === MANAGED_CUSTOM_THEME_ID && filesWritten);
 
     if (shouldPushTheme) {
-      await deps.sdk.theme.set(targetThemeId);
+      try {
+        await deps.sdk.theme.set(targetThemeId);
+      } catch (error) {
+        const message = `failed to activate ${targetThemeId}: ${String(error)}`;
+        deps.log?.warn(`chatgpt-skin: ${message}`);
+        return {
+          synced: false,
+          filesWritten,
+          activeThemeId: activeId,
+          error: message,
+        };
+      }
+    }
+
+    if (themeRoot !== null) {
+      await removeManagedThemeDirIfExists(
+        themeRoot,
+        LEGACY_MANAGED_CUSTOM_THEME_ID,
+        deps.log,
+      );
     }
 
     return {
@@ -214,10 +355,10 @@ export function createManagedThemeSync(deps: {
   }
 
   return {
-    syncConfig(config, options) {
+    syncConfig(configOrReader, options) {
       const task = queue.then(
-        () => runSync(config, options),
-        () => runSync(config, options),
+        () => runSync(configOrReader, options),
+        () => runSync(configOrReader, options),
       );
       queue = task.catch(() => undefined);
       return task;

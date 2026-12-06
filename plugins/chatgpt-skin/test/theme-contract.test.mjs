@@ -134,12 +134,17 @@ test("theme stays within BB's stylesheet limit", async () => {
   assert.ok(size < 256 * 1024, `theme CSS is ${size} bytes`);
 });
 
-test("mode-independent typography, radius, and focus ring apply to dark scopes too", () => {
+test("mode-independent typography and radius apply to dark scopes too", () => {
   const shared = modeBlock(":root,\n.light,\n.dark", sharedSectionStart);
   assertDeclarations(
     shared,
-    ["--font-sans", "--font-mono", "--font-terminal", "--radius", "--ring"],
+    ["--font-sans", "--font-mono", "--font-terminal", "--radius"],
     "shared",
+  );
+  assert.doesNotMatch(
+    shared,
+    /(?:^|\n)\s*--ring\s*:/,
+    "--ring must live in symmetric light/dark blocks for per-mode contrast derivation",
   );
 });
 
@@ -166,6 +171,7 @@ test("light and dark blocks cover BB semantic, shadow, and accent roles", () => 
     "--sidebar",
     "--sidebar-border",
     "--sidebar-ring",
+    "--ring",
     "--timeline-accent",
     "--version-upgrade",
     "--shadow-2xs",
@@ -481,4 +487,91 @@ test("CSS braces are balanced", () => {
     assert.ok(depth >= 0, "unexpected closing brace");
   }
   assert.equal(depth, 0, "unbalanced CSS braces");
+});
+
+test("generated token section markers exist and sticky overlay headers stay opaque", () => {
+  assert.ok(
+    css.includes("/* @generated:tokens:begin */") &&
+      css.includes("/* @generated:tokens:end */"),
+    "themes/chatgpt.css must contain @generated:tokens markers for single-source sync",
+  );
+  const stickyBlock = css.match(
+    /\.sticky\.top-0\.bg-background\s*\{([^}]*)\}/,
+  );
+  assert.ok(stickyBlock, "sticky overlay header rule not found");
+  assert.match(
+    stickyBlock[1],
+    /background-color:\s*var\(--chatgpt-elevated\)\s*!important;/,
+    "sticky overlay headers (BranchPicker / ModelReasoningMenu / MentionMenu) must use --chatgpt-elevated instead of transparent",
+  );
+  assert.doesNotMatch(
+    stickyBlock[1],
+    /background-color:\s*transparent/,
+  );
+});
+
+test("composer 3-class pill rule is scoped to promptbox and never overrides semantic text colors", () => {
+  assert.doesNotMatch(
+    css,
+    /\.bb-app-shell\s+button\[class~="w-fit"\]\[class~="max-w-full"\]\[class~="min-w-0"\]/,
+    "unscoped 3-class button rule spills onto ParentThreadPicker and non-composer OptionPickers",
+  );
+  const scopedMatches = [
+    ...css.matchAll(
+      /\.bb-app-shell\s+:is\(\[data-promptbox\],\s*\[data-promptbox-shell\],\s*\[data-new-thread-footer\]\)\s+button\[class~="w-fit"\]\[class~="max-w-full"\]\[class~="min-w-0"\][^{]*\{([^}]*)\}/g,
+    ),
+  ];
+  assert.ok(
+    scopedMatches.length >= 2,
+    "both base and desktop scoped composer 3-class pill rules must exist",
+  );
+  for (const match of scopedMatches) {
+    assert.doesNotMatch(
+      match[1],
+      /\bcolor\s*:\s*var\(--ink\)/,
+      "composer pill rule must not wipe semantic text colors like text-warning-text",
+    );
+  }
+});
+
+test("compact icon buttons do not override Enhance prompt pills, color inputs, sm switches, or Harbor icon buttons", () => {
+  const compactIdx = css.indexOf(
+    'button[class~="h-7"][class~="w-7"]:not([role])',
+  );
+  const enhanceIdx = css.indexOf(
+    'button:is([aria-label="Enhance prompt"], [aria-label="Cancel enhancement"])',
+  );
+  assert.notEqual(compactIdx, -1, "compact 28px icon button rule missing");
+  assert.notEqual(enhanceIdx, -1, "Enhance prompt pill rule missing");
+  assert.ok(
+    compactIdx < enhanceIdx,
+    "compact 28px icon button rule must appear before Enhance prompt pill rule",
+  );
+  const compactSelectorLine = css.slice(compactIdx, css.indexOf("{", compactIdx));
+  assert.ok(
+    compactSelectorLine.includes('[aria-label="Enhance prompt"]') &&
+      compactSelectorLine.includes('[aria-label="Cancel enhancement"]'),
+    "compact icon button selector must exclude Enhance prompt / Cancel enhancement",
+  );
+
+  assert.match(
+    css,
+    /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):not\(\[type="range"\]\):not\(\s*\[type="file"\]\s*\):not\(\[type="color"\]\)/,
+    "text input rule must exclude input[type=color]",
+  );
+  assert.match(
+    css,
+    /button\.border-input\.bg-transparent:not\(\[role="combobox"\]\):not\(\s*\[data-state="on"\]\s*\)/,
+    "border-input toggle rule must preserve active data-state=on toggles",
+  );
+  assert.match(
+    css,
+    /\[role="switch"\]:is\(\[data-state="checked"\], \[data-state="unchecked"\]\)\[class~="h-4"\]\[class~="w-7"\]\s*\{[\s\S]*?width:\s*1\.75rem\s*!important;[\s\S]*?height:\s*1rem\s*!important;/,
+    "Radix Switch sm variant (h-4 w-7) must preserve compact dimensions",
+  );
+  assert.match(
+    css,
+    /\[data-bb-icon-button\]:is\(\[class~="size-5"\], \[class~="size-6"\]\)\s*\{[\s\S]*?border-radius:\s*var\(--chatgpt-radius-sm\)\s*!important;/,
+    "Harbor/compact [data-bb-icon-button] size-5/size-6 must use --chatgpt-radius-sm",
+  );
 });

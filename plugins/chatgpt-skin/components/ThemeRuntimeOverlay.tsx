@@ -3,16 +3,15 @@ import { useCallback, useEffect, useRef } from "react";
 import { SKIN_CONFIG_CHANNEL } from "../lib/constants.ts";
 import {
   applySkinConfigToDom,
+  decideHostThemeSync,
   getLocalSkinConfig,
   isChatgptThemeActive,
+  isManagedThemeActiveInDom,
   isManagedThemeSyncedInDom,
   publishLocalSkinConfig,
   subscribeLocalSkinConfig,
+  type HostThemeSyncState,
 } from "../lib/runtime-dom.ts";
-import {
-  computeThemeConfigHash,
-  isStockSkinConfig,
-} from "../lib/theme-engine.ts";
 import type { chatgptSkinRpcContract } from "../server/contract.ts";
 
 /**
@@ -25,25 +24,40 @@ import type { chatgptSkinRpcContract } from "../server/contract.ts";
 export function ThemeRuntimeOverlay() {
   const rpc = useRpc<typeof chatgptSkinRpcContract>();
   const latestConfigRef = useRef(getLocalSkinConfig());
-  const syncedRevisionAttemptRef = useRef<string | null>(null);
+  const syncStateRef = useRef<HostThemeSyncState>({
+    inFlight: false,
+    lastAttempt: null,
+  });
 
   const ensureHostThemeSynced = useCallback(
     (cfg: ReturnType<typeof getLocalSkinConfig>) => {
-      if (!isChatgptThemeActive()) {
-        syncedRevisionAttemptRef.current = null;
-        return;
-      }
-      if (isStockSkinConfig(cfg)) return;
-      if (isManagedThemeSyncedInDom(cfg)) {
-        syncedRevisionAttemptRef.current = computeThemeConfigHash(cfg);
-        return;
-      }
-      const hash = computeThemeConfigHash(cfg);
-      if (syncedRevisionAttemptRef.current === hash) return;
-      syncedRevisionAttemptRef.current = hash;
-      void rpc.call("syncActiveTheme", {}).catch(() => {
-        // Keep client runtime override active if sync RPC fails transiently.
+      const now = Date.now();
+      const decision = decideHostThemeSync({
+        config: cfg,
+        chatgptThemeActive: isChatgptThemeActive(),
+        managedThemeActive: isManagedThemeActiveInDom(),
+        managedThemeSynced: isManagedThemeSyncedInDom(cfg),
+        state: syncStateRef.current,
+        now,
       });
+
+      if (decision.action === "skip") {
+        if (decision.clearLastAttempt) {
+          syncStateRef.current.lastAttempt = null;
+        }
+        return;
+      }
+
+      syncStateRef.current.inFlight = true;
+      syncStateRef.current.lastAttempt = { hash: decision.hash, at: now };
+      void rpc
+        .call("syncActiveTheme", {})
+        .catch(() => {
+          // Keep client runtime override active; cooldown allows clean retry.
+        })
+        .finally(() => {
+          syncStateRef.current.inFlight = false;
+        });
     },
     [rpc],
   );

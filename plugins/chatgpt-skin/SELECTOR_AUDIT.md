@@ -67,7 +67,7 @@ Selectors are chosen in this order:
 - **Compact follow-up footer collapse**: Added the `@container follow-up-composer style(--follow-up-composer-container-compact: true)` guard so narrow/short split panes collapse `[data-follow-up-composer-footer]` to `0` instead of leaving a 28px empty strip.
 
 ### Coverage Additions
-- Declared `--font-sans`, `--font-mono`, `--font-terminal`, `--radius`, and `--ring` on `:root, .light, .dark` so nested `.dark` containers (e.g. Theme Preview) never revert to BB's `.dark` Inter/8px re-declarations.
+- Declared `--font-sans`, `--font-mono`, `--font-terminal`, and `--radius` on `:root, .light, .dark` so nested `.dark` containers (e.g. Theme Preview) never revert to BB's `.dark` Inter/8px re-declarations, while deriving `--ring` symmetrically per mode for WCAG 1.4.11 focus-ring contrast against light `--sidebar` and dark `--canvas`.
 - Replaced BB's brutalist 2px hard-offset `--shadow-2xs`..`--shadow-2xl` and `--shadow-lift` tokens with ChatGPT's diffused shadows across both modes.
 - Added `.bb-app-shell .bb-code-highlight` / `.dark .bb-app-shell .bb-code-highlight` (and nested `.light`/`.dark` variants) `--sh-*` overrides for fenced Markdown code blocks in chat messages so specificity beats BB's lazy-loaded `markdown-code-highlight.css`.
 - Covered native `HoverCardContent` (15px rich-card radius), `TimelineSelectionMenu`, `MenubarContent`, `NavigationMenuViewport`, `QueuedMessagesList` / `LazyQueuedMessagesList` / `InlineMessageEditorFrame` (`rounded-xl`), command palette async loading placeholders (`LazyCommandPaletteBody`, `ThreadSearchPalettePlaceholder`), and `[data-persistent-drawer-handle]` opaque top strips.
@@ -89,6 +89,8 @@ Selectors are chosen in this order:
 
 ```sh
 cd plugins/chatgpt-skin
+npm run check:tokens
+npm run typecheck
 npm test
 npm run audit:source -- /path/to/get-bb/bb
 npm run build

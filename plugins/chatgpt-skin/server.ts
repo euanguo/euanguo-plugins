@@ -12,7 +12,7 @@ import { createPluginManagedThemeSync } from "./server/theme-sync.ts";
 export default async function plugin(bb: BbPluginApi) {
   const db = bb.storage.database();
   bb.storage.migrate(db, [SKIN_STORE_MIGRATION]);
-  const store = createSkinConfigStore(db);
+  const store = createSkinConfigStore(db, bb.log);
   const themeSync = createPluginManagedThemeSync(bb);
 
   bb.rpc.register(chatgptSkinRpcContract, {
@@ -21,38 +21,62 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async saveConfig(input) {
       const saved = store.saveConfig(input);
-      await themeSync.syncConfig(saved).catch((error) => {
-        bb.log.warn(`chatgpt-skin: managed theme sync failed on save: ${String(error)}`);
-      });
+      const syncResult = await themeSync
+        .syncConfig(() => store.getConfig())
+        .catch((error) => {
+          bb.log.warn(
+            `chatgpt-skin: managed theme sync failed on save: ${String(error)}`,
+          );
+          return null;
+        });
+      if (syncResult && !syncResult.synced && syncResult.error) {
+        bb.log.warn(
+          `chatgpt-skin: managed theme sync returned error on save: ${syncResult.error}`,
+        );
+      }
       bb.realtime.publish(SKIN_CONFIG_CHANNEL, { updatedAt: saved.updatedAt });
       return saved;
     },
     async resetConfig(input) {
       const reset = store.resetConfig(input);
-      await themeSync.syncConfig(reset).catch((error) => {
-        bb.log.warn(`chatgpt-skin: managed theme sync failed on reset: ${String(error)}`);
-      });
+      const syncResult = await themeSync
+        .syncConfig(() => store.getConfig())
+        .catch((error) => {
+          bb.log.warn(
+            `chatgpt-skin: managed theme sync failed on reset: ${String(error)}`,
+          );
+          return null;
+        });
+      if (syncResult && !syncResult.synced && syncResult.error) {
+        bb.log.warn(
+          `chatgpt-skin: managed theme sync returned error on reset: ${syncResult.error}`,
+        );
+      }
       bb.realtime.publish(SKIN_CONFIG_CHANNEL, { updatedAt: reset.updatedAt });
       return reset;
     },
     async activateTheme() {
-      const current = store.getConfig();
-      const result = await themeSync.syncConfig(current, { forceActivate: true });
+      const result = await themeSync.syncConfig(() => store.getConfig(), {
+        forceActivate: true,
+      });
+      if (!result.synced && result.error) {
+        throw new Error(result.error);
+      }
       return { activeThemeId: result.activeThemeId ?? CHATGPT_THEME_ID };
     },
     async syncActiveTheme() {
-      const current = store.getConfig();
-      const result = await themeSync.syncConfig(current);
+      const result = await themeSync.syncConfig(() => store.getConfig());
       return {
         synced: result.synced,
         activeThemeId: result.activeThemeId,
+        ...(result.error ? { error: result.error } : {}),
       };
     },
   });
 
   // Keep BB's managed custom theme files & active code theme synchronized on
   // startup / plugin reload without blocking plugin boot.
-  void themeSync.syncConfig(store.getConfig()).catch((error) => {
+  void themeSync.syncConfig(() => store.getConfig()).catch((error) => {
     bb.log.warn(`chatgpt-skin: startup theme sync skipped: ${String(error)}`);
   });
 

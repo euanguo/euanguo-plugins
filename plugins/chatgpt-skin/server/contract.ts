@@ -110,6 +110,7 @@ export const chatgptSkinRpcContract = defineRpcContract({
     output: z.object({
       synced: z.boolean(),
       activeThemeId: z.string().nullable(),
+      error: z.string().optional(),
     }),
   },
 });

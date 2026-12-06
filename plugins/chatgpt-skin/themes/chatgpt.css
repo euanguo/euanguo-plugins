@@ -55,9 +55,6 @@
   --chatgpt-composer-blur: 16px;
 
   --radius: 0.625rem;
-
-  /* Focus ring — ChatGPT's `--color-border-focus` in both modes. */
-  --ring: rgba(131, 195, 255, 0.76);
 }
 
 /* ---- Radius ladder -----------------------------------------------------
@@ -201,88 +198,72 @@
   }
 }
 
+/* @generated:tokens:begin */
 /* ===================================================================== */
 /* 2. Light mode                                                          */
 /* ===================================================================== */
 
 :root,
 .light {
-  /* Anchors: #ffffff reading canvas with quiet #f7f7f7 sidebar chrome and
-   * translucent ink surface washes, matching both ChatGPT desktop light mode
-   * and BB's monotonic surface contract (canvas -> sidebar -> raised -> recessed). */
   --canvas: #ffffff;
   --ink: #1a1c1f;
-
   --primary: #339cff;
   --primary-foreground: #0d0d0d;
-
-  /* Floating surfaces: light elevated menus are 90% white + blur; command
-   * palettes are 95% white. `--popover` keeps the opaque white twin. */
+  --ring: #2e8ce6;
   --popover: #ffffff;
   --chatgpt-elevated: color-mix(in oklab, #ffffff 90%, transparent);
   --chatgpt-cmdk: color-mix(in oklab, #ffffff 95%, transparent);
-  --chatgpt-elevated-ring: color-mix(in oklab, #1a1c1f 8%, transparent);
-  --chatgpt-elevated-shadow: 0 8px 16px -4px rgba(0, 0, 0, 0.12);
-
-  /* Text tiers */
-  --muted-foreground: color-mix(in oklch, var(--ink) 65%, var(--canvas));
-  --subtle-foreground: color-mix(in oklch, var(--ink) 50%, var(--canvas));
-  --readback-foreground: color-mix(in oklch, var(--ink) 58%, var(--canvas));
-
-  /* Status & diff colours */
-  --destructive: #ff6764;
-  --destructive-foreground: #0d0d0d;
+  --chatgpt-elevated-ring: rgba(26, 28, 31, 0.105);
+  --chatgpt-overlay-blur: 8px;
+  --chatgpt-composer-blur: 16px;
+  --muted-foreground: #606163;
+  --subtle-foreground: #757778;
+  --readback-foreground: #6d6f71;
+  --destructive: #ba2623;
+  --destructive-foreground: #ffffff;
   --destructive-text: #ba2623;
-  --success: #40c977;
-  --success-foreground: #1e7e45;
+  --success: #00a240;
+  --success-foreground: #008233;
   --warning: #ff8549;
-  --warning-text: #b84a14;
-  --attention: #ffd240;
-  --diff-added: #40c977;
-  --diff-removed: #fa423e;
-  --pr-merged: #ad7bf9;
-  --timeline-accent: color-mix(in oklch, #339cff 55%, var(--ink));
+  --warning-text: #b35d33;
+  --attention: #a6892a;
+  --diff-added: #008233;
+  --diff-removed: #ba2623;
+  --pr-merged: #8b4beb;
+  --timeline-accent: #2675bf;
   --version-upgrade: var(--timeline-accent);
-
-  /* Ground & interactive ramp (translucent washes composite cleanly over
-   * both `--canvas` and `--sidebar`, matching BB's `theme.css` contract). */
-  --surface-recessed: color-mix(in oklab, var(--ink) 5.5%, transparent);
-  --surface-recessed-solid: color-mix(in oklab, var(--ink) 5.5%, var(--canvas));
-  --surface-recessed-soft-solid: color-mix(in oklab, var(--ink) 3.8%, var(--canvas));
-  --surface-raised: color-mix(in oklab, var(--ink) 2.5%, transparent);
-  --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));
-  --state-hover: color-mix(in oklab, var(--ink) 8%, transparent);
-  --state-active: color-mix(in oklab, var(--ink) 12%, transparent);
-
-  /* Controls & cards */
+  --surface-recessed: rgba(26, 28, 31, 0.055);
+  --surface-recessed-solid: #f2f3f3;
+  --surface-recessed-soft-solid: #f6f6f6;
+  --surface-raised: rgba(26, 28, 31, 0.025);
+  --surface-raised-solid: #f9f9f9;
+  --state-hover: rgba(26, 28, 31, 0.079);
+  --state-active: rgba(26, 28, 31, 0.118);
   --card: #ffffff;
   --secondary: var(--chatgpt-button-secondary);
   --accent: var(--state-hover);
   --muted: var(--chatgpt-track-off);
-  --border: color-mix(in oklab, var(--ink) 8%, transparent);
+  --border: rgba(26, 28, 31, 0.078);
   --border-hairline: var(--border);
   --border-seam: var(--border);
-  --input: color-mix(in oklab, var(--ink) 8%, transparent);
-  --chatgpt-control: #ffffff;
+  --input: rgba(26, 28, 31, 0.216);
+  --chatgpt-control: rgba(255, 255, 255, 0.96);
   --chatgpt-composer: color-mix(in oklab, #ffffff 88%, transparent);
-  --chatgpt-track-off: color-mix(in oklab, var(--ink) 10%, transparent);
-  --chatgpt-button-secondary: color-mix(in oklab, var(--ink) 5%, transparent);
+  --chatgpt-track-off: rgba(26, 28, 31, 0.099);
+  --chatgpt-button-secondary: rgba(26, 28, 31, 0.049);
   --chatgpt-select: #ffffff;
-  --chatgpt-field-border: var(--border);
-
-  /* Sidebar (opaque hex so xterm parses `--sidebar` cleanly; quietly recessed
-   * below `--canvas` so secondary-panel chrome and scroll gutters blend in). */
-  --sidebar: #f7f7f7;
-  --sidebar-accent: color-mix(in oklab, var(--ink) 5.5%, transparent);
+  --chatgpt-field-border: var(--input);
+  --sidebar: #f9f9f9;
+  --sidebar-accent: rgba(26, 28, 31, 0.059);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
   --sidebar-search-match: color-mix(in oklab, var(--primary) 16%, var(--sidebar));
-
-  /* Quiet neutral selection / skeleton wash (keeps blue for focus & links) */
-  --surface-selected: var(--sidebar-accent);
-  --surface-selected-border: var(--border);
-
-  /* Soft diffused ChatGPT elevation ladder (replaces BB's 2px hard step shadows) */
+  --surface-selected: color-mix(in oklab, var(--primary) 14%, transparent);
+  --surface-selected-border: color-mix(in oklab, var(--primary) 35%, transparent);
+  --font-sans: "OpenAI Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --font-terminal: "Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", "Source Code Pro", "JetBrainsMono Nerd Font Mono", "MesloLGS NF", "Symbols Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --chatgpt-elevated-shadow: 0 8px 16px -4px rgba(0, 0, 0, 0.12);
   --shadow-color: rgba(0, 0, 0, 0.08);
   --shadow-2xs: 0 1px 1px 0 rgba(0, 0, 0, 0.03);
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.04);
@@ -293,24 +274,38 @@
   --shadow-lg: 0 8px 16px -4px rgba(0, 0, 0, 0.12), 0 2px 6px -2px rgba(0, 0, 0, 0.05);
   --shadow-xl: 0 12px 24px -6px rgba(0, 0, 0, 0.14), 0 4px 8px -4px rgba(0, 0, 0, 0.06);
   --shadow-2xl: 0 20px 40px -10px rgba(0, 0, 0, 0.18);
-
-  /* Terminal ANSI 16-color palette + bg-fg contrast pairs */
-  --ansi-0:  #1a1c1f;  --ansi-bg-fg-0:  #ffffff;
-  --ansi-1:  #e02e2a;  --ansi-bg-fg-1:  #000000;
-  --ansi-2:  #00a240;  --ansi-bg-fg-2:  #000000;
-  --ansi-3:  #ffc300;  --ansi-bg-fg-3:  #000000;
-  --ansi-4:  #339cff;  --ansi-bg-fg-4:  #000000;
-  --ansi-5:  #924ff7;  --ansi-bg-fg-5:  #000000;
-  --ansi-6:  #339cff;  --ansi-bg-fg-6:  #000000;
-  --ansi-7:  #e6e6e6;  --ansi-bg-fg-7:  #1a1c1f;
-  --ansi-8:  #8d8e8f;  --ansi-bg-fg-8:  #000000;
-  --ansi-9:  #e02e2a;  --ansi-bg-fg-9:  #000000;
-  --ansi-10: #00a240;  --ansi-bg-fg-10: #000000;
-  --ansi-11: #ffc300;  --ansi-bg-fg-11: #000000;
-  --ansi-12: #339cff;  --ansi-bg-fg-12: #000000;
-  --ansi-13: #924ff7;  --ansi-bg-fg-13: #000000;
-  --ansi-14: #339cff;  --ansi-bg-fg-14: #000000;
-  --ansi-15: #ffffff;  --ansi-bg-fg-15: #1a1c1f;
+  --ansi-0: #1a1c1f;
+  --ansi-bg-fg-0: #ffffff;
+  --ansi-1: #ba2623;
+  --ansi-bg-fg-1: #ffffff;
+  --ansi-2: #009a3d;
+  --ansi-bg-fg-2: #0d0d0d;
+  --ansi-3: #a37b00;
+  --ansi-bg-fg-3: #0d0d0d;
+  --ansi-4: #2b85d9;
+  --ansi-bg-fg-4: #0d0d0d;
+  --ansi-5: #924ff7;
+  --ansi-bg-fg-5: #ffffff;
+  --ansi-6: #198f98;
+  --ansi-bg-fg-6: #0d0d0d;
+  --ansi-7: #dadbdb;
+  --ansi-bg-fg-7: #0d0d0d;
+  --ansi-8: #7a7b7d;
+  --ansi-bg-fg-8: #0d0d0d;
+  --ansi-9: #ab2320;
+  --ansi-bg-fg-9: #ffffff;
+  --ansi-10: #00953b;
+  --ansi-bg-fg-10: #0d0d0d;
+  --ansi-11: #a77e00;
+  --ansi-bg-fg-11: #0d0d0d;
+  --ansi-12: #2d89df;
+  --ansi-bg-fg-12: #0d0d0d;
+  --ansi-13: #8649e3;
+  --ansi-bg-fg-13: #ffffff;
+  --ansi-14: #1a929b;
+  --ansi-bg-fg-14: #0d0d0d;
+  --ansi-15: #ffffff;
+  --ansi-bg-fg-15: #0d0d0d;
 }
 
 /* ===================================================================== */
@@ -320,25 +315,23 @@
 .dark {
   --canvas: #181818;
   --ink: #ffffff;
-
   --primary: #339cff;
   --primary-foreground: #0d0d0d;
-
-  --popover: #2d2d2d;
-  --chatgpt-elevated: color-mix(in oklab, #2d2d2d 90%, transparent);
-  --chatgpt-cmdk: color-mix(in oklab, #2d2d2d 95%, transparent);
-  --chatgpt-elevated-ring: color-mix(in oklab, #ffffff 8.2%, transparent);
-  --chatgpt-elevated-shadow: 0 8px 16px -4px rgba(0, 0, 0, 0.28);
-
-  --muted-foreground: color-mix(in oklch, var(--ink) 65%, var(--canvas));
-  --subtle-foreground: color-mix(in oklch, var(--ink) 50%, var(--canvas));
-  --readback-foreground: color-mix(in oklch, var(--ink) 58%, var(--canvas));
-
-  --destructive: #ff6764;
+  --ring: #339cff;
+  --popover: #303030;
+  --chatgpt-elevated: color-mix(in oklab, #303030 90%, transparent);
+  --chatgpt-cmdk: color-mix(in oklab, #303030 95%, transparent);
+  --chatgpt-elevated-ring: rgba(255, 255, 255, 0.113);
+  --chatgpt-overlay-blur: 8px;
+  --chatgpt-composer-blur: 16px;
+  --muted-foreground: #bcbcbc;
+  --subtle-foreground: #a0a0a0;
+  --readback-foreground: #aeaeae;
+  --destructive: #fa423e;
   --destructive-foreground: #0d0d0d;
-  --destructive-text: #ff8a88;
+  --destructive-text: #fa423e;
   --success: #40c977;
-  --success-foreground: var(--success);
+  --success-foreground: #40c977;
   --warning: #ff8549;
   --warning-text: #ff8549;
   --attention: #ffd240;
@@ -347,15 +340,13 @@
   --pr-merged: #ad7bf9;
   --timeline-accent: #339cff;
   --version-upgrade: var(--timeline-accent);
-
-  --surface-recessed: color-mix(in oklab, var(--ink) 6%, transparent);
-  --surface-recessed-solid: color-mix(in oklab, var(--ink) 6%, var(--canvas));
-  --surface-recessed-soft-solid: color-mix(in oklab, var(--ink) 4.2%, var(--canvas));
-  --surface-raised: color-mix(in oklab, var(--ink) 3%, transparent);
-  --surface-raised-solid: color-mix(in oklab, var(--ink) 3%, var(--canvas));
+  --surface-recessed: rgba(255, 255, 255, 0.066);
+  --surface-recessed-solid: #272727;
+  --surface-recessed-soft-solid: #232323;
+  --surface-raised: rgba(255, 255, 255, 0.032);
+  --surface-raised-solid: #1f1f1f;
   --state-hover: rgba(255, 255, 255, 0.078);
-  --state-active: rgba(255, 255, 255, 0.12);
-
+  --state-active: rgba(255, 255, 255, 0.119);
   --card: #212121;
   --secondary: var(--chatgpt-button-secondary);
   --accent: var(--state-hover);
@@ -363,24 +354,24 @@
   --border: rgba(255, 255, 255, 0.084);
   --border-hairline: var(--border);
   --border-seam: var(--border);
-  --input: rgba(255, 255, 255, 0.084);
-  --chatgpt-control: rgba(45, 45, 45, 0.96);
-  --chatgpt-composer: color-mix(in oklab, #2d2d2d 86.5%, transparent);
-  --chatgpt-track-off: rgba(255, 255, 255, 0.1);
+  --input: rgba(255, 255, 255, 0.176);
+  --chatgpt-control: rgba(48, 48, 48, 0.96);
+  --chatgpt-composer: color-mix(in oklab, #303030 88%, transparent);
+  --chatgpt-track-off: rgba(255, 255, 255, 0.103);
   --chatgpt-button-secondary: rgba(255, 255, 255, 0.052);
-  --chatgpt-select: #2a2a2a;
-  --chatgpt-field-border: transparent;
-
-  --sidebar: #222222;
-  --sidebar-accent: rgba(255, 255, 255, 0.08);
+  --chatgpt-select: #303030;
+  --chatgpt-field-border: var(--input);
+  --sidebar: #232323;
+  --sidebar-accent: rgba(255, 255, 255, 0.077);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
   --sidebar-search-match: color-mix(in oklab, var(--primary) 16%, var(--sidebar));
-
-  --surface-selected: var(--sidebar-accent);
-  --surface-selected-border: var(--border);
-
-  /* Soft diffused dark elevation ladder */
+  --surface-selected: color-mix(in oklab, var(--primary) 16%, transparent);
+  --surface-selected-border: color-mix(in oklab, var(--primary) 35%, transparent);
+  --font-sans: "OpenAI Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --font-terminal: "Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", "Source Code Pro", "JetBrainsMono Nerd Font Mono", "MesloLGS NF", "Symbols Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --chatgpt-elevated-shadow: 0 8px 16px -4px rgba(0, 0, 0, 0.28);
   --shadow-color: rgba(0, 0, 0, 0.36);
   --shadow-2xs: 0 1px 1px 0 rgba(0, 0, 0, 0.18);
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.22);
@@ -391,23 +382,38 @@
   --shadow-lg: 0 8px 18px -4px rgba(0, 0, 0, 0.4), 0 3px 8px -3px rgba(0, 0, 0, 0.28);
   --shadow-xl: 0 14px 28px -6px rgba(0, 0, 0, 0.46), 0 6px 12px -4px rgba(0, 0, 0, 0.32);
   --shadow-2xl: 0 22px 44px -10px rgba(0, 0, 0, 0.56);
-
-  --ansi-0:  #181818;  --ansi-bg-fg-0:  #ffffff;
-  --ansi-1:  #ff6764;  --ansi-bg-fg-1:  #000000;
-  --ansi-2:  #40c977;  --ansi-bg-fg-2:  #000000;
-  --ansi-3:  #ffd240;  --ansi-bg-fg-3:  #000000;
-  --ansi-4:  #339cff;  --ansi-bg-fg-4:  #000000;
-  --ansi-5:  #ad7bf9;  --ansi-bg-fg-5:  #000000;
-  --ansi-6:  #339cff;  --ansi-bg-fg-6:  #000000;
-  --ansi-7:  #dfdfdf;  --ansi-bg-fg-7:  #000000;
-  --ansi-8:  #bfbfbf;  --ansi-bg-fg-8:  #000000;
-  --ansi-9:  #ff6764;  --ansi-bg-fg-9:  #000000;
-  --ansi-10: #40c977;  --ansi-bg-fg-10: #000000;
-  --ansi-11: #ffd240;  --ansi-bg-fg-11: #000000;
-  --ansi-12: #339cff;  --ansi-bg-fg-12: #000000;
-  --ansi-13: #ad7bf9;  --ansi-bg-fg-13: #000000;
-  --ansi-14: #339cff;  --ansi-bg-fg-14: #000000;
-  --ansi-15: #dfdfdf;  --ansi-bg-fg-15: #000000;
+  --ansi-0: #181818;
+  --ansi-bg-fg-0: #ffffff;
+  --ansi-1: #fa423e;
+  --ansi-bg-fg-1: #0d0d0d;
+  --ansi-2: #40c977;
+  --ansi-bg-fg-2: #0d0d0d;
+  --ansi-3: #ffd240;
+  --ansi-bg-fg-3: #0d0d0d;
+  --ansi-4: #339cff;
+  --ansi-bg-fg-4: #0d0d0d;
+  --ansi-5: #ad7bf9;
+  --ansi-bg-fg-5: #0d0d0d;
+  --ansi-6: #39b0c2;
+  --ansi-bg-fg-6: #0d0d0d;
+  --ansi-7: #dfdfdf;
+  --ansi-bg-fg-7: #0d0d0d;
+  --ansi-8: #979797;
+  --ansi-bg-fg-8: #0d0d0d;
+  --ansi-9: #fb605d;
+  --ansi-bg-fg-9: #0d0d0d;
+  --ansi-10: #5fd28d;
+  --ansi-bg-fg-10: #0d0d0d;
+  --ansi-11: #ffd95f;
+  --ansi-bg-fg-11: #0d0d0d;
+  --ansi-12: #54acff;
+  --ansi-bg-fg-12: #0d0d0d;
+  --ansi-13: #ba90fa;
+  --ansi-bg-fg-13: #0d0d0d;
+  --ansi-14: #59bdcc;
+  --ansi-bg-fg-14: #0d0d0d;
+  --ansi-15: #ffffff;
+  --ansi-bg-fg-15: #0d0d0d;
 }
 
 /* ===================================================================== */
@@ -419,25 +425,26 @@
 
 .bb-app-shell .bb-code-highlight,
 .bb-app-shell .light .bb-code-highlight {
-  --sh-comment: #5c5c5c;
-  --sh-keyword: #ab4f7a;
-  --sh-string: #3a843f;
-  --sh-class: #1f4e94;
-  --sh-property: #643cae;
-  --sh-entity: #ac4f23;
-  --sh-jsxliterals: #b8802b;
+  --sh-comment: #6e6f71;
+  --sh-keyword: #8347de;
+  --sh-string: #007a30;
+  --sh-class: #246db3;
+  --sh-property: #5464d5;
+  --sh-entity: #ba2623;
+  --sh-jsxliterals: #a6562f;
 }
 
 .dark .bb-app-shell .bb-code-highlight,
 .bb-app-shell .dark .bb-code-highlight {
-  --sh-comment: #b9b9b9;
-  --sh-keyword: #f8a6c8;
-  --sh-string: #83d197;
-  --sh-class: #63a8f8;
-  --sh-property: #b897f4;
-  --sh-entity: #f1a275;
-  --sh-jsxliterals: #f9dc78;
+  --sh-comment: #a4a4a4;
+  --sh-keyword: #ad7bf9;
+  --sh-string: #40c977;
+  --sh-class: #339cff;
+  --sh-property: #708cfc;
+  --sh-entity: #fb5551;
+  --sh-jsxliterals: #ff8549;
 }
+/* @generated:tokens:end */
 
 /* ===================================================================== */
 /* 5. Details BB's token set cannot express                               */
@@ -616,6 +623,34 @@
   flex: 0 0 auto !important;
 }
 
+/* ---- Compact 28px icon buttons & Harbor icon affordances --------------
+ * Placed BEFORE composer pill rules so composer circular actions (such as
+ * `Enhance prompt` carrying `h-7 w-7`) win on equal specificity. */
+.bb-app-shell
+  button[class~="h-[28px]"][class~="w-[28px]"]:not([role]):not(
+    [aria-label="Enhance prompt"]
+  ):not([aria-label="Cancel enhancement"]),
+.bb-app-shell
+  button[class~="h-7"][class~="w-7"]:not([role]):not(
+    [aria-label="Enhance prompt"]
+  ):not([aria-label="Cancel enhancement"]),
+.bb-app-shell
+  button[class~="size-7"][class~="shrink-0"]:not(
+    [aria-label="Enhance prompt"]
+  ):not([aria-label="Cancel enhancement"]) {
+  border-radius: var(--chatgpt-radius-lg) !important;
+}
+
+/* Harbor plugin sidebar icon buttons (`data-bb-icon-button`). Keep 20px and
+ * 24px buttons as soft squircles (`7.5px`) instead of forcing 12.5px circles. */
+.bb-app-shell [data-bb-icon-button] {
+  border-radius: var(--chatgpt-radius-lg) !important;
+}
+
+.bb-app-shell [data-bb-icon-button]:is([class~="size-5"], [class~="size-6"]) {
+  border-radius: var(--chatgpt-radius-sm) !important;
+}
+
 /* ---- Composer card (PromptBox) ----------------------------------------
  * Single crisp hairline border with `background-clip: padding-box` so semi-
  * transparent backgrounds never bleed under a transparent border and produce
@@ -635,10 +670,14 @@
 }
 
 /* ---- Composer option chips (inside `[data-promptbox]` & `[data-new-thread-footer]`) ----
- * Scope to `[data-promptbox-shell]` so controls moved into
- * `[data-new-thread-footer]` (`ProjectSelector`, `EnvironmentPicker`,
- * `MachinePicker`, `ReuseEnvironmentPicker`) match alongside composer chips. */
-.bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
+ * Strictly scoped to composer containers (`[data-promptbox]`,
+ * `[data-promptbox-shell]`, `[data-new-thread-footer]`) so non-composer
+ * `OptionPicker` / `ParentThreadPicker` triggers keep their native size, and
+ * `color` is left untouched so `text-warning-text` / `text-muted-foreground`
+ * semantic states survive. */
+.bb-app-shell
+  :is([data-promptbox], [data-promptbox-shell], [data-new-thread-footer])
+  button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
 .bb-app-shell [data-promptbox-shell] button[data-promptbox-project-control],
 .bb-app-shell [data-promptbox-shell] button[data-promptbox-shrinkable-control],
 .bb-app-shell [data-promptbox-shell] button[data-promptbox-icon-only-control] {
@@ -647,11 +686,11 @@
   border: 0 !important;
   padding: 0 0.5rem !important;
   background-color: transparent !important;
-  color: var(--ink) !important;
   transition-property: background-color, color !important;
 }
 
 .bb-app-shell
+  :is([data-promptbox], [data-promptbox-shell], [data-new-thread-footer])
   button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"]:is(
     :hover,
     [data-state="open"]
@@ -813,7 +852,9 @@
 /* ---- Desktop-only composer, footer & tab sizing -----------------------
  * Gated so narrow coarse-pointer viewports retain BB's larger touch targets. */
 @media (min-width: 48rem), (pointer: fine) {
-  .bb-app-shell button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
+  .bb-app-shell
+    :is([data-promptbox], [data-promptbox-shell], [data-new-thread-footer])
+    button[class~="w-fit"][class~="max-w-full"][class~="min-w-0"],
   .bb-app-shell [data-promptbox-shell] button[data-promptbox-project-control],
   .bb-app-shell
     [data-promptbox-shell]
@@ -982,6 +1023,33 @@
   translate: 0.875rem 0 !important;
 }
 
+/* Preserve BB's `size="sm"` switches (`h-4 w-7`, 28×16px) so compact toggles
+ * stay proportional instead of inflating to 32×20px. */
+.bb-app-shell
+  [role="switch"]:is([data-state="checked"], [data-state="unchecked"])[class~="h-4"][class~="w-7"] {
+  width: 1.75rem !important;
+  height: 1rem !important;
+}
+
+.bb-app-shell
+  [role="switch"]:is([data-state="checked"], [data-state="unchecked"])[class~="h-4"][class~="w-7"]
+  > span:only-child {
+  width: 0.75rem !important;
+  height: 0.75rem !important;
+}
+
+.bb-app-shell
+  [role="switch"][data-state="unchecked"][class~="h-4"][class~="w-7"]
+  > span:only-child {
+  translate: 0.125rem 0 !important;
+}
+
+.bb-app-shell
+  [role="switch"][data-state="checked"][class~="h-4"][class~="w-7"]
+  > span:only-child {
+  translate: 0.875rem 0 !important;
+}
+
 .bb-app-shell [role="checkbox"][data-state="checked"] {
   background-color: var(--primary);
   border-color: var(--primary);
@@ -992,7 +1060,9 @@
 .bb-app-shell
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(
     [type="file"]
-  ):not([type="search"]):not([role="combobox"]):not([cmdk-input]),
+  ):not([type="color"]):not([type="search"]):not([role="combobox"]):not(
+    [cmdk-input]
+  ),
 .bb-app-shell textarea,
 .bb-app-shell
   button[role="combobox"][class~="h-9"][class~="w-full"][class~="border-input"] {
@@ -1003,7 +1073,9 @@
 .bb-app-shell
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(
     [type="file"]
-  ):not([type="search"]):not([role="combobox"]):not([cmdk-input]):focus-visible,
+  ):not([type="color"]):not([type="search"]):not([role="combobox"]):not(
+    [cmdk-input]
+  ):focus-visible,
 .bb-app-shell textarea:focus-visible {
   border-color: var(--ring) !important;
   box-shadow: none !important;
@@ -1015,12 +1087,18 @@
 }
 
 /* ---- Secondary / Outline & Toolbar action buttons --------------------- */
-.bb-app-shell button.border-input.bg-transparent:not([role="combobox"]) {
+.bb-app-shell
+  button.border-input.bg-transparent:not([role="combobox"]):not(
+    [data-state="on"]
+  ) {
   background-color: var(--chatgpt-button-secondary) !important;
   border-color: transparent !important;
 }
 
-.bb-app-shell button.border-input.bg-transparent:not([role="combobox"]):hover {
+.bb-app-shell
+  button.border-input.bg-transparent:not([role="combobox"]):not(
+    [data-state="on"]
+  ):hover {
   background-color: color-mix(in oklab, var(--ink) 7.8%, transparent) !important;
 }
 
@@ -1035,22 +1113,6 @@
   button[class~="h-7"][class~="rounded-md"][class~="border-border"][class~="bg-transparent"]:hover,
 .bb-app-shell button[class~="border-border/70"][class~="bg-transparent"]:hover {
   background-color: var(--state-hover) !important;
-}
-
-/* ---- Compact 28px icon buttons & Harbor icon affordances -------------- */
-.bb-app-shell button[class~="h-[28px]"][class~="w-[28px]"]:not([role]),
-.bb-app-shell button[class~="h-7"][class~="w-7"]:not([role]),
-.bb-app-shell button[class~="size-7"][class~="shrink-0"] {
-  border-radius: var(--chatgpt-radius-lg) !important;
-}
-
-/* Harbor plugin sidebar icon buttons (`data-bb-icon-button`). */
-.bb-app-shell [data-bb-icon-button] {
-  border-radius: var(--chatgpt-radius-lg) !important;
-}
-
-.bb-app-shell [data-bb-icon-button][class~="size-5"] {
-  border-radius: var(--chatgpt-radius-md) !important;
 }
 
 /* ---- Tab pills & close affordance ------------------------------------- */
@@ -1079,7 +1141,10 @@
   flex: 0 0 auto !important;
 }
 
-/* ---- Overlay section labels (`sticky top-0 bg-background`) ------------ */
+/* ---- Overlay section labels (`sticky top-0 bg-background`) ------------
+ * Paint sticky headers (`BranchPicker`, `ModelReasoningMenu`, `MentionMenu`)
+ * with the overlay's own frosted surface instead of `transparent` so scrolled
+ * rows never bleed through sticky titles while staying visually seamless. */
 :is(
   [data-radix-popper-content-wrapper],
   [data-bb-portaled-overlay],
@@ -1091,7 +1156,8 @@
   .bb-app-shell [role="menu"]
 )
   .sticky.top-0.bg-background {
-  background-color: transparent !important;
+  background-color: var(--chatgpt-elevated) !important;
+  backdrop-filter: blur(var(--chatgpt-overlay-blur));
 }
 
 /* ---- Command palette, cmdk pickers & composer mention menu ------------ */

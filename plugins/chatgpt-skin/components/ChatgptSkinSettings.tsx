@@ -355,14 +355,17 @@ export function ChatgptSkinSettings() {
 
   const handleSelectAccountAccent = useCallback(
     (accentId: AccountAccentId) => {
-      const nextVariant = createVariantFromPreset("codex", editingVariant, accentId);
-      commitConfig({
-        ...config,
-        [editingVariant]: nextVariant,
-        updatedAt: Date.now(),
-      });
+      const accentEntry =
+        ACCOUNT_ACCENT_OPTIONS.find((item) => item.id === accentId) ??
+        ACCOUNT_ACCENT_OPTIONS[0];
+      updateCurrentVariant((prev) => ({
+        ...prev,
+        accentSource: "chatgpt",
+        accountAccent: accentId,
+        accent: accentEntry[editingVariant].accent,
+      }));
     },
-    [commitConfig, config, editingVariant],
+    [editingVariant, updateCurrentVariant],
   );
 
   const handleSaveCustomTheme = useCallback(() => {
@@ -376,7 +379,6 @@ export function ChatgptSkinSettings() {
     const snapshot: VariantThemeConfig = {
       ...activeVariantConfig,
       presetId: id,
-      accentSource: "custom",
     };
     const entry: SavedCustomTheme = {
       id,
@@ -831,7 +833,6 @@ export function ChatgptSkinSettings() {
                     presetId: isOfficialPresetId(prev.presetId)
                       ? "custom"
                       : prev.presetId,
-                    accentSource: "custom",
                     surface: hex,
                   }),
                   { debounceMs: 220 },
@@ -850,7 +851,6 @@ export function ChatgptSkinSettings() {
                     presetId: isOfficialPresetId(prev.presetId)
                       ? "custom"
                       : prev.presetId,
-                    accentSource: "custom",
                     ink: hex,
                   }),
                   { debounceMs: 220 },

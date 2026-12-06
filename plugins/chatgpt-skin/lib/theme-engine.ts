@@ -115,11 +115,15 @@ export function contrastRatio(aHex: string, bHex: string): number {
   return Math.max(l1, l2) / Math.min(l1, l2);
 }
 
-/** Pick crisp foreground text (#0d0d0d or #ffffff) over a solid fill. */
+/** Pick crisp foreground text (`#0d0d0d`, `#000000`, or `#ffffff`) that clears
+ * WCAG AA (4.5:1) over any solid fill. */
 export function pickOnAccentForeground(accentHex: string): string {
   const rgb = hexToRgb(accentHex);
-  // Matches ChatGPT desktop blue heuristic so vibrant cobalt blues get white text.
-  if (rgb.b > rgb.r && rgb.b > rgb.g) {
+  const onWhite = contrastRatio("#ffffff", accentHex);
+  const onDark = contrastRatio("#0d0d0d", accentHex);
+
+  // Preserve ChatGPT's vibrant cobalt blue preference ONLY when white clears AA.
+  if (rgb.b > rgb.r && rgb.b > rgb.g && onWhite >= 4.5) {
     const chroma = rgb.b - Math.min(rgb.r, rgb.g);
     const hue = chroma === 0 ? 0 : ((rgb.r - rgb.g) / chroma + 4) * 60;
     if (
@@ -129,7 +133,48 @@ export function pickOnAccentForeground(accentHex: string): string {
       return "#ffffff";
     }
   }
-  return relativeLuminance(rgb) > 0.179 ? "#0d0d0d" : "#ffffff";
+
+  if (onDark >= onWhite) {
+    return onDark >= 4.5 ? "#0d0d0d" : "#000000";
+  }
+  return "#ffffff";
+}
+
+/**
+ * Derive a subdued text tier strictly along the authentic `canvas -> ink` ramp
+ * so it stays harmonious with the preset hue, never overshoots primary `--ink`,
+ * and clears `targetRatio` whenever the preset's own ink supports it.
+ */
+export function deriveTextTier(
+  inkHex: string,
+  bgHex: string,
+  baseInkRatio: number,
+  targetRatio: number,
+  maxCapFraction = 0.96,
+): string {
+  const inkContrast = contrastRatio(inkHex, bgHex);
+  const effectiveTarget = Math.min(
+    targetRatio,
+    Math.max(3.0, inkContrast * maxCapFraction),
+  );
+  const baseRatio = clampUnit(baseInkRatio, 0.25, 0.96);
+  const initial = mixHex(bgHex, inkHex, baseRatio);
+  if (contrastRatio(initial, bgHex) >= effectiveTarget) {
+    return initial;
+  }
+
+  let lo = baseRatio;
+  let hi = 0.96;
+  for (let i = 0; i < 12; i += 1) {
+    const mid = (lo + hi) / 2;
+    const candidate = mixHex(bgHex, inkHex, mid);
+    if (contrastRatio(candidate, bgHex) >= effectiveTarget) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return mixHex(bgHex, inkHex, hi);
 }
 
 /** Shift a semantic hue toward ink/white/black until it clears WCAG AA (4.5:1) on bg. */
@@ -221,13 +266,12 @@ export function deriveVariantTokens(
   const inkHex = normalizeHex(cfg.ink, base.ink);
   const contrast = clampContrast(cfg.contrast, base.contrast);
 
-  const isCodexAccountAccent =
-    cfg.presetId === "codex" && cfg.accentSource === "chatgpt";
+  const isAccountAccent = cfg.accentSource === "chatgpt";
   const accountAccentEntry =
     ACCOUNT_ACCENT_MAP[cfg.accountAccent] ?? ACCOUNT_ACCENT_MAP.default;
 
   const accentHex = normalizeHex(
-    isCodexAccountAccent ? accountAccentEntry[variant].accent : cfg.accent,
+    isAccountAccent ? accountAccentEntry[variant].accent : cfg.accent,
     base.accent,
   );
   const diffAddedHex = normalizeHex(
@@ -245,7 +289,6 @@ export function deriveVariantTokens(
 
   const surfaceRgb = hexToRgb(surfaceHex);
   const inkRgb = hexToRgb(inkHex);
-  const accentRgb = hexToRgb(accentHex);
 
   const cFactor = normalizedContrast(contrast, variant);
   const isLight = variant === "light";
@@ -265,13 +308,13 @@ export function deriveVariantTokens(
 
   const cardRgb = isLight
     ? surfaceRgb
-    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.028 + 0.02 * cFactor, 0.015, 0.09));
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.028 + 0.02 * cFactor, 0.02, 0.09));
   const popoverRgb = isLight
     ? mixRgb(surfaceRgb, WHITE, clampUnit(0.14 + 0.12 * cFactor, 0.08, 0.4))
-    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.07 + 0.055 * cFactor, 0.045, 0.22));
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.07 + 0.055 * cFactor, 0.05, 0.22));
   const controlRgb = isLight
     ? mixRgb(surfaceRgb, WHITE, clampUnit(0.12 + 0.08 * cFactor, 0.06, 0.32))
-    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.06 + 0.045 * cFactor, 0.035, 0.18));
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.075 + 0.045 * cFactor, 0.055, 0.2));
 
   // Translucent ink washes composite cleanly over both `--canvas` and
   // `--sidebar` (e.g. `FilePreviewHeaderFrame`'s `bg-sidebar > bg-surface-raised`
@@ -297,7 +340,10 @@ export function deriveVariantTokens(
   const controlHex = rgbToHex(controlRgb);
   const sidebarHex = rgbToHex(sidebarRgb);
 
-  const borderAlpha = clampUnit(0.06 + 0.04 * cFactor, 0.04, 0.32);
+  const borderAlpha = clampUnit(0.06 + 0.04 * cFactor, 0.05, 0.32);
+  const inputBorderAlpha = isLight
+    ? clampUnit(0.18 + 0.08 * cFactor, 0.14, 0.36)
+    : clampUnit(0.14 + 0.06 * cFactor, 0.11, 0.32);
   const hoverAlpha = clampUnit((isLight ? 0.065 : 0.06) + 0.03 * cFactor, 0.04, 0.22);
   const activeAlpha = clampUnit((isLight ? 0.1 : 0.095) + 0.04 * cFactor, 0.07, 0.3);
   const secondaryBtnAlpha = clampUnit(0.04 + 0.02 * cFactor, 0.03, 0.18);
@@ -305,7 +351,8 @@ export function deriveVariantTokens(
   const sidebarAccentAlpha = clampUnit((isLight ? 0.05 : 0.065) + 0.02 * cFactor, 0.04, 0.18);
 
   const borderCss = rgba(inkRgb, borderAlpha);
-  const elevatedRingCss = rgba(inkRgb, Math.min(0.28, borderAlpha * 1.05));
+  const inputBorderCss = rgba(inkRgb, inputBorderAlpha);
+  const elevatedRingCss = rgba(inkRgb, clampUnit(borderAlpha * 1.35, 0.09, 0.3));
   const hoverCss = rgba(inkRgb, hoverAlpha);
   const activeCss = rgba(inkRgb, activeAlpha);
   const secondaryBtnCss = rgba(inkRgb, secondaryBtnAlpha);
@@ -321,7 +368,7 @@ export function deriveVariantTokens(
     : `color-mix(in oklab, ${popoverHex} 95%, transparent)`;
   const composerBg = opaque
     ? controlHex
-    : `color-mix(in oklab, ${controlHex} 86.5%, transparent)`;
+    : `color-mix(in oklab, ${controlHex} 88%, transparent)`;
   const overlayBlur = opaque ? "0px" : "8px";
   const composerBlur = opaque ? "0px" : "16px";
 
@@ -331,21 +378,26 @@ export function deriveVariantTokens(
   const destructiveFg = pickOnAccentForeground(diffRemovedHex);
   const destructiveText = ensureReadableText(diffRemovedHex, canvasHex, variant, 4.5);
   const successText = ensureReadableText(diffAddedHex, canvasHex, variant, 4.5);
+  const diffAddedReadable = ensureReadableText(diffAddedHex, canvasHex, variant, 4.5);
+  const diffRemovedReadable = ensureReadableText(diffRemovedHex, canvasHex, variant, 4.5);
+  const prMergedReadable = ensureReadableText(skillHex, canvasHex, variant, 4.5);
   const warningBase = palette?.orange ?? "#ff8549";
   const warningText = ensureReadableText(warningBase, canvasHex, variant, 4.5);
   const attentionBase = palette?.yellow ?? "#ffd240";
+  const attentionReadable = ensureReadableText(attentionBase, canvasHex, variant, 3.2);
 
-  const ringColor = isLight
-    ? rgba(accentRgb, 0.72)
-    : rgba(mixRgb(accentRgb, WHITE, 0.25), 0.78);
+  // Focus ring clears WCAG 1.4.11 (>= 3:1) against both canvas and sidebar.
+  const ringBgRef = isLight ? sidebarHex : canvasHex;
+  const ringColor = ensureReadableText(accentHex, ringBgRef, variant, 3.2);
 
-  const timelineAccent = isLight
-    ? ensureReadableText(accentHex, canvasHex, "light", 4.2)
-    : ensureReadableText(accentHex, canvasHex, "dark", 4.2);
+  const timelineAccent = ensureReadableText(accentHex, canvasHex, variant, 4.5);
 
-  const mutedTextMix = clampUnit(0.62 + 0.08 * cFactor, 0.55, 0.84);
-  const subtleTextMix = clampUnit(0.48 + 0.08 * cFactor, 0.42, 0.72);
-  const readbackTextMix = clampUnit(0.56 + 0.08 * cFactor, 0.48, 0.78);
+  const mutedTextMix = clampUnit(0.66 + 0.08 * cFactor, 0.6, 0.88);
+  const readbackTextMix = clampUnit(0.6 + 0.08 * cFactor, 0.54, 0.84);
+  const subtleTextMix = clampUnit(0.54 + 0.08 * cFactor, 0.48, 0.78);
+  const mutedFg = deriveTextTier(inkHex, canvasHex, mutedTextMix, 5.5, 0.94);
+  const readbackFg = deriveTextTier(inkHex, canvasHex, readbackTextMix, 4.8, 0.88);
+  const subtleFg = deriveTextTier(inkHex, canvasHex, subtleTextMix, 4.5, 0.82);
 
   const uiFont = sanitizeFontFamily(cfg.fonts.ui);
   const codeFont = sanitizeFontFamily(cfg.fonts.code);
@@ -406,6 +458,44 @@ export function deriveVariantTokens(
     ansiCssVars[`--ansi-bg-fg-${i}`] = pickOnAccentForeground(c);
   }
 
+  const shadowVars: Record<string, string> = isLight
+    ? {
+        "--chatgpt-elevated-shadow": "0 8px 16px -4px rgba(0, 0, 0, 0.12)",
+        "--shadow-color": "rgba(0, 0, 0, 0.08)",
+        "--shadow-2xs": "0 1px 1px 0 rgba(0, 0, 0, 0.03)",
+        "--shadow-xs": "0 1px 2px 0 rgba(0, 0, 0, 0.04)",
+        "--shadow-sm":
+          "0 1px 3px 0 rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.04)",
+        "--shadow":
+          "0 2px 6px -1px rgba(0, 0, 0, 0.07), 0 1px 2px -1px rgba(0, 0, 0, 0.04)",
+        "--shadow-md":
+          "0 4px 12px -2px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.04)",
+        "--shadow-lift": "0 -4px 16px -4px rgba(0, 0, 0, 0.06)",
+        "--shadow-lg":
+          "0 8px 16px -4px rgba(0, 0, 0, 0.12), 0 2px 6px -2px rgba(0, 0, 0, 0.05)",
+        "--shadow-xl":
+          "0 12px 24px -6px rgba(0, 0, 0, 0.14), 0 4px 8px -4px rgba(0, 0, 0, 0.06)",
+        "--shadow-2xl": "0 20px 40px -10px rgba(0, 0, 0, 0.18)",
+      }
+    : {
+        "--chatgpt-elevated-shadow": "0 8px 16px -4px rgba(0, 0, 0, 0.28)",
+        "--shadow-color": "rgba(0, 0, 0, 0.36)",
+        "--shadow-2xs": "0 1px 1px 0 rgba(0, 0, 0, 0.18)",
+        "--shadow-xs": "0 1px 2px 0 rgba(0, 0, 0, 0.22)",
+        "--shadow-sm":
+          "0 2px 4px -1px rgba(0, 0, 0, 0.28), 0 1px 2px -1px rgba(0, 0, 0, 0.2)",
+        "--shadow":
+          "0 3px 8px -2px rgba(0, 0, 0, 0.32), 0 1px 3px -1px rgba(0, 0, 0, 0.22)",
+        "--shadow-md":
+          "0 6px 14px -3px rgba(0, 0, 0, 0.36), 0 2px 6px -2px rgba(0, 0, 0, 0.24)",
+        "--shadow-lift": "0 -4px 16px -4px rgba(0, 0, 0, 0.28)",
+        "--shadow-lg":
+          "0 8px 18px -4px rgba(0, 0, 0, 0.4), 0 3px 8px -3px rgba(0, 0, 0, 0.28)",
+        "--shadow-xl":
+          "0 14px 28px -6px rgba(0, 0, 0, 0.46), 0 6px 12px -4px rgba(0, 0, 0, 0.32)",
+        "--shadow-2xl": "0 22px 44px -10px rgba(0, 0, 0, 0.56)",
+      };
+
   const cssVars: Record<string, string> = {
     "--canvas": canvasHex,
     "--ink": inkHex,
@@ -420,9 +510,9 @@ export function deriveVariantTokens(
     "--chatgpt-overlay-blur": overlayBlur,
     "--chatgpt-composer-blur": composerBlur,
 
-    "--muted-foreground": `color-mix(in oklch, var(--ink) ${Math.round(mutedTextMix * 100)}%, var(--canvas))`,
-    "--subtle-foreground": `color-mix(in oklch, var(--ink) ${Math.round(subtleTextMix * 100)}%, var(--canvas))`,
-    "--readback-foreground": `color-mix(in oklch, var(--ink) ${Math.round(readbackTextMix * 100)}%, var(--canvas))`,
+    "--muted-foreground": mutedFg,
+    "--subtle-foreground": subtleFg,
+    "--readback-foreground": readbackFg,
 
     "--destructive": diffRemovedHex,
     "--destructive-foreground": destructiveFg,
@@ -431,10 +521,10 @@ export function deriveVariantTokens(
     "--success-foreground": successText,
     "--warning": warningBase,
     "--warning-text": warningText,
-    "--attention": attentionBase,
-    "--diff-added": diffAddedHex,
-    "--diff-removed": diffRemovedHex,
-    "--pr-merged": skillHex,
+    "--attention": attentionReadable,
+    "--diff-added": diffAddedReadable,
+    "--diff-removed": diffRemovedReadable,
+    "--pr-merged": prMergedReadable,
     "--timeline-accent": timelineAccent,
     "--version-upgrade": "var(--timeline-accent)",
 
@@ -453,22 +543,22 @@ export function deriveVariantTokens(
     "--border": borderCss,
     "--border-hairline": "var(--border)",
     "--border-seam": "var(--border)",
-    "--input": borderCss,
+    "--input": inputBorderCss,
 
     "--chatgpt-control": opaque ? controlHex : rgba(controlRgb, 0.96),
     "--chatgpt-composer": composerBg,
     "--chatgpt-track-off": trackOffCss,
     "--chatgpt-button-secondary": secondaryBtnCss,
     "--chatgpt-select": controlHex,
-    "--chatgpt-field-border": isLight ? "var(--border)" : "transparent",
+    "--chatgpt-field-border": "var(--input)",
 
     "--sidebar": sidebarHex,
     "--sidebar-accent": sidebarAccentCss,
     "--sidebar-border": "var(--border)",
     "--sidebar-ring": "var(--ring)",
     "--sidebar-search-match": `color-mix(in oklab, var(--primary) 16%, var(--sidebar))`,
-    "--surface-selected": "var(--sidebar-accent)",
-    "--surface-selected-border": "var(--border)",
+    "--surface-selected": `color-mix(in oklab, var(--primary) ${isLight ? 14 : 16}%, transparent)`,
+    "--surface-selected-border": `color-mix(in oklab, var(--primary) 35%, transparent)`,
 
     "--font-sans": uiFont ? `${uiFont}, ${DEFAULT_UI_FONT}` : DEFAULT_UI_FONT,
     "--font-mono": codeFont ? `${codeFont}, ${DEFAULT_MONO_FONT}` : DEFAULT_MONO_FONT,
@@ -476,57 +566,54 @@ export function deriveVariantTokens(
       ? `${codeFont}, ${DEFAULT_TERMINAL_FONT}`
       : DEFAULT_TERMINAL_FONT,
 
+    ...shadowVars,
     ...ansiCssVars,
   };
 
   // Syntax colors for Markdown fenced code blocks (`.bb-code-highlight`) and
   // generated VS Code / TextMate / Monaco code themes.
   const codeBgForContrast = recessedSolidHex;
+  const keywordBase = palette?.purple ?? skillHex;
+  const classBase = palette?.blue ?? accentHex;
+  const propertyBase = palette
+    ? mixHex(palette.blue, palette.purple, 0.5)
+    : mixHex(accentHex, skillHex, 0.5);
+
   const codeHighlightVars: Record<string, string> = {
-    "--sh-comment": rgbToHex(mixRgb(inkRgb, canvasRgb, 0.45)),
-    "--sh-keyword": ensureReadableText(
-      palette?.purple ?? skillHex,
-      codeBgForContrast,
-      variant,
-      4.2,
-    ),
+    "--sh-comment": deriveTextTier(inkHex, codeBgForContrast, 0.58, 4.5, 0.85),
+    "--sh-keyword": ensureReadableText(keywordBase, codeBgForContrast, variant, 4.5),
     "--sh-string": ensureReadableText(
       palette?.green ?? diffAddedHex,
       codeBgForContrast,
       variant,
-      4.2,
+      4.5,
     ),
-    "--sh-class": ensureReadableText(
-      palette?.blue ?? accentHex,
-      codeBgForContrast,
-      variant,
-      4.2,
-    ),
+    "--sh-class": ensureReadableText(classBase, codeBgForContrast, variant, 4.5),
     "--sh-property": ensureReadableText(
-      palette?.purple ?? mixHex(accentHex, skillHex, 0.5),
+      propertyBase,
       codeBgForContrast,
       variant,
-      4.2,
+      4.5,
     ),
     "--sh-entity": ensureReadableText(
       palette?.orange ?? palette?.red ?? diffRemovedHex,
       codeBgForContrast,
       variant,
-      4.2,
+      4.5,
     ),
     "--sh-jsxliterals": ensureReadableText(
       palette?.yellow ?? warningBase,
       codeBgForContrast,
       variant,
-      4.2,
+      4.5,
     ),
   };
 
   const submitActionOverride =
-    isCodexAccountAccent && cfg.accountAccent !== "default"
+    isAccountAccent && cfg.accountAccent !== "default"
       ? {
           bg: accountAccentEntry[variant].submitBackground,
-          fg: accountAccentEntry[variant].submitText,
+          fg: pickOnAccentForeground(accountAccentEntry[variant].submitBackground),
         }
       : undefined;
 
@@ -572,6 +659,43 @@ export function compileThemeOverrideCss(config: ChatgptSkinConfig): string {
   return blocks.join("\n\n");
 }
 
+/**
+ * Compile Sections 2 (Light), 3 (Dark), and 4 (Markdown `.bb-code-highlight`)
+ * for the base `themes/chatgpt.css` file so static and derived palettes share
+ * a single source of truth with zero token drift.
+ */
+export function compileBaseThemeTokenSections(
+  config: ChatgptSkinConfig,
+): string {
+  const light = deriveVariantTokens(config.light, "light");
+  const dark = deriveVariantTokens(config.dark, "dark");
+
+  return [
+    "/* ===================================================================== */",
+    "/* 2. Light mode                                                          */",
+    "/* ===================================================================== */",
+    "",
+    `:root,\n.light {\n${formatDeclBlock(light.cssVars)}\n}`,
+    "",
+    "/* ===================================================================== */",
+    "/* 3. Dark mode                                                           */",
+    "/* ===================================================================== */",
+    "",
+    `.dark {\n${formatDeclBlock(dark.cssVars)}\n}`,
+    "",
+    "/* ===================================================================== */",
+    "/* 4. Markdown fenced code blocks (sugar-high `.bb-code-highlight`)       */",
+    "/*    Scoped under `.bb-app-shell` so specificity beats BB's lazy-loaded  */",
+    "/*    `markdown-code-highlight.css`, which appends to `<head>` AFTER      */",
+    "/*    `#bb-app-theme` when MarkdownPreview mounts.                        */",
+    "/* ===================================================================== */",
+    "",
+    `.bb-app-shell .bb-code-highlight,\n.bb-app-shell .light .bb-code-highlight {\n${formatDeclBlock(light.codeHighlightVars)}\n}`,
+    "",
+    `.dark .bb-app-shell .bb-code-highlight,\n.bb-app-shell .dark .bb-code-highlight {\n${formatDeclBlock(dark.codeHighlightVars)}\n}`,
+  ].join("\n");
+}
+
 export interface VscodeCodeTheme {
   name: string;
   type: ThemeVariant;
@@ -587,10 +711,9 @@ export interface VscodeCodeTheme {
 }
 
 /**
- * Compile a valid VS Code / TextMate / Monaco code theme JSON for one variant
- * so Monaco Editor and `@pierre/diffs` inherit the preset's exact canvas
- * background, foreground, selection, diff gutters, and 6-color syntax palette
- * instead of staying locked to static `#ffffff` / `#181818`.
+ * Compile a complete VS Code / TextMate / Monaco code theme JSON for one
+ * variant. Serves as the single source of truth for both static
+ * `themes/chatgpt-code-*.json` and managed preset `pierre-*.json`.
  */
 export function compileVscodeCodeTheme(
   cfg: VariantThemeConfig,
@@ -606,7 +729,8 @@ export function compileVscodeCodeTheme(
   const bgRgb = hexToRgb(bg);
   const fgRgb = hexToRgb(fg);
   const lineHighlight = rgbToHex(mixRgb(bgRgb, fgRgb, isLight ? 0.04 : 0.06));
-  const lineNumber = rgbToHex(mixRgb(fgRgb, bgRgb, 0.52));
+  const lineNumber = deriveTextTier(fg, bg, 0.52, 3.5, 0.78);
+  const punctuation = deriveTextTier(fg, bg, 0.7, 4.5, 0.85);
 
   const presetLabel = isOfficialPresetId(cfg.presetId)
     ? OFFICIAL_PRESET_MAP[cfg.presetId].label
@@ -619,7 +743,6 @@ export function compileVscodeCodeTheme(
   const prop = codeHighlightVars["--sh-property"];
   const entity = codeHighlightVars["--sh-entity"];
   const literal = codeHighlightVars["--sh-jsxliterals"];
-  const punctuation = rgbToHex(mixRgb(fgRgb, bgRgb, 0.34));
 
   return {
     name: `ChatGPT Skin ${presetLabel} (${isLight ? "Light" : "Dark"})`,
@@ -722,11 +845,14 @@ export function compileVscodeCodeTheme(
       },
       {
         scope: [
+          "variable",
+          "variable.other",
+          "variable.parameter",
+          "variable.other.readwrite",
           "variable.other.property",
-          "support.type.property-name",
-          "meta.object-literal.key",
-          "entity.other.attribute-name",
-          "support.variable.property",
+          "meta.definition.variable.name",
+          "support.variable",
+          "meta.property-name",
         ],
         settings: {
           foreground: prop,
@@ -734,13 +860,16 @@ export function compileVscodeCodeTheme(
       },
       {
         scope: [
+          "constant",
           "constant.numeric",
           "constant.language",
           "constant.character",
+          "constant.character.escape",
           "constant.other",
+          "constant.other.color",
           "support.constant",
           "entity.name.constant",
-          "markup.deleted",
+          "markup.inline.raw",
         ],
         settings: {
           foreground: entity,
@@ -748,9 +877,15 @@ export function compileVscodeCodeTheme(
       },
       {
         scope: [
+          "entity.other.attribute-name",
+          "entity.other.attribute-name.class.css",
+          "entity.other.attribute-name.id.css",
+          "meta.attribute",
+          "meta.object-literal.key",
+          "support.type.property-name",
+          "support.type.property-name.json",
+          "support.variable.property",
           "string.regexp",
-          "constant.character.escape",
-          "variable.parameter",
           "meta.embedded",
         ],
         settings: {
@@ -760,11 +895,35 @@ export function compileVscodeCodeTheme(
       {
         scope: [
           "punctuation",
-          "meta.brace",
           "keyword.operator",
+          "meta.brace",
+          "meta.delimiter",
         ],
         settings: {
           foreground: punctuation,
+        },
+      },
+      {
+        scope: [
+          "invalid",
+          "invalid.illegal",
+          "message.error",
+          "markup.deleted",
+        ],
+        settings: {
+          foreground: diffRemoved,
+        },
+      },
+      {
+        scope: "markup.italic",
+        settings: {
+          fontStyle: "italic",
+        },
+      },
+      {
+        scope: "markup.bold",
+        settings: {
+          fontStyle: "bold",
         },
       },
     ],
@@ -794,6 +953,7 @@ export function computeThemeConfigHash(config: ChatgptSkinConfig): string {
 
 export interface ManagedThemeBundle {
   revisionHash: string;
+  baseCssHash: string;
   marker: string;
   css: string;
   lightCodeTheme: VscodeCodeTheme;
@@ -809,7 +969,8 @@ export function compileManagedThemeBundle(
   config: ChatgptSkinConfig,
 ): ManagedThemeBundle {
   const revisionHash = computeThemeConfigHash(config);
-  const marker = `${MANAGED_THEME_MARKER_PREFIX}${revisionHash}`;
+  const baseCssHash = fnv1aHex(baseCss);
+  const marker = `${MANAGED_THEME_MARKER_PREFIX}${revisionHash}-${baseCssHash}`;
   const overrideCss = compileThemeOverrideCss(config);
   const cssParts = [
     `/* ${marker} */`,
@@ -818,6 +979,7 @@ export function compileManagedThemeBundle(
   ];
   return {
     revisionHash,
+    baseCssHash,
     marker,
     css: `${cssParts.join("\n\n")}\n`,
     lightCodeTheme: compileVscodeCodeTheme(config.light, "light"),
