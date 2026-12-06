@@ -216,7 +216,7 @@ export function WorkspaceTabs({
                 onClick={() =>
                   panel.openTab({
                     tab: FEATURE_HUB_TAB_REF,
-                    target: { section: "overview", directory: hubDirectory },
+                    target: { directory: hubDirectory },
                   })
                 }
               >

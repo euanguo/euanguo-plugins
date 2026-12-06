@@ -71,7 +71,13 @@ export function wireAgentTools(input: {
       };
     }
 
-    const located = features.locate(context.environment.path);
+    const located = features.locateForThread
+      ? features.locateForThread({
+          threadId: context.thread.id,
+          environmentId: context.environment.id,
+          path: context.environment.path,
+        })
+      : features.locate(context.environment.path);
     const insideFeature = located !== null;
     rememberThreadContext(context.thread.id, {
       environmentId: context.environment.id,

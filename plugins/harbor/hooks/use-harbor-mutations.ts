@@ -343,7 +343,7 @@ export interface DispatchPolicyInput {
 
 export interface DispatchThreadInput {
   readonly featureId: string;
-  readonly folder?: string | null;
+  readonly directory?: string | null;
   readonly prompt: string;
   readonly title?: string | null;
   readonly parentThreadId?: string | null;
@@ -373,7 +373,10 @@ export interface FeaturesApi {
     featureId: string,
     policy: DispatchPolicyInput,
   ) => Promise<FeatureDispatchPolicy>;
-  linkThread: (threadId: string, featureId: string) => Promise<boolean>;
+  linkThread: (input: {
+    readonly featureId: string;
+    readonly threadId: string;
+  }) => Promise<boolean>;
   unlinkThread: (threadId: string) => Promise<boolean>;
   dispatchThread: (input: DispatchThreadInput) => Promise<{ readonly threadId: string }>;
   addRef: (featureId: string, ref: RefInput) => Promise<FeatureRef>;
@@ -388,7 +391,10 @@ export interface FeaturesApi {
     repositories: readonly RepositorySpecInput[];
   }) => Promise<{ feature: Feature; repositories: readonly RepositoryResult[] }>;
   rename: (featureId: string, name: string) => Promise<boolean>;
-  adopt: (environmentId: string, featureId: string | null) => Promise<boolean>;
+  adopt: (input: {
+    readonly featureId: string | null;
+    readonly environmentId: string;
+  }) => Promise<boolean>;
   planRepositories: (
     featureId: string,
     repositories: readonly RepositorySpecInput[],
@@ -461,6 +467,10 @@ export function useFeatures(): FeaturesApi {
       payload: Parameters<typeof rpc.call<"featureRepos">>[1],
       shouldRefresh?: (v: T) => boolean,
     ) => run(() => rpc.call("featureRepos", payload) as Promise<T>, shouldRefresh);
+    const featureThreads = <T>(
+      payload: Parameters<typeof rpc.call<"featureThreads">>[1],
+      shouldRefresh?: (v: T) => boolean,
+    ) => run(() => rpc.call("featureThreads", payload) as Promise<T>, shouldRefresh);
     const okFlag = (r: { ok?: boolean }) => r.ok === true;
 
     return {
@@ -477,24 +487,24 @@ export function useFeatures(): FeaturesApi {
           },
         }).then((r) => r.brief),
       saveDispatchPolicy: (featureId: string, policy: DispatchPolicyInput) =>
-        meta<{ policy: FeatureDispatchPolicy }>({
+        featureThreads<{ policy: FeatureDispatchPolicy }>({
           action: "setDispatchPolicy",
           featureId,
           policy,
         }).then((r) => r.policy),
-      linkThread: (threadId: string, featureId: string) =>
-        repos<{ ok?: boolean }>(
-          { action: "linkThread", threadId, featureId },
+      linkThread: ({ featureId, threadId }: { readonly featureId: string; readonly threadId: string }) =>
+        featureThreads<{ ok?: boolean }>(
+          { action: "link", featureId, threadId },
           okFlag,
         ).then(okFlag),
       unlinkThread: (threadId: string) =>
-        repos<{ ok?: boolean }>({ action: "unlinkThread", threadId }, okFlag).then(okFlag),
+        featureThreads<{ ok?: boolean }>({ action: "unlink", threadId }, okFlag).then(okFlag),
       dispatchThread: (input: DispatchThreadInput) =>
-        repos<{ threadId: string }>(
+        featureThreads<{ threadId: string }>(
           {
-            action: "dispatchThread",
+            action: "dispatch",
             featureId: input.featureId,
-            folder: input.folder ?? null,
+            directory: input.directory ?? null,
             prompt: input.prompt,
             title: input.title ?? null,
             parentThreadId: input.parentThreadId ?? null,
@@ -507,7 +517,7 @@ export function useFeatures(): FeaturesApi {
         ),
       addRef: (featureId: string, ref: RefInput) =>
         meta<{ ref: FeatureRef }>({
-          action: "addRef",
+          action: "addExternalLink",
           featureId,
           ref: {
             ...(ref.kind === undefined ? {} : { kind: ref.kind }),
@@ -517,7 +527,7 @@ export function useFeatures(): FeaturesApi {
           },
         }).then((r) => r.ref),
       removeRef: (featureId: string, refId: string) =>
-        meta<{ ok?: boolean }>({ action: "removeRef", featureId, refId }).then(okFlag),
+        meta<{ ok?: boolean }>({ action: "removeExternalLink", featureId, refId }).then(okFlag),
       addDecision: (featureId: string, decision: DecisionInput) =>
         meta<{ decision: FeatureDecision }>({
           action: "addDecision",
@@ -544,8 +554,14 @@ export function useFeatures(): FeaturesApi {
         }),
       rename: (featureId: string, name: string) =>
         life<{ ok?: boolean }>({ action: "rename", featureId, name }, okFlag).then(okFlag),
-      adopt: (environmentId: string, featureId: string | null) =>
-        repos<{ ok?: boolean }>(
+      adopt: ({
+        environmentId,
+        featureId,
+      }: {
+        readonly environmentId: string;
+        readonly featureId: string | null;
+      }) =>
+        life<{ ok?: boolean }>(
           { action: "adoptWorkspace", environmentId, featureId },
           okFlag,
         ).then(okFlag),
@@ -569,12 +585,12 @@ export function useFeatures(): FeaturesApi {
           repositories: [...repositories],
         }).then((r) => r.results),
       addReferenceRepo: (featureId: string, projectId: string) =>
-        repos<{ result: RepositoryResult }>({ action: "addRef", featureId, projectId }).then(
+        repos<{ result: RepositoryResult }>({ action: "addRefRepo", featureId, projectId }).then(
           (r) => r.result,
         ),
       removeReferenceRepo: (featureId: string, directory: string) =>
         repos<{ removed: boolean }>(
-          { action: "removeRef", featureId, directory },
+          { action: "removeRefRepo", featureId, directory },
           (r) => r.removed,
         ).then((r) => r.removed),
       upgradeReferenceRepo: (input: {
@@ -584,7 +600,7 @@ export function useFeatures(): FeaturesApi {
         baseBranch?: string | null;
       }) =>
         repos<{ result: RepositoryResult }>(
-          { action: "upgradeRef", ...input },
+          { action: "upgradeRefRepo", ...input },
           (r) => r.result.outcome !== "blocked",
         ).then((r) => r.result),
       renameMemberBranch: (featureId: string, directory: string, branch: string) =>

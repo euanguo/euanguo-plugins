@@ -20,6 +20,7 @@ const RPC_METHODS = [
   "featureMeta",
   "featurePresets",
   "featureRepos",
+  "featureThreads",
   "getSidebarBootstrap",
   "getWorkspaceState",
   "listProjectArchivedThreads",

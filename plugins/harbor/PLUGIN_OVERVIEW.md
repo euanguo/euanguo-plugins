@@ -1,6 +1,6 @@
 ## Multi-repo Features & Feature Hub
 
-Harbor replaces BB's flat scrolling thread list with a multi-repo Feature Cockpit and Space orchestration workbench. Track cross-repository work as active or parked features, triage all feature threads (root, member worktrees, adopted worktrees, and linked external threads) from the **Feature Hub → Threads** board with stay-and-fan-out dispatch and per-feature model defaults, inspect the cross-repo **Delivery Matrix**, and coordinate worktrees and agent threads without cluttering your workspace.
+Harbor replaces BB's flat scrolling thread list with a project-first sidebar and a focused **Feature Hub** for cross-repository work. Track active or parked features across repositories, orchestrate all feature threads (root, member worktrees, adopted worktrees, and linked external threads) from **Feature Hub → Threads** with stay-and-fan-out dispatch and per-feature model defaults, manage repos and delivery readiness in **Delivery**, and keep requirements, external links, and confirmed decisions together in **Brief**.
 
 ## Projects, Groups, Workspaces & Workspace Tabs
 

@@ -6,7 +6,8 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { featureForPath, type Feature } from "../../lib/domain/features.ts";
+import { resolveThreadFeatureMembership } from "../../lib/domain/feature-membership.ts";
+import type { Feature } from "../../lib/domain/features.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
 import { FeatureError, type FeatureSnapshot } from "./types.ts";
 
@@ -150,6 +151,19 @@ export function createFeatureParkController(input: {
     if (autoWakeCandidates.length === 0) return;
 
     try {
+      const snap = getCached();
+      // Fast path: check explicit thread links before querying BB SDK.
+      const linkedFeatureId = snap.threadLinks[threadId];
+      if (linkedFeatureId !== undefined) {
+        const linkedMatch = autoWakeCandidates.find(
+          (candidate) => candidate.id === linkedFeatureId,
+        );
+        if (linkedMatch !== undefined) {
+          await unpark(linkedMatch.id);
+          return;
+        }
+      }
+
       const thread = await bb.sdk.threads.get({ threadId });
       const environmentId =
         "environmentId" in thread && typeof thread.environmentId === "string"
@@ -157,21 +171,20 @@ export function createFeatureParkController(input: {
           : null;
       if (environmentId === null) return;
 
-      const adoptedFeatureId = getCached().adoptions[environmentId];
-      if (adoptedFeatureId !== undefined) {
-        const adoptedMatch = autoWakeCandidates.find(
-          (candidate) => candidate.id === adoptedFeatureId,
-        );
-        if (adoptedMatch !== undefined) {
-          await unpark(adoptedMatch.id);
-          return;
-        }
-      }
-
-      const environment = await bb.sdk.environments.get({ environmentId });
-      const matched = featureForPath(autoWakeCandidates, environment.path ?? null);
-      if (matched !== null) {
-        await unpark(matched.id);
+      const environment = await bb.sdk.environments
+        .get({ environmentId })
+        .catch(() => null);
+      const match = resolveThreadFeatureMembership({
+        threadId,
+        environmentId,
+        environmentPath: environment?.path ?? null,
+        features: autoWakeCandidates,
+        members: snap.members,
+        adoptions: snap.adoptions,
+        threadLinks: snap.threadLinks,
+      });
+      if (match !== null) {
+        await unpark(match.feature.id);
       }
     } catch {
       // Thread/environment lookup errors must never crash host event listeners.

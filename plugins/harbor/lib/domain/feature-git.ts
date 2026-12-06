@@ -4,23 +4,23 @@
  */
 
 import type {
-  CockpitRepoRole,
   DiffFileEntry,
   DiffFileStatus,
   FeatureGitSummary,
   FeatureHealthRepo,
   FeatureHealthReport,
+  FeatureMemberRole,
   FeatureRepoGitStatus,
   RepoSubmoduleStatus,
 } from "../schemas/feature.ts";
 
 export type {
-  CockpitRepoRole,
   DiffFileEntry,
   DiffFileStatus,
   FeatureGitSummary,
   FeatureHealthRepo,
   FeatureHealthReport,
+  FeatureMemberRole,
   FeatureRepoGitStatus,
   RepoSubmoduleStatus,
 };

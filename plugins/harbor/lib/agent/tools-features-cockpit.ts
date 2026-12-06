@@ -79,9 +79,8 @@ async function executeUpdateInfo(
     params.open_questions !== undefined ||
     params.blockers !== undefined;
   const hasRefLink =
-    params.ref_url !== undefined ||
-    params.ref_id !== undefined ||
-    (params.ref_title !== undefined && params.ref_title.trim().length > 0);
+    (params.ref_url !== undefined && params.ref_url.trim().length > 0) ||
+    (params.ref_id !== undefined && params.ref_id.trim().length > 0);
   const hasRepoUpdate =
     params.branch !== undefined ||
     (params.repo_branches !== undefined && params.repo_branches.length > 0) ||
@@ -203,7 +202,7 @@ async function executeUpdateInfo(
     );
   }
   return [
-    `Updated Feature Info for ${quoteName(hasName ? nextName : currentName)}:`,
+    `Updated feature ${quoteName(hasName ? nextName : currentName)}:`,
     ...lines,
   ].join("\n");
 }
@@ -265,7 +264,7 @@ export function registerFeatureCockpitTools(
   registry.register({
     name: "harbor_feature_lifecycle",
     description:
-      "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (atomic/coordinated Feature Info update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, link_thread/unlink_thread (attach or detach an external thread in the Space board without moving its project), or delete (requires acknowledged: true on second call).",
+      "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (coordinated brief/name/links/branches update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, link_thread/unlink_thread (attach or detach an external thread in Feature Hub Threads without moving its project), or delete (requires acknowledged: true on second call).",
     parameters: z.object({
       action: z.enum(FEATURE_LIFECYCLE_ACTIONS).describe("The lifecycle action to perform."),
       feature_id: z
@@ -534,7 +533,10 @@ export function registerFeatureCockpitTools(
           } else {
             targetFeatureId = params.feature_id;
           }
-          const adopted = await port.adopt(params.environment_id, targetFeatureId);
+          const adopted = await port.adopt({
+            environmentId: params.environment_id,
+            featureId: targetFeatureId,
+          });
           if (!adopted) {
             return `Could not file ${params.environment_id}; the feature may be gone.`;
           }
@@ -553,7 +555,10 @@ export function registerFeatureCockpitTools(
           const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
           if ("error" in target) return target.error;
           const targetThreadId = params.thread_id ?? context.threadId;
-          const linked = await port.linkThread(target.featureId, targetThreadId);
+          const linked = await port.linkThread({
+            featureId: target.featureId,
+            threadId: targetThreadId,
+          });
           return linked
             ? `Linked thread ${targetThreadId} to ${quoteName(target.name)}.`
             : `Could not link thread ${targetThreadId} to ${quoteName(target.name)}.`;

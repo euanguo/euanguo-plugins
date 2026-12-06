@@ -1,5 +1,5 @@
 /**
- * Consolidated Feature and Feature Cockpit RPC handlers (5 domain methods).
+ * Consolidated Feature and Feature Hub RPC handlers (6 domain methods).
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
@@ -18,6 +18,7 @@ export function featureHandlers(deps: {
 }): HarborRpcHandlers<
   | "featureLifecycle"
   | "featureRepos"
+  | "featureThreads"
   | "featureMeta"
   | "featurePresets"
   | "featureGit"
@@ -87,6 +88,13 @@ export function featureHandlers(deps: {
             repositories: result.repositories,
           };
         }
+        case "adoptWorkspace":
+          return {
+            ok: service.adopt({
+              environmentId: input.environmentId,
+              featureId: input.featureId,
+            }),
+          };
         case "inspectRemoval": {
           const surveyed = await service.survey(input.featureId, {
             deletesBranches: input.deletesBranches,
@@ -117,8 +125,6 @@ export function featureHandlers(deps: {
 
     async featureRepos(input) {
       switch (input.action) {
-        case "adoptWorkspace":
-          return { ok: service.adopt(input.environmentId, input.featureId) };
         case "plan": {
           const plans = await Promise.all(
             input.repositories.map((repository) =>
@@ -153,19 +159,19 @@ export function featureHandlers(deps: {
             directory: input.directory,
             branch: input.branch,
           });
-        case "addRef":
+        case "addRefRepo":
           return {
             result: await service.addReferenceRepo({
               featureId: input.featureId,
               projectId: input.projectId,
             }),
           };
-        case "removeRef":
+        case "removeRefRepo":
           return service.removeReferenceRepo({
             featureId: input.featureId,
             directory: input.directory,
           });
-        case "upgradeRef":
+        case "upgradeRefRepo":
           return {
             result: await service.upgradeReferenceRepo({
               featureId: input.featureId,
@@ -180,14 +186,25 @@ export function featureHandlers(deps: {
             directory: input.directory,
             force: input.force,
           });
-        case "linkThread":
-          return { ok: service.linkThread(input.threadId, input.featureId, "user") };
-        case "unlinkThread":
+      }
+    },
+
+    async featureThreads(input) {
+      switch (input.action) {
+        case "link":
+          return {
+            ok: service.linkThread({
+              featureId: input.featureId,
+              threadId: input.threadId,
+              linkedBy: "user",
+            }),
+          };
+        case "unlink":
           return { ok: service.unlinkThread(input.threadId) };
-        case "dispatchThread":
-          return service.dispatchThread({
+        case "dispatch": {
+          const result = await service.dispatchThread({
             featureId: input.featureId,
-            folder: input.folder ?? null,
+            directory: input.directory ?? null,
             prompt: input.prompt,
             title: input.title ?? null,
             parentThreadId: input.parentThreadId ?? null,
@@ -196,6 +213,12 @@ export function featureHandlers(deps: {
             reasoningLevel: input.reasoningLevel ?? null,
             ...(input.attachBrief === undefined ? {} : { attachBrief: input.attachBrief }),
           });
+          return { threadId: result.threadId };
+        }
+        case "setDispatchPolicy":
+          return {
+            policy: await service.setDispatchPolicy(input.featureId, input.policy),
+          };
       }
     },
 
@@ -205,9 +228,9 @@ export function featureHandlers(deps: {
           return service.meta(input.featureId);
         case "updateBrief":
           return { brief: await service.setBrief(input.featureId, input.brief) };
-        case "addRef":
+        case "addExternalLink":
           return { ref: await service.addRef(input.featureId, input.ref) };
-        case "removeRef":
+        case "removeExternalLink":
           return { ok: await service.removeRef(input.featureId, input.refId) };
         case "addDecision": {
           const decision = await service.addDecision({
@@ -232,10 +255,6 @@ export function featureHandlers(deps: {
         case "deleteDecisionDraft":
           return {
             ok: await service.removeDraft(input.featureId, input.decisionId),
-          };
-        case "setDispatchPolicy":
-          return {
-            policy: await service.setDispatchPolicy(input.featureId, input.policy),
           };
       }
     },

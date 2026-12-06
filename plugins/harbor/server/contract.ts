@@ -549,10 +549,14 @@ export const harborRpcContract = defineRpcContract({
         deletesBranches: z.boolean(),
       }),
       z.object({
+        action: z.literal("adoptWorkspace"),
+        environmentId: z.string().trim().min(1),
+        featureId: featureIdSchema.nullable(),
+      }),
+      z.object({
         action: z.literal("finish"),
         featureId: featureIdSchema,
         acknowledged: z.boolean(),
-        syncDecisionsToRepos: z.boolean().optional(),
       }),
       z.object({ action: z.literal("reopen"), featureId: featureIdSchema }),
       z.object({
@@ -601,11 +605,6 @@ export const harborRpcContract = defineRpcContract({
   featureRepos: {
     input: z.discriminatedUnion("action", [
       z.object({
-        action: z.literal("adoptWorkspace"),
-        environmentId: z.string().trim().min(1),
-        featureId: featureIdSchema.nullable(),
-      }),
-      z.object({
         action: z.literal("plan"),
         featureId: featureIdSchema,
         repositories: z
@@ -641,10 +640,10 @@ export const harborRpcContract = defineRpcContract({
         directory: z.string().min(1),
         branch: z.string().trim().min(1).max(200),
       }),
-      z.object({ action: z.literal("addRef"), featureId: featureIdSchema, projectId: projectIdSchema }),
-      z.object({ action: z.literal("removeRef"), featureId: featureIdSchema, directory: z.string().trim().min(1) }),
+      z.object({ action: z.literal("addRefRepo"), featureId: featureIdSchema, projectId: projectIdSchema }),
+      z.object({ action: z.literal("removeRefRepo"), featureId: featureIdSchema, directory: z.string().trim().min(1) }),
       z.object({
-        action: z.literal("upgradeRef"),
+        action: z.literal("upgradeRefRepo"),
         featureId: featureIdSchema,
         directory: z.string().trim().min(1),
         branch: z.string().trim().min(1).max(200).nullable().optional(),
@@ -656,31 +655,8 @@ export const harborRpcContract = defineRpcContract({
         directory: z.string().min(1),
         force: z.boolean(),
       }),
-      z.object({
-        action: z.literal("linkThread"),
-        threadId: z.string().trim().min(1),
-        featureId: featureIdSchema,
-      }),
-      z.object({
-        action: z.literal("unlinkThread"),
-        threadId: z.string().trim().min(1),
-      }),
-      z.object({
-        action: z.literal("dispatchThread"),
-        featureId: featureIdSchema,
-        folder: z.string().trim().min(1).nullable().optional(),
-        prompt: z.string().trim().min(1).max(20_000),
-        title: z.string().trim().min(1).max(200).nullable().optional(),
-        parentThreadId: z.string().trim().min(1).nullable().optional(),
-        providerId: z.string().trim().min(1).max(120).nullable().optional(),
-        model: z.string().trim().min(1).max(200).nullable().optional(),
-        reasoningLevel: z.string().trim().min(1).max(60).nullable().optional(),
-        attachBrief: z.boolean().optional(),
-      }),
     ]),
     output: z.union([
-      z.object({ ok: z.boolean() }),
-      z.object({ threadId: z.string() }),
       z.object({
         plans: z
           .array(
@@ -705,6 +681,42 @@ export const harborRpcContract = defineRpcContract({
     ]),
   },
 
+  featureThreads: {
+    input: z.discriminatedUnion("action", [
+      z.object({
+        action: z.literal("link"),
+        featureId: featureIdSchema,
+        threadId: z.string().trim().min(1),
+      }),
+      z.object({
+        action: z.literal("unlink"),
+        threadId: z.string().trim().min(1),
+      }),
+      z.object({
+        action: z.literal("dispatch"),
+        featureId: featureIdSchema,
+        directory: z.string().trim().min(1).nullable().optional(),
+        prompt: z.string().trim().min(1).max(20_000),
+        title: z.string().trim().min(1).max(200).nullable().optional(),
+        parentThreadId: z.string().trim().min(1).nullable().optional(),
+        providerId: z.string().trim().min(1).max(120).nullable().optional(),
+        model: z.string().trim().min(1).max(200).nullable().optional(),
+        reasoningLevel: z.string().trim().min(1).max(60).nullable().optional(),
+        attachBrief: z.boolean().optional(),
+      }),
+      z.object({
+        action: z.literal("setDispatchPolicy"),
+        featureId: featureIdSchema,
+        policy: featureDispatchPolicyInputSchema,
+      }),
+    ]),
+    output: z.union([
+      z.object({ ok: z.boolean() }),
+      z.object({ threadId: z.string() }),
+      z.object({ policy: featureDispatchPolicySchema }),
+    ]),
+  },
+
   featureMeta: {
     input: z.discriminatedUnion("action", [
       z.object({ action: z.literal("get"), featureId: featureIdSchema }),
@@ -714,12 +726,12 @@ export const harborRpcContract = defineRpcContract({
         brief: featureBriefInputSchema,
       }),
       z.object({
-        action: z.literal("addRef"),
+        action: z.literal("addExternalLink"),
         featureId: featureIdSchema,
         ref: featureRefInputSchema,
       }),
       z.object({
-        action: z.literal("removeRef"),
+        action: z.literal("removeExternalLink"),
         featureId: featureIdSchema,
         refId: z.string().min(1),
       }),
@@ -734,16 +746,10 @@ export const harborRpcContract = defineRpcContract({
         featureId: featureIdSchema,
         decisionId: z.string().min(1),
       }),
-      z.object({
-        action: z.literal("setDispatchPolicy"),
-        featureId: featureIdSchema,
-        policy: featureDispatchPolicyInputSchema,
-      }),
     ]),
     output: z.union([
       featureMetaSchema,
       z.object({ brief: featureBriefSchema }),
-      z.object({ policy: featureDispatchPolicySchema }),
       z.object({ ref: featureRefSchema }),
       z.object({ decision: featureDecisionSchema }),
       z.object({ ok: z.boolean() }),

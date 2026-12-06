@@ -7,9 +7,10 @@ description: Work inside a Harbor feature folder, where one piece of work spans 
 
 One Harbor feature is one folder for one piece of work. Each subfolder is a git
 worktree (or read-only `ref` symlink) of a different repository, on its own branch.
-The folder itself is **not** a git repository. This skill is offered only to a
-thread running inside that folder when **Agent Access** is enabled (`read-only`
-or `full`). A thread outside a feature still gets the global Harbor tools
+The folder itself is **not** a git repository. This skill is offered to threads
+belonging to the feature (inside the feature folder, an adopted worktree, or an
+explicitly linked thread) when **Agent Access** is enabled (`read-only` or
+`full`). A thread outside a feature still gets the global Harbor tools
 (`harbor_sidebar_map`, `harbor_feature_list`, and in `full` tier
 `harbor_feature_lifecycle`, `harbor_sidebar_organize`, `harbor_thread_spawn`,
 `harbor_admin_delete`), but not the feature-inside tools (`harbor_feature_brief`,
@@ -58,7 +59,7 @@ rationale and rejected alternatives (including drafts).
 When a question is settled, call `harbor_feature_meta` with `action: "decide"`,
 `title`, `choice`, and optional `rationale`, `alternatives`, `impact`, and
 `supersedes` seq. It is saved as a **draft**; it is not an active decision until
-the user confirms it in **Feature Hub → Decisions**. Do not describe a draft as
+the user confirms it in **Feature Hub → Brief**. Do not describe a draft as
 decided.
 
 Use `harbor_feature_meta` with `action: "brief"` (`goal`, `non_goals`,
@@ -67,12 +68,12 @@ feature requirement brief, and `action: "link"` (`url`, `ref_id`, `title`,
 `kind`) to attach a ticket, design document, or link when the user names it; do
 not invent an id.
 
-## Updating Feature Info & initializing drafts
+## Updating the Feature Brief & initializing drafts
 
 Features often start in **draft / discussion mode** (auto-generated `Draft · ...`
 name and/or read-only `ref` symlinks so the agent can inspect repositories
 before creating git branches). When the user clarifies requirements and asks to
-**update Feature Info** (or initialize the feature):
+**initialize or update the Feature Brief**:
 
 1. Gather or propose the concise updates: final feature `name`, requirement
    `goal` / `acceptance` brief, reference link (`ref_url` / `ref_id`), and
@@ -141,6 +142,9 @@ Use `harbor_feature_lifecycle` (`action`):
 - `adopt`: file an outside worktree under `feature_id`, or pass
   `feature_id: null` to release it (a worktree physically inside the feature
   folder belongs to it by path).
+- `link_thread` / `unlink_thread`: associate an existing external thread with a
+  feature (`feature_id`, `thread_id`) without moving its project ownership, or
+  remove the link (`thread_id`).
 - `reopen`: return a finished feature to Active (re-add repositories with
   `harbor_feature_repos` before resuming code work).
 - `delete`: takes two calls. Call first with `acknowledged: false` (default) to

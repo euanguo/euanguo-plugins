@@ -1,7 +1,8 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import {
   Select,
@@ -22,21 +23,25 @@ import {
 } from "@/lib/domain/feature-meta";
 
 /**
- * External tickets, documents, and URL references linked to the feature.
+ * External tickets, documents, and URL references linked to a feature.
+ *
+ * Uses a collapsible 2-row form so narrow right panels stay uncluttered at rest
+ * and never crush three controls onto one line.
  */
 export function OverviewReferencesSection({
   featureId,
   refs,
-  onRefsChange,
+  onMutated,
   api,
 }: {
   readonly featureId: string;
   readonly refs: readonly FeatureRef[];
-  readonly onRefsChange: Dispatch<SetStateAction<readonly FeatureRef[]>>;
+  readonly onMutated: () => void;
   readonly api: FeaturesApi;
 }) {
+  const [formOpen, setFormOpen] = useState(false);
   const [addingRef, setAddingRef] = useState(false);
-  const [newRefKind, setNewRefKind] = useState<RefKind>("link");
+  const [newRefKind, setNewRefKind] = useState<RefKind>("ticket");
   const [newRefId, setNewRefId] = useState("");
   const [newRefTitle, setNewRefTitle] = useState("");
   const [newRefUrl, setNewRefUrl] = useState("");
@@ -57,14 +62,15 @@ export function OverviewReferencesSection({
         ...(refId.length > 0 ? { refId } : {}),
         ...(title.length > 0 ? { title } : {}),
       })
-      .then((added) => {
-        onRefsChange((prev) => [...prev, added]);
+      .then(() => {
         setNewRefId("");
         setNewRefTitle("");
         setNewRefUrl("");
+        setFormOpen(false);
+        onMutated();
       })
       .catch((err: unknown) =>
-        toast.error(err instanceof Error ? err.message : "Could not add reference."),
+        toast.error(err instanceof Error ? err.message : "Could not add link."),
       )
       .finally(() => setAddingRef(false));
   };
@@ -73,19 +79,38 @@ export function OverviewReferencesSection({
     void api
       .removeRef(featureId, refId)
       .then((ok) => {
-        if (ok) onRefsChange((prev) => prev.filter((item) => item.id !== refId));
+        if (ok) onMutated();
       })
       .catch((err: unknown) =>
-        toast.error(err instanceof Error ? err.message : "Could not remove reference."),
+        toast.error(err instanceof Error ? err.message : "Could not remove link."),
       );
   };
 
   return (
-    <div className="grid gap-2 rounded-md border border-border p-2.5">
-      <h3 className="text-xs font-semibold text-foreground">References &amp; Tickets</h3>
-      {refs.length === 0 ? (
-        <p className="text-2xs text-muted-foreground">No references attached yet.</p>
-      ) : (
+    <section className="grid gap-2 rounded-md border border-border p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-foreground">
+          Links &amp; Tickets{refs.length > 0 ? ` (${refs.length})` : ""}
+        </h3>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-2xs"
+          onClick={() => setFormOpen((prev) => !prev)}
+        >
+          <Icon name="Plus" className="mr-1 size-3" aria-hidden />
+          {formOpen ? "Cancel" : "Add link"}
+        </Button>
+      </div>
+
+      {refs.length === 0 && !formOpen ? (
+        <p className="text-2xs text-muted-foreground">
+          No tickets, specs, or PR links attached yet.
+        </p>
+      ) : null}
+
+      {refs.length > 0 ? (
         <ul className="grid gap-1">
           {refs.map((ref) => (
             <li
@@ -93,7 +118,7 @@ export function OverviewReferencesSection({
               className="flex items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1 text-2xs"
             >
               <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
-                <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] uppercase text-muted-foreground">
+                <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
                   {refKindLabel(ref.kind)}
                 </span>
                 {ref.url ? (
@@ -119,82 +144,102 @@ export function OverviewReferencesSection({
                 type="button"
                 aria-label={`Remove ${ref.title}`}
                 onClick={() => handleRemoveRef(ref.id)}
-                className="text-muted-foreground hover:text-destructive"
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
               >
-                ×
+                <Icon name="X" className="size-3" aria-hidden />
               </button>
             </li>
           ))}
         </ul>
-      )}
-      <div className="grid gap-1.5 rounded-md border border-border/70 bg-muted/15 p-2">
-        <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-1.5">
-          <Select value={newRefKind} onValueChange={(value) => setNewRefKind(value as RefKind)}>
-            <SelectTrigger aria-label="Reference kind" className="h-7 px-2 text-2xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent
-              data-harbor-overlay="dialog-popover"
-              data-radix-select-content=""
-              className={Z_DIALOG_POPOVER}
+      ) : null}
+
+      {formOpen ? (
+        <div className="grid gap-1.5 rounded-md border border-border/70 bg-muted/15 p-2">
+          <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-1.5">
+            <Select
+              value={newRefKind}
+              onValueChange={(value) => setNewRefKind(value as RefKind)}
             >
-              <SelectItem value="ticket" className="text-xs">Ticket</SelectItem>
-              <SelectItem value="document" className="text-xs">Document</SelectItem>
-              <SelectItem value="link" className="text-xs">Link</SelectItem>
-            </SelectContent>
-          </Select>
+              <SelectTrigger aria-label="Link kind" className="h-7 px-2 text-2xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                data-harbor-overlay="dialog-popover"
+                data-radix-select-content=""
+                className={Z_DIALOG_POPOVER}
+              >
+                <SelectItem value="ticket" className="text-xs">
+                  Ticket
+                </SelectItem>
+                <SelectItem value="document" className="text-xs">
+                  Doc
+                </SelectItem>
+                <SelectItem value="link" className="text-xs">
+                  Link
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              value={newRefId}
+              maxLength={MAX_REF_ID_LENGTH}
+              placeholder="Ticket ID (e.g. ENG-12)"
+              onChange={(e) => setNewRefId(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  handleAddRef();
+                } else if (e.key === "Escape") {
+                  setFormOpen(false);
+                }
+              }}
+              className="h-7 font-mono text-2xs"
+            />
+          </div>
+
           <Input
             value={newRefUrl}
             maxLength={MAX_REF_URL_LENGTH}
-            placeholder="https://… (optional)"
+            placeholder="https://… (URL or ticket ID required)"
             onChange={(e) => setNewRefUrl(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 handleAddRef();
+              } else if (e.key === "Escape") {
+                setFormOpen(false);
               }
             }}
             className="h-7 font-mono text-2xs"
           />
+
+          <div className="flex items-center gap-1.5">
+            <Input
+              value={newRefTitle}
+              maxLength={MAX_REF_TITLE_LENGTH}
+              placeholder="Short title (optional)"
+              onChange={(e) => setNewRefTitle(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  handleAddRef();
+                } else if (e.key === "Escape") {
+                  setFormOpen(false);
+                }
+              }}
+              className="h-7 min-w-0 flex-1 text-2xs"
+            />
+            <Button
+              variant="default"
+              size="sm"
+              className="h-7 shrink-0 px-2.5 text-2xs disabled:opacity-60"
+              disabled={!canAddRef}
+              onClick={handleAddRef}
+            >
+              {addingRef ? "Adding…" : "Add"}
+            </Button>
+          </div>
         </div>
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1.5">
-          <Input
-            value={newRefId}
-            maxLength={MAX_REF_ID_LENGTH}
-            placeholder="ID (e.g. ENG-1)"
-            onChange={(e) => setNewRefId(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                handleAddRef();
-              }
-            }}
-            className="h-7 min-w-0 font-mono text-2xs"
-          />
-          <Input
-            value={newRefTitle}
-            maxLength={MAX_REF_TITLE_LENGTH}
-            placeholder="Title (optional)"
-            onChange={(e) => setNewRefTitle(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                handleAddRef();
-              }
-            }}
-            className="h-7 min-w-0 text-2xs"
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 shrink-0 px-2.5 text-2xs disabled:opacity-60"
-            disabled={!canAddRef}
-            onClick={handleAddRef}
-          >
-            {addingRef ? "Adding…" : "Add ref"}
-          </Button>
-        </div>
-      </div>
-    </div>
+      ) : null}
+    </section>
   );
 }

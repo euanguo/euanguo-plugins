@@ -37,7 +37,7 @@ import type {
   FeatureNode as FeatureNodeModel,
   FeatureWorkspaceNode,
 } from "@/lib/domain/feature-view";
-import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-membership";
 import { visibleRows } from "@/lib/domain/paging";
 import { projectBadgePresentation } from "@/lib/domain/project-colors";
 import { rollupSignalCount } from "@/lib/domain/rollup";
@@ -108,7 +108,8 @@ export const FeatureNode = memo(function FeatureNode({
   const hasExpandableChildren =
     (!workspacesMode && visibleRoots.length > 0) ||
     node.workspaces.length > 0 ||
-    refMembers.length > 0;
+    refMembers.length > 0 ||
+    node.linkedCount > 0;
 
   const preview = buildFeatureHoverPreview({
     name: feature.name,
@@ -144,6 +145,8 @@ export const FeatureNode = memo(function FeatureNode({
   const hubAttention =
     node.meta.draftCount > 0 || node.meta.blockerCount > 0;
   const preferredHubSection: FeatureHubSection = resolveDefaultHubSection({
+    needsYouCount:
+      node.rollup.kind === "failed" || node.rollup.kind === "needs-you" ? 1 : 0,
     draftCount: node.meta.draftCount,
     threadCount: node.threadCount,
   });
@@ -427,6 +430,25 @@ export const FeatureNode = memo(function FeatureNode({
                     </span>
                   </div>
                 ))}
+                {node.linkedCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => rowActions.onOpenHub(feature.id, "threads")}
+                    className="flex h-6 w-full items-center gap-1.5 rounded-md pl-4 pr-1.5 text-left text-2xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+                  >
+                    <Icon
+                      name="Link"
+                      className="size-3 shrink-0 text-primary/70"
+                      aria-hidden
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      Linked threads
+                    </span>
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none tabular-nums">
+                      {node.linkedCount}
+                    </span>
+                  </button>
+                ) : null}
               </>
             ) : null}
           </div>

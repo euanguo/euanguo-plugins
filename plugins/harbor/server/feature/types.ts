@@ -13,6 +13,7 @@ import type {
 } from "../../lib/domain/features.ts";
 import type { RepositoryResult } from "../../lib/schemas/feature.ts";
 import { RpcError, type RpcErrorCode } from "../../lib/domain/rpc-error.ts";
+import type { FeatureDispatchStore } from "../../lib/stores/feature-dispatch-store.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
@@ -51,7 +52,7 @@ export interface FeatureHost {
 export interface FeatureSnapshot {
   readonly features: readonly Feature[];
   readonly adoptions: FeatureAssignment;
-  /** External threadId -> featureId links for the Feature Space orchestration board. */
+  /** External threadId -> featureId links for the Feature Hub Threads board. */
   readonly threadLinks: Readonly<Record<string, string>>;
   /** Per-feature default thread dispatch policy (only features with saved policies appear). */
   readonly dispatchPolicies: Readonly<Record<string, FeatureDispatchPolicy>>;
@@ -102,6 +103,7 @@ export interface FeatureServiceCore {
   readonly bb: BbPluginApi;
   readonly store: FeatureStore;
   readonly metaStore: FeatureMetaStore;
+  readonly dispatchStore: FeatureDispatchStore;
   readonly repository: FeatureRepository;
   readonly projectSource: (projectId: string) => Promise<{ path: string; hostId: string } | null>;
   readonly call: HostCall;

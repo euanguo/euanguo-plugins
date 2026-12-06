@@ -1,34 +1,48 @@
 import { Icon } from "@bb-ui/icon";
 import type { ThreadSemanticSummary } from "@/components/feature-hub/use-thread-summaries";
-import type {
-  FeatureSpaceBoardModel,
-  SpaceThreadCardModel,
-} from "@/lib/domain/feature-space-board";
+import type { FeatureThreadCardModel } from "@/lib/domain/feature-thread-board";
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import { relativeTimeLabel } from "@/lib/domain/relative-time";
 import { cn } from "@/lib/ui/utils";
 
-export function SpaceThreadCard({
+/**
+ * One thread row on the Feature Hub `Threads` board.
+ *
+ * The entire card surface opens the thread, while quick actions (`Stop`,
+ * `Settle`, `Unlink`) float over the top-right corner on hover/focus so resting
+ * timestamps sit flush with the right edge with zero ghost gap.
+ */
+export function FeatureThreadCard({
   card,
   summary,
   isCurrent,
   now,
-  unlinking,
+  actionBusy,
   onOpen,
+  onStop,
+  onSettle,
   onUnlink,
 }: {
-  readonly card: SpaceThreadCardModel;
+  readonly card: FeatureThreadCardModel;
   readonly summary: ThreadSemanticSummary | null;
   readonly isCurrent: boolean;
   readonly now: number;
-  readonly unlinking: boolean;
+  readonly actionBusy: boolean;
   readonly onOpen: () => void;
-  readonly onUnlink: () => void;
+  readonly onStop?: () => void;
+  readonly onSettle?: () => void;
+  readonly onUnlink?: () => void;
 }) {
   const title = threadDisplayTitle(card.thread);
   const prView = card.pullRequest ? pullRequestPresentation(card.pullRequest) : null;
   const relTime = relativeTimeLabel(card.thread.updatedAt, now);
+
+  const canStop = card.status === "working" && onStop !== undefined;
+  const canSettle =
+    card.status !== "settled" && card.status !== "working" && onSettle !== undefined;
+  const canUnlink = card.isLinked && onUnlink !== undefined;
+  const hasQuickActions = canStop || canSettle || canUnlink;
 
   const statusIcon = (() => {
     switch (card.status) {
@@ -85,7 +99,7 @@ export function SpaceThreadCard({
 
   return (
     <li
-      data-harbor-space-card={card.thread.id}
+      data-harbor-feature-thread={card.thread.id}
       className={cn(
         "group relative flex flex-col gap-1 rounded-md border px-2.5 py-2 transition-colors",
         isCurrent
@@ -93,12 +107,17 @@ export function SpaceThreadCard({
           : "border-border/80 bg-background hover:border-border hover:bg-muted/25",
       )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <button
-          type="button"
-          onClick={onOpen}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-none focus-visible:underline"
-        >
+      <button
+        type="button"
+        aria-current={isCurrent ? "page" : undefined}
+        aria-label={`Open thread ${title}`}
+        onClick={onOpen}
+        className="absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      />
+
+      {/* Row 1: status + title + timestamp */}
+      <div className="pointer-events-none relative flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {statusIcon}
           <span className="min-w-0 truncate text-xs font-medium text-foreground">
             {title}
@@ -108,30 +127,68 @@ export function SpaceThreadCard({
               Current
             </span>
           ) : null}
-        </button>
+        </div>
+        {relTime ? (
+          <span
+            className={cn(
+              "shrink-0 text-[10px] tabular-nums text-muted-foreground transition-opacity",
+              hasQuickActions && "group-hover:opacity-0 group-focus-within:opacity-0",
+            )}
+          >
+            {relTime}
+          </span>
+        ) : null}
+      </div>
 
-        <div className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
-          {relTime ? <span className="tabular-nums">{relTime}</span> : null}
-          {card.isLinked ? (
+      {/* Floating hover/focus quick actions (zero resting layout space) */}
+      {hasQuickActions ? (
+        <div className="absolute right-1.5 top-1.5 z-[2] flex items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 opacity-0 shadow-xs ring-1 ring-border/70 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          {canStop ? (
             <button
               type="button"
-              disabled={unlinking}
-              title="Unlink from feature (keeps thread in project)"
+              disabled={actionBusy}
+              title="Stop running turn"
+              aria-label="Stop running turn"
+              onClick={onStop}
+              className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+            >
+              <span className="size-2 rounded-[1px] bg-current" aria-hidden="true" />
+              <span>Stop</span>
+            </button>
+          ) : null}
+          {canSettle ? (
+            <button
+              type="button"
+              disabled={actionBusy}
+              title="Settle thread"
+              aria-label="Settle thread"
+              onClick={onSettle}
+              className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[10px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              <Icon name="Check" className="size-3" aria-hidden />
+              <span>Settle</span>
+            </button>
+          ) : null}
+          {canUnlink ? (
+            <button
+              type="button"
+              disabled={actionBusy}
+              title="Unlink from feature (keeps thread in its project)"
               aria-label="Unlink from feature"
               onClick={onUnlink}
-              className="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
             >
               <Icon name="CircleX" className="size-3" aria-hidden />
             </button>
           ) : null}
         </div>
-      </div>
+      ) : null}
 
-      {/* Live semantic subtitle (question / approval / step / assistant takeaway) */}
+      {/* Row 2: live semantic subtitle */}
       {summary !== null ? (
         <div
           className={cn(
-            "line-clamp-1 pl-5 text-2xs",
+            "pointer-events-none relative line-clamp-1 pl-5 text-2xs",
             summary.kind === "question" || summary.kind === "approval"
               ? "harbor-text-warning font-medium"
               : "text-muted-foreground",
@@ -142,19 +199,19 @@ export function SpaceThreadCard({
         </div>
       ) : null}
 
-      {/* Metadata footer */}
-      <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[10px] text-muted-foreground">
+      {/* Row 3: location + branch + PR + hierarchy (never stamps shared-checkout diff) */}
+      <div className="pointer-events-none relative flex flex-wrap items-center gap-1.5 pl-5 text-[10px] text-muted-foreground">
         <span
           className={cn(
             "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium",
-            card.isLinked
+            card.isLinked || card.origin === "linked"
               ? "bg-primary/10 text-primary"
               : "bg-muted text-foreground/80",
           )}
         >
           <Icon
             name={
-              card.isLinked
+              card.isLinked || card.origin === "linked"
                 ? "Link"
                 : card.origin === "root"
                   ? "Layers"
@@ -169,16 +226,9 @@ export function SpaceThreadCard({
         </span>
 
         {card.branchName ? (
-          <span className="inline-flex max-w-[7rem] items-center gap-0.5 truncate font-mono">
+          <span className="inline-flex max-w-[7.5rem] items-center gap-0.5 truncate font-mono">
             <Icon name="GitBranch" className="size-2.5 shrink-0 opacity-70" aria-hidden />
             <span className="truncate">{card.branchName}</span>
-          </span>
-        ) : null}
-
-        {card.changes && (card.changes.insertions > 0 || card.changes.deletions > 0) ? (
-          <span className="font-mono tabular-nums">
-            <span className="harbor-text-success">+{card.changes.insertions}</span>{" "}
-            <span className="text-destructive">-{card.changes.deletions}</span>
           </span>
         ) : null}
 
@@ -188,7 +238,7 @@ export function SpaceThreadCard({
             target="_blank"
             rel="noreferrer"
             title={card.pullRequest.title}
-            className="inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-foreground hover:bg-accent"
+            className="pointer-events-auto relative z-[2] inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-foreground hover:bg-accent"
           >
             <span className="font-mono">#{card.pullRequest.number}</span>
             <span>{prView.label}</span>
@@ -208,72 +258,5 @@ export function SpaceThreadCard({
         ) : null}
       </div>
     </li>
-  );
-}
-
-export function DeliveryPulseBar({
-  board,
-  onOpenChanges,
-}: {
-  readonly board: FeatureSpaceBoardModel;
-  readonly onOpenChanges: () => void;
-}) {
-  const { pulse } = board;
-  const total = Math.max(pulse.total, 1);
-  const pct = (value: number) => `${Math.round((value / total) * 100)}%`;
-
-  return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-t border-border bg-muted/15 px-3 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-2 tabular-nums">
-          <span className="font-medium text-foreground">Pulse</span>
-          {pulse.blocked > 0 ? (
-            <span className="harbor-text-warning font-medium">
-              {pulse.blocked} blocked
-            </span>
-          ) : null}
-          {pulse.working > 0 ? (
-            <span className="text-primary font-medium">{pulse.working} working</span>
-          ) : null}
-          <span>{pulse.ready} ready</span>
-          {pulse.shipped > 0 ? (
-            <span className="harbor-text-success font-medium">
-              {pulse.shipped} shipped
-            </span>
-          ) : null}
-          {pulse.archived > 0 ? <span>{pulse.archived} settled</span> : null}
-        </div>
-        <button
-          type="button"
-          onClick={onOpenChanges}
-          className="inline-flex items-center gap-0.5 text-[10px] font-medium text-foreground/80 hover:text-foreground"
-        >
-          <span>Delivery Matrix</span>
-          <Icon name="ArrowRight" className="size-2.5" aria-hidden />
-        </button>
-      </div>
-      {pulse.total > 0 ? (
-        <div
-          className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
-          aria-hidden="true"
-        >
-          {pulse.blocked > 0 ? (
-            <span className="bg-amber-500" style={{ width: pct(pulse.blocked) }} />
-          ) : null}
-          {pulse.working > 0 ? (
-            <span className="bg-primary" style={{ width: pct(pulse.working) }} />
-          ) : null}
-          {pulse.ready > 0 ? (
-            <span className="bg-muted-foreground/35" style={{ width: pct(pulse.ready) }} />
-          ) : null}
-          {pulse.shipped > 0 ? (
-            <span className="bg-emerald-500" style={{ width: pct(pulse.shipped) }} />
-          ) : null}
-          {pulse.archived > 0 ? (
-            <span className="bg-muted-foreground/20" style={{ width: pct(pulse.archived) }} />
-          ) : null}
-        </div>
-      ) : null}
-    </div>
   );
 }

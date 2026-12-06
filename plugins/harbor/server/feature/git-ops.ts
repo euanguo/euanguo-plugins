@@ -7,10 +7,10 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   aggregateFeatureGitStatus,
   buildFeatureHealthReport,
-  type CockpitRepoRole,
   type DiffFileEntry,
   type FeatureGitSummary,
   type FeatureHealthReport,
+  type FeatureMemberRole,
   type FeatureRepoGitStatus,
 } from "../../lib/domain/feature-git.ts";
 import { parseCodeWorkspaceJson } from "../../lib/domain/feature-presets.ts";
@@ -65,16 +65,16 @@ export function createFeatureGitOps(input: {
     invalidate,
   } = input;
 
-  interface ResolvedCockpitRepo {
+  interface ResolvedFeatureRepo {
     readonly directory: string;
     readonly repository: string;
-    readonly role: CockpitRepoRole;
+    readonly role: FeatureMemberRole;
     readonly path: string;
     readonly hostId: string;
   }
 
-  const resolveFeatureRepos = async (feature: Feature): Promise<ResolvedCockpitRepo[]> => {
-    const resolved: ResolvedCockpitRepo[] = [];
+  const resolveFeatureRepos = async (feature: Feature): Promise<ResolvedFeatureRepo[]> => {
+    const resolved: ResolvedFeatureRepo[] = [];
     const seenPaths = new Set<string>();
     const seenDirectories = new Set<string>();
     const trackedRefs = new Set(
@@ -114,7 +114,7 @@ export function createFeatureGitOps(input: {
     for (const member of membersOf(feature.id)) {
       const targetNorm = normalizeFeaturePath(member.repositoryPath);
       const isAdopted = adoptedPaths.has(targetNorm);
-      const role: CockpitRepoRole = isAdopted
+      const role: FeatureMemberRole = isAdopted
         ? "worktree"
         : member.role === "ref" || trackedRefs.has(targetNorm)
           ? "ref"
@@ -168,7 +168,7 @@ export function createFeatureGitOps(input: {
       return aggregateFeatureGitStatus(featureId, []);
     }
 
-    const byHost = new Map<string, ResolvedCockpitRepo[]>();
+    const byHost = new Map<string, ResolvedFeatureRepo[]>();
     for (const repo of repos) {
       const bucket = byHost.get(repo.hostId) ?? [];
       bucket.push(repo);

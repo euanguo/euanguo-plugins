@@ -1,79 +1,86 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Textarea } from "@bb-ui/textarea";
 import type { BriefInput } from "@/hooks/use-harbor-mutations";
-import { EMPTY_BRIEF, type FeatureBrief } from "@/lib/domain/feature-meta";
+import type { FeatureBrief } from "@/lib/domain/feature-meta";
 import { cn } from "@/lib/ui/utils";
 
-const EMPTY_BRIEF_SIGNATURE = `${EMPTY_BRIEF.goal}\u0000${EMPTY_BRIEF.nonGoals}\u0000${EMPTY_BRIEF.acceptance}\u0000${EMPTY_BRIEF.notes}\u0000\u0000`;
-
-function signatureFor(brief: FeatureBrief): string {
-  const q = brief.openQuestions.join("\n");
-  const b = brief.blockers.join("\n");
-  return `${brief.goal}\u0000${brief.nonGoals}\u0000${brief.acceptance}\u0000${brief.notes}\u0000${q}\u0000${b}`;
+function hasBriefContent(brief: FeatureBrief): boolean {
+  return (
+    brief.goal.trim().length > 0 ||
+    brief.acceptance.trim().length > 0 ||
+    brief.nonGoals.trim().length > 0 ||
+    brief.notes.trim().length > 0 ||
+    brief.openQuestions.length > 0 ||
+    brief.blockers.length > 0
+  );
 }
 
 /**
- * Editable requirement brief (Goal, Acceptance Criteria, Open Questions, Blockers, notes).
+ * Scannable read-only Requirement Brief card with an explicit `Edit` toggle.
+ *
+ * Keeps the `Brief` tab compact in narrow ~340px docks: displays Goal,
+ * Acceptance Criteria, Open Questions, and Blockers cleanly as prose at rest,
+ * and stacks inputs single-column when editing.
  */
 export function OverviewBriefSection({
   featureId,
-  initialBrief,
-  metaLoaded,
-  switchedFeature,
+  brief,
   onSave,
 }: {
   readonly featureId: string;
-  readonly initialBrief: FeatureBrief;
-  readonly metaLoaded: boolean;
-  readonly switchedFeature: boolean;
+  readonly brief: FeatureBrief;
   readonly onSave: (featureId: string, brief: BriefInput) => Promise<unknown>;
 }) {
   const baseId = useId();
-  const [goal, setGoal] = useState("");
-  const [nonGoals, setNonGoals] = useState("");
-  const [acceptance, setAcceptance] = useState("");
-  const [notes, setNotes] = useState("");
-  const [questionsText, setQuestionsText] = useState("");
-  const [blockersText, setBlockersText] = useState("");
-  const [savedSignature, setSavedSignature] = useState(EMPTY_BRIEF_SIGNATURE);
+  const [editing, setEditing] = useState(false);
+  const [goal, setGoal] = useState(brief.goal);
+  const [nonGoals, setNonGoals] = useState(brief.nonGoals);
+  const [acceptance, setAcceptance] = useState(brief.acceptance);
+  const [notes, setNotes] = useState(brief.notes);
+  const [questionsText, setQuestionsText] = useState(brief.openQuestions.join("\n"));
+  const [blockersText, setBlockersText] = useState(brief.blockers.join("\n"));
+  const [extraOpen, setExtraOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [extraNotesOpen, setExtraNotesOpen] = useState(false);
-
-  const currentSignature = `${goal}\u0000${nonGoals}\u0000${acceptance}\u0000${notes}\u0000${questionsText}\u0000${blockersText}`;
-  const briefDirty = metaLoaded && currentSignature !== savedSignature;
-  const dirtyRef = useRef(false);
-  dirtyRef.current = briefDirty;
 
   useEffect(() => {
-    if (!metaLoaded) return;
-    if (!switchedFeature && dirtyRef.current) return;
-    setGoal(initialBrief.goal);
-    setNonGoals(initialBrief.nonGoals);
-    setAcceptance(initialBrief.acceptance);
-    setNotes(initialBrief.notes);
-    setQuestionsText(initialBrief.openQuestions.join("\n"));
-    setBlockersText(initialBrief.blockers.join("\n"));
-    setSavedSignature(signatureFor(initialBrief));
-  }, [initialBrief, metaLoaded, switchedFeature]);
+    setEditing(false);
+  }, [featureId]);
 
-  const handleSaveBrief = () => {
+  const startEditing = () => {
+    setGoal(brief.goal);
+    setNonGoals(brief.nonGoals);
+    setAcceptance(brief.acceptance);
+    setNotes(brief.notes);
+    setQuestionsText(brief.openQuestions.join("\n"));
+    setBlockersText(brief.blockers.join("\n"));
+    setExtraOpen(brief.nonGoals.trim().length > 0 || brief.notes.trim().length > 0);
+    setEditing(true);
+  };
+
+  const handleSave = () => {
     if (saving) return;
     setSaving(true);
-    const brief: BriefInput = {
+    const next: BriefInput = {
       goal,
       nonGoals,
       acceptance,
       notes,
-      openQuestions: questionsText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0),
-      blockers: blockersText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0),
+      openQuestions: questionsText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0),
+      blockers: blockersText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0),
     };
-    void onSave(featureId, brief)
+    void onSave(featureId, next)
       .then(() => {
-        setSavedSignature(currentSignature);
+        setEditing(false);
         toast.success("Requirement brief saved.");
       })
       .catch((err: unknown) =>
@@ -82,105 +89,222 @@ export function OverviewBriefSection({
       .finally(() => setSaving(false));
   };
 
+  const filled = hasBriefContent(brief);
+
+  if (!editing) {
+    return (
+      <section className="grid gap-2 rounded-md border border-border p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-foreground">Requirement Brief</h3>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-2xs"
+            onClick={startEditing}
+          >
+            <Icon name="Edit" className="mr-1 size-3" aria-hidden />
+            {filled ? "Edit" : "Add brief"}
+          </Button>
+        </div>
+
+        {!filled ? (
+          <p className="text-2xs text-muted-foreground">
+            Capture the goal and acceptance criteria so every dispatched agent shares the
+            same contract.
+          </p>
+        ) : (
+          <div className="grid gap-2 text-2xs">
+            {brief.goal.trim().length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Goal
+                </span>
+                <p className="whitespace-pre-wrap text-foreground/95">{brief.goal}</p>
+              </div>
+            ) : null}
+
+            {brief.acceptance.trim().length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Acceptance Criteria
+                </span>
+                <p className="whitespace-pre-wrap text-foreground/90">
+                  {brief.acceptance}
+                </p>
+              </div>
+            ) : null}
+
+            {brief.blockers.length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="harbor-text-warning text-[10px] font-medium uppercase tracking-wide">
+                  Blockers ({brief.blockers.length})
+                </span>
+                <ul className="grid gap-0.5 pl-3 text-foreground/90 list-disc">
+                  {brief.blockers.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {brief.openQuestions.length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Open Questions ({brief.openQuestions.length})
+                </span>
+                <ul className="grid gap-0.5 pl-3 text-muted-foreground list-disc">
+                  {brief.openQuestions.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {brief.nonGoals.trim().length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Out of scope
+                </span>
+                <p className="whitespace-pre-wrap text-muted-foreground">
+                  {brief.nonGoals}
+                </p>
+              </div>
+            ) : null}
+
+            {brief.notes.trim().length > 0 ? (
+              <div className="grid gap-0.5">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Notes
+                </span>
+                <p className="whitespace-pre-wrap text-muted-foreground">{brief.notes}</p>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
-    <div className="grid gap-2 rounded-md border border-border p-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold text-foreground">Requirement Brief</h3>
-        <Button
-          variant={briefDirty ? "default" : "outline"}
-          size="sm"
-          className={cn(
-            "h-6 px-2.5 text-2xs",
-            !briefDirty &&
-              !saving &&
-              "border-border bg-muted/50 text-foreground/75 disabled:opacity-100",
-          )}
-          disabled={saving || !briefDirty}
-          onClick={handleSaveBrief}
-        >
-          {saving ? "Saving…" : briefDirty ? "Save Brief" : "Saved"}
-        </Button>
+    <section className="grid gap-2 rounded-md border border-border bg-muted/15 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-foreground">Edit Requirement Brief</h3>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-2xs"
+            disabled={saving}
+            onClick={() => setEditing(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            className="h-6 px-2.5 text-2xs"
+            disabled={saving}
+            onClick={handleSave}
+          >
+            {saving ? "Saving…" : "Save"}
+          </Button>
+        </div>
       </div>
-      <div className="grid gap-1.5">
+
+      <div className="grid gap-2">
         <div className="grid gap-1">
           <label htmlFor={`${baseId}-goal`} className="text-[11px] text-muted-foreground">
             Goal
           </label>
           <Textarea
             id={`${baseId}-goal`}
+            autoFocus
             rows={2}
             value={goal}
             placeholder="What this feature delivers across repositories…"
             onChange={(e) => setGoal(e.currentTarget.value)}
-            className="min-h-0 resize-none text-2xs"
+            className="min-h-0 resize-y text-2xs"
           />
         </div>
+
         <div className="grid gap-1">
-          <label htmlFor={`${baseId}-acceptance`} className="text-[11px] text-muted-foreground">
+          <label
+            htmlFor={`${baseId}-acceptance`}
+            className="text-[11px] text-muted-foreground"
+          >
             Acceptance Criteria
           </label>
           <Textarea
             id={`${baseId}-acceptance`}
             rows={2}
             value={acceptance}
-            placeholder="How we verify the multi-repo contract works end-to-end…"
+            placeholder="How we verify the feature works end-to-end…"
             onChange={(e) => setAcceptance(e.currentTarget.value)}
-            className="min-h-0 resize-none text-2xs"
+            className="min-h-0 resize-y text-2xs"
           />
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div className="grid gap-1">
-            <label htmlFor={`${baseId}-questions`} className="text-[11px] text-muted-foreground">
-              Open Questions (1 per line)
-            </label>
-            <Textarea
-              id={`${baseId}-questions`}
-              rows={2}
-              value={questionsText}
-              placeholder="Unresolved questions across repos…"
-              onChange={(e) => setQuestionsText(e.currentTarget.value)}
-              className="min-h-0 resize-none text-2xs"
-            />
-          </div>
-          <div className="grid gap-1">
-            <label htmlFor={`${baseId}-blockers`} className="text-[11px] text-muted-foreground">
-              Blockers (1 per line)
-            </label>
-            <Textarea
-              id={`${baseId}-blockers`}
-              rows={2}
-              value={blockersText}
-              placeholder="Active blockers or dependencies…"
-              onChange={(e) => setBlockersText(e.currentTarget.value)}
-              className="min-h-0 resize-none text-2xs"
-            />
-          </div>
+
+        <div className="grid gap-1">
+          <label
+            htmlFor={`${baseId}-questions`}
+            className="text-[11px] text-muted-foreground"
+          >
+            Open Questions (1 per line)
+          </label>
+          <Textarea
+            id={`${baseId}-questions`}
+            rows={2}
+            value={questionsText}
+            placeholder="Unresolved questions across repos…"
+            onChange={(e) => setQuestionsText(e.currentTarget.value)}
+            className="min-h-0 resize-y text-2xs"
+          />
         </div>
+
+        <div className="grid gap-1">
+          <label
+            htmlFor={`${baseId}-blockers`}
+            className="text-[11px] text-muted-foreground"
+          >
+            Blockers (1 per line)
+          </label>
+          <Textarea
+            id={`${baseId}-blockers`}
+            rows={2}
+            value={blockersText}
+            placeholder="Active blockers or external dependencies…"
+            onChange={(e) => setBlockersText(e.currentTarget.value)}
+            className="min-h-0 resize-y text-2xs"
+          />
+        </div>
+
         <div className="pt-0.5">
           <button
             type="button"
-            aria-expanded={extraNotesOpen}
-            onClick={() => setExtraNotesOpen((prev) => !prev)}
+            aria-expanded={extraOpen}
+            onClick={() => setExtraOpen((prev) => !prev)}
             className="flex items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <Icon
               name="ChevronRight"
               className={cn(
                 "size-3 transition-transform motion-reduce:transition-none",
-                extraNotesOpen && "rotate-90",
+                extraOpen && "rotate-90",
               )}
               aria-hidden
             />
-            <span>
-              Out of scope &amp; extra notes
-              {nonGoals.trim() || notes.trim() ? " (filled)" : ""}
-            </span>
+            <span>Out of scope &amp; notes</span>
           </button>
-          {extraNotesOpen ? (
+          {extraOpen ? (
             <div className="mt-1.5 grid gap-1.5">
               <div className="grid gap-1">
-                <label htmlFor={`${baseId}-nongoals`} className="text-[11px] text-muted-foreground">
-                  Not this work (Out of scope)
+                <label
+                  htmlFor={`${baseId}-nongoals`}
+                  className="text-[11px] text-muted-foreground"
+                >
+                  Out of scope
                 </label>
                 <Textarea
                   id={`${baseId}-nongoals`}
@@ -188,11 +312,14 @@ export function OverviewBriefSection({
                   value={nonGoals}
                   placeholder="Deliberately excluded so agents don't overreach…"
                   onChange={(e) => setNonGoals(e.currentTarget.value)}
-                  className="min-h-0 resize-none text-2xs"
+                  className="min-h-0 resize-y text-2xs"
                 />
               </div>
               <div className="grid gap-1">
-                <label htmlFor={`${baseId}-notes`} className="text-[11px] text-muted-foreground">
+                <label
+                  htmlFor={`${baseId}-notes`}
+                  className="text-[11px] text-muted-foreground"
+                >
                   Notes
                 </label>
                 <Textarea
@@ -201,13 +328,13 @@ export function OverviewBriefSection({
                   value={notes}
                   placeholder="Shared guidance written into AGENTS.md…"
                   onChange={(e) => setNotes(e.currentTarget.value)}
-                  className="min-h-0 resize-none text-2xs"
+                  className="min-h-0 resize-y text-2xs"
                 />
               </div>
             </div>
           ) : null}
         </div>
       </div>
-    </div>
+    </section>
   );
 }

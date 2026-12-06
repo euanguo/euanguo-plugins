@@ -16,7 +16,7 @@
 </div>
 
 Harbor replaces the scrolling thread list in bb's left sidebar with a
-project-first workbench and multi-repository Feature Cockpit designed for
+project-first workbench and multi-repository **Feature Hub** designed for
 parallel agent work.
 
 Harbor keeps the sidebar's model visible instead of flattening everything into one
@@ -133,15 +133,20 @@ from `Mod+Shift+P`) opens the canonical **Feature Hub** directly in the
 non-blocking right side-panel tab whenever the feature already has a thread
 (and falls back to a modal dialog for 0-thread features):
 
-- **Overview**: goal, acceptance criteria, open questions, blockers, external
-  references, and **Park & Wake** controls.
-- **Changes**: the cross-repo **Delivery Matrix** showing writable vs read-only
-  (`ref`) members, dirty/unpushed counts, clean-repo batch push, and handoff into
-  BB's native Git changes view.
-- **Repos**: add writable git worktrees or read-only `ref` symlinks, create
-  saved presets, and remove members.
-- **Decisions**: append-only decision log and confirmation of agent-recorded
-  drafts.
+- **Threads**: triage all feature conversations (root, member worktrees, adopted
+  worktrees, and linked external threads) by Status or Repo, fan out parallel
+  workers with inline **+ Dispatch** and per-feature model defaults, and link
+  external threads with **+ Link**.
+- **Delivery**: the responsive cross-repo **Delivery Matrix** (stacked cards in
+  narrow side panels, 6-column table when wide) showing writable vs read-only
+  (`ref`) members, dirty/unpushed counts, clean-repo batch push, collapsible
+  **+ Add repo** (worktrees, `ref` links, saved presets), and **Linked
+  Workspaces** with one-click `Adopt`.
+- **Brief**: pending draft decision confirmation at top, read-only requirement
+  summary with inline **Edit** (goal, non-goals, acceptance, open questions,
+  blockers), external links & tickets, and append-only decision log. Lifecycle
+  actions (Park/Wake, Rename, Finish/Reopen, Copy paths, Delete) live in the
+  header `⋯` menu.
 
 Under **Projects**, the switch at the bottom of the list chooses how far down
 the sidebar draws. Both modes share the same groups, projects, and active
@@ -234,12 +239,14 @@ while a local checkout stays on disk.
    ask your agent to run `update_info` (via `harbor_feature_lifecycle`) to finalize
    the Feature name, requirement brief, and repository branches atomically.
 3. Click the **Hub** button in the thread header to dock **Feature Hub** on the
-   right panel (`Overview` for goals, acceptance criteria, references, and linked
-   repos; `Changes` for the cross-repo **Delivery Matrix**, diff stats, PR
-   badges, and `Push clean`; `Repos` to add/upgrade/remove members; `Decisions` to
-   confirm or supersede draft architecture decisions).
-4. Need to pause work? Click **Park** inside Feature Hub to file the Feature with
-   a reason, wake timer, or automatic wake-on-activity.
+   right panel (`Threads` to triage conversations, fan out parallel workers with
+   `+ Dispatch`, and link external threads; `Delivery` for the cross-repo
+   **Delivery Matrix**, diff stats, PR badges, `Push clean`, `+ Add repo`, and
+   `Linked Workspaces`; `Brief` for goals, acceptance criteria, external links,
+   and confirming or superseding architecture decisions).
+4. Need to pause work? Open the header `⋯` menu inside Feature Hub and click
+   **Park** to file the Feature with a reason, wake timer, or automatic
+   wake-on-activity.
 
 ### 3. Projects, Groups, Workspaces & Feature Row Icons
 
@@ -294,7 +301,7 @@ The tool table is driven by one canonical specification
 | `harbor_feature_git_status` | `read-only` | inside feature | Inspect live multi-repo branch, diff stats, upstream ahead/behind, role (`worktree` vs `ref`), and submodule status. |
 | `harbor_feature_meta` | `full` | inside feature | Record draft decisions (`action: "decide"`) for user confirmation in Feature Hub, or attach references (`action: "link"`). |
 | `harbor_feature_repos` | `full` | inside feature | Add writable worktrees or read-only `ref` links (`action: "add"`), or remove a member worktree (`action: "remove"`, requires `acknowledged: true`). |
-| `harbor_feature_lifecycle` | `full` | global | `create`, `rename`, `park`, `unpark`, `promote`, `adopt`, `reopen`, or `delete` (requires `acknowledged: true`) features. |
+| `harbor_feature_lifecycle` | `full` | global | `create`, `rename`, `park`, `unpark`, `promote`, `adopt`, `link_thread`, `unlink_thread`, `update_info`, `reopen`, or `delete` (requires `acknowledged: true`) features. |
 | `harbor_sidebar_organize` | `full` | global | Reversible sidebar & thread organization: `project_rename`, `project_set_group`, `group_create`, `group_rename`, `workspace_set_alias`, `thread_settle`, `thread_snooze`, `thread_pin`, `thread_rename`. |
 | `harbor_thread_spawn` | `full` | global | Start a thread (child by default) inside the feature folder, a writable member folder, or an explicit environment ID. |
 | `harbor_admin_delete` | `full` | global | Permanent `thread_delete`, `project_delete` (with `expected_name`), `group_delete`, or `worktree_remove`, each gated behind `acknowledged: true`. |

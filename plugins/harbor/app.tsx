@@ -278,7 +278,7 @@ export default definePluginApp((app) => {
     run: ({ panel }) => {
       panel.openTab({
         tab: FEATURE_HUB_TAB_REF,
-        target: { section: "overview", directory: null },
+        target: { directory: null },
       });
     },
   });

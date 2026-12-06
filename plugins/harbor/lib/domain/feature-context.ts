@@ -22,9 +22,9 @@ import {
   SUMMARY_TOTAL_LIMIT,
   activeDecisions,
   neutralizeBlockMarkers,
+  refKindLabel,
   type FeatureDecision,
   type FeatureMeta,
-  type RefKind,
 } from "./feature-meta.ts";
 
 export const AGENTS_FILE = "AGENTS.md";
@@ -247,12 +247,6 @@ function listLines(items: readonly string[], limit: number): string {
       ? `\n- … ${items.length - limit} more`
       : "";
   return `${shown.join("\n")}${more}`;
-}
-
-function refKindLabel(kind: RefKind): string {
-  if (kind === "ticket") return "Ticket";
-  if (kind === "document") return "Doc";
-  return "Link";
 }
 
 function oneLine(value: string, limit: number): string {

@@ -49,7 +49,7 @@ function seedFeatures(db: Database.Database, repository: FeatureRepository): voi
   ];
   for (const feature of features) {
     repository.create(feature);
-    repository.adopt(`env_${feature.slug}`, feature.id);
+    repository.adopt({ environmentId: `env_${feature.slug}`, featureId: feature.id });
     repository.setBrief(feature.id, {
       goal: `Ship ${feature.name}`,
       nonGoals: "",

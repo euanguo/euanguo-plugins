@@ -14,6 +14,7 @@ import {
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { invalidateFeatureGitStatus } from "@/hooks/use-feature-git";
 import type { harborRpcContract } from "@/server/contract";
 import {
   CONFIG_CHANNEL,
@@ -206,6 +207,7 @@ export function useHarborRealtimeBridge(): void {
   });
 
   useRealtime(FEATURES_CHANNEL, () => {
+    invalidateFeatureGitStatus();
     if (!isLeader()) return;
     store.enqueueRealtimeScopes(rpcRef.current, ["features"]);
   });

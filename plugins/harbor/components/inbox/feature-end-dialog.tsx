@@ -7,7 +7,7 @@ import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { DialogError } from "@/components/ui/control";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
-import { useFeatureHealth } from "@/hooks/use-feature-cockpit";
+import { useFeatureHealth } from "@/hooks/use-feature-git";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import type { Feature } from "@/lib/domain/features";
 import { cn } from "@/lib/ui/utils";

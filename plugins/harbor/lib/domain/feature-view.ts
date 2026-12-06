@@ -179,6 +179,10 @@ export interface FeatureNode {
   readonly members: readonly FeatureMember[];
   readonly rollup: StatusRollup;
   readonly threadCount: number;
+  /** Number of externally linked threads included in this feature. */
+  readonly linkedCount: number;
+  /** Most recent update timestamp among externally linked threads (0 if none). */
+  readonly latestLinkedActivityAt: number;
 }
 
 export interface FeatureViewInput {
@@ -473,6 +477,10 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
       (filter === "all" && (showEmpty || featureMatches)) ||
       (filter === "needs-you" && attentionMeta && (query.length === 0 || featureMatches));
     if (!visible) return null;
+    const latestLinkedActivityAt = matchedLinkedThreads.reduce(
+      (latest, thread) => Math.max(latest, thread.updatedAt),
+      0,
+    );
     return {
       feature,
       meta,
@@ -482,6 +490,8 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
       members: members.filter((member) => member.featureId === feature.id),
       rollup: rollupThreads(allThreads, now),
       threadCount: allThreads.length,
+      linkedCount: matchedLinkedThreads.length,
+      latestLinkedActivityAt,
     };
   };
 
@@ -536,7 +546,7 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
 }
 
 function nodeLatestActivity(node: FeatureNode): number {
-  let latest = 0;
+  let latest = node.latestLinkedActivityAt;
   for (const family of node.rootFamilies) {
     latest = Math.max(latest, familyUpdatedAt(family));
   }

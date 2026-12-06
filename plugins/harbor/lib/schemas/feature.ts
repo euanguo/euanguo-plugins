@@ -4,10 +4,10 @@
  */
 import { z } from "zod";
 import {
-  COCKPIT_REPO_ROLES,
   DECISION_AUTHORS,
   DECISION_STATUSES,
   DIFF_FILE_STATUSES,
+  FEATURE_MEMBER_ROLES,
   FEATURE_REPO_ROLES,
   FEATURE_STATES,
   MAX_BRIEF_FIELD_LENGTH,
@@ -39,10 +39,10 @@ import {
 import { projectIdSchema } from "./sidebar.ts";
 
 export {
-  COCKPIT_REPO_ROLES,
   DECISION_AUTHORS,
   DECISION_STATUSES,
   DIFF_FILE_STATUSES,
+  FEATURE_MEMBER_ROLES,
   FEATURE_REPO_ROLES,
   FEATURE_STATES,
   MAX_BRIEF_FIELD_LENGTH,
@@ -105,9 +105,8 @@ export type DecisionStatus = z.infer<typeof decisionStatusSchema>;
 export const decisionAuthorSchema = z.enum(DECISION_AUTHORS);
 export type DecisionAuthor = z.infer<typeof decisionAuthorSchema>;
 
-export const cockpitRepoRoleSchema = z.enum(COCKPIT_REPO_ROLES);
-export type CockpitRepoRole = z.infer<typeof cockpitRepoRoleSchema>;
-export type FeatureMemberRole = CockpitRepoRole;
+export const featureMemberRoleSchema = z.enum(FEATURE_MEMBER_ROLES);
+export type FeatureMemberRole = z.infer<typeof featureMemberRoleSchema>;
 
 export const featureRepoRoleSchema = z.enum(FEATURE_REPO_ROLES);
 
@@ -145,7 +144,7 @@ export const featureMemberSchema = z.object({
   repositoryPath: z.string(),
   branch: z.string().nullable(),
   hostId: z.string(),
-  role: cockpitRepoRoleSchema.optional(),
+  role: featureMemberRoleSchema.optional(),
   parentDirectory: z.string().nullable().optional(),
 });
 export type FeatureMember = Readonly<z.infer<typeof featureMemberSchema>>;
@@ -212,7 +211,6 @@ export const featureMetaSchema = z.object({
   brief: featureBriefSchema,
   refs: z.array(featureRefSchema).readonly(),
   decisions: z.array(featureDecisionSchema).readonly(),
-  dispatchPolicy: featureDispatchPolicySchema.optional(),
 });
 export type FeatureMeta = Readonly<z.infer<typeof featureMetaSchema>>;
 
@@ -307,7 +305,7 @@ export type RepoSubmoduleStatus = Readonly<
 export const featureRepoGitStatusSchema = z.object({
   directory: z.string(),
   repository: z.string(),
-  role: cockpitRepoRoleSchema,
+  role: featureMemberRoleSchema,
   path: z.string(),
   branch: z.string().nullable(),
   upstream: z.string().nullable(),
@@ -359,7 +357,7 @@ export type DiffFileEntry = Readonly<z.infer<typeof diffFileEntrySchema>>;
 export const featureHealthRepoSchema = z.object({
   directory: z.string(),
   repository: z.string(),
-  role: cockpitRepoRoleSchema,
+  role: featureMemberRoleSchema,
   path: z.string(),
   branch: z.string().nullable(),
   clean: z.boolean(),

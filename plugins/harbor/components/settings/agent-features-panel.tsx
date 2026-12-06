@@ -10,7 +10,7 @@ import {
   SettingsToggle,
 } from "@/components/ui/settings-row";
 import { TruncateStart } from "@bb-ui/truncate-start";
-import { useFeatureCockpitMutations, useFeaturePresets } from "@/hooks/use-feature-cockpit";
+import { useFeatureGitMutations, useFeaturePresets } from "@/hooks/use-feature-git";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import {
   canonicalPresetName,
@@ -191,7 +191,7 @@ export function AgentFeaturesPanel({
   const [baseDraft, setBaseDraft] = useState(preferences.featureDefaultBase);
   const [copiedRoot, setCopiedRoot] = useState<string | null>(null);
   const presetsQuery = useFeaturePresets(true);
-  const { savePreset, deletePreset } = useFeatureCockpitMutations();
+  const { savePreset, deletePreset } = useFeatureGitMutations();
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [presetNameDraft, setPresetNameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);

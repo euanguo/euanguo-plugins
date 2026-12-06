@@ -344,7 +344,7 @@ describe("feature destruction keeps a retry handle", () => {
       rootPath: `${CONTAINER}/symlink-promo`,
       hostId: "host_1",
     });
-    store.adopt("env_ext", "f_sym");
+    store.adopt({ environmentId: "env_ext", featureId: "f_sym" });
     const calls: string[] = [];
     const contextNames: string[] = [];
     let releaseFirstWrite!: () => void;

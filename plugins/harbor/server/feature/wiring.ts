@@ -1,7 +1,7 @@
 /**
  * The feature half of the server's assembly, in one place.
  *
- * Features need a store, a host client and the project-source lookup, and the
+ * Features need stores, a host client and the project-source lookup, and the
  * agent tools need the same service the RPC uses. Keeping the assembly here
  * keeps the entry point about what it is for: the order things are created and
  * the one call that registers them.
@@ -16,8 +16,10 @@ import type {
   FeatureThreadSummaryRow,
 } from "../../lib/agent/tools-features.ts";
 import type { ThreadSpawnPort } from "../../lib/agent/tools-spawn.ts";
+import { resolveFeatureThreadMemberships } from "../../lib/domain/feature-membership.ts";
 import { buildDispatchBriefPrelude } from "../../lib/domain/feature-meta.ts";
 import { normalizeFeaturePath } from "../../lib/domain/features.ts";
+import { createFeatureDispatchStore } from "../../lib/stores/feature-dispatch-store.ts";
 import { createFeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import { createFeaturePresetStore } from "../../lib/stores/feature-preset-store.ts";
 import { createFeatureRepository } from "../../lib/stores/feature-repository.ts";
@@ -41,12 +43,20 @@ export function wireFeatures(input: {
   const { db, bb, worktreeHost, projectSource } = input;
   const store = createFeatureStore(db);
   const metaStore = createFeatureMetaStore(db);
+  const dispatchStore = createFeatureDispatchStore(db);
   const presets = createFeaturePresetStore(db);
-  const repository = createFeatureRepository(db, metaStore, undefined, store);
+  const repository = createFeatureRepository(
+    db,
+    metaStore,
+    undefined,
+    store,
+    dispatchStore,
+  );
   const service = createFeatureService({
     bb,
     store,
     metaStore,
+    dispatchStore,
     repository,
     host: worktreeHost,
     projectSource,
@@ -66,6 +76,7 @@ export function wireFeatures(input: {
 
   const agentPort: FeatureAgentPort = {
     locate: service.locate,
+    locateForThread: service.locateForThread,
     features: () => service.snapshot().features,
     membersOf: (featureId) =>
       service.snapshot().members.filter((member) => member.featureId === featureId),
@@ -99,7 +110,8 @@ export function wireFeatures(input: {
     renameMemberBranch: service.renameMemberBranch,
     upgradeReferenceRepo: service.upgradeReferenceRepo,
     reopen: (featureId) => service.reopen(featureId),
-    adopt: async (environmentId, featureId) => service.adopt(environmentId, featureId),
+    adopt: async ({ environmentId, featureId }) =>
+      service.adopt({ environmentId, featureId }),
     deleteFeature: (args) => service.remove(args),
     removeRepository: (args) =>
       service.removeRepository({
@@ -108,6 +120,7 @@ export function wireFeatures(input: {
         force: args.force,
       }),
     meta: (featureId) => service.meta(featureId),
+    dispatchPolicy: (featureId) => service.dispatchPolicy(featureId),
     setBrief: service.setBrief,
     addDecision: (args) =>
       service.addDecision({
@@ -130,21 +143,13 @@ export function wireFeatures(input: {
       );
       return feature === undefined ? null : { featureId: feature.id, name: feature.name };
     },
-    linkThread: async (featureId, threadId) => service.linkThread(threadId, featureId, "agent"),
+    linkThread: async ({ featureId, threadId }) =>
+      service.linkThread({ featureId, threadId, linkedBy: "agent" }),
     unlinkThread: async (threadId) => service.unlinkThread(threadId),
     listFeatureThreads: async (featureId) => {
       const snap = service.snapshot();
       const feature = snap.features.find((candidate) => candidate.id === featureId);
       if (feature === undefined) return [];
-      const members = snap.members
-        .filter((member) => member.featureId === featureId)
-        .map((member) => ({
-          member,
-          normalizedPath: normalizeFeaturePath(member.path),
-        }))
-        .sort((a, b) => b.normalizedPath.length - a.normalizedPath.length);
-      const normalizedRoot =
-        feature.rootPath === null ? null : normalizeFeaturePath(feature.rootPath);
       const [liveThreads, environments] = await Promise.all([
         bb.sdk.threads.list({ archived: false, limit: 200 }),
         bb.sdk.environments.list({ limit: 500 }),
@@ -152,47 +157,41 @@ export function wireFeatures(input: {
       const envPathById = new Map(
         environments.map((env) => [
           env.id,
-          typeof env.path === "string" && env.path.trim().length > 0
-            ? normalizeFeaturePath(env.path)
-            : null,
+          typeof env.path === "string" && env.path.trim().length > 0 ? env.path : null,
         ]),
       );
-      const isWithin = (base: string, candidate: string) =>
-        candidate === base || candidate.startsWith(`${base}/`);
 
-      const rows: (FeatureThreadSummaryRow & { readonly rank: number; readonly updatedAt: number })[] = [];
+      const memberships = resolveFeatureThreadMemberships({
+        feature,
+        members: snap.members,
+        adoptions: snap.adoptions,
+        threadLinks: snap.threadLinks,
+        threads: liveThreads.map((thread) => {
+          const envId =
+            "environmentId" in thread && typeof thread.environmentId === "string"
+              ? thread.environmentId
+              : null;
+          return {
+            id: thread.id,
+            parentThreadId:
+              typeof thread.parentThreadId === "string" ? thread.parentThreadId : null,
+            environmentId: envId,
+            environmentPath: envId === null ? null : (envPathById.get(envId) ?? null),
+            isHidden: "visibility" in thread && thread.visibility === "hidden",
+          };
+        }),
+      });
+
+      const rows: (FeatureThreadSummaryRow & {
+        readonly rank: number;
+        readonly updatedAt: number;
+      })[] = [];
       for (const thread of liveThreads) {
-        if ("visibility" in thread && thread.visibility === "hidden") continue;
-        const envId = "environmentId" in thread && typeof thread.environmentId === "string"
-          ? thread.environmentId
-          : null;
-        const envPath = envId === null ? null : (envPathById.get(envId) ?? null);
-
-        let origin: FeatureThreadSummaryRow["origin"] | null = null;
-        let location = "";
-        if (envPath !== null) {
-          const matchedMember = members.find((entry) =>
-            isWithin(entry.normalizedPath, envPath),
-          );
-          if (matchedMember !== undefined) {
-            origin = "member";
-            location = matchedMember.member.directory;
-          } else if (normalizedRoot !== null && isWithin(normalizedRoot, envPath)) {
-            origin = "root";
-            location = "Feature Root";
-          }
-        }
-        if (origin === null && envId !== null && snap.adoptions[envId] === featureId) {
-          origin = "adopted";
-          location = "Adopted";
-        }
-        if (origin === null && snap.threadLinks[thread.id] === featureId) {
-          origin = "linked";
-          location = "Linked";
-        }
-        if (origin === null) continue;
+        const membership = memberships.get(thread.id);
+        if (membership === undefined) continue;
 
         const hasPending = Boolean(thread.hasPendingInteraction);
+        const isUnread = "isUnread" in thread && Boolean(thread.isUnread);
         const status =
           thread.status === "error"
             ? "failed"
@@ -202,7 +201,9 @@ export function wireFeatures(input: {
                   thread.status === "starting" ||
                   thread.status === "pending"
                 ? "working"
-                : "idle";
+                : isUnread
+                  ? "unread"
+                  : "idle";
         const rank =
           status === "failed"
             ? 0
@@ -210,7 +211,17 @@ export function wireFeatures(input: {
               ? 1
               : status === "working"
                 ? 2
-                : 3;
+                : status === "unread"
+                  ? 3
+                  : 4;
+        const location =
+          membership.origin === "member"
+            ? (membership.directory ?? "Repository")
+            : membership.origin === "root"
+              ? "Feature Root"
+              : membership.origin === "adopted"
+                ? "Adopted"
+                : "Linked";
         const title =
           (typeof thread.title === "string" && thread.title.trim()) ||
           (typeof thread.titleFallback === "string" && thread.titleFallback.trim()) ||
@@ -220,7 +231,7 @@ export function wireFeatures(input: {
           title,
           status,
           location,
-          origin,
+          origin: membership.origin,
           parentThreadId:
             typeof thread.parentThreadId === "string" ? thread.parentThreadId : null,
           rank,
@@ -236,6 +247,7 @@ export function wireFeatures(input: {
 
   const spawnPort: ThreadSpawnPort = {
     locate: agentPort.locate,
+    locateForThread: agentPort.locateForThread,
     locateFeatureById: (featureId) => {
       const snap = service.snapshot();
       const feature = snap.features.find((candidate) => candidate.id === featureId);
@@ -261,7 +273,9 @@ export function wireFeatures(input: {
           }) ?? "",
       };
     },
+    dispatchFeatureThread: (args) => service.dispatchThread(args),
     threadPath: agentPort.threadPath,
+    threadEnvironmentId: agentPort.threadEnvironmentId,
     environment: async (environmentId) => {
       const environment = await bb.sdk.environments.get({ environmentId });
       return {

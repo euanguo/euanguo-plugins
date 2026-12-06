@@ -7,12 +7,22 @@ import { z } from "zod";
 import type { FeatureDispatchPolicy } from "../domain/feature-meta.ts";
 import { featureRootParent } from "../domain/feature-root.ts";
 import type { Feature, FeatureMember } from "../domain/features.ts";
+import { describeActionError } from "../domain/rpc-error.ts";
 import type { SpawnEnvironment, SpawnThreadInput } from "./actions.ts";
 import { quoteName } from "./instructions.ts";
 import type { AgentToolRegistry } from "./toolkit.ts";
 
 export interface ThreadSpawnPort {
   readonly locate: (path: string | null) => {
+    readonly feature: Feature;
+    readonly members: readonly FeatureMember[];
+    readonly inRoot: boolean;
+  } | null;
+  readonly locateForThread?: (context: {
+    readonly threadId?: string | null;
+    readonly environmentId?: string | null;
+    readonly path?: string | null;
+  }) => {
     readonly feature: Feature;
     readonly members: readonly FeatureMember[];
     readonly inRoot: boolean;
@@ -25,7 +35,20 @@ export interface ThreadSpawnPort {
     readonly policy: FeatureDispatchPolicy;
     readonly briefPrelude: string;
   } | null;
+  readonly dispatchFeatureThread?: (args: {
+    readonly featureId: string;
+    readonly directory?: string | null;
+    readonly prompt: string;
+    readonly title?: string | null;
+    readonly parentThreadId?: string | null;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+    readonly reasoningLevel?: string | null;
+    readonly attachBrief?: boolean;
+    readonly projectIdOverride?: string | null;
+  }) => Promise<{ readonly threadId: string; readonly targetPath: string }>;
   readonly threadPath: (threadId: string) => Promise<string | null>;
+  readonly threadEnvironmentId?: (threadId: string) => Promise<string | null>;
   readonly environment: (
     environmentId: string,
   ) => Promise<{ path: string | null; projectId: string; hostId: string } | null>;
@@ -114,6 +137,43 @@ export function registerSpawnTool(
       },
       context,
     ) {
+      if (environment_id === undefined && port.dispatchFeatureThread) {
+        const targetFeatureId =
+          feature_id ??
+          (await resolveFeatureIdForSpawn(port, context.threadId));
+        if (targetFeatureId === null) {
+          return "This thread is not running inside or linked to a feature. Pass feature_id or environment_id to choose where the new thread starts.";
+        }
+        let projectIdOverride: string | null = null;
+        if (project !== undefined) {
+          const resolved = await port.resolveProject(project);
+          if (resolved === null) {
+            return `No project matches ${quoteName(project)}. Pass an exact name or id.`;
+          }
+          projectIdOverride = resolved.id;
+        }
+        try {
+          const dispatched = await port.dispatchFeatureThread({
+            featureId: targetFeatureId,
+            directory: folder ?? null,
+            prompt,
+            title: title ?? null,
+            parentThreadId: as_child !== false ? context.threadId : null,
+            providerId: provider_id ?? null,
+            model: model ?? null,
+            reasoningLevel: reasoning_level ?? null,
+            ...(include_brief === undefined ? {} : { attachBrief: include_brief }),
+            projectIdOverride,
+          });
+          return [
+            `Started ${dispatched.threadId}${title === undefined ? "" : ` (${quoteName(title)})`} in ${dispatched.targetPath}.`,
+            as_child ? "It is a child of this thread." : "It is a top-level thread.",
+          ].join(" ");
+        } catch (error) {
+          return describeActionError(error);
+        }
+      }
+
       const environment =
         environment_id === undefined
           ? await featureEnvironment(port, context.threadId, feature_id, folder)
@@ -193,6 +253,20 @@ async function environmentOf(
   };
 }
 
+async function resolveFeatureIdForSpawn(
+  port: ThreadSpawnPort,
+  threadId: string,
+): Promise<string | null> {
+  const [path, environmentId] = await Promise.all([
+    port.threadPath(threadId).catch(() => null),
+    port.threadEnvironmentId?.(threadId).catch(() => null) ?? Promise.resolve(null),
+  ]);
+  const located = port.locateForThread
+    ? port.locateForThread({ threadId, environmentId, path })
+    : port.locate(path);
+  return located?.feature.id ?? null;
+}
+
 async function featureEnvironment(
   port: ThreadSpawnPort,
   threadId: string,
@@ -202,7 +276,15 @@ async function featureEnvironment(
   const located =
     explicitFeatureId !== undefined
       ? (port.locateFeatureById?.(explicitFeatureId) ?? null)
-      : port.locate(await port.threadPath(threadId));
+      : await (async () => {
+          const [path, environmentId] = await Promise.all([
+            port.threadPath(threadId).catch(() => null),
+            port.threadEnvironmentId?.(threadId).catch(() => null) ?? Promise.resolve(null),
+          ]);
+          return port.locateForThread
+            ? port.locateForThread({ threadId, environmentId, path })
+            : port.locate(path);
+        })();
   if (located === null || located.feature.hostId === null) {
     return {
       error:

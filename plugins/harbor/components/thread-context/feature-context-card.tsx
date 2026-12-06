@@ -8,8 +8,8 @@ import {
 
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
-import { useFeatureGitStatus } from "@/hooks/use-feature-cockpit";
-import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
+import { useFeatureGitStatus } from "@/hooks/use-feature-git";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-membership";
 
 interface FeatureSummaryViewModel {
   readonly featureLabel: string;

@@ -58,28 +58,37 @@ tab clicks launch optimistic compositor-only Web Animations API keyframes
 immediately and hand off `document.timeline` `startTime` plus per-workspace
 scroll offset across host header remounts.
 
-**Feature Hub** is the single multi-repo Space orchestration cockpit with five
-tabs: **Threads** (Space orchestration board with 4-state triage strip,
-`Next needs you` jump, **Status / Repo** lane grouping, inline stay-and-fan-out
-**+ Dispatch**, external thread **+ Link**, live semantic subtitles, and bottom
-**Delivery Pulse**), **Overview** (brief, **Dispatch Defaults**, external
-references, park/wake), **Changes** (a cross-repo **Delivery Matrix** with repo
-status, active thread badges linking back to `Threads`, clean-repo batch push,
-and handoff), **Repos** (writable worktrees with quick **Dispatch** trigger and
-read-only `ref` symlinks), and **Decisions** (append-only log with draft
-confirmation). Opening Feature Hub without an explicit section lands on
-**Decisions** when unconfirmed drafts wait, else **Threads** when the feature
-has conversations, else **Overview**. Per-repo staging, diff inspection, and
-commits remain on bb's native git surface rather than being reimplemented inside
-Harbor.
+**Feature Hub** is the single multi-repo orchestration workbench with three
+focused tabs: **Threads** (feature thread board with urgent `Needs you` and
+`Draft decisions` banners, compact status filters, **Status / Repo** lane
+grouping, inline stay-and-fan-out **+ Dispatch** with `Save as feature default`,
+external thread **+ Link**, live semantic subtitles, and hover `Stop` /
+`Settle` / `Unlink` actions), **Delivery** (responsive cross-repo **Delivery
+Matrix** that switches between stacked narrow-dock cards and a full 6-column
+table, active thread chips linking back to `Threads`, clean-repo batch push,
+collapsible **+ Add repo** for writable worktrees, read-only `ref` symlinks, and
+presets, plus **Linked Workspaces** showing real checkout diffs and one-click
+`Adopt`), and **Brief** (pending draft decision confirmation at top, read-only
+requirement summary with inline **Edit**, external links & tickets, and
+append-only decision log). Feature-level lifecycle actions (Park/Wake, Rename,
+Finish/Reopen, Copy folder / `.code-workspace`, Delete) live in the header `⋯`
+menu. Opening Feature Hub without an explicit section lands on **Threads** when
+`Needs you` waits, else **Brief** when unconfirmed draft decisions wait, else
+**Threads**. Per-repo staging, diff inspection, and commits remain on bb's
+native git surface rather than being reimplemented inside Harbor.
 
-External threads linked via `feature_thread_links` stay in place inside the
-**Projects** tree (preserving Filesystem derived ownership) with a lightweight
-Feature pill linking to Feature Hub, while appearing on the feature's **Threads**
-board (`Linked · <project>` chip with 1-click unlink) and rolling up into the
-feature's attention counts. Per-feature dispatch defaults
+Thread-to-feature resolution uses one canonical 4-tier resolver
+(`lib/domain/feature-membership.ts`: member path > root path > adopted worktree
+> linked thread) shared across the sidebar, Feature Hub, parked auto-wake, and
+agent `insideFeature` scoping. External threads linked via
+`feature_thread_links` stay in place inside the **Projects** tree (preserving
+Filesystem derived ownership) with a lightweight Feature pill linking to
+Feature Hub, while appearing in the feature's **Threads** board, its expanded
+sidebar `Linked threads (N)` section, and its attention/activity rollups.
+Per-feature dispatch defaults live in a dedicated `FeatureDispatchStore`
 (`feature_dispatch_policies`: default provider, model, reasoning level, and
-`autoAttachBrief`) apply to both UI `+ Dispatch` and `harbor_thread_spawn`.
+`autoAttachBrief`) and apply consistently to both UI `+ Dispatch` and
+`harbor_thread_spawn`.
 
 Inside the **Features** surface, Feature rows represent the orchestrator root
 folder rather than repeating it as a synthetic child row: clicking any Active or
@@ -143,10 +152,11 @@ Harbor converges client initialization, realtime transport, and browser
 packaging around a strict backend/frontend split:
 
 - **Converged RPC & realtime surface**: `server/contract.ts` consolidates
-  domain operations into 23 top-level RPC endpoints (down from 87), and
-  `lib/realtime-channels.ts` broadcasts over 3 coarse domain channels
-  (`harbor:sidebar`, `harbor:config`, `harbor:features`) instead of 11 separate
-  channels.
+  domain operations into 24 top-level RPC endpoints (down from 87), including
+  `featureThreads` for thread link/unlink, dispatch, and dispatch policy
+  updates, and `lib/realtime-channels.ts` broadcasts over 3 coarse domain
+  channels (`harbor:sidebar`, `harbor:config`, `harbor:features`) instead of 11
+  separate channels.
 - **Single cold-start store & leader election**: `useHarborStore`
   (`lib/ui/harbor-store.ts`, `hooks/use-harbor-store.ts`) deduplicates
   multi-slot initialization into at most 2 cold-start RPCs
@@ -184,9 +194,9 @@ defaulting to **`read-only`**:
   contributes `null` system instructions.
 - **`read-only`** *(default)*: exposes only read-only inspection tools
   (`harbor_sidebar_map`, `harbor_feature_list`, plus `harbor_feature_brief` —
-  including dispatch defaults and active Space thread fleet — and
-  `harbor_feature_git_status` inside feature folders or linked threads) with
-  compact sidebar context kept under 1,000 tokens.
+  including dispatch defaults and active feature thread list — and
+  `harbor_feature_git_status` inside feature folders, adopted worktrees, or
+  linked threads) with compact sidebar context kept under 1,000 tokens.
 - **`full`**: enables all 10 consolidated Harbor tools, adding
   `harbor_feature_meta`, `harbor_feature_repos`, `harbor_feature_lifecycle`
   (including `link_thread` / `unlink_thread`), `harbor_sidebar_organize`,

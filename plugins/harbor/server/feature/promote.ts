@@ -153,7 +153,7 @@ export function createFeaturePromoter(input: {
     }
 
     // Preserve all existing conversations in the promoted environment.
-    store.adopt(environment.id, feature.id);
+    store.adopt({ environmentId: environment.id, featureId: feature.id });
 
     // Expose a directory entry inside the feature root pointing to the promoted
     // worktree so multi-repo agents can access it cleanly from `rootPath`.

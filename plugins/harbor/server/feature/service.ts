@@ -13,14 +13,19 @@ import {
   normalizePath,
   reservedWorkspaceReason,
 } from "../../lib/domain/feature-root.ts";
-import { buildDispatchBriefPrelude } from "../../lib/domain/feature-meta.ts";
 import {
-  featureForPath,
+  buildDispatchBriefPrelude,
+  readDispatchPolicyInput,
+  type FeatureDispatchPolicy,
+} from "../../lib/domain/feature-meta.ts";
+import { resolveThreadFeatureMembership } from "../../lib/domain/feature-membership.ts";
+import {
   isFeatureRoot,
   normalizeFeaturePath,
   type Feature,
 } from "../../lib/domain/features.ts";
 import { FEATURES_CHANNEL } from "../../lib/realtime-channels.ts";
+import type { FeatureDispatchStore } from "../../lib/stores/feature-dispatch-store.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
@@ -55,11 +60,13 @@ export function createFeatureService(input: {
   readonly bb: BbPluginApi;
   readonly store: FeatureStore;
   readonly metaStore: FeatureMetaStore;
+  readonly dispatchStore?: FeatureDispatchStore;
   readonly repository: FeatureRepository;
   readonly host: FeatureHost;
   readonly projectSource: (projectId: string) => Promise<{ path: string; hostId: string } | null>;
 }) {
   const { bb, store, metaStore, repository, host, projectSource } = input;
+  const dispatchStore = input.dispatchStore ?? repository.dispatch;
   const invalidate = (tags: readonly string[]) => {
     if (tags.length > 0) bb.rpc?.experimental_invalidate?.(tags);
   };
@@ -73,7 +80,7 @@ export function createFeatureService(input: {
     features: initialFeatures,
     adoptions: store.adoptions(),
     threadLinks: store.threadLinks(),
-    dispatchPolicies: metaStore.dispatchPolicies(initialFeatures.map((f) => f.id)),
+    dispatchPolicies: dispatchStore.getMany(initialFeatures.map((f) => f.id)),
     members: [],
     refLinks: repository.refLinks.list(),
     homeProjects: {},
@@ -152,6 +159,7 @@ export function createFeatureService(input: {
     bb,
     store,
     metaStore,
+    dispatchStore,
     repository,
     projectSource,
     call,
@@ -218,14 +226,31 @@ export function createFeatureService(input: {
       cached = { ...cached, meta: { ...cached.meta, [featureId]: summary } };
       invalidate(["features", `feature:${featureId}`]);
     },
-    setPolicyCache: (featureId, policy) => {
-      cached = {
-        ...cached,
-        dispatchPolicies: { ...cached.dispatchPolicies, [featureId]: policy },
-      };
-      invalidate(["features", `feature:${featureId}`]);
-    },
   });
+
+  const dispatchPolicy = (featureId: string): FeatureDispatchPolicy => {
+    requireFeature(featureId);
+    return dispatchStore.get(featureId);
+  };
+
+  const setDispatchPolicy = async (
+    featureId: string,
+    policyInput: Parameters<typeof readDispatchPolicyInput>[0],
+  ): Promise<FeatureDispatchPolicy> => {
+    requireFeature(featureId);
+    const parsed = readDispatchPolicyInput(policyInput);
+    if (!dispatchStore.set(featureId, parsed)) {
+      throw new FeatureError("That dispatch policy could not be saved.", "unavailable");
+    }
+    const saved = dispatchStore.get(featureId);
+    cached = {
+      ...cached,
+      dispatchPolicies: { ...cached.dispatchPolicies, [featureId]: saved },
+    };
+    invalidate(["features", `feature:${featureId}`]);
+    publish();
+    return saved;
+  };
 
   let disposed = false;
   let primeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -297,20 +322,23 @@ export function createFeatureService(input: {
       publish();
       return true;
     },
-    adopt: (environmentId: string, featureId: string | null) => {
-      const ok = store.adopt(environmentId, featureId);
+    adopt: (input: {
+      readonly featureId: string | null;
+      readonly environmentId: string;
+    }) => {
+      const ok = store.adopt(input);
       if (ok) {
         cached = { ...cached, adoptions: store.adoptions() };
         publish();
       }
       return ok;
     },
-    linkThread: (
-      threadId: string,
-      featureId: string,
-      linkedBy: "user" | "agent" = "user",
-    ) => {
-      const ok = store.linkThread(threadId, featureId, linkedBy);
+    linkThread: (input: {
+      readonly featureId: string;
+      readonly threadId: string;
+      readonly linkedBy?: "user" | "agent";
+    }) => {
+      const ok = store.linkThread(input);
       if (ok) {
         cached = { ...cached, threadLinks: store.threadLinks() };
         publish();
@@ -325,9 +353,11 @@ export function createFeatureService(input: {
       }
       return ok;
     },
+    dispatchPolicy,
+    setDispatchPolicy,
     dispatchThread: async (args: {
       readonly featureId: string;
-      readonly folder?: string | null;
+      readonly directory?: string | null;
       readonly prompt: string;
       readonly title?: string | null;
       readonly parentThreadId?: string | null;
@@ -335,7 +365,8 @@ export function createFeatureService(input: {
       readonly model?: string | null;
       readonly reasoningLevel?: string | null;
       readonly attachBrief?: boolean;
-    }): Promise<{ readonly threadId: string }> => {
+      readonly projectIdOverride?: string | null;
+    }): Promise<{ readonly threadId: string; readonly targetPath: string }> => {
       const feature = requireFeature(args.featureId);
       if (feature.state === "archived") {
         throw new FeatureError("Cannot dispatch a thread into an archived feature.", "invalid");
@@ -349,36 +380,44 @@ export function createFeatureService(input: {
       }
 
       let targetPath = feature.rootPath;
-      const folder = args.folder?.trim() ?? "";
-      if (folder.length > 0) {
+      const directory = args.directory?.trim() ?? "";
+      if (directory.length > 0) {
         let members = membersOf(feature.id);
         if (members.length === 0) {
           await refresh().catch(() => undefined);
           members = membersOf(feature.id);
         }
-        const member = members.find((candidate) => candidate.directory === folder);
+        const member = members.find((candidate) => candidate.directory === directory);
         if (member === undefined) {
-          throw new FeatureError(`Repository folder "${folder}" was not found in "${feature.name}".`, "not-found");
+          throw new FeatureError(
+            members.length === 0
+              ? `"${feature.name}" has no repositories yet. Add one first, or omit directory to start in the feature folder.`
+              : `Repository folder "${directory}" was not found in "${feature.name}".`,
+            "not-found",
+          );
         }
         if (member.role === "ref") {
           throw new FeatureError(
-            `"${folder}" is a read-only reference repository. Dispatch into the Feature Root or a writable worktree instead.`,
+            `"${directory}" is a read-only reference repository. Dispatch into the Feature Root or a writable worktree instead.`,
             "invalid",
           );
         }
         targetPath = member.path;
       }
 
-      const containerPath = featureRootParent(feature.rootPath);
-      const containerKey = normalizeFeaturePath(containerPath);
-      let projectId: string | null = cached.homeProjects[containerKey] ?? null;
+      let projectId: string | null = args.projectIdOverride?.trim() || null;
       if (projectId === null) {
-        projectId = await homeProjectOf(feature.hostId, containerPath);
-        if (projectId !== null) {
-          cached = {
-            ...cached,
-            homeProjects: { ...cached.homeProjects, [containerKey]: projectId },
-          };
+        const containerPath = featureRootParent(feature.rootPath);
+        const containerKey = normalizeFeaturePath(containerPath);
+        projectId = cached.homeProjects[containerKey] ?? null;
+        if (projectId === null) {
+          projectId = await homeProjectOf(feature.hostId, containerPath);
+          if (projectId !== null) {
+            cached = {
+              ...cached,
+              homeProjects: { ...cached.homeProjects, [containerKey]: projectId },
+            };
+          }
         }
       }
       if (projectId === null) {
@@ -388,7 +427,7 @@ export function createFeatureService(input: {
         );
       }
 
-      const policy = metaStore.dispatchPolicy(feature.id);
+      const policy = dispatchStore.get(feature.id);
       const providerId =
         args.providerId?.trim() || policy.defaultProvider || undefined;
       const model = args.model?.trim() || policy.defaultModel || undefined;
@@ -429,7 +468,7 @@ export function createFeatureService(input: {
       if (!spawned.id) {
         throw new FeatureError("bb did not return a thread id.", "unavailable");
       }
-      return { threadId: spawned.id };
+      return { threadId: spawned.id, targetPath };
     },
     ...metaService,
     park: parkController.park,
@@ -448,16 +487,41 @@ export function createFeatureService(input: {
     },
     promoteToFeature: promoter.promoteToFeature,
     ...gitOps,
-    locate: (path: string | null) => {
-      const feature = featureForPath(
-        cached.features.filter((candidate) => candidate.state !== "archived"),
-        path,
-      );
-      if (feature === null) return null;
+    locateForThread: (context: {
+      readonly threadId?: string | null;
+      readonly environmentId?: string | null;
+      readonly path?: string | null;
+    }) => {
+      const match = resolveThreadFeatureMembership({
+        threadId: context.threadId ?? null,
+        environmentId: context.environmentId ?? null,
+        environmentPath: context.path ?? null,
+        features: cached.features,
+        members: cached.members,
+        adoptions: cached.adoptions,
+        threadLinks: cached.threadLinks,
+      });
+      if (match === null) return null;
       return {
-        feature,
-        members: membersOf(feature.id),
-        inRoot: isFeatureRoot(feature, path),
+        feature: match.feature,
+        members: membersOf(match.feature.id),
+        inRoot: match.origin === "root" || isFeatureRoot(match.feature, context.path ?? null),
+        origin: match.origin,
+      };
+    },
+    locate: (path: string | null) => {
+      const match = resolveThreadFeatureMembership({
+        environmentPath: path,
+        features: cached.features,
+        members: cached.members,
+        adoptions: cached.adoptions,
+        threadLinks: cached.threadLinks,
+      });
+      if (match === null) return null;
+      return {
+        feature: match.feature,
+        members: membersOf(match.feature.id),
+        inRoot: isFeatureRoot(match.feature, path),
       };
     },
   };

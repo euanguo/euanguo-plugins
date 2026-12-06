@@ -286,27 +286,31 @@ describe("Harbor 2.0 UI Cockpit logic and integrations", () => {
     assert.deepEqual(idleSettleableTabIds(tabs, "t_cur"), ["t_idle", "t_stale"]);
   });
 
-  it("normalizes Hub sections and builds explicit featureId target keys for 0-thread and parked features", () => {
-    assert.equal(resolveHubSection(undefined), "overview");
-    assert.equal(resolveHubSection("invalid", "repos"), "repos");
-    assert.equal(resolveHubSection("changes"), "changes");
-    assert.equal(resolveHubSection("decisions"), "decisions");
+  it("normalizes Hub sections (including legacy aliases) and builds explicit featureId target keys", () => {
+    assert.equal(resolveHubSection(undefined), "threads");
+    assert.equal(resolveHubSection("invalid", "delivery"), "delivery");
+    assert.equal(resolveHubSection("changes"), "delivery");
+    assert.equal(resolveHubSection("repos"), "delivery");
+    assert.equal(resolveHubSection("overview"), "brief");
+    assert.equal(resolveHubSection("decisions"), "brief");
+    assert.equal(resolveHubSection("delivery"), "delivery");
+    assert.equal(resolveHubSection("brief"), "brief");
 
     const zeroThreadKey = buildHubTargetKey({
       featureId: "feat_zero",
-      section: "repos",
+      section: "delivery",
       directory: "acme-app",
     });
     const parkedKey = buildHubTargetKey({
       featureId: "feat_parked",
-      section: "overview",
+      section: "brief",
       directory: null,
     });
     assert.notEqual(zeroThreadKey, parkedKey);
     assert.equal(
       buildHubTargetKey({
         featureId: "feat_zero",
-        section: "repos",
+        section: "delivery",
         directory: "acme-app",
         targetSeq: 2,
       }) !== zeroThreadKey,

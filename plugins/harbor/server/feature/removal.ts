@@ -303,7 +303,7 @@ export function createFeatureRemoval(input: {
         feature.hostId,
         PROBE_TIMEOUT_MS,
       );
-      store.adopt(adoptedEnvId, null);
+      store.adopt({ environmentId: adoptedEnvId, featureId: null });
       await refresh();
       await writeContext(feature, membersOf(feature.id));
       publish();

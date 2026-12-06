@@ -1,20 +1,20 @@
 import {
-  featureForPath,
-  type Feature,
-  type FeatureAssignment,
+  resolveHubSection,
+  resolveThreadFeatureMembership,
+  type FeatureHubSection,
+} from "../../lib/domain/feature-membership.ts";
+import type {
+  Feature,
+  FeatureAssignment,
+  FeatureMember,
 } from "../../lib/domain/features.ts";
+
+export { resolveHubSection, type FeatureHubSection };
 
 export const FEATURE_HUB_TAB_ID = "feature-hub";
 
-export type FeatureHubSection =
-  | "threads"
-  | "overview"
-  | "changes"
-  | "repos"
-  | "decisions";
-
 export type FeatureHubTabTarget = {
-  readonly section: FeatureHubSection;
+  readonly section?: FeatureHubSection;
   readonly directory: string | null;
 };
 
@@ -44,23 +44,16 @@ export function hubDirectoryForWorkspace(input: {
   return base.length > 0 ? base : input.label;
 }
 
-const SECTIONS = new Set<string>([
+const ACCEPTED_SECTIONS = new Set<string>([
   "threads",
+  "delivery",
+  "brief",
+  // Legacy 5-tab deep-link strings mapped cleanly via `resolveHubSection`.
   "overview",
   "changes",
   "repos",
   "decisions",
 ]);
-
-/** Normalizes an optional Hub section with an explicit fallback. */
-export function resolveHubSection(
-  value: unknown,
-  fallback: FeatureHubSection = "overview",
-): FeatureHubSection {
-  return typeof value === "string" && SECTIONS.has(value)
-    ? (value as FeatureHubSection)
-    : fallback;
-}
 
 /** Builds a stable deduplication key for incoming Feature Hub deep-link targets. */
 export function buildHubTargetKey(input: {
@@ -82,7 +75,10 @@ export const FEATURE_HUB_TAB_REF = {
         return false;
       }
       const record = value as Record<string, unknown>;
-      if (typeof record.section !== "string" || !SECTIONS.has(record.section)) {
+      if (
+        record.section !== undefined &&
+        (typeof record.section !== "string" || !ACCEPTED_SECTIONS.has(record.section))
+      ) {
         return false;
       }
       if (
@@ -98,40 +94,27 @@ export const FEATURE_HUB_TAB_REF = {
 };
 
 /**
- * Resolves which active or parked Harbor feature owns a thread pane from its
- * environment path or adopted worktree assignment.
+ * Resolves which active or parked Harbor feature owns or includes a thread pane
+ * using Harbor's canonical 4-tier membership rules.
  */
 export function resolveThreadFeature(input: {
   readonly threadId?: string | null;
   readonly environmentId: string | null;
   readonly environmentPath: string | null;
   readonly features: readonly Feature[];
+  readonly members?: readonly FeatureMember[];
   readonly adoptions: FeatureAssignment;
   readonly threadLinks?: Readonly<Record<string, string>>;
 }): Feature | null {
-  const candidates = input.features.filter(
-    (feature) => feature.state !== "archived",
+  return (
+    resolveThreadFeatureMembership({
+      threadId: input.threadId ?? null,
+      environmentId: input.environmentId,
+      environmentPath: input.environmentPath,
+      features: input.features,
+      members: input.members,
+      adoptions: input.adoptions,
+      threadLinks: input.threadLinks,
+    })?.feature ?? null
   );
-  if (input.environmentPath !== null) {
-    const byPath = featureForPath(candidates, input.environmentPath);
-    if (byPath !== null) return byPath;
-  }
-  if (input.environmentId !== null) {
-    const adoptedId = input.adoptions[input.environmentId];
-    if (adoptedId !== undefined) {
-      const adopted = candidates.find((feature) => feature.id === adoptedId);
-      if (adopted !== undefined) return adopted;
-    }
-  }
-  if (
-    input.threadId !== undefined &&
-    input.threadId !== null &&
-    input.threadLinks !== undefined
-  ) {
-    const linkedId = input.threadLinks[input.threadId];
-    if (linkedId !== undefined) {
-      return candidates.find((feature) => feature.id === linkedId) ?? null;
-    }
-  }
-  return null;
 }

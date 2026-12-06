@@ -62,9 +62,9 @@ describe("feature store", () => {
     const { db, store } = createStore();
     try {
       store.create({ ...base, id: "f_a", name: "A", slug: "a1" });
-      assert.equal(store.adopt("env_1", "f_a"), true);
+      assert.equal(store.adopt({ environmentId: "env_1", featureId: "f_a" }), true);
       assert.deepEqual(store.adoptions(), { env_1: "f_a" });
-      assert.equal(store.adopt("env_1", "f_missing"), false);
+      assert.equal(store.adopt({ environmentId: "env_1", featureId: "f_missing" }), false);
       assert.equal(store.remove("f_a"), true);
       assert.deepEqual(store.adoptions(), {});
     } finally {

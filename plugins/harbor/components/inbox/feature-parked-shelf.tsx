@@ -56,7 +56,7 @@ function ParkedFeatureRow({
             key: "open-hub",
             icon: "Layers" as const,
             label: "Open Feature Hub",
-            onSelect: () => actions.onOpenHub(feature.id, "overview"),
+            onSelect: () => actions.onOpenHub(feature.id),
           },
         ]
       : []),
@@ -123,7 +123,7 @@ function ParkedFeatureRow({
               <RowActionButton
                 label={`Open Feature Hub for ${feature.name}`}
                 icon="Layers"
-                onClick={() => actions.onOpenHub(feature.id, "overview")}
+                onClick={() => actions.onOpenHub(feature.id)}
               />
             ) : null}
             <RowActionButton

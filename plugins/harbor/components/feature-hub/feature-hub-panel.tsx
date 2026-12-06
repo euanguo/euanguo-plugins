@@ -1,19 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_useFixedTabTarget as useFixedTabTarget,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
   type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 
-import { FeatureHubChanges } from "@/components/feature-hub/feature-hub-changes";
-import { FeatureHubDecisions } from "@/components/feature-hub/feature-hub-decisions";
-import { FeatureHubOverview } from "@/components/feature-hub/feature-hub-overview";
-import { FeatureHubRepos } from "@/components/feature-hub/feature-hub-repos";
-import {
-  FeatureHubThreads,
-  useFeatureSpaceBoardData,
-} from "@/components/feature-hub/feature-hub-threads";
+import { FeatureHubBrief } from "@/components/feature-hub/feature-hub-brief";
+import { FeatureHubDelivery } from "@/components/feature-hub/feature-hub-delivery";
+import { FeatureHubThreads } from "@/components/feature-hub/feature-hub-threads";
 import {
   FEATURE_HUB_TAB_REF,
   buildHubTargetKey,
@@ -21,19 +17,44 @@ import {
   type FeatureHubSection,
   type FeatureHubTabTarget,
 } from "@/components/feature-hub/hub-tab-ref";
+import { useFeatureThreadBoard } from "@/components/feature-hub/use-feature-thread-board";
 import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
+import { RenameDialog } from "@/components/inbox/rename-dialog";
+import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
 import { Icon } from "@bb-ui/icon";
-import { useFeatureGitStatus } from "@/hooks/use-feature-cockpit";
+import { useFeatureGitStatus } from "@/hooks/use-feature-git";
 import { useFeatures } from "@/hooks/use-harbor-mutations";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
-import {
-  resolveDefaultHubSection,
-  type SpaceBoardGrouping,
-  type SpaceThreadFilter,
-} from "@/lib/domain/feature-space-board";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-membership";
+import type { FeatureMeta } from "@/lib/domain/feature-meta";
+import type {
+  FeatureThreadFilter,
+  FeatureThreadGrouping,
+} from "@/lib/domain/feature-thread-board";
+import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/utils";
 import { useWorkspaceChangeCounts } from "@/lib/ui/workspace-change-counts";
 import { useWorkspacePullRequests } from "@/lib/ui/workspace-pull-requests";
+
+const FeatureParkDialog = lazy(() =>
+  import("@/components/inbox/feature-park-dialog").then((m) => ({
+    default: m.FeatureParkDialog,
+  })),
+);
+const FeatureEndDialog = lazy(() =>
+  import("@/components/inbox/feature-end-dialog").then((m) => ({
+    default: m.FeatureEndDialog,
+  })),
+);
+
+type HubHeaderActionDialog = "rename" | "park" | "finish" | "delete" | null;
 
 export interface FeatureHubContentProps {
   readonly featureId: string;
@@ -62,13 +83,8 @@ export function FeatureHubContent({
     () => api.members.filter((member) => member.featureId === featureId),
     [api.members, featureId],
   );
-  const refLinks = useMemo(
-    () => api.refLinks.filter((link) => link.featureId === featureId),
-    [api.refLinks, featureId],
-  );
 
-  // Collect environment IDs associated with this feature (workspaces + linked threads)
-  // so Threads cards show live PR chips and +/- diff badges without querying unrelated repos.
+  // Single PR + diff subscription covering both feature workspaces and linked threads.
   const featureEnvIds = useMemo(() => {
     const ids = new Set<string>();
     const workspaces = workspaceIndex.byFeature?.get(featureId) ?? [];
@@ -87,14 +103,19 @@ export function FeatureHubContent({
   const workspacePullRequests = useWorkspacePullRequests(featureEnvIds);
   const workspaceChanges = useWorkspaceChangeCounts(featureEnvIds);
 
-  const [threadFilter, setThreadFilter] = useState<SpaceThreadFilter>("all");
-  const [threadGrouping, setThreadGrouping] = useState<SpaceBoardGrouping>("status");
+  const [threadFilter, setThreadFilter] = useState<FeatureThreadFilter>("active");
+  const [threadGrouping, setThreadGrouping] = useState<FeatureThreadGrouping>("status");
   const [threadDirectoryFilter, setThreadDirectoryFilter] = useState<string | null>(null);
   const [dispatchRequest, setDispatchRequest] = useState<
     { readonly directory: string; readonly seq: number } | null
   >(null);
+  const [headerDialog, setHeaderDialog] = useState<HubHeaderActionDialog>(null);
+  const [fullMeta, setFullMeta] = useState<FeatureMeta | null>(null);
+  const [metaNonce, setMetaNonce] = useState(0);
 
-  const board = useFeatureSpaceBoardData({
+  const reloadMeta = useCallback(() => setMetaNonce((n) => n + 1), []);
+
+  const board = useFeatureThreadBoard({
     feature,
     members,
     api,
@@ -106,10 +127,28 @@ export function FeatureHubContent({
     workspaceChanges,
   });
 
-  const meta = api.metaOf(featureId);
+  const metaSummary = api.metaOf(featureId);
+  const metaVersion = `${metaSummary.decisionCount}:${metaSummary.activeDecisionCount}:${metaSummary.draftCount}:${metaSummary.refCount}:${metaSummary.openQuestionCount}:${metaSummary.blockerCount}:${metaSummary.hasRequirement ? 1 : 0}:${metaSummary.acceptanceSet ? 1 : 0}:${metaSummary.lastDecisionAt ?? 0}`;
+
+  const { getMeta } = api;
+  useEffect(() => {
+    let cancelled = false;
+    void getMeta(featureId)
+      .then((loaded) => {
+        if (!cancelled) setFullMeta(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setFullMeta(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [featureId, getMeta, metaNonce, metaVersion]);
+
   const defaultSection = resolveDefaultHubSection({
-    draftCount: meta.draftCount,
-    threadCount: board?.counts.all ?? 0,
+    needsYouCount: board?.counts.needsYou ?? 0,
+    draftCount: metaSummary.draftCount,
+    threadCount: board?.counts.active ?? 0,
   });
 
   const [section, setSection] = useState<FeatureHubSection>(() =>
@@ -144,9 +183,10 @@ export function FeatureHubContent({
       prevFeatureIdRef.current = featureId;
       lastTargetKeyRef.current = nextKey;
       userPickedTabRef.current = initialSection !== undefined;
-      setThreadFilter("all");
+      setThreadFilter("active");
       setThreadDirectoryFilter(null);
       setDispatchRequest(null);
+      setHeaderDialog(null);
       setSection(
         initialSection !== undefined
           ? resolveHubSection(initialSection, defaultSection)
@@ -175,8 +215,6 @@ export function FeatureHubContent({
     }
   }, [defaultSection, featureId, initialDirectory, initialSection, targetSeq]);
 
-  // If threads/meta hydrate shortly after opening without an explicit initialSection,
-  // settle onto the computed default section once (never overriding an explicit tab click).
   useEffect(() => {
     if (initialSection === undefined && !userPickedTabRef.current) {
       setSection(defaultSection);
@@ -196,9 +234,14 @@ export function FeatureHubContent({
   }
 
   const gitSummary = gitStatusQuery.data ?? null;
-  const metaVersion = `${meta.decisionCount}:${meta.activeDecisionCount}:${meta.draftCount}:${meta.refCount}:${meta.openQuestionCount}:${meta.blockerCount}:${meta.hasRequirement ? 1 : 0}:${meta.acceptanceSet ? 1 : 0}:${meta.lastDecisionAt ?? 0}`;
-  const threadBadge = board?.counts.all ?? 0;
+  const activeThreadsCount = board?.counts.active ?? 0;
   const needsYouCount = board?.counts.needsYou ?? 0;
+  const dirtyLinkedCount =
+    board?.linkedWorkspaces.filter(
+      (ws) => ws.changes !== null && (ws.changes.insertions > 0 || ws.changes.deletions > 0),
+    ).length ?? 0;
+  const deliveryBadge = (gitSummary?.dirtyRepoCount ?? 0) + dirtyLinkedCount;
+
   const tabs: {
     readonly id: FeatureHubSection;
     readonly label: string;
@@ -209,56 +252,46 @@ export function FeatureHubContent({
     {
       id: "threads",
       label: "Threads",
-      badge: threadBadge,
+      badge: activeThreadsCount,
       warnBadge: needsYouCount > 0,
       badgeTitle:
         needsYouCount > 0
           ? `${needsYouCount} thread${needsYouCount === 1 ? "" : "s"} waiting for you or failed`
           : undefined,
     },
-    { id: "overview", label: "Overview" },
     {
-      id: "changes",
-      label: "Changes",
-      badge: gitSummary?.dirtyRepoCount ?? 0,
-    },
-    { id: "repos", label: "Repos", badge: members.length },
-    {
-      id: "decisions",
-      label: "Decisions",
-      badge:
-        meta.activeDecisionCount + meta.draftCount > 0
-          ? meta.activeDecisionCount + meta.draftCount
-          : meta.decisionCount,
-      warnBadge: meta.draftCount > 0,
+      id: "delivery",
+      label: "Delivery",
+      badge: deliveryBadge > 0 ? deliveryBadge : members.length,
+      warnBadge: deliveryBadge > 0,
       badgeTitle:
-        meta.draftCount > 0
-          ? `${meta.draftCount} draft decision${meta.draftCount === 1 ? "" : "s"} awaiting confirmation`
+        deliveryBadge > 0
+          ? `${deliveryBadge} dirty ${deliveryBadge === 1 ? "workspace" : "workspaces"}`
+          : `${members.length} attached ${members.length === 1 ? "repository" : "repositories"}`,
+    },
+    {
+      id: "brief",
+      label: "Brief",
+      badge:
+        metaSummary.draftCount > 0
+          ? metaSummary.draftCount
+          : metaSummary.activeDecisionCount,
+      warnBadge: metaSummary.draftCount > 0,
+      badgeTitle:
+        metaSummary.draftCount > 0
+          ? `${metaSummary.draftCount} draft ${metaSummary.draftCount === 1 ? "decision" : "decisions"} awaiting confirmation`
           : undefined,
     },
   ];
-
-  const refreshGit = () => {
-    void gitStatusQuery.refetch();
-  };
 
   const selectTab = (nextSection: FeatureHubSection) => {
     userPickedTabRef.current = true;
     setSection(nextSection);
   };
 
-  const openSection = (nextSection: FeatureHubSection, directory?: string | null) => {
-    userPickedTabRef.current = true;
-    setSection(nextSection);
-    if (directory) {
-      internalSeqRef.current += 1;
-      setRequestedDir({ directory, seq: internalSeqRef.current });
-    }
-  };
-
   const openThreadsForRepo = (directory: string) => {
     userPickedTabRef.current = true;
-    setThreadFilter("all");
+    setThreadFilter("active");
     setThreadDirectoryFilter(directory);
     setSection("threads");
   };
@@ -271,61 +304,204 @@ export function FeatureHubContent({
     setSection("threads");
   };
 
+  const codeWorkspacePath =
+    feature.rootPath === null
+      ? null
+      : `${feature.rootPath}/${feature.slug}.code-workspace`;
+
+  const statusBadgeText =
+    feature.state === "parked"
+      ? "Parked"
+      : feature.state === "archived"
+        ? "Finished"
+        : "Active";
+
+  const handleWake = () => {
+    void api
+      .unpark(feature.id)
+      .then(() => toast.success(`Woke "${feature.name}".`))
+      .catch((err: unknown) =>
+        toast.error(err instanceof Error ? err.message : "Could not wake feature."),
+      );
+  };
+
+  const handleReopen = () => {
+    void api
+      .reopen(feature.id)
+      .then(() => toast.success(`Reopened "${feature.name}".`))
+      .catch((err: unknown) =>
+        toast.error(err instanceof Error ? err.message : "Could not reopen feature."),
+      );
+  };
+
+  const featureActionsMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Feature actions for ${feature.name}`}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="MoreHorizontal" className="size-3.5" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        data-harbor-overlay="dialog-popover"
+        className={Z_DIALOG_POPOVER}
+      >
+        {feature.state === "parked" ? (
+          <>
+            <DropdownMenuItem onSelect={handleWake}>
+              <Icon name="Play" className="mr-2 size-3.5" aria-hidden />
+              Wake feature
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setHeaderDialog("park")}>
+              <Icon name="Clock" className="mr-2 size-3.5" aria-hidden />
+              Edit park settings…
+            </DropdownMenuItem>
+          </>
+        ) : feature.state === "archived" ? (
+          <DropdownMenuItem onSelect={handleReopen}>
+            <Icon name="Play" className="mr-2 size-3.5" aria-hidden />
+            Reopen feature
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onSelect={() => setHeaderDialog("park")}>
+            <Icon name="Clock" className="mr-2 size-3.5" aria-hidden />
+            Park feature…
+          </DropdownMenuItem>
+        )}
+
+        <DropdownMenuItem onSelect={() => setHeaderDialog("rename")}>
+          <Icon name="Edit" className="mr-2 size-3.5" aria-hidden />
+          Rename…
+        </DropdownMenuItem>
+
+        {feature.rootPath ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                if (feature.rootPath) {
+                  void copyWithAnnouncement(feature.rootPath, "Feature folder path");
+                }
+              }}
+            >
+              <Icon name="Copy" className="mr-2 size-3.5" aria-hidden />
+              Copy folder path
+            </DropdownMenuItem>
+            {codeWorkspacePath ? (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void copyWithAnnouncement(codeWorkspacePath, ".code-workspace path")
+                }
+              >
+                <Icon name="Copy" className="mr-2 size-3.5" aria-hidden />
+                Copy .code-workspace
+              </DropdownMenuItem>
+            ) : null}
+          </>
+        ) : null}
+
+        <DropdownMenuSeparator />
+        {feature.state !== "archived" ? (
+          <DropdownMenuItem onSelect={() => setHeaderDialog("finish")}>
+            <Icon name="Archive" className="mr-2 size-3.5" aria-hidden />
+            Finish feature…
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          className="text-destructive focus:text-destructive"
+          onSelect={() => setHeaderDialog("delete")}
+        >
+          <Icon name="Trash2" className="mr-2 size-3.5" aria-hidden />
+          Delete feature…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
     <div data-harbor-feature-hub={feature.id} className="flex h-full min-h-0 flex-col">
       {hideHeader ? null : (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            <Icon name="Layers" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <Icon
+              name="Layers"
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
             <span className="truncate text-xs font-semibold text-foreground">
               {feature.name}
             </span>
+            <span
+              className={cn(
+                "shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-medium",
+                feature.state === "parked"
+                  ? "harbor-badge-warning"
+                  : feature.state === "archived"
+                    ? "bg-muted text-muted-foreground"
+                    : "harbor-badge-success",
+              )}
+            >
+              {statusBadgeText}
+            </span>
           </div>
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-            {feature.slug}
-          </span>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <span className="max-w-[6.5rem] truncate font-mono text-[10px] text-muted-foreground">
+              {feature.slug}
+            </span>
+            {featureActionsMenu}
+          </div>
         </div>
       )}
 
-      <div
-        role="tablist"
-        aria-label="Feature Hub sections"
-        className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {tabs.map((tab) => {
-          const active = section === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => selectTab(tab.id)}
-              className={cn(
-                "flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                active
-                  ? "bg-state-active font-semibold text-foreground shadow-xs ring-1 ring-border"
-                  : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
-              )}
-            >
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && tab.badge > 0 ? (
-                <span
-                  title={tab.badgeTitle}
-                  className={cn(
-                    "rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
-                    tab.warnBadge ? "harbor-badge-warning" : "bg-foreground/10",
-                  )}
-                >
-                  {tab.badge}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
+      {/* 3-Tab strip: comfortably fits 340px with zero horizontal clipping */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
+        <div
+          role="tablist"
+          aria-label="Feature Hub sections"
+          className="grid min-w-0 flex-1 grid-cols-3 gap-1"
+        >
+          {tabs.map((tab) => {
+            const active = section === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectTab(tab.id)}
+                className={cn(
+                  "flex min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  active
+                    ? "bg-state-active font-semibold text-foreground shadow-xs ring-1 ring-border"
+                    : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                )}
+              >
+                <span className="truncate">{tab.label}</span>
+                {tab.badge !== undefined && tab.badge > 0 ? (
+                  <span
+                    title={tab.badgeTitle}
+                    className={cn(
+                      "shrink-0 rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
+                      tab.warnBadge ? "harbor-badge-warning" : "bg-foreground/10",
+                    )}
+                  >
+                    {tab.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        {hideHeader ? featureActionsMenu : null}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Active tab body */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           role="tabpanel"
           hidden={section !== "threads"}
@@ -336,10 +512,10 @@ export function FeatureHubContent({
         >
           {board !== null ? (
             <FeatureHubThreads
-              key={feature.id}
               feature={feature}
               members={members}
               api={api}
+              metaSummary={metaSummary}
               board={board}
               active={section === "threads"}
               filter={threadFilter}
@@ -349,114 +525,130 @@ export function FeatureHubContent({
               directoryFilter={threadDirectoryFilter}
               onClearDirectoryFilter={() => setThreadDirectoryFilter(null)}
               initialDispatchDir={dispatchRequest}
-              onOpenChanges={() => selectTab("changes")}
+              onOpenBrief={() => selectTab("brief")}
               onClose={onClose}
             />
           ) : null}
         </div>
+
         <div
           role="tabpanel"
-          hidden={section !== "overview"}
+          hidden={section !== "delivery"}
           className={cn(
-            "min-h-0 flex-1 flex-col overflow-y-auto",
-            section === "overview" ? "flex" : "hidden",
+            "min-h-0 flex-1 flex-col overflow-hidden",
+            section === "delivery" ? "flex" : "hidden",
           )}
         >
-          <FeatureHubOverview
-            key={feature.id}
+          <FeatureHubDelivery
             feature={feature}
             members={members}
-            refLinks={refLinks}
-            gitSummary={gitSummary}
-            metaVersion={metaVersion}
-            api={api}
-          />
-        </div>
-        <div
-          role="tabpanel"
-          hidden={section !== "changes"}
-          className={cn(
-            "min-h-0 flex-1 flex-col overflow-y-auto",
-            section === "changes" ? "flex" : "hidden",
-          )}
-        >
-          <FeatureHubChanges
-            key={feature.id}
-            featureId={feature.id}
             gitSummary={gitSummary}
             loadingStatus={gitStatusQuery.isLoading}
-            active={section === "changes"}
-            onRefreshStatus={refreshGit}
+            api={api}
+            active={section === "delivery"}
             requestedDirectory={requestedDir}
             activeCountByDirectory={board?.activeCountByDirectory}
+            linkedWorkspaces={board?.linkedWorkspaces ?? []}
+            onRefreshStatus={() => gitStatusQuery.refetch()}
             onOpenThreadsForRepo={openThreadsForRepo}
-            onOpenRepos={(dir) => openSection("repos", dir)}
+            onDispatchInRepo={openDispatchInRepo}
             onClose={onClose}
           />
         </div>
+
         <div
           role="tabpanel"
-          hidden={section !== "repos"}
+          hidden={section !== "brief"}
           className={cn(
-            "min-h-0 flex-1 flex-col overflow-y-auto",
-            section === "repos" ? "flex" : "hidden",
+            "min-h-0 flex-1 overflow-y-auto",
+            section === "brief" ? "block" : "hidden",
           )}
         >
-          <FeatureHubRepos
-            key={feature.id}
-            feature={feature}
-            members={members}
-            gitSummary={gitSummary}
-            api={api}
-            requestedDirectory={requestedDir}
-            onDispatchInRepo={openDispatchInRepo}
-            onMutated={refreshGit}
-          />
-        </div>
-        <div
-          role="tabpanel"
-          hidden={section !== "decisions"}
-          className={cn(
-            "min-h-0 flex-1 flex-col overflow-y-auto",
-            section === "decisions" ? "flex" : "hidden",
-          )}
-        >
-          <FeatureHubDecisions
-            key={feature.id}
+          <FeatureHubBrief
             featureId={feature.id}
-            metaVersion={metaVersion}
+            meta={fullMeta}
             api={api}
+            onReloadMeta={reloadMeta}
           />
         </div>
       </div>
+
+      {/* Header overflow dialogs */}
+      <Suspense fallback={null}>
+        {headerDialog === "rename" ? (
+          <RenameDialog
+            open
+            title="Rename feature"
+            subtitle="The folder and the branch keep their name."
+            fieldLabel="Feature name"
+            currentName={feature.name}
+            maxLength={60}
+            inputAriaLabel={`Rename ${feature.name}`}
+            errorFallback="Could not rename the feature."
+            onClose={() => setHeaderDialog(null)}
+            onSubmit={(next) => api.rename(feature.id, next).then(() => undefined)}
+          />
+        ) : null}
+        {headerDialog === "park" ? (
+          <FeatureParkDialog
+            feature={feature}
+            onPark={api.park}
+            onClose={() => setHeaderDialog(null)}
+          />
+        ) : null}
+        {headerDialog === "finish" || headerDialog === "delete" ? (
+          <FeatureEndDialog
+            mode={headerDialog}
+            feature={feature}
+            onClose={() => setHeaderDialog(null)}
+          />
+        ) : null}
+      </Suspense>
     </div>
   );
 }
 
-export function FeatureHubPanel({ environment, threadId }: ExperimentalThreadTabProps) {
-  const { feature } = useThreadFeature(environment, threadId);
-  const targetState = useFixedTabTarget<FeatureHubTabTarget>(FEATURE_HUB_TAB_REF);
+/**
+ * Right app-panel Feature Hub tab for threads inside or linked to a Feature.
+ */
+export function FeatureHubPanel(props: ExperimentalThreadTabProps) {
+  const { feature } = useThreadFeature(props.environment, props.threadId);
+  const rawTarget = useFixedTabTarget(FEATURE_HUB_TAB_REF);
+  const [targetState, setTargetState] = useState<{
+    readonly target: FeatureHubTabTarget | null;
+    readonly seq: number;
+  }>({ target: null, seq: 0 });
+  const prevRawRef = useRef<unknown>(null);
+
+  useEffect(() => {
+    if (
+      rawTarget !== null &&
+      rawTarget !== prevRawRef.current &&
+      FEATURE_HUB_TAB_REF.experimental_target.validate(rawTarget)
+    ) {
+      prevRawRef.current = rawTarget;
+      setTargetState((prev) => ({ target: rawTarget, seq: prev.seq + 1 }));
+    }
+  }, [rawTarget]);
 
   if (feature === null) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-        Start or open a conversation inside a Harbor feature to inspect its Multi-Repo Hub.
+        Open or link a conversation inside a Harbor feature to use Feature Hub.
       </div>
     );
   }
 
-  const validTarget =
-    targetState !== null &&
-    FEATURE_HUB_TAB_REF.experimental_target.validate(targetState.target)
-      ? targetState.target
-      : null;
-
   return (
     <FeatureHubContent
       featureId={feature.id}
-      initialSection={validTarget?.section}
-      initialDirectory={validTarget?.directory ?? null}
-      targetSeq={targetState?.sequence}
+      initialSection={
+        targetState.target?.section !== undefined
+          ? resolveHubSection(targetState.target.section)
+          : undefined
+      }
+      initialDirectory={targetState.target?.directory ?? null}
+      targetSeq={targetState.seq}
     />
   );
 }

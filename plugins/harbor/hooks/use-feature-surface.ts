@@ -22,7 +22,7 @@ import {
   isFeatureRoot,
   type Feature,
 } from "@/lib/domain/features";
-import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-membership";
 import { featureOpenTarget } from "@/lib/domain/feature-view";
 import { threadFamilies } from "@/lib/domain/inbox";
 import { rollupThreads } from "@/lib/domain/rollup";
@@ -31,7 +31,7 @@ import { featureLastActiveKey, lastActiveFor, recordLastActive } from "@/lib/ui/
 import type { harborRpcContract } from "@/server/contract";
 
 const HUB_PANEL_RETRY_MS = 50;
-const HUB_PANEL_MAX_RETRIES = 10;
+const HUB_PANEL_MAX_RETRIES = 24;
 
 interface PendingHubOpen {
   readonly featureId: string;
@@ -267,11 +267,25 @@ export function useFeatureSurface(input: {
       directory: string | null = null,
     ) => {
       const target = resolveFeatureTarget(featureId);
+      const liveCount = threads.filter(
+        (thread) =>
+          !thread.isArchived &&
+          (workspaceIndex.workspaceOfThread(thread)?.featureId === featureId ||
+            api.threadLinks[thread.id] === featureId),
+      );
+      const needsYouCount = liveCount.filter(
+        (thread) =>
+          thread.status === "error" ||
+          thread.indicator === "unread-error" ||
+          thread.hasPendingInteraction ||
+          thread.indicator === "waiting-for-input",
+      ).length;
       const resolvedSection: FeatureHubSection =
         section ??
         resolveDefaultHubSection({
+          needsYouCount,
           draftCount: api.metaOf(featureId).draftCount,
-          threadCount: target.kind === "thread" ? 1 : 0,
+          threadCount: liveCount.length,
         });
       if (activeFeatureId === featureId) {
         setPendingHubOpen(null);
@@ -331,7 +345,8 @@ export function useFeatureSurface(input: {
         };
       },
       onRevealFeature: reveal,
-      onAdoptWorkspace: (environmentId, featureId) => void adopt(environmentId, featureId),
+      onAdoptWorkspace: (environmentId, featureId) =>
+        void adopt({ environmentId, featureId }),
       adoptableFeatures: active.map((feature) => ({
         id: feature.id,
         name: feature.name,
@@ -367,7 +382,7 @@ export function useFeatureSurface(input: {
         }
         const targetFeature = active.find((feature) => feature.id === featureId);
         void api
-          .linkThread(threadId, featureId)
+          .linkThread({ featureId, threadId })
           .then((ok) => {
             if (ok) {
               toast.success(

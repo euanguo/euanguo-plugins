@@ -104,8 +104,8 @@ export const FEATURE_BRANCH_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_bran
 )`;
 
 /**
- * Explicit thread -> feature links for external conversations adopted into a
- * feature's Space orchestration board without moving their physical checkout.
+ * Explicit thread -> feature links for external conversations included in a
+ * feature's Feature Hub Threads board without moving their physical checkout.
  */
 export const FEATURE_THREAD_LINK_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_thread_links (
   thread_id  TEXT PRIMARY KEY,
@@ -158,7 +158,11 @@ export interface FeatureStore {
   adoptions(): FeatureAssignment;
   /** threadId -> featureId for externally linked conversations, stripped of deleted features. */
   threadLinks(): Readonly<Record<string, string>>;
-  linkThread(threadId: string, featureId: string, linkedBy?: "user" | "agent"): boolean;
+  linkThread(input: {
+    readonly featureId: string;
+    readonly threadId: string;
+    readonly linkedBy?: "user" | "agent";
+  }): boolean;
   unlinkThread(threadId: string): boolean;
   create(input: {
     id: string;
@@ -182,7 +186,10 @@ export interface FeatureStore {
   dueParkedWakes(nowMs: number): { id: string; wakeAt: number }[];
   /** Deletes the feature and every adoption label that pointed at it. */
   remove(featureId: string): boolean;
-  adopt(environmentId: string, featureId: string | null): boolean;
+  adopt(input: {
+    readonly featureId: string | null;
+    readonly environmentId: string;
+  }): boolean;
   setRoot(featureId: string, rootPath: string, hostId: string): boolean;
   /** The folder this machine keeps feature directories under, once chosen. */
   featuresRoot(hostId: string): { rootPath: string; scheme: string | null } | null;
@@ -224,7 +231,7 @@ function dbHasTable(db: Database.Database, tableName: string): boolean {
 
 export function createFeatureStore(db: Database.Database): FeatureStore {
   const hasParkColumns = featuresHasParkColumns(db);
-  const hasThreadLinksTable = () => dbHasTable(db, "feature_thread_links");
+  const hasThreadLinksTable = dbHasTable(db, "feature_thread_links");
 
   const readRows = (): FeatureRow[] => {
     return db
@@ -314,7 +321,7 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
   };
 
   const threadLinks: FeatureStore["threadLinks"] = () => {
-    if (!hasThreadLinksTable()) return {};
+    if (!hasThreadLinksTable) return {};
     const validIds = new Set(
       list()
         .filter((feature) => feature.state !== "archived")
@@ -336,14 +343,14 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     return links;
   };
 
-  const linkThread: FeatureStore["linkThread"] = (
-    threadId,
+  const linkThread: FeatureStore["linkThread"] = ({
     featureId,
+    threadId,
     linkedBy = "user",
-  ) => {
+  }) => {
     const trimmedThread = threadId.trim();
     if (trimmedThread.length === 0 || !validFeatureId(featureId)) return false;
-    if (!hasThreadLinksTable()) return false;
+    if (!hasThreadLinksTable) return false;
     const feature = find(featureId);
     if (feature === undefined || feature.state === "archived") return false;
     const source = linkedBy === "agent" ? "agent" : "user";
@@ -360,7 +367,7 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
 
   const unlinkThread: FeatureStore["unlinkThread"] = (threadId) => {
     const trimmedThread = threadId.trim();
-    if (trimmedThread.length === 0 || !hasThreadLinksTable()) return false;
+    if (trimmedThread.length === 0 || !hasThreadLinksTable) return false;
     const result = db
       .prepare(`DELETE FROM feature_thread_links WHERE thread_id = ?`)
       .run(trimmedThread);
@@ -496,7 +503,7 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
       db.prepare(`DELETE FROM feature_workspace_labels WHERE feature_id = ?`).run(
         featureId,
       );
-      if (hasThreadLinksTable()) {
+      if (hasThreadLinksTable) {
         db.prepare(`DELETE FROM feature_thread_links WHERE feature_id = ?`).run(
           featureId,
         );
@@ -507,7 +514,7 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     return true;
   };
 
-  const adopt: FeatureStore["adopt"] = (environmentId, featureId) => {
+  const adopt: FeatureStore["adopt"] = ({ environmentId, featureId }) => {
     if (environmentId.trim().length === 0) return false;
     if (featureId !== null && find(featureId) === undefined) return false;
     if (featureId === null) {

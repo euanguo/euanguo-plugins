@@ -15,7 +15,7 @@ import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
-import { useFeatureCockpitMutations, useFeaturePresets } from "@/hooks/use-feature-cockpit";
+import { useFeatureGitMutations, useFeaturePresets } from "@/hooks/use-feature-git";
 import type { FeaturesApi, RepositoryResult } from "@/hooks/use-harbor-mutations";
 import {
   asciiSlug,
@@ -68,7 +68,7 @@ export function FeatureCreateDialog({
 
   const task = useDialogTask<unknown>();
   const presetsQuery = useFeaturePresets(open);
-  const { savePreset, deletePreset, importWorkspace } = useFeatureCockpitMutations();
+  const { savePreset, deletePreset, importWorkspace } = useFeatureGitMutations();
   const busy = task.busy;
   const resetTask = task.reset;
 

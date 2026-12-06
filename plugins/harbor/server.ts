@@ -74,7 +74,7 @@ const migrations = [
   // Appended: project icons now remember the source file's mtime, so a changed
   // icon replaces its cached bytes instead of being believed forever.
   PROJECT_ICON_MTIME_MIGRATION,
-  // Appended: Space orchestration board — explicit external thread links and
+  // Appended: Feature Hub Threads — explicit external thread links and
   // per-feature default dispatch policies.
   FEATURE_THREAD_LINK_MIGRATION,
   FEATURE_THREAD_LINK_INDEX_MIGRATION,
@@ -97,7 +97,7 @@ import {
 } from "./server/workspace-service.ts";
 import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
-import { FEATURE_DISPATCH_POLICY_MIGRATION } from "./lib/stores/feature-meta-store.ts";
+import { FEATURE_DISPATCH_POLICY_MIGRATION } from "./lib/stores/feature-dispatch-store.ts";
 import {
   FEATURE_THREAD_LINK_INDEX_MIGRATION,
   FEATURE_THREAD_LINK_MIGRATION,
@@ -344,9 +344,10 @@ export default function plugin(bb: BbPluginApi) {
   });
 
   // A deleted thread must not leave a row behind that would park a future
-  // thread reusing the id, and stale rows accumulate otherwise.
+  // thread reusing the id, and stale links/rows accumulate otherwise.
   bb.events.on("thread.deleted", ({ thread }) => {
     clear(thread.id);
+    featureWiring.service.unlinkThread(thread.id);
   });
 
   /**

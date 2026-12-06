@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { defineRpcContract } from "../lib/schemas/rpc-contract.ts";
 import {
-  cockpitRepoRoleSchema,
   diffFileEntrySchema,
+  featureMemberRoleSchema,
   featureRepoGitStatusSchema,
   repoSubmoduleStatusSchema,
 } from "../lib/schemas/feature.ts";
@@ -91,7 +91,7 @@ export const worktreeDirectoryContract = defineRpcContract({
                         repository: z.string().min(1),
                         repositoryPath: z.string().min(1),
                         branch: z.string().nullable(),
-                        role: cockpitRepoRoleSchema.optional(),
+                        role: featureMemberRoleSchema.optional(),
                       })
                       .strict(),
                   )
@@ -217,7 +217,7 @@ export const worktreeDirectoryContract = defineRpcContract({
                 repository: z.string().min(1),
                 branch: z.string().nullable(),
                 path: z.string().min(1),
-                role: cockpitRepoRoleSchema.optional(),
+                role: featureMemberRoleSchema.optional(),
               })
               .strict(),
           )
@@ -349,7 +349,7 @@ export const worktreeDirectoryContract = defineRpcContract({
               .object({
                 directory: z.string().min(1),
                 repository: z.string().min(1),
-                role: cockpitRepoRoleSchema,
+                role: featureMemberRoleSchema,
                 path: z.string().min(1),
               })
               .strict(),

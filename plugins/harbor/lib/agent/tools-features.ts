@@ -10,9 +10,11 @@ import type { FeatureGitSummary } from "../domain/feature-git.ts";
 import type {
   FeatureBrief,
   FeatureDecision,
+  FeatureDispatchPolicy,
   FeatureMeta,
   FeatureRef,
 } from "../domain/feature-meta.ts";
+import type { FeatureThreadOrigin } from "../domain/feature-membership.ts";
 import {
   isDraftFeatureName,
   type Feature,
@@ -43,12 +45,20 @@ export interface FeatureThreadSummaryRow {
   readonly parentThreadId: string | null;
 }
 
+export interface LocatedFeatureContext {
+  readonly feature: Feature;
+  readonly members: readonly FeatureMember[];
+  readonly inRoot: boolean;
+  readonly origin?: FeatureThreadOrigin;
+}
+
 export interface FeatureAgentPort {
-  readonly locate: (path: string | null) => {
-    readonly feature: Feature;
-    readonly members: readonly FeatureMember[];
-    readonly inRoot: boolean;
-  } | null;
+  readonly locate: (path: string | null) => LocatedFeatureContext | null;
+  readonly locateForThread?: (context: {
+    readonly threadId?: string | null;
+    readonly environmentId?: string | null;
+    readonly path?: string | null;
+  }) => LocatedFeatureContext | null;
   readonly features: () => readonly Feature[];
   readonly membersOf: (featureId: string) => readonly FeatureMember[];
   readonly refLinks: () => readonly FeatureRefLink[];
@@ -63,6 +73,7 @@ export interface FeatureAgentPort {
   }) => Promise<{ feature: Feature; repositories: readonly FeatureRepositoryOutcome[] }>;
   readonly addRepositories: (input: {
     featureId: string;
+    baseBranch?: string | null;
     repositories: readonly { projectId: string; branch: string | null }[];
   }) => Promise<readonly FeatureRepositoryOutcome[]>;
   readonly rename: (featureId: string, name: string) => Promise<boolean>;
@@ -78,7 +89,10 @@ export interface FeatureAgentPort {
     baseBranch?: string | null;
   }) => Promise<FeatureRepositoryOutcome>;
   readonly reopen: (featureId: string) => Promise<unknown>;
-  readonly adopt: (environmentId: string, featureId: string | null) => Promise<boolean>;
+  readonly adopt: (input: {
+    readonly environmentId: string;
+    readonly featureId: string | null;
+  }) => Promise<boolean>;
   readonly deleteFeature: (input: {
     featureId: string;
     acknowledged: boolean;
@@ -90,6 +104,7 @@ export interface FeatureAgentPort {
     force: boolean;
   }) => Promise<{ removed: boolean }>;
   readonly meta: (featureId: string) => FeatureMeta;
+  readonly dispatchPolicy?: (featureId: string) => FeatureDispatchPolicy;
   readonly setBrief: (
     featureId: string,
     input: {
@@ -153,7 +168,10 @@ export interface FeatureAgentPort {
   readonly linkedFeatureOfThread?: (
     threadId: string,
   ) => { readonly featureId: string; readonly name: string } | null;
-  readonly linkThread?: (featureId: string, threadId: string) => Promise<boolean>;
+  readonly linkThread?: (input: {
+    readonly featureId: string;
+    readonly threadId: string;
+  }) => Promise<boolean>;
   readonly unlinkThread?: (threadId: string) => Promise<boolean>;
 }
 
@@ -173,7 +191,13 @@ export async function resolveFeatureTarget(
       : { featureId: found.id, name: found.name };
   }
   await port.refresh().catch(() => undefined);
-  const located = port.locate(await port.threadPath(threadId));
+  const [path, environmentId] = await Promise.all([
+    port.threadPath(threadId).catch(() => null),
+    port.threadEnvironmentId(threadId).catch(() => null),
+  ]);
+  const located = port.locateForThread
+    ? port.locateForThread({ threadId, environmentId, path })
+    : port.locate(path);
   if (located !== null) {
     return { featureId: located.feature.id, name: located.feature.name };
   }
@@ -183,7 +207,7 @@ export async function resolveFeatureTarget(
   }
   return {
     error:
-      "This thread is not running inside a feature folder. Pass feature_id from harbor_feature_list.",
+      "This thread is not running inside or linked to a feature. Pass feature_id from harbor_feature_list.",
   };
 }
 
@@ -259,7 +283,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
   registry.register({
     name: "harbor_feature_brief",
     description:
-      "Read a feature's goal, acceptance criteria, open questions, blockers, ticket/document references, decision log (including drafts), dispatch defaults, and active Space threads fleet. Pass feature_id or omit for this thread's feature.",
+      "Read a feature's goal, acceptance criteria, open questions, blockers, ticket/document references, decision log (including drafts), dispatch defaults, and active Feature Hub threads. Pass feature_id or omit for this thread's feature.",
     parameters: z.object({
       feature_id: z
         .string()
@@ -273,7 +297,8 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
       const fleet = port.listFeatureThreads
         ? await port.listFeatureThreads(target.featureId).catch(() => [])
         : [];
-      return describeMeta(port.meta(target.featureId), fleet);
+      const policy = port.dispatchPolicy?.(target.featureId) ?? null;
+      return describeMeta(port.meta(target.featureId), fleet, policy);
     },
   });
 
@@ -359,7 +384,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
       kind: z
         .enum(["ticket", "document", "link"])
         .optional()
-        .describe("Reference kind; inferred from URL when omitted (for 'link')."),
+        .describe("Reference kind ('ticket', 'document', or 'link'; defaults to 'link')."),
     }),
     async execute(params, context) {
       const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
@@ -393,15 +418,14 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
           decision.supersedes === null
             ? ""
             : ` It overturns #${decision.supersedes} once confirmed.`;
-        return `Recorded draft #${decision.seq} ${quoteName(decision.title)}. It is not a decision until the user confirms it in the Harbor sidebar.${supersedeNote}`;
+        return `Recorded draft #${decision.seq} ${quoteName(decision.title)}. It is not a decision until the user confirms it in Feature Hub.${supersedeNote}`;
       }
 
       if (
-        params.url === undefined &&
-        params.ref_id === undefined &&
-        (params.title === undefined || params.title.trim().length === 0)
+        (params.url === undefined || params.url.trim().length === 0) &&
+        (params.ref_id === undefined || params.ref_id.trim().length === 0)
       ) {
-        return "Provide at least one of url, ref_id, or title when action is 'link'.";
+        return "Provide url or ref_id when action is 'link'.";
       }
       const ref = await port.addRef({
         featureId: target.featureId,
@@ -510,6 +534,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
             ? []
             : await port.addRepositories({
                 featureId: target.featureId,
+                ...(params.base_branch === undefined ? {} : { baseBranch: params.base_branch }),
                 repositories: resolved.map((item) => ({
                   projectId: item.projectId,
                   branch: params.branch ?? null,
@@ -611,6 +636,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
 function describeMeta(
   meta: FeatureMeta,
   fleet: readonly FeatureThreadSummaryRow[] = [],
+  dispatchPolicy: FeatureDispatchPolicy | null = null,
 ): string {
   const { brief } = meta;
   const parts: string[] = [];
@@ -643,8 +669,8 @@ function describeMeta(
       ? "Decisions: none."
       : `Decisions\n${meta.decisions.map(describeDecision).join("\n")}`,
   );
-  if (meta.dispatchPolicy) {
-    const p = meta.dispatchPolicy;
+  if (dispatchPolicy !== null) {
+    const p = dispatchPolicy;
     const settings = [
       p.defaultProvider ? `provider=${p.defaultProvider}` : null,
       p.defaultModel ? `model=${p.defaultModel}` : null,
@@ -740,14 +766,19 @@ function renderWorkspaceFoldersXml(
  * Short context injected into threads running inside a Harbor feature folder.
  */
 export function featureInstructions(
-  located: NonNullable<ReturnType<FeatureAgentPort["locate"]>>,
+  located: LocatedFeatureContext,
   options?: { readonly tier?: AgentAccessTier },
 ): string {
-  const { feature, members, inRoot } = located;
+  const { feature, members, inRoot, origin } = located;
   const tier = options?.tier ?? "read-only";
-  const here = inRoot
-    ? `This thread runs in the feature folder ${feature.rootPath} itself.`
-    : `This thread runs inside one repository of the feature; its siblings are next to it under ${feature.rootPath}.`;
+  const here =
+    origin === "linked"
+      ? `This thread is linked to feature ${quoteName(feature.name)} (folder ${feature.rootPath ?? "none"}).`
+      : origin === "adopted"
+        ? `This thread runs in an external worktree adopted into feature ${quoteName(feature.name)} (folder ${feature.rootPath ?? "none"}).`
+        : inRoot
+          ? `This thread runs in the feature folder ${feature.rootPath} itself.`
+          : `This thread runs inside one repository of the feature; its siblings are next to it under ${feature.rootPath}.`;
   const list =
     members.length === 0
       ? tier === "full"
@@ -765,7 +796,7 @@ export function featureInstructions(
                 "Draft/discussion mode: after aligning on requirements with the user, propose the final feature name, brief, and target branch(es), then call harbor_feature_lifecycle(action='update_info') once confirmed.",
               ]
             : []),
-          "When asked to update Feature Info, call harbor_feature_lifecycle(action='update_info') to update name, brief, reference links, and repo branches (or upgrade ref links into worktrees).",
+          "When updating the feature brief, name, links, or repo branches together, call harbor_feature_lifecycle(action='update_info').",
         ]
       : [];
   return [

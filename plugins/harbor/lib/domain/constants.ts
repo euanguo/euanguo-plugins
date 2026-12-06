@@ -238,9 +238,8 @@ export const DECISION_STATUSES = ["draft", "confirmed", "superseded"] as const;
 export type DecisionStatus = (typeof DECISION_STATUSES)[number];
 export const DECISION_AUTHORS = ["human", "agent"] as const;
 export type DecisionAuthor = (typeof DECISION_AUTHORS)[number];
-export const COCKPIT_REPO_ROLES = ["worktree", "ref", "submodule"] as const;
-export type CockpitRepoRole = (typeof COCKPIT_REPO_ROLES)[number];
-export type FeatureMemberRole = CockpitRepoRole;
+export const FEATURE_MEMBER_ROLES = ["worktree", "ref", "submodule"] as const;
+export type FeatureMemberRole = (typeof FEATURE_MEMBER_ROLES)[number];
 export const FEATURE_REPO_ROLES = ["worktree", "ref"] as const;
 export const DIFF_FILE_STATUSES = [
   "modified",

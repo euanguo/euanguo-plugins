@@ -265,7 +265,7 @@ function portWith(overrides: Partial<FeatureAgentPort> = {}): {
     reopen: async (featureId) => {
       calls.push({ name: "reopen", args: [featureId] });
     },
-    adopt: async (environmentId, featureId) => {
+    adopt: async ({ environmentId, featureId }) => {
       calls.push({ name: "adopt", args: [environmentId, featureId] });
       return true;
     },

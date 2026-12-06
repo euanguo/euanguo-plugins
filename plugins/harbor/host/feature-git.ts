@@ -11,9 +11,9 @@ import { lstat, mkdir, readFile, readlink, stat, symlink, unlink } from "node:fs
 import { isAbsolute, join, resolve } from "node:path";
 
 import type {
-  CockpitRepoRole,
   DiffFileEntry,
   DiffFileStatus,
+  FeatureMemberRole,
   FeatureRepoGitStatus,
   RepoSubmoduleStatus,
 } from "../lib/domain/feature-git.ts";
@@ -163,7 +163,7 @@ async function readSubmodules(
 async function inspectOneRepo(input: {
   readonly directory: string;
   readonly repository: string;
-  readonly role: CockpitRepoRole;
+  readonly role: FeatureMemberRole;
   readonly path: string;
   readonly baseBranch?: string | null;
   readonly signal?: AbortSignal;
@@ -301,7 +301,7 @@ export async function inspectFeatureGitStatus(input: {
   readonly repos: readonly {
     readonly directory: string;
     readonly repository: string;
-    readonly role: CockpitRepoRole;
+    readonly role: FeatureMemberRole;
     readonly path: string;
   }[];
   readonly baseBranch?: string | null;

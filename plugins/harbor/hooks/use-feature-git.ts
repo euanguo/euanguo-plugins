@@ -9,6 +9,32 @@ import type {
 import type { FeaturePreset } from "@/lib/domain/feature-presets";
 import type { harborRpcContract } from "@/server/contract";
 
+interface CachedGitEntry {
+  data?: FeatureGitSummary;
+  error?: unknown;
+  inFlight?: Promise<FeatureGitSummary>;
+  updatedAt: number;
+}
+
+const GIT_STATUS_TTL_MS = 10_000;
+const gitStatusCache = new Map<string, CachedGitEntry>();
+const gitStatusListeners = new Map<string, Set<() => void>>();
+
+function notifyGitStatus(key: string): void {
+  const listeners = gitStatusListeners.get(key);
+  if (!listeners) return;
+  for (const listener of listeners) listener();
+}
+
+export function invalidateFeatureGitStatus(featureId?: string | null): void {
+  for (const key of [...gitStatusCache.keys()]) {
+    if (!featureId || key.startsWith(`${featureId}\0`)) {
+      gitStatusCache.delete(key);
+      notifyGitStatus(key);
+    }
+  }
+}
+
 function useRpcRead<T>(
   enabled: boolean,
   key: string,
@@ -72,23 +98,106 @@ function useRpcAction<I, O>(run: (input: I) => Promise<O>) {
   return useMemo(() => ({ mutate, mutateAsync: mutate, isPending }), [mutate, isPending]);
 }
 
+/**
+ * Shared, deduplicated feature git-status query so Feature Hub and thread
+ * summary rows mounted at the same time share one RPC call.
+ */
 export function useFeatureGitStatus(
   featureId: string | null,
   options?: { readonly baseBranch?: string | null; readonly enabled?: boolean },
-) {
+): {
+  readonly data: FeatureGitSummary | undefined;
+  readonly isLoading: boolean;
+  readonly error: unknown;
+  readonly refetch: () => void;
+} {
   const rpc = useRpc<typeof harborRpcContract>();
   const enabled = Boolean(featureId) && (options?.enabled ?? true);
   const baseBranch = options?.baseBranch ?? null;
-  return useRpcRead(
-    enabled,
-    `${featureId ?? ""}\0${baseBranch ?? ""}`,
-    () =>
-      rpc.call("featureGit", {
-        action: "status",
-        featureId: featureId ?? "__none__",
-        baseBranch,
-      }) as Promise<FeatureGitSummary>,
+  const key = `${featureId ?? ""}\0${baseBranch ?? ""}`;
+
+  const [, setTick] = useState(0);
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+
+  const startFetch = useCallback(
+    (force: boolean) => {
+      if (!enabled || !featureId) return;
+      const existing = gitStatusCache.get(key);
+      if (!force && existing?.inFlight) return;
+      if (
+        !force &&
+        existing?.data !== undefined &&
+        Date.now() - existing.updatedAt < GIT_STATUS_TTL_MS
+      ) {
+        return;
+      }
+      const nextEntry: CachedGitEntry = {
+        data: existing?.data,
+        updatedAt: existing?.updatedAt ?? 0,
+      };
+      const promise = (
+        rpcRef.current.call("featureGit", {
+          action: "status",
+          featureId,
+          baseBranch,
+        }) as Promise<FeatureGitSummary>
+      )
+        .then((res) => {
+          gitStatusCache.set(key, {
+            data: res,
+            error: null,
+            updatedAt: Date.now(),
+          });
+          notifyGitStatus(key);
+          return res;
+        })
+        .catch((err: unknown) => {
+          gitStatusCache.set(key, {
+            data: nextEntry.data,
+            error: err,
+            updatedAt: Date.now(),
+          });
+          notifyGitStatus(key);
+          throw err;
+        });
+      nextEntry.inFlight = promise;
+      gitStatusCache.set(key, nextEntry);
+      notifyGitStatus(key);
+      void promise.catch(() => undefined);
+    },
+    [baseBranch, enabled, featureId, key],
   );
+
+  useEffect(() => {
+    if (!enabled) return;
+    let listeners = gitStatusListeners.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      gitStatusListeners.set(key, listeners);
+    }
+    const bump = () => setTick((t) => t + 1);
+    listeners.add(bump);
+    startFetch(false);
+    return () => {
+      listeners?.delete(bump);
+      if (listeners && listeners.size === 0) {
+        gitStatusListeners.delete(key);
+      }
+    };
+  }, [enabled, key, startFetch]);
+
+  const refetch = useCallback(() => {
+    startFetch(true);
+  }, [startFetch]);
+
+  const cached = enabled ? gitStatusCache.get(key) : undefined;
+  return {
+    data: cached?.data,
+    isLoading: enabled && (cached === undefined || Boolean(cached.inFlight && !cached.data)),
+    error: cached?.error ?? null,
+    refetch,
+  };
 }
 
 export function useFeatureRepoDiff(
@@ -153,7 +262,7 @@ export function useFeatureHealth(
   );
 }
 
-export function useFeatureCockpitMutations() {
+export function useFeatureGitMutations() {
   const rpc = useRpc<typeof harborRpcContract>();
   const pushRepo = useRpcAction(
     (input: { featureId: string; directory: string }) =>
@@ -192,27 +301,6 @@ export function useFeatureCockpitMutations() {
         unmatchedPaths: readonly string[];
       }>,
   );
-  const activateOrphan = useRpcAction(
-    (input: {
-      hostId: string;
-      projectId: string;
-      path: string;
-      branch?: string | null;
-      prompt?: string;
-      title?: string;
-    }) =>
-      rpc.call("worktreeAction", { action: "activateOrphan", ...input }) as Promise<{
-        environmentId: string | null;
-        threadId: string | null;
-      }>,
-  );
-  const batchSettle = useRpcAction(
-    (input: { threadIds: string[] }) =>
-      rpc.call("mutateThreadLifecycle", { action: "batchSettleIdle", ...input }) as Promise<{
-        settled: string[];
-        failed: { threadId: string; message: string }[];
-      }>,
-  );
 
   return useMemo(
     () => ({
@@ -220,9 +308,7 @@ export function useFeatureCockpitMutations() {
       savePreset,
       deletePreset,
       importWorkspace,
-      activateOrphan,
-      batchSettle,
     }),
-    [pushRepo, savePreset, deletePreset, importWorkspace, activateOrphan, batchSettle],
+    [pushRepo, savePreset, deletePreset, importWorkspace],
   );
 }

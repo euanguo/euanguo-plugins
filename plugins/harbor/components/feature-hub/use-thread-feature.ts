@@ -26,10 +26,19 @@ export function useThreadFeature(
         environmentId,
         environmentPath,
         features: api.features,
+        members: api.members,
         adoptions: api.adoptions,
         threadLinks: api.threadLinks,
       }),
-    [api.adoptions, api.features, api.threadLinks, environmentId, environmentPath, threadId],
+    [
+      api.adoptions,
+      api.features,
+      api.members,
+      api.threadLinks,
+      environmentId,
+      environmentPath,
+      threadId,
+    ],
   );
 
   const members = useMemo(

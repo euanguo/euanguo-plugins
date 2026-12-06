@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
-import { useFeatureRepoDiff } from "@/hooks/use-feature-cockpit";
+import { useFeatureRepoDiff } from "@/hooks/use-feature-git";
 import {
   classifyDiffPatch,
   type DiffFileEntry,
@@ -73,32 +73,23 @@ export function DeliveryMatrixPreview({
           </span>
         </div>
         <div className="flex items-center gap-1">
-          {repo.role !== "ref" && files.length > 0 ? (
+          {repo.role !== "ref" && files.length > 0 && canSplit ? (
             <div className="flex items-center gap-0.5 rounded border border-border p-0.5">
-              {(["unified", "split"] as const).map((view) => {
-                const splitDisabled = view === "split" && !canSplit;
-                return (
-                  <button
-                    key={view}
-                    type="button"
-                    disabled={splitDisabled}
-                    title={
-                      splitDisabled
-                        ? "Widen panel to >= 600px for Split diff"
-                        : undefined
-                    }
-                    onClick={() => setDiffView(view)}
-                    className={cn(
-                      "rounded-sm px-1.5 py-0.5 text-[10px] disabled:cursor-not-allowed disabled:opacity-40",
-                      effectiveDiffView === view
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {view === "unified" ? "Unified" : "Split"}
-                  </button>
-                );
-              })}
+              {(["unified", "split"] as const).map((view) => (
+                <button
+                  key={view}
+                  type="button"
+                  onClick={() => setDiffView(view)}
+                  className={cn(
+                    "rounded-sm px-1.5 py-0.5 text-[10px]",
+                    effectiveDiffView === view
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {view === "unified" ? "Unified" : "Split"}
+                </button>
+              ))}
             </div>
           ) : null}
           {repo.role !== "ref" ? (
