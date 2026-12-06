@@ -1,6 +1,6 @@
 ---
 name: antigravity-pro
-description: Spawn, configure, or troubleshoot Antigravity Pro (antigravity-pro) threads in BB — models, reasoning levels (low, medium, high, xhigh, max), 5h/7d quota windows, Build/Plan/Auto/Full modes, tip fork, /compact, /swarm board, async background task stability, and sign-in.
+description: Spawn, configure, or troubleshoot Antigravity Pro (antigravity-pro) threads in BB — models, reasoning levels (low, medium, high, xhigh, max), 5h/7d quota windows, Build/Plan/Auto/Full modes, native tip fork, /compact, /swarm board, and sign-in.
 ---
 
 # Antigravity Pro provider
@@ -21,7 +21,7 @@ bb thread spawn --project "$BB_PROJECT_ID" --provider antigravity-pro --model ge
 
 - **Work mode**: Build (default) or `/plan`.
 - **Permission mode**: `accept-edits` (`ask`, `auto-in-sandbox`, or `auto-all`), `auto` (native Auto with OS sandbox fallback warning), or `full` (`--dangerously-skip-permissions`).
-- **Tip Fork (`fork: "tip"`)**: Supports native ACP `session/fork` or isolated SQLite/brain fork.
+- **Tip Fork (`fork: "tip"`)**: Delegates directly to `agy acp` native `session/fork` while preserving BB system prompts across cold and chained forks.
 - **Compaction**: Supports manual `/compact` and displays auto-compaction checkpoints.
 
 ## Settings
@@ -30,7 +30,6 @@ bb thread spawn --project "$BB_PROJECT_ID" --provider antigravity-pro --model ge
 
 - `command` (default `"agy"`): executable name or shared path.
 - `processPerSession` (default `true`): isolate ACP workers per thread (`--process-per-session`).
-- `agentTurnQuietSeconds` (default `30`, range `5-300`): quiet tolerance for async agent turns.
 - `autoOpenSwarmBoard` (default `true`): auto-open the Swarm side tab once when `/swarm` starts.
 - `commandDescriptionsEnabled` (default `true`): show `toolSummary` on command cards.
 - `subagentsDisabled` (default `false`): redirect native subagents to BB child threads (does not affect `/swarm`).
@@ -41,5 +40,5 @@ bb thread spawn --project "$BB_PROJECT_ID" --provider antigravity-pro --model ge
 ## Usage, health, and skills
 
 - Usage reads use `agy -p "/usage" --output-format json` (`5h` ordered before `7d`, automatic cache invalidation on profile/login switches via file mtime metadata).
-- Installation & health checks verify `agy >= 1.5.0`, official `agy update` / install instructions, and sign-in state without API hacks.
+- Installation & health checks verify `agy >= 1.5.15`, official `agy update` / install instructions, and sign-in state without API hacks.
 - Native skills load from workspace `.agents/skills` / `.agent/skills`, user `~/.gemini/...`, and Antigravity plugin manifests (`resolveNativeRoots`).

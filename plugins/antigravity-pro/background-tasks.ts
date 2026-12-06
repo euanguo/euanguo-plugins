@@ -4,18 +4,14 @@ import { atomicWriteFile, defaultPluginDataDir, withFileLock } from "./runtime-p
 import { StringDecoder } from "node:string_decoder";
 import {
   commandOutputText,
-  extractEventOutputText,
   inferAntigravityToolName,
   isValidBackgroundTaskId,
   normalizeFileUri,
-  parseAntigravityCommandOutput,
   classifyManageTaskStatus,
-  CLI_CANCELLATION,
   containsTaskToken,
   parseBackgroundCommandOutput,
   parseSubagentList,
   parseTaskAnnouncements,
-  structuredCommandExitCode,
   subagentConversationId,
 } from "./dialect.ts";
 
@@ -40,8 +36,6 @@ export interface BackgroundTask {
   transcriptPath?: string;
   /** Epoch ms when the task was registered; internal, used only for the persisted state file. */
   startedAt?: number;
-  /** Synthetic task for a `run_command` call the CLI left running when its prompt ended. */
-  orphan?: boolean;
 }
 
 /** Durable record persisted for each registered background task so state survives host restarts. */
@@ -70,19 +64,9 @@ export interface BackgroundTaskDelta {
   presentation: Record<string, unknown>;
 }
 
-export interface SilentTurnInjectionDelta {
-  kind: "item.textDelta" | "item.textClose";
-  key: { channel: string };
-  channel: "agentMessage";
-  text: string;
-}
-
-export type TrackerDelta = BackgroundTaskDelta | SilentTurnInjectionDelta;
+export type TrackerDelta = BackgroundTaskDelta;
 
 const TERMINAL_TOOL_STATUS = /^(?:completed|failed|cancell?ed)$/i;
-// After this many consecutive silent turns (failed empty-output command, no agent text),
-// the injected message escalates to "command execution appears broken in this session".
-export const SILENT_TURN_ESCALATION_THRESHOLD = 2;
 
 export function deriveTranscriptPathFromLogFile(outputFile: string): string | null {
   const path = normalizeFileUri(outputFile).replace(/\\/g, "/");
@@ -136,7 +120,6 @@ const MAX_RETAINED_TOOLS_PER_THREAD = 128;
 const MAX_PENDING_TOOL_EVENTS = 512;
 const MAX_PENDING_EVENTS_PER_TOOL = 32;
 const TRANSCRIPT_HEAD_CHARS = 16 * 1024;
-const MAX_ORPHAN_SUMMARY_CHARS = 4096;
 
 function boundTranscriptLine(text: string): string {
   if (text.length <= MAX_TRANSCRIPT_PARTIAL_BYTES) return text;
@@ -249,48 +232,6 @@ export function createBackgroundTaskTracker(options: {
   const maxReadBytes = Math.max(1024, options.maxTranscriptReadBytes ?? DEFAULT_MAX_TRANSCRIPT_READ_BYTES);
   const taskKey = (task: Pick<BackgroundTask, "taskType" | "taskId">) =>
     `${task.taskType === "local_subagent" ? "subagent" : "task"}:${task.taskId}`;
-
-  // Silent-turn detection state (issue: turn ends with no agent message after a failed
-  // command with empty output, so BB records "No final output was recorded").
-  const silentTurns = new Map<string, { agentText: boolean; emptyFailedCommand: boolean; streak: number }>();
-
-  function silentState(thread: string): { agentText: boolean; emptyFailedCommand: boolean; streak: number } {
-    let state = silentTurns.get(thread);
-    if (!state) {
-      state = { agentText: false, emptyFailedCommand: false, streak: 0 };
-      silentTurns.set(thread, state);
-    }
-    return state;
-  }
-
-  function silentTurnMessage(streak: number): string {
-    if (streak >= SILENT_TURN_ESCALATION_THRESHOLD) {
-      return `Command execution appears broken in this session: ${streak} consecutive turns ended without an agent response after commands failed with empty output. Restart the thread runtime (reload the thread) or restart the host.`;
-    }
-    return "The Antigravity agent ended this turn without a response after a command failed with empty output. Command execution may be broken in the CLI runtime — try reloading the thread or restarting the host.";
-  }
-
-  function silentTurnInjection(text: string): SilentTurnInjectionDelta[] {
-    return [
-      { kind: "item.textDelta", key: { channel: "assistant" }, channel: "agentMessage", text },
-      { kind: "item.textClose", key: { channel: "assistant" }, channel: "agentMessage", text },
-    ];
-  }
-
-  function handleTurnBoundary(thread: string, status: unknown): string | null {
-    const state = silentState(thread);
-    const silent = !state.agentText && state.emptyFailedCommand;
-    let message: string | null = null;
-    if (status === "completed" && silent) {
-      state.streak += 1;
-      message = silentTurnMessage(state.streak);
-    } else if (!silent) {
-      state.streak = 0;
-    }
-    state.agentText = false;
-    state.emptyFailedCommand = false;
-    return message;
-  }
 
   function delta(
     task: BackgroundTask,
@@ -522,13 +463,6 @@ export function createBackgroundTaskTracker(options: {
 
   function handleToolEventForThread(thread: string, event: RecordedToolEvent): BackgroundTaskDelta[] {
     if (disposed) return [];
-    if (event.status === "failed") {
-      const inferred = inferAntigravityToolName(event);
-      const name = inferred ?? [event.title, event.kind].find((v) => typeof v === "string" && v.trim()) ?? "";
-      if (name === "run_command" && !extractToolOutputText(event).trim()) {
-        silentState(thread).emptyFailedCommand = true;
-      }
-    }
     if (event.status !== "completed") return [];
     const input = event.rawInput ?? {};
     const inferred = inferAntigravityToolName(event);
@@ -558,7 +492,7 @@ export function createBackgroundTaskTracker(options: {
         for (const task of getActiveTasks(thread)) {
           const present =
             containsTaskToken(text, task.taskId) || containsTaskToken(text, task.taskId.split("/").pop()!);
-          if (task.taskType === "local_bash" && !task.orphan && !present) {
+          if (task.taskType === "local_bash" && !present) {
             results.push(...settle(thread, task.taskId, "completed", "completed", text, task.taskType));
           }
         }
@@ -634,45 +568,6 @@ export function createBackgroundTaskTracker(options: {
     return [delta(task)];
   }
 
-  function registerOrphanCommand(thread: string, event: RecordedToolEvent): BackgroundTaskDelta[] {
-    const name = inferAntigravityToolName(event) ?? [event.title, event.kind].find((v) => v === "run_command");
-    if (name !== "run_command") return [];
-    const input = event.rawInput ?? {};
-    return registerTask(thread, {
-      taskId: event.toolCallId,
-      taskType: "local_bash",
-      parentToolCallId: event.toolCallId,
-      description: first(input.toolSummary, input.CommandLine, input.command, event.title, event.toolCallId),
-      startedAt: Date.now(),
-      orphan: true,
-    });
-  }
-
-  function settleOrphanCommand(thread: string, event: RecordedToolEvent): BackgroundTaskDelta[] {
-    const task = threads.get(thread)?.get(taskKey({ taskType: "local_bash", taskId: event.toolCallId }));
-    if (!task?.orphan || !TERMINAL_TOOL_STATUS.test(event.status ?? "")) return [];
-    const rawText = extractEventOutputText({ rawOutput: event.rawOutput });
-    const contentText = extractEventOutputText({ content: event.content });
-    const rawResult = parseAntigravityCommandOutput(rawText);
-    const contentResult = parseAntigravityCommandOutput(contentText);
-    const code = structuredCommandExitCode(event.rawOutput) ?? rawResult.exitCode ?? contentResult.exitCode;
-    const killed =
-      /cancel/i.test(event.status ?? "") || CLI_CANCELLATION.test(rawText) || CLI_CANCELLATION.test(contentText);
-    const failed = code !== null ? code !== 0 : event.status === "failed";
-    const summary = (rawResult.cleanOutput.trim() || contentResult.cleanOutput.trim()).slice(
-      0,
-      MAX_ORPHAN_SUMMARY_CHARS,
-    );
-    return settle(
-      thread,
-      task.taskId,
-      killed ? "interrupted" : failed ? "failed" : "completed",
-      killed ? "killed" : failed ? "failed" : "completed",
-      summary || undefined,
-      "local_bash",
-    );
-  }
-
   function evictOldestRetainedTool(thread: string, tools: Map<string, RecordedToolEvent>) {
     const activeTasks = threads.get(thread);
     for (const key of tools.keys()) {
@@ -692,7 +587,6 @@ export function createBackgroundTaskTracker(options: {
     threads.delete(thread);
     threadTools.delete(thread);
     streamBuffers.delete(thread);
-    silentTurns.delete(thread);
     syncPolling();
     const recovered = [...initialRecords.values()].filter((record) => record.threadId === thread);
     persistTasks(thread, [...recovered, ...active], true);
@@ -732,12 +626,9 @@ export function createBackgroundTaskTracker(options: {
     if (message?.method !== "thread/delta" || typeof params?.threadId !== "string" || !Array.isArray(params.deltas)) {
       return false;
     }
-    const extra: TrackerDelta[] = [];
+    const extra: BackgroundTaskDelta[] = [];
     const ordered: unknown[] = [];
     let boundaryIndex: number | undefined;
-    const warned = params.deltas.some(
-      (entry: unknown) => entry && typeof entry === "object" && "kind" in entry && entry.kind === "provider.warning",
-    );
 
     for (const entry of params.deltas) {
       const update = entry?.noTurnFallback?.raw?.params?.update;
@@ -760,17 +651,7 @@ export function createBackgroundTaskTracker(options: {
           tools.set(id, merged!);
           threadTools.set(params.threadId, tools);
         }
-        if (
-          !warned &&
-          merged &&
-          entry?.kind === "item.close" &&
-          !entry.noTurnFallback &&
-          entry.status === "completed" &&
-          !TERMINAL_TOOL_STATUS.test(merged.status ?? "")
-        ) {
-          extra.push(...registerOrphanCommand(params.threadId, merged));
-        } else if (event && merged && (TERMINAL_TOOL_STATUS.test(merged.status ?? "") || entry?.kind === "item.close")) {
-          extra.push(...settleOrphanCommand(params.threadId, merged));
+        if (event && merged && (TERMINAL_TOOL_STATUS.test(merged.status ?? "") || entry?.kind === "item.close")) {
           extra.push(...handleToolEventForThread(params.threadId, merged));
           tools.set(id, {
             toolCallId: merged.toolCallId,
@@ -796,9 +677,6 @@ export function createBackgroundTaskTracker(options: {
           params.threadId,
           combined.length > MAX_STREAM_BUFFER_CHARS ? combined.slice(-MAX_STREAM_BUFFER_CHARS) : combined,
         );
-        if (entry.text.trim() && entry.channel !== "reasoningText" && entry.channel !== "reasoningSummary") {
-          silentState(params.threadId).agentText = true;
-        }
       } else if (!ignoreToolOutput && typeof entry?.text === "string") {
         extra.push(...inspectTextForCompletions(params.threadId, entry.text));
       }
@@ -808,36 +686,7 @@ export function createBackgroundTaskTracker(options: {
         streamBuffers.delete(params.threadId);
         if (buffered) extra.push(...inspectTextForCompletions(params.threadId, buffered));
       }
-      if (
-        entry?.kind === "item.textClose" &&
-        typeof entry.text === "string" &&
-        entry.text.trim() &&
-        entry.channel !== "reasoningText" &&
-        entry.channel !== "reasoningSummary"
-      ) {
-        silentState(params.threadId).agentText = true;
-      }
-      if (
-        entry?.kind === "item.open" &&
-        entry?.item?.type === "agentMessage" &&
-        typeof entry.item.text === "string" &&
-        entry.item.text.trim()
-      ) {
-        silentState(params.threadId).agentText = true;
-      }
-      if (
-        entry?.kind === "item.close" &&
-        entry?.status === "failed" &&
-        (entry?.item?.type === "command" || entry?.key?.channel === "command")
-      ) {
-        const outputs = [entry?.item?.aggregatedOutput, entry?.aggregatedOutput, entry?.resultText];
-        if (outputs.every((value) => value == null || (typeof value === "string" && value.trim() === ""))) {
-          silentState(params.threadId).emptyFailedCommand = true;
-        }
-      }
       if (entry?.kind === "turn.boundary" && boundaryIndex === undefined) {
-        const injectedText = handleTurnBoundary(params.threadId, entry?.status);
-        if (typeof injectedText === "string") ordered.push(...silentTurnInjection(injectedText));
         boundaryIndex = ordered.length;
       }
 
@@ -903,7 +752,6 @@ export function createBackgroundTaskTracker(options: {
       initialRecords.clear();
       threadTools.clear();
       streamBuffers.clear();
-      silentTurns.clear();
       watchers.clear();
     },
   };

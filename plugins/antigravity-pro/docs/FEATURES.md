@@ -1,20 +1,18 @@
 # Features — Antigravity Pro (`antigravity-pro`)
 
 ## Core ACP Session & Proxy Capabilities
-- **Official ACP Proxy (`acp-proxy.ts`)**:
-  - Preserves and re-injects BB system instructions across `session/new`, `session/load`, and `session/fork` via official `_meta.antigravity.systemPrompt.append`.
-  - Reports manual `/compact` failures cleanly, maps busy session contention cleanly, strips duplicate `ask_question` preambles, auto-approves `bb-bridge` MCP calls while keeping workspace boundaries intact, and re-points existing `bb-bridge` URLs when BB's local bridge port rotates.
-- **Tip Fork (`agy-fork.ts`)**:
-  - Uses native ACP `session/fork` when advertised by `agy`, and safely creates an isolated conversation copy from local SQLite + thread brain storage otherwise (`fork: "tip"`).
+- **Official ACP Proxy & Dialect (`acp-proxy.ts`, `dialect.ts`)**:
+  - Uses BB's `dialect.systemPromptParams` for direct `_meta.antigravity.systemPrompt.append` injection on `session/new` (eliminating extra first-turn `session/resume` round trips) and persists/re-injects BB system instructions across `session/load`, `session/resume`, and native `session/fork`.
+  - Reports manual `/compact` failures cleanly, strips duplicate `ask_question` preambles, auto-approves `bb-bridge` MCP calls while keeping workspace boundaries intact, and re-points existing `bb-bridge` URLs when BB's local bridge port rotates.
+- **Native Tip Fork (`acp-proxy.ts`, `agy-paths.ts`)**:
+  - Uses official `agy acp` native `session/fork` (`fork: "tip"`) end-to-end without external SQLite cloning or `brain/` copying, while copying cached BB system prompts to the forked session ID.
 - **Modes, Reasoning & Permissions**:
   - `accept-edits` (`ask` / `auto-in-sandbox` / `auto-all` settings, backward-compatible with `autoApprove`), `auto` (native Auto with warning when OS sandbox/rollout is unavailable), `full` (`--dangerously-skip-permissions`), and `/plan`.
   - Full reasoning level support (`low`, `medium`, `high`, `xhigh`, `max`).
 
-## Background Tasks, Turn Stability & Compaction
-- **Background Tasks & Orphan Recovery (`background-tasks.ts`)**:
-  - Tracks backgrounded shell commands and native subagents across restarts with atomic file locking (`withTaskStateLock`), reconciles interrupted tasks on resume, detects orphaned `run_command` executions, and injects recovery messages on repeated silent failures.
-- **Async Turn Stability (`turn-stability.ts`)**:
-  - Configurable `agentTurnQuietSeconds` (`5-300`, default `30`) keeps async agent turns active until background timers/subagents settle.
+## Background Tasks & Compaction
+- **Background Tasks & Restart Persistence (`background-tasks.ts`)**:
+  - Tracks backgrounded shell commands and native subagents across restarts with atomic file locking (`withTaskStateLock`) and reconciles interrupted tasks on resume, delegating async turn keep-alive and cancellation cleanup to native `agy acp >= 1.5.15`.
 - **Compaction & Quotas (`auto-compaction.ts`, `quota-limit.ts`)**:
   - Surfaces manual `/compact` and auto-compaction checkpoints in thread timelines, and buffers model/account quota exhaustion notices (`5h`/`7d` windows).
 
@@ -25,7 +23,7 @@
   - Adds a fixed **Artifacts** thread side-panel tab with three focused sections: **Deliverables** (`implementation_plan.md`, `UserFacing` docs, `RequestFeedback` pending confirmation callout, `ImageLightbox` gallery, collapsed `steps/*/output.txt`), **Metrics & Skills** (Prompt Cache hit ratio & sharp drop alerts, `CHECKPOINT` compaction ledger, live `ERROR_MESSAGE` API retry indicator, crash log correlation, loaded `SKILL.md` chips), and **Coordination** (native subagents, `schedule` timers matched with `messages/`, `bbtools_thread_*` child threads with timeout alerts).
   - Contributes thread Info rows, upper-right Context Card rows, Composer Attention/Runtime segments, batch-queried sidebar thread telemetry pills (`showSidebarTelemetryBadges`), per-turn model tags, and a right-edge Milestones navigation rail.
 - **Optional Opt-In Bridge Delta Enrichment (`telemetry-bridge.ts`)**:
-  - Strictly disabled by default (`enrichNativeBridgeDeltas: false` preserves 100% pure read-only operation). When opted in, upgrades live `update_steps` deltas into suppressed `planSteps` and forwards incremental token `usage` and retry `provider.error` events.
+  - Strictly disabled by default (`enrichNativeBridgeDeltas: false` preserves 100% pure read-only operation). When opted in, upgrades live `update_steps` deltas into suppressed `planSteps` and supplements cache-aware token `usage` deltas while leaving context window sizing and transient retry handling to native `agy acp`.
 
 ## Swarm Board UI, Skills & Maintenance
 - **Swarm Board (`app.tsx`, `swarm-board.ts`)**:
@@ -35,4 +33,4 @@
 - **Profile & Auth Reload (`profile-bindings.ts`, `auth-state.ts`, `auth-reload.ts`)**:
   - Binds each thread to its `--gemini-dir` / `--app-data-dir` profile and invalidates usage caches when active auth state changes (`statSync` metadata stamp only; no credential parsing).
 - **Maintenance & Native Skill Roots (`maintenance.ts`, `native-roots.ts`)**:
-  - Version verification (`>= 1.5.0`), official `agy update` / install guidance, and discovery of skills under `.gemini/config` & plugin manifests.
+  - Version verification (`>= 1.5.15`), official `agy update` / install guidance, and discovery of skills under `.gemini/config` & plugin manifests.

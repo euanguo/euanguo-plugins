@@ -1,4 +1,5 @@
 import type { DeltaItemShape, DeltaPresentation } from "@get-bb/plugin-sdk/provider-bridge";
+import { z } from "zod";
 import { BoundedMap } from "./runtime-primitives.ts";
 import {
   experimental_registerAcpDialect,
@@ -1637,6 +1638,29 @@ export function classifyToolCall(event: AcpToolUpdateEvent): AcpDialectToolClass
   }
 }
 
+const antigravitySystemPromptAppendSchema = z.object({
+  antigravity: z.object({
+    systemPrompt: z.object({
+      append: z.literal(true),
+    }),
+  }),
+});
+
+type AcpSystemPromptCapabilities = Pick<
+  Parameters<NonNullable<AcpDialect["systemPromptParams"]>>[1],
+  "meta"
+>;
+
+export function antigravitySystemPromptParams(
+  instructions: string,
+  capabilities: AcpSystemPromptCapabilities,
+): { _meta: { antigravity: { systemPrompt: { append: string } } } } | undefined {
+  if (!instructions) return undefined;
+  return antigravitySystemPromptAppendSchema.safeParse(capabilities.meta).success
+    ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } }
+    : undefined;
+}
+
 // Dialect registration
 export const antigravityAcpDialect: AcpDialect = {
   id: ANTIGRAVITY_ACP_DIALECT_ID,
@@ -1652,6 +1676,7 @@ export const antigravityAcpDialect: AcpDialect = {
   },
   normalizeCommandEvent,
   commandResult,
+  systemPromptParams: antigravitySystemPromptParams,
 };
 
 let dialectRegistered = false;

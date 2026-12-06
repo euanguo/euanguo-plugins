@@ -16,11 +16,7 @@ import {
   BoundedMap,
   sanitizeSubprocessEnv,
 } from "./runtime-primitives.ts";
-import {
-  forkAgyConversation,
-  resolveAgyAppDataDir,
-  type SqliteDatabaseClass,
-} from "./agy-fork.ts";
+import { resolveAgyAppDataDir } from "./agy-paths.ts";
 import {
   BB_ANTIGRAVITY_AUTH_STATE_ENV,
   readAgyAuthStateStamp,
@@ -38,7 +34,6 @@ const INTERNAL_ID_PREFIX = "bb-agy-acp-proxy:";
 const DENIED_PERMISSION_FOLLOW_UP =
   "Your last tool call was denied, so it did not run. Do not retry it or work around it. " +
   "Tell the user in one or two sentences what you were trying to do and what they need to approve or do themselves, then stop.";
-const ACP_SESSION_BUSY_ERROR_CODE = -32003;
 /** The MCP server bb's ACP bridge serves BB's own tools from; agy names them `mcp_<server>_<tool>`. */
 const BB_BRIDGE_MCP_SERVER = "bb-bridge";
 const BB_BRIDGE_TOOL_PREFIX = `mcp_${BB_BRIDGE_MCP_SERVER}_`;
@@ -89,31 +84,6 @@ function bbBridgeAllowOptionId(
       )
     : undefined;
   return option?.optionId;
-}
-
-const EXECUTOR_BUSY_PATTERN = /executor has not processed the previous input yet/i;
-
-function isExecutorBusyError(record: unknown): boolean {
-  if (!record || typeof record !== "object") return false;
-  if (
-    "message" in record &&
-    typeof record.message === "string" &&
-    EXECUTOR_BUSY_PATTERN.test(record.message)
-  ) {
-    return true;
-  }
-  if (!("data" in record)) return false;
-  if (typeof record.data === "string" && EXECUTOR_BUSY_PATTERN.test(record.data)) {
-    return true;
-  }
-  if (record.data && typeof record.data === "object") {
-    try {
-      return EXECUTOR_BUSY_PATTERN.test(JSON.stringify(record.data));
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -682,8 +652,8 @@ export function createSessionInstructionsCoordinator(
   };
 }
 
-/** `agy acp` first shipped in 1.5.0. */
-export const MIN_AGY_ACP_VERSION = [1, 5, 0] as const;
+/** Minimum supported `agy` CLI version (native ACP fork, async turn stability, cancel queueing, and usage updates). */
+export const MIN_AGY_ACP_VERSION = [1, 5, 15] as const;
 const STDERR_HOLD_MS = 5_000;
 
 type Json = Record<string, any>;
@@ -822,6 +792,16 @@ export function withSystemPrompt(meta: unknown, instructions: string): Json {
   };
 }
 
+function readSystemPromptAppend(meta: unknown): string | undefined {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  const antigravity = (meta as Json).antigravity;
+  if (!antigravity || typeof antigravity !== "object" || Array.isArray(antigravity)) {
+    return undefined;
+  }
+  const append = antigravity.systemPrompt?.append;
+  return typeof append === "string" && append.trim().length > 0 ? append : undefined;
+}
+
 const isRequest = (m: Json) =>
   typeof m.method === "string" && m.id !== undefined && m.id !== null;
 const isResponse = (m: Json) =>
@@ -832,6 +812,10 @@ const isResponse = (m: Json) =>
 interface SessionContext {
   cwd: unknown;
   mcpServers: unknown;
+}
+
+interface PendingSessionContext extends SessionContext {
+  instructions?: string;
 }
 
 function rejectOptionIds(options: unknown): Set<string> {
@@ -854,17 +838,14 @@ export interface AgyAcpProxyOptions {
   store: InstructionStore;
   launchInstructions?: string;
   requireRestore?: boolean;
-  fork?(sourceSessionId: string): string;
   log?(message: string): void;
 }
 
 export class AgyAcpProxy {
   private readonly sessions = new Map<string, SessionContext>();
-  private readonly newSessionRequests = new Map<unknown, SessionContext>();
-  private readonly initializeRequests = new Set<unknown>();
+  private readonly newSessionRequests = new Map<unknown, PendingSessionContext>();
   private readonly restoreRequests = new Set<unknown>();
   private readonly cancelledSessions = new Set<string>();
-  private nativeFork = false;
   private launchInstructions: string | undefined;
   private readonly requireRestore: boolean;
   private restoreFailedMessage: string | undefined;
@@ -919,9 +900,6 @@ export class AgyAcpProxy {
           ? message.params
           : {};
       switch (message.method) {
-        case "initialize":
-          if (this.options.fork) this.initializeRequests.add(message.id);
-          break;
         case "session/new":
           if (this.requireRestore) {
             const detail =
@@ -938,20 +916,40 @@ export class AgyAcpProxy {
             );
             return;
           }
+          const newInstructions = readSystemPromptAppend(params._meta);
           this.newSessionRequests.set(message.id, {
             cwd: params.cwd,
             mcpServers: params.mcpServers,
+            ...(newInstructions !== undefined ? { instructions: newInstructions } : {}),
           });
           break;
-        case "session/fork":
-          if (this.options.fork && !this.nativeFork) {
-            return this.forkSession(message, params);
+        case "session/fork": {
+          const sourceId =
+            typeof params.sessionId === "string" ? params.sessionId : undefined;
+          const existingMetaInstructions = readSystemPromptAppend(params._meta);
+          const freshInstructions = this.takeLaunchInstructions();
+          const instructions =
+            existingMetaInstructions ??
+            freshInstructions ??
+            (sourceId ? this.options.store.get(sourceId) : undefined);
+          this.newSessionRequests.set(message.id, {
+            cwd: params.cwd,
+            mcpServers: params.mcpServers,
+            ...(instructions !== undefined ? { instructions } : {}),
+          });
+          if (instructions !== undefined && existingMetaInstructions === undefined) {
+            return this.options.toAgent(
+              JSON.stringify({
+                ...message,
+                params: {
+                  ...params,
+                  _meta: withSystemPrompt(params._meta, instructions),
+                },
+              }),
+            );
           }
-          this.newSessionRequests.set(message.id, {
-            cwd: params.cwd,
-            mcpServers: params.mcpServers,
-          });
           break;
+        }
         case "session/close":
           if (typeof params.sessionId === "string") {
             this.clearSession(params.sessionId);
@@ -1072,29 +1070,6 @@ export class AgyAcpProxy {
           );
         }
       }
-      if (isPromptResponse && message.error && isExecutorBusyError(message.error)) {
-        const { data, message: errorMessage } = message.error;
-        const existingData =
-          data && typeof data === "object" && !Array.isArray(data) ? data : {};
-        const details =
-          typeof data === "string"
-            ? data
-            : existingData.details ?? errorMessage;
-        return this.options.toClient(
-          JSON.stringify({
-            ...message,
-            error: {
-              ...message.error,
-              code: ACP_SESSION_BUSY_ERROR_CODE,
-              data: {
-                ...existingData,
-                ...(typeof details === "string" ? { details } : {}),
-                reason: "session_busy",
-              },
-            },
-          }),
-        );
-      }
       if (
         isPromptResponse &&
         !compaction &&
@@ -1110,22 +1085,18 @@ export class AgyAcpProxy {
             ? message.error.message.trim()
             : JSON.stringify(message.error);
       }
-      if (this.initializeRequests.delete(message.id) && message.result) {
-        if (
-          message.result?.agentCapabilities?.sessionCapabilities?.fork !==
-          undefined
-        ) {
-          this.nativeFork = true;
-          return this.options.toClient(line);
-        }
-        return this.options.toClient(JSON.stringify(advertiseFork(message)));
-      }
       const context = this.newSessionRequests.get(message.id);
       if (context) {
         this.newSessionRequests.delete(message.id);
         const sessionId = message.result?.sessionId;
         if (typeof sessionId === "string") {
-          this.sessions.set(sessionId, context);
+          this.sessions.set(sessionId, {
+            cwd: context.cwd,
+            mcpServers: context.mcpServers,
+          });
+          if (context.instructions !== undefined) {
+            this.options.store.set(sessionId, context.instructions);
+          }
         }
       }
     }
@@ -1277,72 +1248,6 @@ export class AgyAcpProxy {
     return true;
   }
 
-  private forkSession(message: Json, params: Json): void {
-    const reply = (body: Json) =>
-      this.options.toClient(
-        JSON.stringify({ jsonrpc: "2.0", id: message.id, ...body }),
-      );
-    const sourceId = params.sessionId;
-    if (typeof sourceId !== "string") {
-      return reply({
-        error: { code: -32602, message: "session/fork needs a sessionId" },
-      });
-    }
-    let forkedId: string;
-    try {
-      forkedId = this.options.fork!(sourceId);
-    } catch (error) {
-      return reply({
-        error: {
-          code: -32603,
-          message: `Could not fork the Antigravity conversation: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        },
-      });
-    }
-    const fresh = this.takeLaunchInstructions();
-    const instructions = fresh ?? this.options.store.get(sourceId);
-    if (instructions !== undefined) this.options.store.set(forkedId, instructions);
-    const mcpServers = Array.isArray(params.mcpServers) ? params.mcpServers : [];
-    this.sessions.set(forkedId, { cwd: params.cwd, mcpServers });
-    const { sessionId: _source, _meta, ...rest } = params;
-    this.request(
-      "session/resume",
-      {
-        ...rest,
-        sessionId: forkedId,
-        mcpServers,
-        ...(instructions !== undefined
-          ? { _meta: withSystemPrompt(_meta, instructions) }
-          : _meta !== undefined
-            ? { _meta }
-            : {}),
-      },
-      (response) => {
-        if (response.error) {
-          reply({
-            error: {
-              code: -32603,
-              message: `Forked the Antigravity conversation but could not open it: ${
-                response.error.message ?? JSON.stringify(response.error)
-              }`,
-            },
-          });
-        } else {
-          reply({
-            result: {
-              ...(response.result && typeof response.result === "object"
-                ? response.result
-                : {}),
-              sessionId: forkedId,
-            },
-          });
-        }
-      },
-    );
-  }
-
   private request(
     method: string,
     params: Json,
@@ -1427,20 +1332,6 @@ function isCompactPrompt(params: Json): boolean {
   );
 }
 
-export function advertiseFork(response: Json): Json {
-  const result = response.result ?? {};
-  const capabilities = result.agentCapabilities ?? {};
-  if (capabilities.sessionCapabilities?.fork !== undefined) return response;
-  const session = { ...(capabilities.sessionCapabilities ?? {}), fork: {} };
-  return {
-    ...response,
-    result: {
-      ...result,
-      agentCapabilities: { ...capabilities, sessionCapabilities: session },
-    },
-  };
-}
-
 function parse(line: string): Json | undefined {
   try {
     const value = JSON.parse(line);
@@ -1482,15 +1373,6 @@ export function describeOutdatedAgy(
   }
   if (!version || !isAgyVersionTooOld(version)) return undefined;
   return `Antigravity CLI ${version.join(".")} (${command}) is too old for bb: \`agy acp\` needs ${MIN_AGY_ACP_VERSION.join(".")} or later. Run \`agy update\` on this machine, then retry.`;
-}
-
-async function loadSqlite(): Promise<SqliteDatabaseClass | undefined> {
-  try {
-    const sqlite: any = await import("node:sqlite");
-    return sqlite.DatabaseSync as SqliteDatabaseClass;
-  } catch {
-    return undefined;
-  }
 }
 
 const MCP_SESSION_METHODS = new Set([
@@ -1637,10 +1519,6 @@ export async function runAgyAcpProxy(argv: string[]): Promise<void> {
   }
   const disabled = process.env[AGY_ACP_PROXY_SWITCH_ENV] === "0";
   if (!disabled) touchProxyHostCopy(process.argv[1]);
-  const Database = disabled ? undefined : await loadSqlite();
-  if (!Database && !disabled) {
-    log("node:sqlite is unavailable in this Node.js; session/fork is not offered");
-  }
   const appDataDir = resolveAgyAppDataDir(args);
   const stateDir = process.env[AGY_ACP_PROXY_STATE_DIR_ENV] || undefined;
   const threadId = process.env[AGY_ACP_PROXY_THREAD_ID_ENV] || undefined;
@@ -1690,12 +1568,6 @@ export async function runAgyAcpProxy(argv: string[]): Promise<void> {
           ? { launchInstructions: pendingLaunch.instructions }
           : {}),
         ...(pendingLaunch.requireRestore ? { requireRestore: true } : {}),
-        ...(Database
-          ? {
-              fork: (sourceId: string) =>
-                forkAgyConversation(appDataDir, sourceId, Database, undefined, log),
-            }
-          : {}),
         log,
       });
   const handlers = createProxyLineHandlers({

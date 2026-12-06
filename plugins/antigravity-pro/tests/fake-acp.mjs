@@ -88,51 +88,6 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       reply(promptId, { stopReason: 'end_turn' });
       return;
     }
-    if (promptText.includes('orphan-command-test')) {
-      send({
-        jsonrpc: '2.0',
-        method: 'session/update',
-        params: {
-          sessionId,
-          update: {
-            sessionUpdate: 'tool_call',
-            toolCallId: 'orphan-call-1',
-            title: 'run_command',
-            kind: 'execute',
-            status: 'in_progress',
-            rawInput: { CommandLine: 'npm run e2e', toolSummary: 'Run e2e suite' },
-          },
-        },
-      });
-      send({
-        jsonrpc: '2.0',
-        method: 'session/update',
-        params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'orphan-started' } } },
-      });
-      reply(promptId, { stopReason: 'end_turn' });
-      setTimeout(() => {
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: 'tool_call_update',
-              toolCallId: 'orphan-call-1',
-              status: 'completed',
-              content: [
-                {
-                  type: 'content',
-                  content: { type: 'text', text: 'Command exited with code 0.\n\nCommand output:\n42 passed\n' },
-                },
-              ],
-              rawOutput: { exit_code: 0, output: 'Command exited with code 0.\n\nCommand output:\n42 passed\n' },
-            },
-          },
-        });
-      }, 150);
-      return;
-    }
     if (promptText.includes('sandbox-escape-test')) {
       send({
         jsonrpc: '2.0',

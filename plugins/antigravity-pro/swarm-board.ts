@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { resolveAgyAppDataDir } from "./agy-fork.ts";
+import { resolveAgyAppDataDir } from "./agy-paths.ts";
 import { resolveAntigravityProfileArgs } from "./cli.ts";
 import {
   emptySwarmBoardSnapshot,

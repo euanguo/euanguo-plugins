@@ -12,16 +12,6 @@ export { swarmRpcContract, telemetryRpcContract };
 const PROVIDER_ID = "antigravity-pro";
 const MAX_THREAD_IDENTITY_CACHE = 256;
 const AUTH_STAMP_RPC_TIMEOUT_MS = 1_500;
-const DEFAULT_AGENT_TURN_QUIET_SECONDS = 30;
-const MIN_AGENT_TURN_QUIET_SECONDS = 5;
-const MAX_AGENT_TURN_QUIET_SECONDS = 300;
-
-function normalizeQuietSeconds(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return DEFAULT_AGENT_TURN_QUIET_SECONDS;
-  }
-  return Math.min(MAX_AGENT_TURN_QUIET_SECONDS, Math.max(MIN_AGENT_TURN_QUIET_SECONDS, Math.round(value)));
-}
 
 const launchSpec = {
   displayName: "Antigravity Pro",
@@ -273,13 +263,6 @@ export default async function antigravity(bb: BbPluginApi) {
       description: "Pass --process-per-session to isolate each session in its own agy process.",
       default: true,
     },
-    agentTurnQuietSeconds: {
-      type: "number",
-      label: "Async agent turn quiet timeout (seconds)",
-      description:
-        "Keep Antigravity threads active for up to this many seconds while background commands, timers, or subagents are running (5-300).",
-      default: DEFAULT_AGENT_TURN_QUIET_SECONDS,
-    },
     autoOpenSwarmBoard: {
       type: "boolean",
       label: "Auto-open the Swarm tab when a swarm starts",
@@ -339,7 +322,7 @@ export default async function antigravity(bb: BbPluginApi) {
       type: "boolean",
       label: "Experimental: write parsed telemetry into BB native deltas",
       description:
-        "Keep false for 100% read-only thread observation. Enable to also emit standard BB planSteps, tokenUsage, and retry warning deltas during live turns.",
+        "Keep false for 100% read-only thread observation. Enable to also emit standard BB planSteps and cache-aware token usage deltas during live turns.",
       default: false,
     },
     enabled: {
@@ -383,7 +366,6 @@ export default async function antigravity(bb: BbPluginApi) {
           providerSubagentsEnabled: current.subagentsDisabled !== true,
           commandDescriptionsEnabled: current.commandDescriptionsEnabled !== false,
           enrichNativeBridgeDeltas: current.enrichNativeBridgeDeltas === true,
-          agentTurnQuietSeconds: normalizeQuietSeconds(current.agentTurnQuietSeconds),
           acpDialect: ANTIGRAVITY_ACP_DIALECT_ID,
           acpLaunchSpec: {
             ...launchSpec,

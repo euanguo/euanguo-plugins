@@ -150,6 +150,14 @@ test("telemetry bridge enricher stays strictly silent unless enrichNativeBridgeD
   assert.equal(enricher.processStdoutMessage(liveMsg), true);
   assert.equal(liveMsg.params.deltas[0].item.type, "planSteps");
   assert.equal(liveMsg.params.deltas[0].item.steps[0].status, "active");
-  assert.ok(liveMsg.params.deltas.some((d) => d.kind === "usage" && d.last.inputTokens === 1500));
-  assert.ok(liveMsg.params.deltas.some((d) => d.kind === "provider.error" && d.willRetry === true));
+  assert.ok(
+    liveMsg.params.deltas.some(
+      (d) => d.kind === "usage" && d.last.inputTokens === 1500 && d.last.cacheReadInputTokens === 900 && d.modelContextWindow === null,
+    ),
+  );
+  assert.equal(
+    liveMsg.params.deltas.some((d) => d.kind === "provider.error"),
+    false,
+    "transient retries are left to native agy acp (v1.5.13+) and read-only Artifacts telemetry",
+  );
 });

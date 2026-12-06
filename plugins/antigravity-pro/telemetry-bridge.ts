@@ -2,7 +2,7 @@ import { experimental_planStepsPresentation } from "@get-bb/plugin-sdk/provider-
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { resolveAgyAppDataDir } from "./agy-fork.ts";
+import { resolveAgyAppDataDir } from "./agy-paths.ts";
 import { resolveAntigravityLaunchProfile } from "./cli.ts";
 import { BoundedSet } from "./runtime-primitives.ts";
 import { parsePlanStepsInput, type PlanStepStatus } from "./telemetry-contract.ts";
@@ -19,11 +19,9 @@ interface BridgeTelemetryState {
   transcriptPath: string | null;
   offset: number;
   seenUsageSteps: Set<number>;
-  seenErrorSteps: Set<number>;
   totalInputTokens: number;
   totalCacheReadTokens: number;
   totalOutputTokens: number;
-  contextWindowTokens: number | undefined;
 }
 
 function mapStepStatusToBb(
@@ -79,7 +77,8 @@ function fileSizeOrZero(path: string): number {
 /**
  * Optional native `thread/delta` enrichment (disabled by default; strictly opt-in).
  * When enabled per-thread via `enrichNativeBridgeDeltas`, upgrades live `update_steps`
- * into suppressed `planSteps` and forwards incremental `usage` + `provider.error` retries.
+ * into suppressed `planSteps` and supplements incremental cache-read token ledgers while
+ * leaving context window sizing and retry reporting to native `agy acp` (v1.5.13+).
  */
 export function createTelemetryBridgeEnricher(options?: { home?: string }) {
   const home = options?.home ?? homedir();
@@ -95,11 +94,9 @@ export function createTelemetryBridgeEnricher(options?: { home?: string }) {
         transcriptPath: null,
         offset: 0,
         seenUsageSteps: new BoundedSet<number>(MAX_SEEN_STEPS),
-        seenErrorSteps: new BoundedSet<number>(MAX_SEEN_STEPS),
         totalInputTokens: 0,
         totalCacheReadTokens: 0,
         totalOutputTokens: 0,
-        contextWindowTokens: undefined,
       };
       threads.set(threadId, state);
     } else if (appDataDir) {
@@ -115,7 +112,6 @@ export function createTelemetryBridgeEnricher(options?: { home?: string }) {
     state.transcriptPath = defaultTranscriptPath(providerThreadId, state.appDataDir);
     state.offset = fileSizeOrZero(state.transcriptPath);
     state.seenUsageSteps.clear();
-    state.seenErrorSteps.clear();
   }
 
   function scanIncrementalTranscriptDeltas(
@@ -193,20 +189,9 @@ export function createTelemetryBridgeEnricher(options?: { home?: string }) {
                   state.totalCacheReadTokens +
                   state.totalOutputTokens,
               },
-              modelContextWindow: state.contextWindowTokens ?? null,
+              modelContextWindow: null,
             });
           }
-        } else if (
-          parsed.type === "ERROR_MESSAGE" &&
-          typeof parsed.error === "string" &&
-          !state.seenErrorSteps.has(step)
-        ) {
-          state.seenErrorSteps.add(step);
-          out.push({
-            kind: "provider.error",
-            message: parsed.error,
-            willRetry: true,
-          });
         }
       }
       return out;
@@ -258,13 +243,6 @@ export function createTelemetryBridgeEnricher(options?: { home?: string }) {
           typeof delta.providerThreadId === "string"
         ) {
           bindProviderThread(state, delta.providerThreadId);
-        }
-        if (
-          delta?.kind === "contextWindow" &&
-          typeof delta.size === "number" &&
-          Number.isFinite(delta.size)
-        ) {
-          state.contextWindowTokens = Math.max(0, Math.round(delta.size));
         }
 
         if (

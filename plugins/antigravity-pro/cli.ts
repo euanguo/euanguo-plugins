@@ -27,7 +27,7 @@ import {
   isAgyAcpProxyDisabledForRequest,
   isSafeProxyStateId,
 } from "./acp-proxy.ts";
-import { resolveAgyProfile } from "./agy-fork.ts";
+import { resolveAgyProfile } from "./agy-paths.ts";
 import { atomicWriteFile, sanitizeSubprocessEnv } from "./runtime-primitives.ts";
 
 const ARTIFACT_DIGEST_RE = /^[a-f0-9]{64}$/u;

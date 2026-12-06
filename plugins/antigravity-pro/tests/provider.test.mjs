@@ -12,7 +12,6 @@ test('registers a native ACP provider with per-session isolation, permissionCli,
       define(descriptors) {
         assert.equal(descriptors.command.default, 'agy');
         assert.equal(descriptors.processPerSession.default, true);
-        assert.equal(descriptors.agentTurnQuietSeconds.default, 30);
         assert.equal(descriptors.autoOpenSwarmBoard.default, true);
         assert.equal(descriptors.acceptEditsApproval.default, 'ask');
         assert.equal(descriptors.sandbox.default, false);
@@ -46,7 +45,7 @@ test('registers a native ACP provider with per-session isolation, permissionCli,
   assert.equal(provider.experimental_bridgeOptions.acpDialect, 'antigravity-pro');
 });
 
-test('deriveProviderOptions handles sandbox, processPerSession, custom command, acceptEditsApproval, and quiet timeout', async () => {
+test('deriveProviderOptions handles sandbox, processPerSession, custom command, and acceptEditsApproval', async () => {
   let provider;
   await plugin({
     settings: { define() { return { get: async () => ({ enabled: true }), onChange() {} }; } },
@@ -64,16 +63,12 @@ test('deriveProviderOptions handles sandbox, processPerSession, custom command, 
     assert.equal(spec.command, 'agy');
     assert.deepEqual(spec.env, {});
     assert.equal(options.acpDialect, 'antigravity-pro');
-    assert.equal(options.agentTurnQuietSeconds, 30);
   }
   const custom = provider.deriveProviderOptions({
-    settings: { command: ' /opt/bin/agy ', processPerSession: false, agentTurnQuietSeconds: 45, sandbox: true },
+    settings: { command: ' /opt/bin/agy ', processPerSession: false, sandbox: true },
   });
   assert.equal(custom.acpLaunchSpec.command, '/opt/bin/agy');
   assert.deepEqual(custom.acpLaunchSpec.args, ['acp', '--disable-telemetry', '--sandbox']);
-  assert.equal(custom.agentTurnQuietSeconds, 45);
-  assert.equal(provider.deriveProviderOptions({ settings: { agentTurnQuietSeconds: 999 } }).agentTurnQuietSeconds, 300);
-  assert.equal(provider.deriveProviderOptions({ settings: { agentTurnQuietSeconds: 1 } }).agentTurnQuietSeconds, 5);
 
   assert.deepEqual(
     {

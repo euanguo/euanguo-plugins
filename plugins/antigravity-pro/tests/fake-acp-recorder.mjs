@@ -18,17 +18,32 @@ const appData = flag('--app-data-dir', 'antigravity-cli');
 const appDataDir = isAbsolute(appData) ? appData : join(geminiDir, appData);
 let stepIndex = 0;
 let prompts = 0;
+let forkCount = 0;
 let pendingSteerPromptId = null;
 if (bridgeTest) appendFileSync(process.env.AGY_TEST_SPAWNS, appDataDir + '\n');
 
 createInterface({ input: process.stdin }).on('line', line => {
   if (process.env.RECORD_FILE) appendFileSync(process.env.RECORD_FILE, line + '\n');
   const m = JSON.parse(line);
-  if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: {
-    protocolVersion: 1, agentCapabilities: { loadSession: true },
-    _meta: { electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null },
-  } });
+  if (m.method === 'initialize') {
+    const nativeCaps = process.env.AGY_TEST_NATIVE_CAPS === '1';
+    send({ jsonrpc: '2.0', id: m.id, result: {
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        ...(nativeCaps ? {
+          sessionCapabilities: { resume: {}, close: {}, load: {}, fork: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        } : {}),
+      },
+      _meta: { electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null },
+    } });
+  }
   if (m.method === 'session/new') send({ jsonrpc: '2.0', id: m.id, result: { sessionId } });
+  if (m.method === 'session/fork') {
+    forkCount += 1;
+    send({ jsonrpc: '2.0', id: m.id, result: { sessionId: `forked-session-${forkCount}` } });
+  }
   if (['session/resume', 'session/load'].includes(m.method)) {
     if (process.env.AGY_TEST_FAIL_RESUME === '1') {
       send({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'trajectory not found' } });
@@ -54,16 +69,6 @@ createInterface({ input: process.stdin }).on('line', line => {
         send({ jsonrpc: '2.0', method: 'session/update', params: {
           sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'fresh reply after steer' } },
         } });
-        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
-      }
-      return;
-    }
-    if (process.env.AGY_TEST_BUSY_ONCE === '1') {
-      if (++prompts === 1) {
-        send({ jsonrpc: '2.0', id: m.id, error: {
-          code: -32603, message: 'executor has not processed the previous input yet',
-        } });
-      } else {
         send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
       }
       return;

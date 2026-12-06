@@ -11,7 +11,6 @@ import {
   AGY_ACP_PROXY_STATE_DIR_ENV,
   AGY_ACP_PROXY_THREAD_ID_ENV,
   AgyAcpProxy,
-  advertiseFork,
   createInstructionStore,
   createProxyLineHandlers,
   createSessionInstructionsCoordinator,
@@ -202,16 +201,17 @@ test('the host module runs as the proxy process in front of the agent', async ()
   }
 });
 
-test('recognizes an agy CLI too old for acp', () => {
-  assert.deepEqual(parseAgyVersion('1.5.14\n'), [1, 5, 14]);
+test('recognizes an agy CLI older than minimum supported version', () => {
+  assert.deepEqual(parseAgyVersion('1.5.15\n'), [1, 5, 15]);
   assert.deepEqual(parseAgyVersion('agy version 1.1.24 (abc)'), [1, 1, 24]);
   assert.equal(parseAgyVersion('dev build'), undefined);
   assert.equal(isAgyVersionTooOld([1, 1, 24]), true);
-  assert.equal(isAgyVersionTooOld([1, 4, 99]), true);
-  assert.equal(isAgyVersionTooOld([1, 5, 0]), false);
+  assert.equal(isAgyVersionTooOld([1, 5, 14]), true);
+  assert.equal(isAgyVersionTooOld([1, 5, 15]), false);
   assert.equal(isAgyVersionTooOld([2, 0, 0]), false);
-  assert.match(describeOutdatedAgy('/bin/agy', () => '1.1.24'), /Antigravity CLI 1\.1\.24 \(\/bin\/agy\) is too old for bb: `agy acp` needs 1\.5\.0 or later\. Run `agy update`/);
-  assert.equal(describeOutdatedAgy('/bin/agy', () => '1.5.14'), undefined);
+  assert.match(describeOutdatedAgy('/bin/agy', () => '1.1.24'), /Antigravity CLI 1\.1\.24 \(\/bin\/agy\) is too old for bb: `agy acp` needs 1\.5\.15 or later\. Run `agy update`/);
+  assert.match(describeOutdatedAgy('/bin/agy', () => '1.5.14'), /needs 1\.5\.15 or later/);
+  assert.equal(describeOutdatedAgy('/bin/agy', () => '1.5.15'), undefined);
   assert.equal(describeOutdatedAgy('/bin/agy', () => { throw new Error('ENOENT'); }), undefined);
 });
 
@@ -231,58 +231,31 @@ test('the proxy explains an outdated agy before its own error', { skip: process.
   assert.equal(lines[1], 'Error: unexpected argument "acp".');
 });
 
-test('advertises session/fork only when the proxy can fork', () => {
+test('relays initialize capabilities unchanged and forwards session/fork natively', () => {
   const init = { id: 1, method: 'initialize', params: { protocolVersion: 1 } };
-  const result = { id: 1, result: { agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } } } };
-  const withFork = harness();
-  withFork.proxy = new AgyAcpProxy({ toAgent: l => withFork.toAgent.push(JSON.parse(l)), toClient: l => withFork.toClient.push(JSON.parse(l)), store: withFork.store, fork: () => 'x' });
-  withFork.proxy.fromClient(line(init));
-  withFork.proxy.fromAgent(line(result));
-  assert.deepEqual(withFork.toClient[0].result.agentCapabilities.sessionCapabilities, { resume: {}, close: {}, fork: {} });
-  assert.equal(withFork.toClient[0].result.agentCapabilities.loadSession, true);
-  const without = harness();
-  without.proxy.fromClient(line(init));
-  without.proxy.fromAgent(line(result));
-  assert.equal(without.toClient[0].result.agentCapabilities.sessionCapabilities.fork, undefined);
-  assert.deepEqual(advertiseFork({ id: 2, result: {} }).result.agentCapabilities.sessionCapabilities, { fork: {} });
-});
-
-function forkHarness(fork) {
+  const result = { id: 1, result: { agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, fork: {} } } } };
   const h = harness();
-  h.proxy = new AgyAcpProxy({ toAgent: l => h.toAgent.push(JSON.parse(l)), toClient: l => h.toClient.push(JSON.parse(l)), store: h.store, fork, log: m => h.logs.push(m) });
-  return h;
-}
+  h.proxy.fromClient(line(init));
+  h.proxy.fromAgent(line(result));
+  assert.deepEqual(h.toClient[0].result.agentCapabilities.sessionCapabilities, { resume: {}, close: {}, fork: {} });
+  assert.equal(h.toClient[0].result.agentCapabilities.loadSession, true);
 
-test('forks by copying the conversation and resuming the copy with the source instructions', () => {
-  const forked = [];
-  const h = forkHarness(source => { forked.push(source); return 'copy-1'; });
   h.store.set('src', 'Use bb rules.');
   const mcp = [{ name: 'bb-bridge', command: 'node', args: [], env: [] }];
   h.proxy.fromClient(line({ id: 9, method: 'session/fork', params: { sessionId: 'src', cwd: '/work', mcpServers: mcp, additionalDirectories: ['/extra'] } }));
-  assert.deepEqual(forked, ['src']);
+  const forwarded = h.toAgent.at(-1);
+  assert.equal(forwarded.method, 'session/fork');
+  assert.equal(forwarded.id, 9);
+  assert.deepEqual(forwarded.params, {
+    sessionId: 'src',
+    cwd: '/work',
+    mcpServers: mcp,
+    additionalDirectories: ['/extra'],
+    _meta: { antigravity: { systemPrompt: { append: 'Use bb rules.' } } },
+  });
+  h.proxy.fromAgent(line({ id: 9, result: { configOptions: [{ id: 'model' }], sessionId: 'copy-1' } }));
   assert.equal(h.store.get('copy-1'), 'Use bb rules.');
-  const resume = h.toAgent[0];
-  assert.equal(resume.method, 'session/resume');
-  assert.deepEqual(resume.params, { sessionId: 'copy-1', cwd: '/work', mcpServers: mcp, additionalDirectories: ['/extra'], _meta: { antigravity: { systemPrompt: { append: 'Use bb rules.' } } } });
-  h.proxy.fromAgent(line({ id: resume.id, result: { configOptions: [{ id: 'model' }], sessionId: 'ignored' } }));
-  assert.deepEqual(h.toClient, [{ jsonrpc: '2.0', id: 9, result: { configOptions: [{ id: 'model' }], sessionId: 'copy-1' } }]);
-});
-
-test('reports fork failures to bb as errors', () => {
-  const copyFails = forkHarness(() => { throw new Error('disk full'); });
-  copyFails.proxy.fromClient(line({ id: 9, method: 'session/fork', params: { sessionId: 'src', cwd: '/work', mcpServers: [] } }));
-  assert.equal(copyFails.toAgent.length, 0);
-  assert.match(copyFails.toClient[0].error.message, /Could not fork the Antigravity conversation: disk full/);
-
-  const openFails = forkHarness(() => 'copy-1');
-  openFails.proxy.fromClient(line({ id: 9, method: 'session/fork', params: { sessionId: 'src', cwd: '/work', mcpServers: [] } }));
-  assert.equal(openFails.toAgent[0].params._meta, undefined, 'no instructions stored for the source');
-  openFails.proxy.fromAgent(line({ id: openFails.toAgent[0].id, error: { code: -32000, message: 'nope' } }));
-  assert.match(openFails.toClient[0].error.message, /could not open it: nope/);
-
-  const noFork = harness();
-  noFork.proxy.fromClient(line({ id: 9, method: 'session/fork', params: { sessionId: 'src' } }));
-  assert.equal(noFork.toAgent[0].method, 'session/fork', 'without a forker the request reaches agy unchanged');
+  assert.deepEqual(h.toClient.at(-1), { jsonrpc: '2.0', id: 9, result: { configOptions: [{ id: 'model' }], sessionId: 'copy-1' } });
 });
 
 test('with BB_AGY_ACP_PROXY=0 a started proxy relays lines unchanged and offers no fork', async () => {
@@ -389,58 +362,14 @@ test('prunes only old instructions for deleted conversations in the current prof
 });
 
 test('passes session/fork through natively when agy itself advertises fork support', () => {
-  let proxyForkCalls = 0;
-  const h = harness({ fork: () => { proxyForkCalls++; return 'proxy-copy'; } });
+  const h = harness();
   h.proxy.fromClient(line({ id: 1, method: 'initialize', params: { protocolVersion: 1 } }));
   h.proxy.fromAgent(line({ id: 1, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: { native: true } } } } }));
   assert.deepEqual(h.toClient[0].result.agentCapabilities.sessionCapabilities.fork, { native: true });
 
   h.proxy.fromClient(line({ id: 2, method: 'session/fork', params: { sessionId: 's1', cwd: '/work', mcpServers: [] } }));
-  assert.equal(proxyForkCalls, 0);
   assert.equal(h.toAgent.at(-1).method, 'session/fork');
   assert.equal(h.toAgent.at(-1).id, 2);
-});
-
-test('translates agy executor-busy prompt error into retryable BB session_busy error', () => {
-  const h = harness();
-  h.proxy.fromClient(line({ id: 10, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'follow-up' }] } }));
-  h.proxy.fromAgent(line({
-    id: 10,
-    error: {
-      code: -32603,
-      message: 'Failed to send user message: executor has not processed the previous input yet',
-      data: { details: 'executor busy' },
-    },
-  }));
-  assert.equal(h.toClient.length, 1);
-  assert.equal(h.toClient[0].error.code, -32003);
-  assert.equal(h.toClient[0].error.data.reason, 'session_busy');
-  assert.equal(h.toClient[0].error.data.details, 'executor busy');
-  assert.match(h.toClient[0].error.message, /executor has not processed the previous input yet/);
-
-  // Unrelated prompt errors and non-prompt errors pass through unchanged.
-  h.proxy.fromClient(line({ id: 11, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'bad' }] } }));
-  h.proxy.fromAgent(line({ id: 11, error: { code: -32602, message: 'Invalid prompt' } }));
-  assert.equal(h.toClient[1].error.code, -32602);
-  assert.equal(h.toClient[1].error.data, undefined);
-
-  h.proxy.fromClient(line({ id: 12, method: 'session/resume', params: { sessionId: 's1' } }));
-  h.proxy.fromAgent(line({ id: 12, error: { code: -32603, message: 'executor has not processed the previous input yet' } }));
-  assert.equal(h.toClient[2].error.code, -32603);
-});
-
-test('preserves text and object details on retryable busy errors', () => {
-  const message = 'executor has not processed the previous input yet';
-  const h = harness();
-  for (const [data, expected] of [
-    ['original detail', { details: 'original detail', reason: 'session_busy' }],
-    [{ origin: 'agy' }, { origin: 'agy', details: message, reason: 'session_busy' }],
-    [undefined, { details: message, reason: 'session_busy' }],
-  ]) {
-    h.proxy.fromClient(line({ id: 1, method: 'session/prompt', params: { sessionId: 's1' } }));
-    h.proxy.fromAgent(line({ id: 1, error: { code: -32603, message, data } }));
-    assert.deepEqual(h.toClient.at(-1).error.data, expected);
-  }
 });
 
 test('launchInstructions overrides stale cache once on resume and avoids mutating fork source', () => {
@@ -453,13 +382,12 @@ test('launchInstructions overrides stale cache once on resume and avoids mutatin
     toClient: l => toClient.push(JSON.parse(l)),
     store,
     launchInstructions: 'Fresh v2',
-    fork: () => 'fork-1',
   });
   proxy.fromClient(line({ id: 1, method: 'session/resume', params: { sessionId: 's1', cwd: '/work', mcpServers: [] } }));
   assert.deepEqual(toAgent[0].params._meta, { antigravity: { systemPrompt: { append: 'Fresh v2' } } });
   assert.equal(store.get('s1'), 'Fresh v2');
 
-  // Launch instructions are consumed once; a later cold fork uses its own launchInstructions without mutating source.
+  // Launch instructions are consumed once; a later cold native fork uses its own launchInstructions without mutating source.
   const coldStore = createInstructionStore(undefined);
   coldStore.set('src', 'Source v1');
   const coldToAgent = [];
@@ -468,10 +396,11 @@ test('launchInstructions overrides stale cache once on resume and avoids mutatin
     toClient: () => {},
     store: coldStore,
     launchInstructions: 'Forked v2',
-    fork: () => 'copy-2',
   });
   coldProxy.fromClient(line({ id: 2, method: 'session/fork', params: { sessionId: 'src', cwd: '/work', mcpServers: [] } }));
+  assert.equal(coldToAgent[0].method, 'session/fork');
   assert.deepEqual(coldToAgent[0].params._meta, { antigravity: { systemPrompt: { append: 'Forked v2' } } });
+  coldProxy.fromAgent(line({ id: 2, result: { sessionId: 'copy-2' } }));
   assert.equal(coldStore.get('src'), 'Source v1', 'source session cache is untouched');
   assert.equal(coldStore.get('copy-2'), 'Forked v2');
 });
@@ -1550,34 +1479,33 @@ test('touchProxyHostCopy refreshes stale cached proxy copies, throttles recent o
 test('AgyAcpProxy unblocks and drains queued client lines even when an internal response handler throws', () => {
   const toAgent = [];
   const toClient = [];
-  let failNextClientWrite = false;
+  let failNextAgentWrite = false;
   const proxy = new AgyAcpProxy({
     store: new Map(),
-    toAgent: raw => toAgent.push(JSON.parse(raw)),
-    toClient: raw => {
-      if (failNextClientWrite) {
-        failNextClientWrite = false;
-        throw new Error('simulated toClient failure');
+    toAgent: raw => {
+      if (failNextAgentWrite) {
+        failNextAgentWrite = false;
+        throw new Error('simulated toAgent failure');
       }
-      toClient.push(JSON.parse(raw));
+      toAgent.push(JSON.parse(raw));
     },
-    fork: () => 'forked-1',
+    toClient: raw => toClient.push(JSON.parse(raw)),
   });
 
-  proxy.fromClient(line({ id: 1, method: 'initialize', params: {} }));
-  proxy.fromAgent(line({ id: 1, result: { agentCapabilities: {} } }));
-  proxy.fromClient(line({ id: 2, method: 'session/fork', params: { sessionId: 'src-1', cwd: '/w' } }));
+  proxy.fromClient(line({ id: 1, method: 'session/new', params: { cwd: '/w', mcpServers: [] } }));
+  proxy.fromAgent(line({ id: 1, result: { sessionId: 's-1' } }));
+  proxy.fromClient(line({ id: 2, method: 'session/prompt', params: { sessionId: 's-1', prompt: [{ type: 'text', text: BLOCK }, { type: 'text', text: 'first' }] } }));
   const internalResume = toAgent.at(-1);
   assert.equal(internalResume.method, 'session/resume');
 
   // Queue a subsequent client line while the internal resume request blocks the proxy.
-  proxy.fromClient(line({ id: 3, method: 'session/prompt', params: { sessionId: 'forked-1', prompt: [{ type: 'text', text: 'after fork' }] } }));
+  proxy.fromClient(line({ id: 3, method: 'session/prompt', params: { sessionId: 's-1', prompt: [{ type: 'text', text: 'after lift' }] } }));
   assert.equal(toAgent.some(m => m.id === 3), false, 'line must stay queued while blocked');
 
-  failNextClientWrite = true;
+  failNextAgentWrite = true;
   assert.throws(
-    () => proxy.fromAgent(line({ id: internalResume.id, result: { sessionId: 'forked-1' } })),
-    /simulated toClient failure/,
+    () => proxy.fromAgent(line({ id: internalResume.id, result: {} })),
+    /simulated toAgent failure/,
   );
   assert.equal(toAgent.some(m => m.id === 3), true, 'finally block must decrement blocked and drain queued client lines');
   assert.equal(toClient.some(m => m.id === internalResume.id), false, 'internal id must never leak to client');
@@ -1594,17 +1522,16 @@ test('AgyAcpProxy drain reports -32000 for a failing queued request and keeps dr
       toAgent.push(msg);
     },
     toClient: raw => toClient.push(JSON.parse(raw)),
-    fork: () => 'forked-2',
   });
 
-  proxy.fromClient(line({ id: 1, method: 'initialize', params: {} }));
-  proxy.fromAgent(line({ id: 1, result: { agentCapabilities: {} } }));
-  proxy.fromClient(line({ id: 2, method: 'session/fork', params: { sessionId: 'src-2', cwd: '/w' } }));
+  proxy.fromClient(line({ id: 1, method: 'session/new', params: { cwd: '/w', mcpServers: [] } }));
+  proxy.fromAgent(line({ id: 1, result: { sessionId: 's-2' } }));
+  proxy.fromClient(line({ id: 2, method: 'session/prompt', params: { sessionId: 's-2', prompt: [{ type: 'text', text: BLOCK }, { type: 'text', text: 'first' }] } }));
   const internalResume = toAgent.at(-1);
 
-  proxy.fromClient(line({ id: 3, method: 'session/prompt', params: { sessionId: 'forked-2', prompt: [{ type: 'text', text: 'boom' }] } }));
-  proxy.fromClient(line({ id: 4, method: 'session/prompt', params: { sessionId: 'forked-2', prompt: [{ type: 'text', text: 'still drained' }] } }));
-  proxy.fromAgent(line({ id: internalResume.id, result: { sessionId: 'forked-2' } }));
+  proxy.fromClient(line({ id: 3, method: 'session/prompt', params: { sessionId: 's-2', prompt: [{ type: 'text', text: 'boom' }] } }));
+  proxy.fromClient(line({ id: 4, method: 'session/prompt', params: { sessionId: 's-2', prompt: [{ type: 'text', text: 'still drained' }] } }));
+  proxy.fromAgent(line({ id: internalResume.id, result: {} }));
 
   assert.equal(toClient.find(m => m.id === 3)?.error?.code, -32000, 'failing queued request must get a JSON-RPC error');
   assert.equal(toAgent.some(m => m.id === 4), true, 'subsequent queued line must still drain after an earlier throw');
@@ -1751,4 +1678,100 @@ test('prompts agy once to explain a denied permission instead of ending the turn
   steered.proxy.fromAgent(line({ id: steeredFollowUp.id, result: { stopReason: 'cancelled' } }));
   assert.deepEqual(steered.toClient.at(-1), { jsonrpc: '2.0', id: 9, result: { stopReason: 'cancelled' } });
   assert.deepEqual(steered.toAgent.map(m => ({ id: m.id, method: m.method })), [{ id: 10, method: 'session/prompt' }]);
+});
+
+test('caches instructions from native session/new and injects them across cold native session/fork and follow-up resume', () => {
+  const h = harness();
+  h.proxy.fromClient(line({ id: 1, method: 'initialize', params: { protocolVersion: 1 } }));
+  h.proxy.fromAgent(line({
+    id: 1,
+    result: {
+      protocolVersion: 1,
+      agentCapabilities: {
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        _meta: { antigravity: { systemPrompt: { append: true } } },
+      },
+    },
+  }));
+
+  h.proxy.fromClient(line({
+    id: 2,
+    method: 'session/new',
+    params: {
+      cwd: '/work',
+      mcpServers: [],
+      _meta: { antigravity: { systemPrompt: { append: 'BB instructions v1' } } },
+    },
+  }));
+  h.proxy.fromAgent(line({ id: 2, result: { sessionId: 's-root' } }));
+  assert.equal(h.store.get('s-root'), 'BB instructions v1');
+
+  // Native fork inherits stored instructions when client omits _meta and persists them under the new forked id.
+  h.proxy.fromClient(line({ id: 3, method: 'session/fork', params: { sessionId: 's-root', cwd: '/work', mcpServers: [] } }));
+  assert.deepEqual(h.toAgent.at(-1).params._meta, { antigravity: { systemPrompt: { append: 'BB instructions v1' } } });
+  h.proxy.fromAgent(line({ id: 3, result: { sessionId: 's-fork-1' } }));
+  assert.equal(h.store.get('s-fork-1'), 'BB instructions v1');
+
+  // A second fork from the forked session (and cold resume) still inherits the persisted instructions.
+  h.proxy.fromClient(line({ id: 4, method: 'session/fork', params: { sessionId: 's-fork-1', cwd: '/work', mcpServers: [] } }));
+  assert.deepEqual(h.toAgent.at(-1).params._meta, { antigravity: { systemPrompt: { append: 'BB instructions v1' } } });
+  h.proxy.fromAgent(line({ id: 4, error: { code: -32000, message: 'fork failed' } }));
+  assert.equal(h.store.get('s-fork-2'), undefined);
+
+  h.proxy.fromClient(line({ id: 5, method: 'session/resume', params: { sessionId: 's-fork-1', cwd: '/work', mcpServers: [] } }));
+  assert.deepEqual(h.toAgent.at(-1).params._meta, { antigravity: { systemPrompt: { append: 'BB instructions v1' } } });
+});
+
+test('real host bridge sends systemPrompt directly on session/new and preserves it across cold native thread/fork', { skip: process.platform === 'win32' }, async t => {
+  const agent = fileURLToPath(new URL('./fake-acp-recorder.mjs', import.meta.url));
+  const { root, env } = setupFakeAgy(t, agent);
+  const dataDir = join(root, 'bridge-data');
+  const recordFile = join(root, 'record.jsonl');
+  const readRecorded = () => readFileSync(recordFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+
+  await withHost({ ...env, BB_TEST_DATA_DIR: dataDir, RECORD_FILE: recordFile, AGY_TEST_NATIVE_CAPS: '1' }, async ({ call, waitFor }) => {
+    const startBase = sessionParams(root, 'thr_native_root');
+    const started = await call('thread/start', {
+      ...startBase,
+      options: { ...startBase.options, envVars: { BB_THREAD_ID: 'thr_native_root' }, instructions: 'Native prompt v1.' },
+    });
+    const rootSessionId = started.result?.providerThreadId;
+    assert.ok(rootSessionId);
+
+    const firstTurn = await call('turn/start', {
+      ...startBase,
+      providerThreadId: rootSessionId,
+      clientRequestId: 'creq_23456789ad',
+      input: [{ type: 'text', text: 'hello native' }],
+      options: { ...startBase.options, envVars: { BB_THREAD_ID: 'thr_native_root' } },
+    });
+    assert.ok(firstTurn.result, JSON.stringify(firstTurn));
+    await waitFor(m => m.method === 'thread/delta' && m.params?.threadId === 'thr_native_root' && m.params?.deltas?.some(d => d.kind === 'turn.boundary'));
+
+    const recordedAfterStart = readRecorded();
+    const sessionNew = recordedAfterStart.find(m => m.method === 'session/new');
+    assert.match(sessionNew?.params?._meta?.antigravity?.systemPrompt?.append ?? '', /Native prompt v1\./);
+    assert.equal(
+      recordedAfterStart.filter(m => m.method === 'session/resume').length,
+      0,
+      'dialect.systemPromptParams avoids an extra first-turn session/resume round trip',
+    );
+
+    // Stop root thread so the subsequent thread/fork runs as a cold native session/fork.
+    await call('thread/stop', { threadId: 'thr_native_root', intent: 'release' });
+
+    const forkBase = sessionParams(root, 'thr_native_fork');
+    const forked = await call('thread/fork', {
+      ...forkBase,
+      sourceProviderThreadId: rootSessionId,
+      options: { ...forkBase.options, envVars: { BB_THREAD_ID: 'thr_native_fork' } },
+    });
+    assert.equal(forked.result?.providerThreadId, 'forked-session-1');
+
+    const recordedAfterFork = readRecorded();
+    const forkReq = recordedAfterFork.find(m => m.method === 'session/fork');
+    assert.equal(forkReq?.params?.sessionId, rootSessionId);
+    assert.match(forkReq?.params?._meta?.antigravity?.systemPrompt?.append ?? '', /Native prompt v1\./);
+    assert.ok(readdirSync(join(dataDir, 'acp-proxy', 'instructions')).includes('forked-session-1.json'));
+  });
 });

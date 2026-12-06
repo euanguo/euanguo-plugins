@@ -36,21 +36,21 @@ test('reports not_installed health and platform-appropriate install command when
   assert.equal(updateRun.available, false);
 });
 
-test('flags agy older than 1.5.0 as unsupported_version and proposes agy update', async () => {
+test('flags agy older than 1.5.15 as unsupported_version and proposes agy update', async () => {
   const opts = {
     resolveCommand: () => '/usr/local/bin/agy',
-    execFile: async () => ({ stdout: '1.4.9\n', stderr: '' }),
+    execFile: async () => ({ stdout: '1.5.14\n', stderr: '' }),
   };
   const status = await readAntigravityInstallationStatus(opts);
   assert.equal(status.installed, true);
-  assert.equal(status.currentVersion, '1.4.9');
+  assert.equal(status.currentVersion, '1.5.14');
   assert.equal(status.versionUnsupported, true);
   assert.equal(status.needsUpdate, true);
   assert.deepEqual(status.installAction, { kind: 'update', label: 'Update', command: 'agy update' });
 
   const health = await readAntigravityHealth(opts);
   assert.equal(health.health.status, 'unsupported_version');
-  assert.equal(health.health.installedVersion, '1.4.9');
+  assert.equal(health.health.installedVersion, '1.5.14');
   assert.equal(health.health.canUpdate, true);
   assert.match(health.health.statusMessage ?? '', /agy update/);
 
@@ -58,7 +58,7 @@ test('flags agy older than 1.5.0 as unsupported_version and proposes agy update'
   assert.equal(run.available, true);
   if (run.available) {
     assert.deepEqual(run.command, { command: '/usr/local/bin/agy', args: ['update'], displayCommand: 'agy update' });
-    assert.deepEqual(run.verification, { kind: 'version_changed', previousVersion: '1.4.9' });
+    assert.deepEqual(run.verification, { kind: 'version_changed', previousVersion: '1.5.14' });
   }
 });
 

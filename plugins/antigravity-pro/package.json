@@ -1,10 +1,10 @@
 {
   "name": "bb-plugin-antigravity-pro",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "license": "MIT",
   "author": "euanguo",
-  "description": "Run Antigravity CLI in BB with 5h/7d quotas, sticky plan progress, cache metrics, /swarm board, tip fork, /compact, and async turn recovery.",
+  "description": "Run Antigravity CLI in BB with 5h/7d quotas, sticky plan progress, cache metrics, /swarm board, native tip fork, and /compact.",
   "keywords": [
     "bb-plugin",
     "antigravity",
@@ -23,12 +23,11 @@
     "app.tsx",
     "cli.ts",
     "acp-proxy.ts",
-    "agy-fork.ts",
+    "agy-paths.ts",
     "auth-reload.ts",
     "auth-state.ts",
     "auto-compaction.ts",
     "background-tasks.ts",
-    "turn-stability.ts",
     "subagents.ts",
     "dialect.ts",
     "prompt-mode.ts",
@@ -73,7 +72,7 @@
   },
   "bb": {
     "name": "Antigravity Pro",
-    "description": "Run Antigravity CLI in BB with 5h/7d quotas, sticky plan progress, cache metrics, /swarm board, tip fork, /compact, and async turn recovery.",
+    "description": "Run Antigravity CLI in BB with 5h/7d quotas, sticky plan progress, cache metrics, /swarm board, native tip fork, and /compact.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

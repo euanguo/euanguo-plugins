@@ -40,9 +40,8 @@ import {
   resolveAntigravityProfileArgs,
 } from "./cli.ts";
 import { AGY_ACP_PROXY_FLAG, createSessionInstructionsCoordinator, runAgyAcpProxy } from "./acp-proxy.ts";
-import { resolveAgyAppDataDir } from "./agy-fork.ts";
+import { resolveAgyAppDataDir } from "./agy-paths.ts";
 import { readAgyAuthStateStamp } from "./auth-state.ts";
-import { createTurnStabilityController } from "./turn-stability.ts";
 import { resolveAntigravityPluginSkillRoots } from "./native-roots.ts";
 import { statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
@@ -93,7 +92,6 @@ export function findEmptyLocalImageError(parsed: unknown): { id: string | number
 let rawStdoutWrite: typeof process.stdout.write | null = null;
 let trackerInstance: ReturnType<typeof createBackgroundTaskTracker> | null = null;
 let autoCompactionInstance: ReturnType<typeof createAutoCompactionTracker> | null = null;
-let turnStabilityInstance: ReturnType<typeof createTurnStabilityController> | null = null;
 let telemetryBridgeInstance: ReturnType<typeof createTelemetryBridgeEnricher> | null = null;
 let profileBindings: ReturnType<typeof createProfileBindings> | undefined;
 let sessionInstructions: ReturnType<typeof createSessionInstructionsCoordinator> | undefined;
@@ -136,19 +134,6 @@ function getBackgroundTaskTracker() {
     });
   }
   return trackerInstance;
-}
-
-function getTurnStability() {
-  if (!turnStabilityInstance) {
-    turnStabilityInstance = createTurnStabilityController({
-      promoteRunCommand: false,
-      hasActiveBackgroundTasks: (threadId) => getBackgroundTaskTracker().getActiveTasks(threadId).length > 0,
-      onFlushBoundary(threadId, boundary) {
-        emitDeltas(threadId, [boundary]);
-      },
-    });
-  }
-  return turnStabilityInstance;
 }
 
 function getTelemetryBridge() {
@@ -213,7 +198,6 @@ if (!isAcpProxyProcess) {
     if (rawInput?.BypassSandbox === true && typeof event.toolCallId === "string" && event.toolCallId.length > 0) {
       rememberUnscopedSandboxEscape(event.toolCallId);
     }
-    getTurnStability().noteToolUpdate({ ...event, rawInput: rawInput ?? undefined });
     getBackgroundTaskTracker().recordToolEvent({ ...event, rawInput: rawInput ?? undefined });
   });
 }
@@ -607,8 +591,6 @@ function processBridgeOutputLine(line: string): string[] {
   }
   const compactionChanged = getAutoCompactionTracker().processStdoutMessage(message);
   const telemetryEnriched = getTelemetryBridge().processStdoutMessage(message);
-  const stabilityOutcome = turnStabilityInstance ? turnStabilityInstance.processStdoutMessage(message) : "unchanged";
-  if (stabilityOutcome === "drop") return [];
   if (message?.method === "thread/delta" && typeof params?.threadId === "string" && Array.isArray(params.deltas)) {
     if (
       params.deltas.some(
@@ -626,8 +608,7 @@ function processBridgeOutputLine(line: string): string[] {
     compactionChanged ||
     telemetryEnriched ||
     tasksChanged ||
-    streamChanged ||
-    stabilityOutcome === "modified"
+    streamChanged
       ? JSON.stringify(message)
       : line,
   ];
@@ -690,16 +671,6 @@ function threadLifecycles(): readonly (ThreadLifecycle | null | undefined)[] {
     autoCompactionInstance,
     telemetryBridgeInstance,
     trackerInstance,
-    turnStabilityInstance && {
-      onSessionEnded: (threadId) => {
-        const { flushDeltas } = turnStabilityInstance!.handleInboundRequest({
-          method: "thread/discard",
-          params: { threadId, intent: "release" },
-        });
-        for (const batch of flushDeltas) emitDeltas(batch.threadId, batch.deltas);
-      },
-      dispose: turnStabilityInstance.dispose,
-    },
     quotaLimits && {
       ...quotaLimits,
       onThreadDiscard: quotaLimits.forgetThread,
@@ -717,7 +688,6 @@ function disposeTracker(): void {
   trackerInstance = null;
   autoCompactionInstance = null;
   telemetryBridgeInstance = null;
-  turnStabilityInstance = null;
   profileBindings = undefined;
   sessionInstructions = undefined;
   quotaLimits = undefined;
@@ -934,10 +904,6 @@ export const experimental_providerBridge = {
       policySnapshot = threadId !== undefined ? snapshotThreadPolicy(threadId) : null;
       preparedSubagent.commit();
       rememberApprovalSetting(enriched);
-      const { flushDeltas } = getTurnStability().handleInboundRequest(enriched);
-      for (const batch of flushDeltas) {
-        emitDeltas(batch.threadId, batch.deltas);
-      }
       const outboundLine = mapPromptMode(
         enriched === null ? line : JSON.stringify(enriched),
         enriched,

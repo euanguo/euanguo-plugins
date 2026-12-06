@@ -4,6 +4,7 @@ import {
   ANTIGRAVITY_ACP_DIALECT_ID,
   CANONICAL_ANTIGRAVITY_TOOLS,
   antigravityAcpDialect,
+  antigravitySystemPromptParams,
   registerAntigravityAcpDialect,
   inferAntigravityToolName,
   mapAntigravityToolKind,
@@ -1040,4 +1041,27 @@ test('extractAntigravityBackgroundTask and classifyToolCall never mark exited co
   assert.equal(realMeta.taskDescription, 'Run dev server');
   assert.equal(realMeta.taskLogFile, 'file:///logs/task-99.log');
   assert.equal(classifyToolCall(realBgWithLogs)?.presentation.label.completed, 'Started background command');
+});
+
+test('antigravityAcpDialect exposes native systemPromptParams only when agent advertises append support', () => {
+  assert.deepEqual(
+    antigravitySystemPromptParams('Follow workspace rules.', {
+      meta: { antigravity: { systemPrompt: { append: true }, tier: true } },
+    }),
+    { _meta: { antigravity: { systemPrompt: { append: 'Follow workspace rules.' } } } },
+  );
+  assert.equal(
+    antigravitySystemPromptParams('Follow workspace rules.', {
+      meta: { antigravity: { systemPrompt: { append: false } } },
+    }),
+    undefined,
+  );
+  assert.equal(antigravitySystemPromptParams('Follow workspace rules.', { meta: {} }), undefined);
+  assert.equal(
+    antigravitySystemPromptParams('', {
+      meta: { antigravity: { systemPrompt: { append: true } } },
+    }),
+    undefined,
+  );
+  assert.equal(antigravityAcpDialect.systemPromptParams, antigravitySystemPromptParams);
 });

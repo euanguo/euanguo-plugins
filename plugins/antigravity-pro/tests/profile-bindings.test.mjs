@@ -128,26 +128,6 @@ test('real bridge verifies standalone compact on end_turn and still surfaces lat
   });
 });
 
-test('the shared bridge retries an agy executor busy response and completes the turn', { skip: process.platform === 'win32' }, async t => {
-  const { root, env } = setup(t);
-  const record = join(root, 'received.jsonl');
-  const params = sessionParams(root);
-  await withHost({ ...env, AGY_TEST_BUSY_ONCE: '1', RECORD_FILE: record }, async ({ call, waitFor }) => {
-    const { result } = await call('thread/start', params);
-    assert.ok(result?.providerThreadId);
-    assert.ok((await call('turn/start', {
-      ...params, providerThreadId: result.providerThreadId, clientRequestId: 'creq_23456789ab',
-      input: [{ type: 'text', text: 'retry this prompt' }],
-    })).result);
-    const ended = await waitFor(message => message.params?.deltas?.some(delta => delta.kind === 'turn.boundary'));
-    assert.equal(ended.params.deltas.find(delta => delta.kind === 'turn.boundary').status, 'completed');
-    const prompts = readFileSync(record, 'utf8').trim().split('\n').map(JSON.parse)
-      .filter(message => message.method === 'session/prompt');
-    assert.equal(prompts.length, 2);
-    assert.deepEqual(prompts[1].params, prompts[0].params);
-  });
-});
-
 test('mid-stream turn/steer closes the interrupted assistant stream before input.accepted', { skip: process.platform === 'win32' }, async t => {
   const { root, env } = setup(t);
   const params = sessionParams(root);

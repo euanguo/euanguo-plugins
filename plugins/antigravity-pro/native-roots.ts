@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { experimental_filterResolvedNativeRoots } from "@get-bb/plugin-sdk/host";
 import { z } from "zod";
-import { resolveAgyProfile } from "./agy-fork.ts";
+import { resolveAgyProfile } from "./agy-paths.ts";
 import { resolveAntigravityProfileArgs } from "./cli.ts";
 
 const PLUGIN_MANIFEST_PATHS = [

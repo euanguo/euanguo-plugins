@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, sep } from "node:path";
-import { resolveAgyAppDataDir, type SqliteDatabaseClass } from "./agy-fork.ts";
+import { resolveAgyAppDataDir, type SqliteDatabaseClass } from "./agy-paths.ts";
 import { resolveAntigravityProfileArgs } from "./cli.ts";
 import { BoundedMap } from "./runtime-primitives.ts";
 import {
