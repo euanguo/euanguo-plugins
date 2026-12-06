@@ -207,14 +207,10 @@
 
 :root,
 .light {
-  /* Anchors: #f6f6f6 ground canvas with #ffffff cards/panels on top.
-   * BB's base `theme.css` derives `--background`, `--foreground`,
-   * `--card-foreground`, `--popover-foreground`, `--secondary-foreground`,
-   * `--accent-foreground`, `--sidebar-foreground`, `--sidebar-accent-foreground`,
-   * `--border-seam-vertical`, `--file-accent`, `--surface-scrim`, `--pill-*`,
-   * `--surface-destructive*`, `--surface-attention`, `--attention-foreground`,
-   * and `--diffs-light-*` directly from the tokens below. */
-  --canvas: #f6f6f6;
+  /* Anchors: #ffffff reading canvas with quiet #f7f7f7 sidebar chrome and
+   * translucent ink surface washes, matching both ChatGPT desktop light mode
+   * and BB's monotonic surface contract (canvas -> sidebar -> raised -> recessed). */
+  --canvas: #ffffff;
   --ink: #1a1c1f;
 
   --primary: #339cff;
@@ -248,12 +244,13 @@
   --timeline-accent: color-mix(in oklch, #339cff 55%, var(--ink));
   --version-upgrade: var(--timeline-accent);
 
-  /* Ground & interactive ramp */
-  --surface-recessed: #f9f9f9;
-  --surface-recessed-solid: #f9f9f9;
-  --surface-recessed-soft-solid: #f2f2f2;
-  --surface-raised: #ffffff;
-  --surface-raised-solid: #ffffff;
+  /* Ground & interactive ramp (translucent washes composite cleanly over
+   * both `--canvas` and `--sidebar`, matching BB's `theme.css` contract). */
+  --surface-recessed: color-mix(in oklab, var(--ink) 5.5%, transparent);
+  --surface-recessed-solid: color-mix(in oklab, var(--ink) 5.5%, var(--canvas));
+  --surface-recessed-soft-solid: color-mix(in oklab, var(--ink) 3.8%, var(--canvas));
+  --surface-raised: color-mix(in oklab, var(--ink) 2.5%, transparent);
+  --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));
   --state-hover: color-mix(in oklab, var(--ink) 8%, transparent);
   --state-active: color-mix(in oklab, var(--ink) 12%, transparent);
 
@@ -267,14 +264,15 @@
   --border-seam: var(--border);
   --input: color-mix(in oklab, var(--ink) 8%, transparent);
   --chatgpt-control: #ffffff;
-  --chatgpt-composer: color-mix(in oklab, #ffffff 86.5%, transparent);
+  --chatgpt-composer: color-mix(in oklab, #ffffff 88%, transparent);
   --chatgpt-track-off: color-mix(in oklab, var(--ink) 10%, transparent);
   --chatgpt-button-secondary: color-mix(in oklab, var(--ink) 5%, transparent);
   --chatgpt-select: #ffffff;
   --chatgpt-field-border: var(--border);
 
-  /* Sidebar (opaque white so xterm parses `--sidebar` cleanly) */
-  --sidebar: #ffffff;
+  /* Sidebar (opaque hex so xterm parses `--sidebar` cleanly; quietly recessed
+   * below `--canvas` so secondary-panel chrome and scroll gutters blend in). */
+  --sidebar: #f7f7f7;
   --sidebar-accent: color-mix(in oklab, var(--ink) 5.5%, transparent);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
@@ -350,15 +348,15 @@
   --timeline-accent: #339cff;
   --version-upgrade: var(--timeline-accent);
 
-  --surface-recessed: #141414;
-  --surface-recessed-solid: #141414;
-  --surface-recessed-soft-solid: #1e1e1e;
-  --surface-raised: #262626;
-  --surface-raised-solid: #262626;
+  --surface-recessed: color-mix(in oklab, var(--ink) 6%, transparent);
+  --surface-recessed-solid: color-mix(in oklab, var(--ink) 6%, var(--canvas));
+  --surface-recessed-soft-solid: color-mix(in oklab, var(--ink) 4.2%, var(--canvas));
+  --surface-raised: color-mix(in oklab, var(--ink) 3%, transparent);
+  --surface-raised-solid: color-mix(in oklab, var(--ink) 3%, var(--canvas));
   --state-hover: rgba(255, 255, 255, 0.078);
   --state-active: rgba(255, 255, 255, 0.12);
 
-  --card: #232323;
+  --card: #212121;
   --secondary: var(--chatgpt-button-secondary);
   --accent: var(--state-hover);
   --muted: var(--chatgpt-track-off);
@@ -373,7 +371,7 @@
   --chatgpt-select: #2a2a2a;
   --chatgpt-field-border: transparent;
 
-  --sidebar: #282828;
+  --sidebar: #222222;
   --sidebar-accent: rgba(255, 255, 255, 0.08);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);

@@ -5,10 +5,12 @@
  * formulas, compiling each light/dark VariantThemeConfig into BB's symmetric
  * semantic CSS custom properties.
  */
+import { MANAGED_THEME_MARKER_PREFIX } from "./constants.ts";
 import {
   ACCOUNT_ACCENT_MAP,
   BASE_VARIANT_DEFAULTS,
   DEFAULT_CONTRAST,
+  OFFICIAL_PRESET_MAP,
   createVariantFromPreset,
   isOfficialPresetId,
   resolvePresetPalette,
@@ -26,14 +28,7 @@ export interface RgbColor {
   b: number;
 }
 
-const BLACK: RgbColor = { r: 0, g: 0, b: 0 };
 const WHITE: RgbColor = { r: 255, g: 255, b: 255 };
-
-const UNDER_BASE: Record<ThemeVariant, number> = { dark: 0.16, light: 0.04 };
-const UNDER_SLOPE: Record<ThemeVariant, number> = {
-  dark: 0.0015,
-  light: 0.0012,
-};
 
 export const CODEX_THEME_PREFIX = "codex-theme-v1:";
 
@@ -41,6 +36,12 @@ const DEFAULT_UI_FONT =
   '"OpenAI Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const DEFAULT_MONO_FONT =
   'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
+const DEFAULT_TERMINAL_FONT =
+  '"Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", "Source Code Pro", "JetBrainsMono Nerd Font Mono", "MesloLGS NF", "Symbols Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace';
+
+function clampUnit(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 export function normalizeHex(value: string, fallback: string): string {
   const trimmed = value.trim();
@@ -247,56 +248,61 @@ export function deriveVariantTokens(
   const accentRgb = hexToRgb(accentHex);
 
   const cFactor = normalizedContrast(contrast, variant);
-  const underRatio = Math.min(
-    0.45,
-    Math.max(
-      0.01,
-      UNDER_BASE[variant] + (contrast - DEFAULT_CONTRAST[variant]) * UNDER_SLOPE[variant],
-    ),
-  );
-
   const isLight = variant === "light";
-  const canvasRgb = isLight
-    ? mixRgb(surfaceRgb, inkRgb, underRatio)
-    : mixRgb(surfaceRgb, BLACK, underRatio);
-  const canvasHex = rgbToHex(canvasRgb);
+
+  // Keep `--canvas` anchored directly on the preset's authentic `surface` so
+  // reading panes, Markdown previews, diffs, and editors never shift darker
+  // than the theme's true base. Derive chrome & inset surfaces monotonically
+  // toward `--ink` (receding in light mode, lifting in dark mode), matching
+  // BB's surface contract (`theme.css` + `[data-surface-tone="sidebar"]`).
+  const canvasRgb = surfaceRgb;
+  const canvasHex = surfaceHex;
+
+  const sidebarRatio = isLight
+    ? clampUnit(0.02 + 0.015 * cFactor, 0.012, 0.08)
+    : clampUnit(0.035 + 0.022 * cFactor, 0.02, 0.11);
+  const sidebarRgb = mixRgb(surfaceRgb, inkRgb, sidebarRatio);
 
   const cardRgb = isLight
-    ? mixRgb(surfaceRgb, WHITE, 0.08 + 0.06 * cFactor)
-    : mixRgb(surfaceRgb, inkRgb, 0.04 + 0.04 * cFactor);
+    ? surfaceRgb
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.028 + 0.02 * cFactor, 0.015, 0.09));
   const popoverRgb = isLight
-    ? mixRgb(surfaceRgb, WHITE, 0.16 + 0.12 * cFactor)
-    : mixRgb(surfaceRgb, inkRgb, 0.08 + 0.06 * cFactor);
+    ? mixRgb(surfaceRgb, WHITE, clampUnit(0.14 + 0.12 * cFactor, 0.08, 0.4))
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.07 + 0.055 * cFactor, 0.045, 0.22));
   const controlRgb = isLight
-    ? mixRgb(surfaceRgb, WHITE, 0.09 + 0.04 * cFactor)
-    : mixRgb(surfaceRgb, inkRgb, 0.06 + 0.05 * cFactor);
-  const sidebarRgb = isLight
-    ? mixRgb(surfaceRgb, WHITE, 0.12)
-    : mixRgb(surfaceRgb, inkRgb, 0.06 + 0.02 * cFactor);
-  const recessedRgb = isLight
-    ? mixRgb(surfaceRgb, inkRgb, 0.025 + 0.015 * cFactor)
-    : mixRgb(surfaceRgb, BLACK, 0.14 + 0.04 * cFactor);
-  const recessedSoftRgb = isLight
-    ? mixRgb(surfaceRgb, inkRgb, 0.05 + 0.02 * cFactor)
-    : mixRgb(surfaceRgb, inkRgb, 0.025 + 0.02 * cFactor);
-  const raisedRgb = isLight
-    ? mixRgb(surfaceRgb, WHITE, 0.14)
-    : mixRgb(surfaceRgb, inkRgb, 0.06 + 0.03 * cFactor);
+    ? mixRgb(surfaceRgb, WHITE, clampUnit(0.12 + 0.08 * cFactor, 0.06, 0.32))
+    : mixRgb(surfaceRgb, inkRgb, clampUnit(0.06 + 0.045 * cFactor, 0.035, 0.18));
+
+  // Translucent ink washes composite cleanly over both `--canvas` and
+  // `--sidebar` (e.g. `FilePreviewHeaderFrame`'s `bg-sidebar > bg-surface-raised`
+  // and `sidebar.tsx`'s `bg-sidebar bg-[linear-gradient(var(--surface-recessed))]`).
+  const raisedAlpha = isLight
+    ? clampUnit(0.02 + 0.012 * cFactor, 0.015, 0.065)
+    : clampUnit(0.024 + 0.014 * cFactor, 0.018, 0.07);
+  const recessedAlpha = isLight
+    ? clampUnit(0.045 + 0.022 * cFactor, 0.032, 0.12)
+    : clampUnit(0.052 + 0.024 * cFactor, 0.04, 0.13);
+  const recessedSoftAlpha = isLight
+    ? clampUnit(0.032 + 0.015 * cFactor, 0.024, 0.085)
+    : clampUnit(0.036 + 0.016 * cFactor, 0.028, 0.09);
+
+  const raisedCss = rgba(inkRgb, raisedAlpha);
+  const raisedSolidHex = rgbToHex(mixRgb(canvasRgb, inkRgb, raisedAlpha));
+  const recessedCss = rgba(inkRgb, recessedAlpha);
+  const recessedSolidHex = rgbToHex(mixRgb(canvasRgb, inkRgb, recessedAlpha));
+  const recessedSoftSolidHex = rgbToHex(mixRgb(canvasRgb, inkRgb, recessedSoftAlpha));
 
   const cardHex = rgbToHex(cardRgb);
   const popoverHex = rgbToHex(popoverRgb);
   const controlHex = rgbToHex(controlRgb);
   const sidebarHex = rgbToHex(sidebarRgb);
-  const recessedHex = rgbToHex(recessedRgb);
-  const recessedSoftHex = rgbToHex(recessedSoftRgb);
-  const raisedHex = rgbToHex(raisedRgb);
 
-  const borderAlpha = Math.min(0.32, Math.max(0.04, 0.06 + 0.04 * cFactor));
-  const hoverAlpha = Math.min(0.22, Math.max(0.04, (isLight ? 0.065 : 0.06) + 0.03 * cFactor));
-  const activeAlpha = Math.min(0.3, Math.max(0.07, (isLight ? 0.1 : 0.095) + 0.04 * cFactor));
-  const secondaryBtnAlpha = Math.min(0.18, Math.max(0.03, 0.04 + 0.02 * cFactor));
-  const trackOffAlpha = Math.min(0.28, Math.max(0.06, 0.085 + 0.03 * cFactor));
-  const sidebarAccentAlpha = Math.min(0.18, Math.max(0.04, (isLight ? 0.05 : 0.065) + 0.02 * cFactor));
+  const borderAlpha = clampUnit(0.06 + 0.04 * cFactor, 0.04, 0.32);
+  const hoverAlpha = clampUnit((isLight ? 0.065 : 0.06) + 0.03 * cFactor, 0.04, 0.22);
+  const activeAlpha = clampUnit((isLight ? 0.1 : 0.095) + 0.04 * cFactor, 0.07, 0.3);
+  const secondaryBtnAlpha = clampUnit(0.04 + 0.02 * cFactor, 0.03, 0.18);
+  const trackOffAlpha = clampUnit(0.085 + 0.03 * cFactor, 0.06, 0.28);
+  const sidebarAccentAlpha = clampUnit((isLight ? 0.05 : 0.065) + 0.02 * cFactor, 0.04, 0.18);
 
   const borderCss = rgba(inkRgb, borderAlpha);
   const elevatedRingCss = rgba(inkRgb, Math.min(0.28, borderAlpha * 1.05));
@@ -319,13 +325,15 @@ export function deriveVariantTokens(
   const overlayBlur = opaque ? "0px" : "8px";
   const composerBlur = opaque ? "0px" : "16px";
 
+  const palette = cfg.palette ?? resolvePresetPalette(cfg.presetId, variant);
+
   const primaryFg = pickOnAccentForeground(accentHex);
   const destructiveFg = pickOnAccentForeground(diffRemovedHex);
   const destructiveText = ensureReadableText(diffRemovedHex, canvasHex, variant, 4.5);
   const successText = ensureReadableText(diffAddedHex, canvasHex, variant, 4.5);
-  const warningBase = cfg.palette?.orange ?? "#ff8549";
+  const warningBase = palette?.orange ?? "#ff8549";
   const warningText = ensureReadableText(warningBase, canvasHex, variant, 4.5);
-  const attentionBase = cfg.palette?.yellow ?? "#ffd240";
+  const attentionBase = palette?.yellow ?? "#ffd240";
 
   const ringColor = isLight
     ? rgba(accentRgb, 0.72)
@@ -335,12 +343,68 @@ export function deriveVariantTokens(
     ? ensureReadableText(accentHex, canvasHex, "light", 4.2)
     : ensureReadableText(accentHex, canvasHex, "dark", 4.2);
 
-  const mutedTextMix = Math.min(0.84, Math.max(0.55, 0.62 + 0.08 * cFactor));
-  const subtleTextMix = Math.min(0.72, Math.max(0.42, 0.48 + 0.08 * cFactor));
-  const readbackTextMix = Math.min(0.78, Math.max(0.48, 0.56 + 0.08 * cFactor));
+  const mutedTextMix = clampUnit(0.62 + 0.08 * cFactor, 0.55, 0.84);
+  const subtleTextMix = clampUnit(0.48 + 0.08 * cFactor, 0.42, 0.72);
+  const readbackTextMix = clampUnit(0.56 + 0.08 * cFactor, 0.48, 0.78);
 
   const uiFont = sanitizeFontFamily(cfg.fonts.ui);
   const codeFont = sanitizeFontFamily(cfg.fonts.code);
+
+  // Derive 16-color terminal ANSI palette from preset surface/ink/palette so
+  // xterm terminals follow every preset and custom theme cleanly.
+  const baseRed = palette?.red ?? diffRemovedHex;
+  const baseGreen = palette?.green ?? diffAddedHex;
+  const baseYellow = palette?.yellow ?? palette?.orange ?? (isLight ? "#b58900" : "#ffd240");
+  const baseBlue = palette?.blue ?? accentHex;
+  const baseMagenta = palette?.purple ?? skillHex;
+  const baseCyan = mixHex(baseBlue, baseGreen, 0.45);
+  const ansiContrastFloor = isLight ? 3.5 : 3.8;
+  const ansiBrightTarget = isLight ? "#000000" : "#ffffff";
+
+  const ansiColors: readonly string[] = isLight
+    ? [
+        inkHex,
+        ensureReadableText(baseRed, sidebarHex, "light", ansiContrastFloor),
+        ensureReadableText(baseGreen, sidebarHex, "light", ansiContrastFloor),
+        ensureReadableText(baseYellow, sidebarHex, "light", ansiContrastFloor),
+        ensureReadableText(baseBlue, sidebarHex, "light", ansiContrastFloor),
+        ensureReadableText(baseMagenta, sidebarHex, "light", ansiContrastFloor),
+        ensureReadableText(baseCyan, sidebarHex, "light", ansiContrastFloor),
+        rgbToHex(mixRgb(surfaceRgb, inkRgb, 0.16)),
+        rgbToHex(mixRgb(inkRgb, surfaceRgb, 0.42)),
+        ensureReadableText(mixHex(baseRed, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        ensureReadableText(mixHex(baseGreen, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        ensureReadableText(mixHex(baseYellow, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        ensureReadableText(mixHex(baseBlue, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        ensureReadableText(mixHex(baseMagenta, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        ensureReadableText(mixHex(baseCyan, ansiBrightTarget, 0.08), sidebarHex, "light", 3.2),
+        surfaceHex,
+      ]
+    : [
+        surfaceHex,
+        ensureReadableText(baseRed, sidebarHex, "dark", ansiContrastFloor),
+        ensureReadableText(baseGreen, sidebarHex, "dark", ansiContrastFloor),
+        ensureReadableText(baseYellow, sidebarHex, "dark", ansiContrastFloor),
+        ensureReadableText(baseBlue, sidebarHex, "dark", ansiContrastFloor),
+        ensureReadableText(baseMagenta, sidebarHex, "dark", ansiContrastFloor),
+        ensureReadableText(baseCyan, sidebarHex, "dark", ansiContrastFloor),
+        rgbToHex(mixRgb(inkRgb, surfaceRgb, 0.14)),
+        rgbToHex(mixRgb(inkRgb, surfaceRgb, 0.45)),
+        ensureReadableText(mixHex(baseRed, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        ensureReadableText(mixHex(baseGreen, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        ensureReadableText(mixHex(baseYellow, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        ensureReadableText(mixHex(baseBlue, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        ensureReadableText(mixHex(baseMagenta, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        ensureReadableText(mixHex(baseCyan, ansiBrightTarget, 0.16), sidebarHex, "dark", 4.2),
+        inkHex,
+      ];
+
+  const ansiCssVars: Record<string, string> = {};
+  for (let i = 0; i < 16; i += 1) {
+    const c = ansiColors[i];
+    ansiCssVars[`--ansi-${i}`] = c;
+    ansiCssVars[`--ansi-bg-fg-${i}`] = pickOnAccentForeground(c);
+  }
 
   const cssVars: Record<string, string> = {
     "--canvas": canvasHex,
@@ -374,11 +438,11 @@ export function deriveVariantTokens(
     "--timeline-accent": timelineAccent,
     "--version-upgrade": "var(--timeline-accent)",
 
-    "--surface-recessed": recessedHex,
-    "--surface-recessed-solid": recessedHex,
-    "--surface-recessed-soft-solid": recessedSoftHex,
-    "--surface-raised": raisedHex,
-    "--surface-raised-solid": raisedHex,
+    "--surface-recessed": recessedCss,
+    "--surface-recessed-solid": recessedSolidHex,
+    "--surface-recessed-soft-solid": recessedSoftSolidHex,
+    "--surface-raised": raisedCss,
+    "--surface-raised-solid": raisedSolidHex,
     "--state-hover": hoverCss,
     "--state-active": activeCss,
 
@@ -408,45 +472,51 @@ export function deriveVariantTokens(
 
     "--font-sans": uiFont ? `${uiFont}, ${DEFAULT_UI_FONT}` : DEFAULT_UI_FONT,
     "--font-mono": codeFont ? `${codeFont}, ${DEFAULT_MONO_FONT}` : DEFAULT_MONO_FONT,
+    "--font-terminal": codeFont
+      ? `${codeFont}, ${DEFAULT_TERMINAL_FONT}`
+      : DEFAULT_TERMINAL_FONT,
+
+    ...ansiCssVars,
   };
 
-  // Syntax colors for Markdown fenced code blocks (`.bb-code-highlight`)
-  const palette = cfg.palette ?? resolvePresetPalette(cfg.presetId, variant);
+  // Syntax colors for Markdown fenced code blocks (`.bb-code-highlight`) and
+  // generated VS Code / TextMate / Monaco code themes.
+  const codeBgForContrast = recessedSolidHex;
   const codeHighlightVars: Record<string, string> = {
     "--sh-comment": rgbToHex(mixRgb(inkRgb, canvasRgb, 0.45)),
     "--sh-keyword": ensureReadableText(
       palette?.purple ?? skillHex,
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
     "--sh-string": ensureReadableText(
       palette?.green ?? diffAddedHex,
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
     "--sh-class": ensureReadableText(
       palette?.blue ?? accentHex,
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
     "--sh-property": ensureReadableText(
       palette?.purple ?? mixHex(accentHex, skillHex, 0.5),
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
     "--sh-entity": ensureReadableText(
       palette?.orange ?? palette?.red ?? diffRemovedHex,
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
     "--sh-jsxliterals": ensureReadableText(
       palette?.yellow ?? warningBase,
-      recessedHex,
+      codeBgForContrast,
       variant,
       4.2,
     ),
@@ -500,6 +570,259 @@ export function compileThemeOverrideCss(config: ChatgptSkinConfig): string {
   }
 
   return blocks.join("\n\n");
+}
+
+export interface VscodeCodeTheme {
+  name: string;
+  type: ThemeVariant;
+  colors: Record<string, string>;
+  tokenColors: Array<{
+    scope?: string | string[];
+    settings: {
+      background?: string;
+      foreground?: string;
+      fontStyle?: string;
+    };
+  }>;
+}
+
+/**
+ * Compile a valid VS Code / TextMate / Monaco code theme JSON for one variant
+ * so Monaco Editor and `@pierre/diffs` inherit the preset's exact canvas
+ * background, foreground, selection, diff gutters, and 6-color syntax palette
+ * instead of staying locked to static `#ffffff` / `#181818`.
+ */
+export function compileVscodeCodeTheme(
+  cfg: VariantThemeConfig,
+  variant: ThemeVariant,
+): VscodeCodeTheme {
+  const { cssVars, codeHighlightVars } = deriveVariantTokens(cfg, variant);
+  const isLight = variant === "light";
+  const bg = cssVars["--canvas"];
+  const fg = cssVars["--ink"];
+  const accent = cssVars["--primary"];
+  const diffAdded = cssVars["--diff-added"];
+  const diffRemoved = cssVars["--diff-removed"];
+  const bgRgb = hexToRgb(bg);
+  const fgRgb = hexToRgb(fg);
+  const lineHighlight = rgbToHex(mixRgb(bgRgb, fgRgb, isLight ? 0.04 : 0.06));
+  const lineNumber = rgbToHex(mixRgb(fgRgb, bgRgb, 0.52));
+
+  const presetLabel = isOfficialPresetId(cfg.presetId)
+    ? OFFICIAL_PRESET_MAP[cfg.presetId].label
+    : "Custom";
+
+  const comment = codeHighlightVars["--sh-comment"];
+  const keyword = codeHighlightVars["--sh-keyword"];
+  const str = codeHighlightVars["--sh-string"];
+  const fnClass = codeHighlightVars["--sh-class"];
+  const prop = codeHighlightVars["--sh-property"];
+  const entity = codeHighlightVars["--sh-entity"];
+  const literal = codeHighlightVars["--sh-jsxliterals"];
+  const punctuation = rgbToHex(mixRgb(fgRgb, bgRgb, 0.34));
+
+  return {
+    name: `ChatGPT Skin ${presetLabel} (${isLight ? "Light" : "Dark"})`,
+    type: variant,
+    colors: {
+      "editor.background": bg,
+      "editor.foreground": fg,
+      "editorCursor.foreground": fg,
+      "editor.lineHighlightBackground": lineHighlight,
+      "editor.selectionBackground": `${accent}${isLight ? "2e" : "38"}`,
+      "editor.inactiveSelectionBackground": `${fg}18`,
+      "editor.findMatchBackground": `${accent}${isLight ? "44" : "52"}`,
+      "editor.findMatchHighlightBackground": `${accent}29`,
+      "editorLineNumber.foreground": lineNumber,
+      "editorLineNumber.activeForeground": fg,
+      "editorIndentGuide.background": `${fg}16`,
+      "editorIndentGuide.activeBackground": `${fg}30`,
+      "editorBracketMatch.background": `${accent}24`,
+      "editorBracketMatch.border": `${accent}80`,
+      "editorGutter.addedBackground": diffAdded,
+      "editorGutter.deletedBackground": diffRemoved,
+      "editorGutter.modifiedBackground": accent,
+      "diffEditor.insertedTextBackground": `${diffAdded}26`,
+      "diffEditor.removedTextBackground": `${diffRemoved}26`,
+      "scrollbarSlider.background": `${fg}24`,
+      "scrollbarSlider.hoverBackground": `${fg}40`,
+      "scrollbarSlider.activeBackground": `${fg}59`,
+    },
+    tokenColors: [
+      {
+        settings: {
+          background: bg,
+          foreground: fg,
+        },
+      },
+      {
+        scope: [
+          "comment",
+          "punctuation.definition.comment",
+          "comment.block.documentation",
+          "comment.line.double-slash",
+          "meta.diff.header.from-file",
+          "meta.diff.header.to-file",
+        ],
+        settings: {
+          foreground: comment,
+          fontStyle: "italic",
+        },
+      },
+      {
+        scope: [
+          "keyword",
+          "keyword.control",
+          "keyword.operator.new",
+          "keyword.operator.expression",
+          "storage",
+          "storage.type",
+          "storage.modifier",
+          "variable.language",
+          "keyword.other.unit",
+          "entity.name.tag",
+          "markup.heading",
+        ],
+        settings: {
+          foreground: keyword,
+        },
+      },
+      {
+        scope: [
+          "string",
+          "string.quoted",
+          "string.template",
+          "punctuation.definition.string.begin",
+          "punctuation.definition.string.end",
+          "markup.inserted",
+          "markup.changed.diff",
+          "meta.property-value.css",
+        ],
+        settings: {
+          foreground: str,
+        },
+      },
+      {
+        scope: [
+          "entity.name.function",
+          "support.function",
+          "meta.function-call",
+          "entity.name.type",
+          "support.class",
+          "entity.name.class",
+          "meta.function",
+          "entity.name.tag.css",
+          "entity.name.tag.html",
+          "support.type",
+          "markup.underline.link",
+        ],
+        settings: {
+          foreground: fnClass,
+        },
+      },
+      {
+        scope: [
+          "variable.other.property",
+          "support.type.property-name",
+          "meta.object-literal.key",
+          "entity.other.attribute-name",
+          "support.variable.property",
+        ],
+        settings: {
+          foreground: prop,
+        },
+      },
+      {
+        scope: [
+          "constant.numeric",
+          "constant.language",
+          "constant.character",
+          "constant.other",
+          "support.constant",
+          "entity.name.constant",
+          "markup.deleted",
+        ],
+        settings: {
+          foreground: entity,
+        },
+      },
+      {
+        scope: [
+          "string.regexp",
+          "constant.character.escape",
+          "variable.parameter",
+          "meta.embedded",
+        ],
+        settings: {
+          foreground: literal,
+        },
+      },
+      {
+        scope: [
+          "punctuation",
+          "meta.brace",
+          "keyword.operator",
+        ],
+        settings: {
+          foreground: punctuation,
+        },
+      },
+    ],
+  };
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Deterministic fingerprint of the active light/dark theme settings, shared by
+ * both server managed-theme sync and browser DOM override deduplication.
+ */
+export function computeThemeConfigHash(config: ChatgptSkinConfig): string {
+  const canonical = JSON.stringify({
+    light: config.light,
+    dark: config.dark,
+  });
+  return fnv1aHex(canonical);
+}
+
+export interface ManagedThemeBundle {
+  revisionHash: string;
+  marker: string;
+  css: string;
+  lightCodeTheme: VscodeCodeTheme;
+  darkCodeTheme: VscodeCodeTheme;
+}
+
+/**
+ * Compile the complete BB custom-theme bundle (`theme.css` + `pierre-light.json`
+ * + `pierre-dark.json`) for syncing into BB's user theme directory.
+ */
+export function compileManagedThemeBundle(
+  baseCss: string,
+  config: ChatgptSkinConfig,
+): ManagedThemeBundle {
+  const revisionHash = computeThemeConfigHash(config);
+  const marker = `${MANAGED_THEME_MARKER_PREFIX}${revisionHash}`;
+  const overrideCss = compileThemeOverrideCss(config);
+  const cssParts = [
+    `/* ${marker} */`,
+    baseCss.trimEnd(),
+    ...(overrideCss ? [overrideCss] : []),
+  ];
+  return {
+    revisionHash,
+    marker,
+    css: `${cssParts.join("\n\n")}\n`,
+    lightCodeTheme: compileVscodeCodeTheme(config.light, "light"),
+    darkCodeTheme: compileVscodeCodeTheme(config.dark, "dark"),
+  };
 }
 
 /**

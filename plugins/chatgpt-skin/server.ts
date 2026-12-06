@@ -4,14 +4,16 @@
 // persistence and RPC handlers for the ChatGPT Skin settings page (29 official
 // presets, 8 ChatGPT accents, and custom theme studio).
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { SKIN_CONFIG_CHANNEL } from "./lib/constants.ts";
+import { CHATGPT_THEME_ID, SKIN_CONFIG_CHANNEL } from "./lib/constants.ts";
 import { chatgptSkinRpcContract } from "./server/contract.ts";
 import { SKIN_STORE_MIGRATION, createSkinConfigStore } from "./server/store.ts";
+import { createPluginManagedThemeSync } from "./server/theme-sync.ts";
 
 export default async function plugin(bb: BbPluginApi) {
   const db = bb.storage.database();
   bb.storage.migrate(db, [SKIN_STORE_MIGRATION]);
   const store = createSkinConfigStore(db);
+  const themeSync = createPluginManagedThemeSync(bb);
 
   bb.rpc.register(chatgptSkinRpcContract, {
     async getConfig() {
@@ -19,14 +21,39 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async saveConfig(input) {
       const saved = store.saveConfig(input);
+      await themeSync.syncConfig(saved).catch((error) => {
+        bb.log.warn(`chatgpt-skin: managed theme sync failed on save: ${String(error)}`);
+      });
       bb.realtime.publish(SKIN_CONFIG_CHANNEL, { updatedAt: saved.updatedAt });
       return saved;
     },
     async resetConfig(input) {
       const reset = store.resetConfig(input);
+      await themeSync.syncConfig(reset).catch((error) => {
+        bb.log.warn(`chatgpt-skin: managed theme sync failed on reset: ${String(error)}`);
+      });
       bb.realtime.publish(SKIN_CONFIG_CHANNEL, { updatedAt: reset.updatedAt });
       return reset;
     },
+    async activateTheme() {
+      const current = store.getConfig();
+      const result = await themeSync.syncConfig(current, { forceActivate: true });
+      return { activeThemeId: result.activeThemeId ?? CHATGPT_THEME_ID };
+    },
+    async syncActiveTheme() {
+      const current = store.getConfig();
+      const result = await themeSync.syncConfig(current);
+      return {
+        synced: result.synced,
+        activeThemeId: result.activeThemeId,
+      };
+    },
+  });
+
+  // Keep BB's managed custom theme files & active code theme synchronized on
+  // startup / plugin reload without blocking plugin boot.
+  void themeSync.syncConfig(store.getConfig()).catch((error) => {
+    bb.log.warn(`chatgpt-skin: startup theme sync skipped: ${String(error)}`);
   });
 
   bb.log.info("loaded — ChatGPT Skin palette + custom theme studio ready");

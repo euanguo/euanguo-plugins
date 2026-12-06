@@ -4,19 +4,49 @@ import { SKIN_CONFIG_CHANNEL } from "../lib/constants.ts";
 import {
   applySkinConfigToDom,
   getLocalSkinConfig,
+  isChatgptThemeActive,
+  isManagedThemeSyncedInDom,
   publishLocalSkinConfig,
   subscribeLocalSkinConfig,
 } from "../lib/runtime-dom.ts";
+import {
+  computeThemeConfigHash,
+  isStockSkinConfig,
+} from "../lib/theme-engine.ts";
 import type { chatgptSkinRpcContract } from "../server/contract.ts";
 
 /**
- * Headless app-wide overlay that keeps `<style id="bb-chatgpt-skin-overrides">`
- * synchronized with server-persisted ChatGPT Skin preferences and BB's active
- * palette. Renders nothing into the visual DOM.
+ * Headless app-wide overlay that keeps ChatGPT Skin synchronized with
+ * server-persisted preferences and BB's active palette. Provides 0ms preview
+ * overrides during live edits and upgrades `plugin:chatgpt-skin:chatgpt` into
+ * the managed BB theme so Monaco, `@pierre/diffs`, xterm, and Mermaid stay
+ * synchronized in real time. Renders nothing into the visual DOM.
  */
 export function ThemeRuntimeOverlay() {
   const rpc = useRpc<typeof chatgptSkinRpcContract>();
   const latestConfigRef = useRef(getLocalSkinConfig());
+  const syncedRevisionAttemptRef = useRef<string | null>(null);
+
+  const ensureHostThemeSynced = useCallback(
+    (cfg: ReturnType<typeof getLocalSkinConfig>) => {
+      if (!isChatgptThemeActive()) {
+        syncedRevisionAttemptRef.current = null;
+        return;
+      }
+      if (isStockSkinConfig(cfg)) return;
+      if (isManagedThemeSyncedInDom(cfg)) {
+        syncedRevisionAttemptRef.current = computeThemeConfigHash(cfg);
+        return;
+      }
+      const hash = computeThemeConfigHash(cfg);
+      if (syncedRevisionAttemptRef.current === hash) return;
+      syncedRevisionAttemptRef.current = hash;
+      void rpc.call("syncActiveTheme", {}).catch(() => {
+        // Keep client runtime override active if sync RPC fails transiently.
+      });
+    },
+    [rpc],
+  );
 
   const syncFromServer = useCallback(() => {
     void rpc
@@ -24,11 +54,12 @@ export function ThemeRuntimeOverlay() {
       .then((serverConfig) => {
         latestConfigRef.current = serverConfig;
         publishLocalSkinConfig(serverConfig, { persistCache: true });
+        ensureHostThemeSynced(serverConfig);
       })
       .catch(() => {
         // Keep cached/default styling if the server is temporarily unreachable.
       });
-  }, [rpc]);
+  }, [ensureHostThemeSynced, rpc]);
 
   useEffect(() => {
     // Apply cached config immediately on mount to eliminate flash of stock palette.
@@ -41,9 +72,11 @@ export function ThemeRuntimeOverlay() {
     });
 
     // Watch BB's theme style tag and root dataset so toggling palettes in
-    // Settings -> Appearance immediately attaches or removes our override layer.
+    // Settings -> Appearance immediately attaches, upgrades, or removes overrides.
     const reapply = () => {
-      applySkinConfigToDom(latestConfigRef.current);
+      const cfg = latestConfigRef.current;
+      applySkinConfigToDom(cfg);
+      ensureHostThemeSynced(cfg);
     };
 
     const headObserver = new MutationObserver(reapply);
@@ -68,7 +101,7 @@ export function ThemeRuntimeOverlay() {
       headObserver.disconnect();
       htmlObserver.disconnect();
     };
-  }, [syncFromServer]);
+  }, [ensureHostThemeSynced, syncFromServer]);
 
   useRealtime(SKIN_CONFIG_CHANNEL, () => {
     syncFromServer();

@@ -457,14 +457,21 @@ export function ChatgptSkinSettings() {
     setActivatingTheme(true);
     setSaveError(null);
     try {
-      await sdk.theme.set(CHATGPT_THEME_ID);
+      await rpc.call("activateTheme", {});
       setThemeActive(true);
-    } catch (err: unknown) {
-      setSaveError(err instanceof Error ? err.message : "启用 ChatGPT 皮肤失败");
+    } catch {
+      try {
+        await sdk.theme.set(CHATGPT_THEME_ID);
+        setThemeActive(true);
+      } catch (err: unknown) {
+        setSaveError(
+          err instanceof Error ? err.message : "启用 ChatGPT 皮肤失败",
+        );
+      }
     } finally {
       setActivatingTheme(false);
     }
-  }, [sdk]);
+  }, [rpc, sdk]);
 
   const exportedShareString = useMemo(
     () => exportCodexThemeString(editingVariant, activeVariantConfig),

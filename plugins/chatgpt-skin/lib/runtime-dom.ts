@@ -1,9 +1,14 @@
 import {
+  MANAGED_CUSTOM_THEME_ID,
+  MANAGED_THEME_MARKER_PREFIX,
   SKIN_LOCAL_STORAGE_KEY,
   SKIN_STYLE_ELEMENT_ID,
 } from "./constants.ts";
 import { createDefaultSkinConfig } from "./presets.ts";
-import { compileThemeOverrideCss } from "./theme-engine.ts";
+import {
+  compileThemeOverrideCss,
+  computeThemeConfigHash,
+} from "./theme-engine.ts";
 import type { ChatgptSkinConfig, ThemeVariant } from "./types.ts";
 
 type Listener = (config: ChatgptSkinConfig) => void;
@@ -20,14 +25,31 @@ let currentConfig: ChatgptSkinConfig | null = null;
 export function isChatgptThemeActive(): boolean {
   if (typeof document === "undefined") return false;
   const dataset = document.documentElement.dataset;
+  const managedCodePrefix = `bb:${MANAGED_CUSTOM_THEME_ID}:`;
   if (
     dataset.bbCodeThemeDark?.startsWith("bb:plugin:chatgpt-skin:") ||
-    dataset.bbCodeThemeLight?.startsWith("bb:plugin:chatgpt-skin:")
+    dataset.bbCodeThemeLight?.startsWith("bb:plugin:chatgpt-skin:") ||
+    dataset.bbCodeThemeDark?.startsWith(managedCodePrefix) ||
+    dataset.bbCodeThemeLight?.startsWith(managedCodePrefix)
   ) {
     return true;
   }
   const baseStyle = document.getElementById("bb-app-theme");
   return Boolean(baseStyle?.textContent?.includes("bb-plugin-chatgpt-skin"));
+}
+
+/**
+ * Return true when BB's native `#bb-app-theme` stylesheet already carries the
+ * exact managed revision for `config` (meaning xterm, Mermaid, Monaco, and
+ * `@pierre/diffs` are all synchronized and no duplicate runtime `<style>` tag
+ * is needed).
+ */
+export function isManagedThemeSyncedInDom(config: ChatgptSkinConfig): boolean {
+  if (typeof document === "undefined") return false;
+  const baseStyle = document.getElementById("bb-app-theme");
+  if (!baseStyle?.textContent) return false;
+  const expectedMarker = `${MANAGED_THEME_MARKER_PREFIX}${computeThemeConfigHash(config)}`;
+  return baseStyle.textContent.includes(expectedMarker);
 }
 
 export function detectDocumentVariant(): ThemeVariant {
@@ -103,7 +125,7 @@ export function applySkinConfigToDom(config: ChatgptSkinConfig): void {
   if (typeof document === "undefined") return;
   const existing = document.getElementById(SKIN_STYLE_ELEMENT_ID);
 
-  if (!isChatgptThemeActive()) {
+  if (!isChatgptThemeActive() || isManagedThemeSyncedInDom(config)) {
     if (existing) existing.remove();
     return;
   }

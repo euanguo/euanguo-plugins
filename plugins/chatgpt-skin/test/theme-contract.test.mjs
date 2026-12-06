@@ -439,6 +439,39 @@ test("app toasts and tab-pill close glyphs stay centered", () => {
   );
 });
 
+test("surface washes stay translucent and light sidebar recedes below canvas", () => {
+  for (const [mode, block] of [
+    ["light", modeBlock(":root,\n.light", lightSectionStart)],
+    ["dark", modeBlock(".dark", darkSectionStart)],
+  ]) {
+    const recessed = block.match(/--surface-recessed:\s*([^;]+);/)?.[1] ?? "";
+    const raised = block.match(/--surface-raised:\s*([^;]+);/)?.[1] ?? "";
+    assert.match(
+      recessed,
+      /transparent|rgba\(/,
+      `${mode} --surface-recessed must stay translucent so linear-gradient overlays composite cleanly over bg-sidebar`,
+    );
+    assert.match(
+      raised,
+      /transparent|rgba\(/,
+      `${mode} --surface-raised must stay translucent so FilePreviewHeaderFrame composites cleanly over bg-sidebar`,
+    );
+  }
+
+  const light = modeBlock(":root,\n.light", lightSectionStart);
+  const canvasHex = light.match(/--canvas:\s*(#[0-9a-f]{6});/i)?.[1];
+  const sidebarHex = light.match(/--sidebar:\s*(#[0-9a-f]{6});/i)?.[1];
+  assert.ok(canvasHex && sidebarHex, "light --canvas and --sidebar must be opaque hex");
+  const lum = (hex) =>
+    Number.parseInt(hex.slice(1, 3), 16) * 0.2126 +
+    Number.parseInt(hex.slice(3, 5), 16) * 0.7152 +
+    Number.parseInt(hex.slice(5, 7), 16) * 0.0722;
+  assert.ok(
+    lum(sidebarHex) <= lum(canvasHex),
+    `light --sidebar (${sidebarHex}) must not be brighter than --canvas (${canvasHex})`,
+  );
+});
+
 test("CSS braces are balanced", () => {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   let depth = 0;

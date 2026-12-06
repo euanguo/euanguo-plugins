@@ -99,6 +99,19 @@ export const chatgptSkinRpcContract = defineRpcContract({
     }).optional(),
     output: chatgptSkinConfigSchema,
   },
+  activateTheme: {
+    input: z.object({}).optional(),
+    output: z.object({
+      activeThemeId: z.string(),
+    }),
+  },
+  syncActiveTheme: {
+    input: z.object({}).optional(),
+    output: z.object({
+      synced: z.boolean(),
+      activeThemeId: z.string().nullable(),
+    }),
+  },
 });
 
 export type ChatgptSkinRpcHandlers = PluginRpcHandlers<
