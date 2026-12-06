@@ -64,7 +64,7 @@ plugins/concierge/
 │   ├── channel-service.ts         # Isolated channel_projections lifecycle, @mention/Lead dispatch, message forwarding, Sequential/Review/Debate topology workflows, structured handoff tasks & zero-DM-leak isolation
 │   ├── usage.ts                   # Thread watermark token/cost collector + non-blocking 60s-cached BB usageLimits reader (strips accountEmail)
 │   ├── lessons.ts                 # Approval-denial auto-draft + manual lesson proposal lifecycle -> transactional Soul append / Memory block upsert
-│   ├── tools.ts                   # 9 native agent tools (concierge_task_*, ask_agent, remember, human_task_create, approval_request, lesson_propose)
+│   ├── tools.ts                   # 10 native agent tools (concierge_task_*, ask_agent, remember, human_task_create, approval_request, lesson_propose, create_agent)
 │   └── sources/                   # 4+1 read-only personal adapters (rss, calendar, email [Keep unread], knowledge, mcp-cli) + manager
 └── test/                          # 13 unit test suites (bb-ui-sync, hooks, navigation-ia, avatar, v3-features, v4-features, permission-routing, autonomy-policy, db-store, orchestrator-exchange, governance-routines, sources-briefings, markdown-inline)
 ```
@@ -73,8 +73,8 @@ plugins/concierge/
 
 ## 3. SQLite Schema (`server/db.ts`)
 
-26 tables managed across 6 `CONCIERGE_MIGRATIONS` (`0..5`):
-- **Agents & Personas**: `concierge_settings` (migration 5 adds `default_host_id`), `agent_sections`, `agents` (`preferred_chat_mode = 'native'`, `avatar_config_json` in migration 4; `host_id`, `last_memory_review_seq`, `last_memory_review_at` in migration 5), `agent_soul_revisions` (migration 4 adds `'lesson'`), `agent_memory_blocks` (migration 4 adds `'lesson'`)
+26 tables managed across 7 `CONCIERGE_MIGRATIONS` (`0..6`):
+- **Agents & Personas**: `concierge_settings` (migration 5 adds `default_host_id`; migration 6 appends `antigravity-pro` to untouched default `cost_guarded_providers_json`), `agent_sections`, `agents` (`preferred_chat_mode = 'native'`, `avatar_config_json` in migration 4; `host_id`, `last_memory_review_seq`, `last_memory_review_at` in migration 5), `agent_soul_revisions` (migration 4 adds `'lesson'`), `agent_memory_blocks` (migration 4 adds `'lesson'`)
 - **Conversations & Workers**: `chat_entries`, `worker_tasks` (`prompt`, `reasoning`, `cwd`), `agent_exchanges` (`thread_id`), `matters`, `routines` (migration 4 adds `schedule_kind` `cron|once` and `run_once_at`; migration 5 adds `quiet_when_ok`)
 - **Governance, Human-in-the-Loop & Evolution**: `autonomy_policies`, `approval_requests` (`interaction_id`), `decision_log`, `human_tasks` (`worker_task_id`), `lesson_proposals` (supports `'memory_review'` source kind)
 - **Multi-Agent `#Channels` (Isolation by Projection)**: `channels` (`default_topology` in migration 5), `channel_members`, `channel_projections` (one hidden BB thread per `(channel_id, agent_id)`, strictly separated from `agents.root_thread_id`), `channel_messages`, `channel_tasks`, `channel_topology_runs` (added in migration 5 for multi-step `sequential` / `review` / `debate` state)

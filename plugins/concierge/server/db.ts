@@ -18,7 +18,7 @@ export const CONCIERGE_MIGRATIONS: string[] = [
     timezone                   TEXT NOT NULL DEFAULT 'UTC',
     daily_autonomy_budget      INTEGER NOT NULL DEFAULT 40,
     global_paused              INTEGER NOT NULL DEFAULT 0,
-    cost_guarded_providers_json TEXT NOT NULL DEFAULT '["antigravity-cli","antigravity-pro"]',
+    cost_guarded_providers_json TEXT NOT NULL DEFAULT '["antigravity-cli"]',
     fallback_chain_json        TEXT NOT NULL DEFAULT '[]',
     reset_at_tokens            INTEGER NOT NULL DEFAULT 128000,
     owner_name                 TEXT NOT NULL DEFAULT '',
@@ -429,6 +429,10 @@ export const CONCIERGE_MIGRATIONS: string[] = [
     updated_at         INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_channel_topology_runs_channel ON channel_topology_runs(channel_id, updated_at DESC);`,
+  // Added after the antigravity-pro rename: only rewrites the untouched default value.
+  `UPDATE concierge_settings
+    SET cost_guarded_providers_json = '["antigravity-cli","antigravity-pro"]'
+    WHERE id = 1 AND cost_guarded_providers_json = '["antigravity-cli"]';`,
 ];
 
 const txDepth = new WeakMap<object, number>();

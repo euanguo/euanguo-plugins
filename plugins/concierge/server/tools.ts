@@ -24,6 +24,7 @@ export const FRONT_DESK_TOOL_NAMES = [
   "concierge_human_task_create",
   "concierge_approval_request",
   "concierge_lesson_propose",
+  "concierge_create_agent",
 ] as const;
 
 function okResult(payload: unknown) {
@@ -414,6 +415,87 @@ export function registerConciergeTools(args: {
           proposalId: proposal.id,
           status: proposal.status,
           targetKind: proposal.targetKind,
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "concierge_create_agent",
+    description:
+      "Create a new Concierge personal assistant with a Soul, optional model routing, and starter memories. Use when the user asks you to add or hire a new assistant.",
+    parameters: z.object({
+      name: z.string().min(1).max(60),
+      roleTitle: z.string().min(1).max(120),
+      instructions: z.string().min(1).max(16000),
+      autonomyLevel: autonomyLevelSchema.optional(),
+      hostId: z.string().nullable().optional(),
+      frontDeskProvider: z.string().nullable().optional(),
+      frontDeskModel: z.string().nullable().optional(),
+      frontDeskReasoning: z.string().nullable().optional(),
+      workerProvider: z.string().nullable().optional(),
+      workerModel: z.string().nullable().optional(),
+      workerReasoning: z.string().nullable().optional(),
+      templateId: z.string().optional(),
+      avatarEmoji: z.string().max(16).optional(),
+      avatarColor: z.string().max(32).optional(),
+      starterMemories: z
+        .array(
+          z.object({
+            key: z.string().min(1).max(60),
+            title: z.string().min(1).max(80),
+            body: z.string().min(1).max(500),
+            pinned: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+    }),
+    execute: (params, ctx) => {
+      const root = store.findAgentByRootThreadId(ctx.threadId);
+      if (!root) {
+        return errResult(
+          "concierge_create_agent is only available from an assistant front desk.",
+        );
+      }
+      try {
+        const created = store.createAgent({
+          name: params.name,
+          roleTitle: params.roleTitle,
+          instructions: params.instructions,
+          autonomyLevel: params.autonomyLevel,
+          hostId: params.hostId ?? null,
+          frontDeskProvider: params.frontDeskProvider ?? null,
+          frontDeskModel: params.frontDeskModel ?? null,
+          frontDeskReasoning: params.frontDeskReasoning ?? null,
+          workerProvider: params.workerProvider ?? null,
+          workerModel: params.workerModel ?? null,
+          workerReasoning: params.workerReasoning ?? null,
+          templateId: params.templateId,
+          avatarEmoji: params.avatarEmoji,
+          avatarColor: params.avatarColor,
+        });
+        for (const mem of params.starterMemories ?? []) {
+          try {
+            store.upsertMemoryBlock({
+              agentId: created.id,
+              key: mem.key,
+              title: mem.title,
+              body: mem.body,
+              pinned: mem.pinned ?? true,
+              source: "assistant",
+            });
+          } catch {
+            // Skip duplicate or sensitive starter memory.
+          }
+        }
+        service.publishAll();
+        return okResult({
+          agentId: created.id,
+          name: created.name,
+          roleTitle: created.roleTitle,
+          autonomyLevel: created.autonomyLevel,
         });
       } catch (err) {
         return errResult(err);
