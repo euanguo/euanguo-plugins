@@ -12,7 +12,10 @@
 }
 
 .concierge-segmented [data-state="on"] {
-  background-color: light-dark(#ffffff, rgb(255 255 255 / 0.14));
+  background-color: light-dark(
+    var(--background),
+    color-mix(in oklab, var(--foreground) 14%, transparent)
+  );
   color: var(--foreground);
   box-shadow: light-dark(
     0 1px 2px rgb(0 0 0 / 0.08),
@@ -91,7 +94,10 @@
 
 /* Unify Tabs active pill styling with .concierge-segmented across Dark & Light */
 [data-bb-plugin="concierge"] [role="tablist"] [role="tab"][data-state="active"] {
-  background-color: light-dark(#ffffff, rgb(255 255 255 / 0.14));
+  background-color: light-dark(
+    var(--background),
+    color-mix(in oklab, var(--foreground) 14%, transparent)
+  );
   color: var(--foreground);
   box-shadow: light-dark(
     0 1px 2px rgb(0 0 0 / 0.08),
