@@ -165,8 +165,8 @@ export function Menu({
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         data-harbor-overlay="menu"
-        data-radix-menu-content=""
-        data-radix-dropdown-menu-content=""
+        data-radix-menu-content={isCompactViewport ? undefined : ""}
+        data-radix-dropdown-menu-content={isCompactViewport ? undefined : ""}
         aria-label={label}
         mobileTitle={label}
         align={align}

@@ -22,8 +22,9 @@ const STOP = {
 };
 
 const ROW_ACTION_CLASS =
-  "inline-flex size-4 items-center justify-center rounded-sm text-subtle-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-9";
-const ROW_CLASS = "items-center [@media(pointer:coarse)]:min-h-11";
+  "inline-flex size-4 items-center justify-center rounded-sm text-subtle-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-8";
+const ROW_CLASS =
+  "items-center [@media(pointer:coarse)]:min-h-10 max-md:pointer-coarse:py-1";
 const POINTER_MOVE_THRESHOLD_PX = 3;
 const TYPING_HOVER_GUARD_MS = 400;
 
@@ -109,13 +110,14 @@ export function AllConversationsMenu({
       lastKeyboardItemRef.current = null;
       return;
     }
-    if (hasSearch) {
+    if (hasSearch && !useTouchSizing) {
       keyboardNavRef.current = true;
       focusedRegionRef.current = "search";
+      const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
     }
-    const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [hasSearch, open]);
+    return undefined;
+  }, [hasSearch, open, useTouchSizing]);
 
   // Radix's MenuItem `onPointerLeave` calls `contentRef.current?.focus()`,
   // which would yank focus out of the search box or keyboard-selected item
@@ -255,13 +257,18 @@ export function AllConversationsMenu({
       }
     >
       {hasSearch ? (
-        <div className="px-2 pb-1">
+        <div className={useTouchSizing ? "px-1 pb-2" : "px-2 pb-1"}>
           <input
             ref={searchInputRef}
             value={query}
             aria-label="Search conversations"
             placeholder={`Search ${tabs.length} conversations`}
-            className="h-6 w-full rounded-sm border border-border bg-transparent px-1.5 text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className={cn(
+              "w-full border border-border bg-transparent text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
+              useTouchSizing
+                ? "h-10 rounded-lg px-3 text-base"
+                : "h-6 rounded-sm px-1.5 text-xs",
+            )}
             onFocus={() => {
               focusedRegionRef.current = "search";
               setKeyboardRowNav(false);
@@ -301,7 +308,10 @@ export function AllConversationsMenu({
       </MenuLabel>
       <div
         ref={listRef}
-        className="max-h-72 overflow-x-hidden overflow-y-auto"
+        className={cn(
+          "overflow-x-hidden overflow-y-auto",
+          useTouchSizing ? "max-h-[50dvh]" : "max-h-72",
+        )}
         onFocusCapture={(event) => {
           const target = event.target;
           if (!(target instanceof HTMLElement)) return;
@@ -387,7 +397,7 @@ export function AllConversationsMenu({
               >
                 <Icon
                   name={tab.thread.isPinned ? "PinOff" : "Pin"}
-                  className="size-3.5 [@media(pointer:coarse)]:size-5"
+                  className="size-3.5 [@media(pointer:coarse)]:size-4"
                   aria-hidden
                 />
               </button>
@@ -407,7 +417,7 @@ export function AllConversationsMenu({
               >
                 <Icon
                   name="Archive"
-                  className="size-3.5 [@media(pointer:coarse)]:size-5"
+                  className="size-3.5 [@media(pointer:coarse)]:size-4"
                   aria-hidden
                 />
               </button>
@@ -427,7 +437,7 @@ export function AllConversationsMenu({
               >
                 <Icon
                   name="Clock"
-                  className="size-3.5 [@media(pointer:coarse)]:size-5"
+                  className="size-3.5 [@media(pointer:coarse)]:size-4"
                   aria-hidden
                 />
               </button>
@@ -444,9 +454,18 @@ export function AllConversationsMenu({
               onBatchSettleIdle(idleIds);
               setOpen(false);
             }}
-            className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-2xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            className={cn(
+              "flex w-full items-center gap-1.5 rounded-sm text-left text-muted-foreground hover:bg-state-hover hover:text-foreground",
+              useTouchSizing
+                ? "min-h-9 px-2.5 py-1.5 text-xs"
+                : "px-2 py-1 text-2xs",
+            )}
           >
-            <Icon name="Archive" className="size-3 shrink-0" aria-hidden />
+            <Icon
+              name="Archive"
+              className={cn("shrink-0", useTouchSizing ? "size-3.5" : "size-3")}
+              aria-hidden
+            />
             Clean up {idleIds.length} idle
           </button>
         </div>
