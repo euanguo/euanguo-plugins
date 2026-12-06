@@ -391,8 +391,8 @@ export function AgentInspectorPane({
         <TabsList
           className={
             embedded
-              ? "mt-1 grid w-full shrink-0 grid-cols-4"
-              : "mx-3 mt-2 grid shrink-0 grid-cols-4"
+              ? "mt-1 grid h-auto min-h-9 w-full shrink-0 grid-cols-4"
+              : "mx-3 mt-2 grid h-auto min-h-9 shrink-0 grid-cols-4"
           }
         >
           <TabsTrigger value="activity" className="truncate px-1 text-[11px]">

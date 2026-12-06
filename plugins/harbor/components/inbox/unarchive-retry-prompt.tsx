@@ -13,9 +13,10 @@
  */
 
 import type { PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
+import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { DialogActions } from "@/components/ui/control";
-import { Button } from "@bb-ui/button";
 import {
   UNARCHIVE_RETRY_APPROVAL,
   parseUnarchiveRetryPayload,
@@ -54,9 +55,11 @@ export function UnarchiveRetryPrompt({
         still archived and has left the sidebar. Nothing else was changed.
       </p>
       {payload.message.length === 0 ? null : (
-        <pre className="whitespace-pre-wrap rounded-md border border-border bg-muted/30 px-2.5 py-1.5 font-sans text-2xs text-muted-foreground">
-          {payload.message}
-        </pre>
+        <Alert className="bg-muted/30 px-2.5 py-1.5">
+          <AlertDescription className="whitespace-pre-wrap font-sans text-2xs text-muted-foreground">
+            {payload.message}
+          </AlertDescription>
+        </Alert>
       )}
       <DialogActions>
         <Button variant="ghost" size="sm" onClick={() => void cancel()}>Leave it archived</Button>

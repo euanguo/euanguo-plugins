@@ -12,9 +12,12 @@ import {
 } from "@/components/feature-hub/dispatch-model-fields";
 import { useProviderCatalog } from "@/components/feature-hub/use-provider-catalog";
 import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
+import { HarborTooltip } from "@/components/ui/tooltip";
 import { Button } from "@bb-ui/button";
+import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import {
   Select,
   SelectContent,
@@ -236,20 +239,23 @@ export function FeatureDispatchComposer({
             placeholder="Optional short title…"
             className="h-6 min-w-0 flex-1 text-2xs"
           />
-          <button
-            type="button"
-            onClick={() => setShowModelOptions((v) => !v)}
-            title="Configure provider, model, reasoning, or save feature defaults"
-            className={cn(
-              "inline-flex max-w-[9.5rem] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
-              showModelOptions
-                ? "bg-state-active text-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            <Icon name="SlidersHorizontal" className="size-3 shrink-0" aria-hidden />
-            <span className="truncate">{modelChipLabel}</span>
-          </button>
+          <HarborTooltip content="Configure provider, model, reasoning, or save feature defaults">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowModelOptions((v) => !v)}
+              className={cn(
+                "h-auto max-w-[9.5rem] shrink-0 gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-normal shadow-none",
+                showModelOptions
+                  ? "bg-state-active text-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <Icon name="SlidersHorizontal" className="size-3 shrink-0" aria-hidden />
+              <span className="truncate">{modelChipLabel}</span>
+            </Button>
+          </HarborTooltip>
         </div>
       </div>
 
@@ -284,26 +290,26 @@ export function FeatureDispatchComposer({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
           {hasBriefContext ? (
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
+            <Label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs font-normal text-muted-foreground">
+              <Checkbox
                 checked={attachBrief}
-                onChange={(e) => setAttachBrief(e.target.checked)}
-                className="size-3 rounded border-border accent-primary"
+                onCheckedChange={(checked) => setAttachBrief(checked === true)}
               />
               <span>{briefCheckboxLabel}</span>
-            </label>
+            </Label>
           ) : (
             <>
               <span>No brief yet</span>
               <span>·</span>
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="sm"
                 onClick={onOpenBrief}
-                className="text-[10.5px] font-medium text-primary hover:underline"
+                className="h-auto p-0 text-[10.5px] font-medium"
               >
                 Add brief
-              </button>
+              </Button>
             </>
           )}
         </div>

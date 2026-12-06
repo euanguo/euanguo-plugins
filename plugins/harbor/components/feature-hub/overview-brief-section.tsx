@@ -2,7 +2,13 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@bb-ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
 import { Textarea } from "@bb-ui/textarea";
 import type { BriefInput } from "@/hooks/use-harbor-mutations";
 import type { FeatureBrief } from "@/lib/domain/feature-meta";
@@ -215,9 +221,9 @@ export function OverviewBriefSection({
 
       <div className="grid gap-2">
         <div className="grid gap-1">
-          <label htmlFor={`${baseId}-goal`} className="text-[11px] text-muted-foreground">
+          <Label htmlFor={`${baseId}-goal`} className="text-[11px] font-normal text-muted-foreground">
             Goal
-          </label>
+          </Label>
           <Textarea
             id={`${baseId}-goal`}
             autoFocus
@@ -230,12 +236,12 @@ export function OverviewBriefSection({
         </div>
 
         <div className="grid gap-1">
-          <label
+          <Label
             htmlFor={`${baseId}-acceptance`}
-            className="text-[11px] text-muted-foreground"
+            className="text-[11px] font-normal text-muted-foreground"
           >
             Acceptance Criteria
-          </label>
+          </Label>
           <Textarea
             id={`${baseId}-acceptance`}
             rows={2}
@@ -247,12 +253,12 @@ export function OverviewBriefSection({
         </div>
 
         <div className="grid gap-1">
-          <label
+          <Label
             htmlFor={`${baseId}-questions`}
-            className="text-[11px] text-muted-foreground"
+            className="text-[11px] font-normal text-muted-foreground"
           >
             Open Questions (1 per line)
-          </label>
+          </Label>
           <Textarea
             id={`${baseId}-questions`}
             rows={2}
@@ -264,12 +270,12 @@ export function OverviewBriefSection({
         </div>
 
         <div className="grid gap-1">
-          <label
+          <Label
             htmlFor={`${baseId}-blockers`}
-            className="text-[11px] text-muted-foreground"
+            className="text-[11px] font-normal text-muted-foreground"
           >
             Blockers (1 per line)
-          </label>
+          </Label>
           <Textarea
             id={`${baseId}-blockers`}
             rows={2}
@@ -281,31 +287,33 @@ export function OverviewBriefSection({
         </div>
 
         <div className="pt-0.5">
-          <button
-            type="button"
-            aria-expanded={extraOpen}
-            onClick={() => setExtraOpen((prev) => !prev)}
-            className="flex items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Icon
-              name="ChevronRight"
-              className={cn(
-                "size-3 transition-transform motion-reduce:transition-none",
-                extraOpen && "rotate-90",
-              )}
-              aria-hidden
-            />
-            <span>Out of scope &amp; notes</span>
-          </button>
-          {extraOpen ? (
-            <div className="mt-1.5 grid gap-1.5">
+          <Collapsible open={extraOpen} onOpenChange={setExtraOpen}>
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="flex h-auto items-center gap-1 rounded px-0 py-0.5 text-[11px] font-normal text-muted-foreground shadow-none hover:bg-transparent hover:text-foreground"
+              >
+                <Icon
+                  name="ChevronRight"
+                  className={cn(
+                    "size-3 transition-transform motion-reduce:transition-none",
+                    extraOpen && "rotate-90",
+                  )}
+                  aria-hidden
+                />
+                <span>Out of scope &amp; notes</span>
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-1.5 grid gap-1.5">
               <div className="grid gap-1">
-                <label
+                <Label
                   htmlFor={`${baseId}-nongoals`}
-                  className="text-[11px] text-muted-foreground"
+                  className="text-[11px] font-normal text-muted-foreground"
                 >
                   Out of scope
-                </label>
+                </Label>
                 <Textarea
                   id={`${baseId}-nongoals`}
                   rows={2}
@@ -316,12 +324,12 @@ export function OverviewBriefSection({
                 />
               </div>
               <div className="grid gap-1">
-                <label
+                <Label
                   htmlFor={`${baseId}-notes`}
-                  className="text-[11px] text-muted-foreground"
+                  className="text-[11px] font-normal text-muted-foreground"
                 >
                   Notes
-                </label>
+                </Label>
                 <Textarea
                   id={`${baseId}-notes`}
                   rows={2}
@@ -331,8 +339,8 @@ export function OverviewBriefSection({
                   className="min-h-0 resize-y text-2xs"
                 />
               </div>
-            </div>
-          ) : null}
+            </CollapsibleContent>
+          </Collapsible>
         </div>
       </div>
     </section>

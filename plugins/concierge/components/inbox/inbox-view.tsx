@@ -446,7 +446,7 @@ export function InboxView({
               }
             }}
           >
-            <TabsList className="grid w-full grid-cols-3 sm:inline-grid sm:w-auto">
+            <TabsList className="grid h-auto min-h-9 w-full grid-cols-3 sm:inline-grid sm:w-auto">
               <TabsTrigger value="needs_you" className="gap-1.5 text-xs sm:text-sm">
                 <span>{t("inboxTabNeedsYou")}</span>
                 {needsYouCount > 0 ? (
@@ -1089,7 +1089,7 @@ export function InboxView({
                   onScroll={updateHorizonOverflow}
                   className="concierge-no-scrollbar overflow-x-auto"
                 >
-                  <TabsList className="w-fit max-w-full justify-start">
+                  <TabsList className="h-auto min-h-9 w-fit max-w-full justify-start">
                     <TabsTrigger value="all" className="shrink-0">
                       {locale === "zh" ? "全部" : "All"}
                     </TabsTrigger>

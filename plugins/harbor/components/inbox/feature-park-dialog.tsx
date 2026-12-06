@@ -16,6 +16,7 @@ import {
 import { cn } from "@/lib/ui/utils";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { Textarea } from "@bb-ui/textarea";
 
 export type ParkWakePreset = "none" | "tomorrow" | "3d" | "7d" | "custom";
@@ -165,9 +166,9 @@ export function ParkFeatureFields({
           <p className="text-[10px] text-destructive">Pick a future date and time.</p>
         ) : null}
       </div>
-      <label
+      <Label
         htmlFor={wakeActId}
-        className="flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground"
+        className="flex cursor-pointer items-center gap-1.5 text-2xs font-normal text-muted-foreground"
       >
         <Checkbox
           id={wakeActId}
@@ -175,8 +176,8 @@ export function ParkFeatureFields({
           disabled={disabled}
           onCheckedChange={(v) => onWakeActivityChange(v === true)}
         />
-        Auto-wake on thread activity
-      </label>
+        <span>Auto-wake on thread activity</span>
+      </Label>
     </div>
   );
 }

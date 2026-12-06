@@ -119,7 +119,7 @@ function ColorField({
         ) : null}
       </div>
       <div className="flex items-center gap-2">
-        <label
+        <Label
           className="relative flex size-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border shadow-2xs"
           style={{ backgroundColor: value }}
           title={`选择 ${label}`}
@@ -131,7 +131,7 @@ function ColorField({
             onChange={(e) => onChange(e.target.value.toLowerCase())}
             className="absolute inset-0 cursor-pointer opacity-0"
           />
-        </label>
+        </Label>
         <Input
           id={id}
           value={draft}
@@ -482,11 +482,10 @@ export function ChatgptSkinSettings() {
 
   const handleCopyShareString = useCallback(async () => {
     const ok = await experimental_copyToClipboard({ text: exportedShareString });
-    if (!ok && typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(exportedShareString).catch(() => {});
+    if (ok) {
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 1800);
     }
-    setCopiedShare(true);
-    setTimeout(() => setCopiedShare(false), 1800);
   }, [exportedShareString]);
 
   const handleImportShareString = useCallback(() => {
@@ -693,15 +692,16 @@ export function ChatgptSkinSettings() {
                 BASE_VARIANT_DEFAULTS[editingVariant].semanticColors.diffRemoved;
 
               return (
-                <button
+                <Button
                   key={preset.id}
                   type="button"
+                  variant="outline"
                   onClick={() => handleSelectOfficialPreset(preset.id)}
                   data-testid={`preset-card-${preset.id}`}
                   data-selected={isSelected ? "true" : "false"}
-                  className={`group flex flex-col gap-2 rounded-lg border p-2.5 text-left transition-colors ${
+                  className={`group flex h-auto flex-col items-stretch justify-start gap-2 whitespace-normal rounded-lg p-2.5 text-left font-normal shadow-none ${
                     isSelected
-                      ? "border-primary bg-surface-selected"
+                      ? "border-primary bg-surface-selected hover:bg-surface-selected"
                       : "border-border bg-card hover:bg-state-hover"
                   }`}
                 >
@@ -751,7 +751,7 @@ export function ChatgptSkinSettings() {
                       />
                     ) : null}
                   </div>
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -779,23 +779,25 @@ export function ChatgptSkinSettings() {
                     activeVariantConfig.accentSource === "chatgpt" &&
                     activeVariantConfig.accountAccent === opt.id;
                   return (
-                    <button
+                    <Button
                       key={opt.id}
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => handleSelectAccountAccent(opt.id)}
                       data-testid={`account-accent-${opt.id}`}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                      className={`h-auto gap-1.5 rounded-full px-2.5 py-1 text-xs shadow-none ${
                         selected
-                          ? "border-primary bg-surface-selected font-medium text-foreground"
-                          : "border-border bg-card text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                          ? "border-primary bg-surface-selected font-medium text-foreground hover:bg-surface-selected"
+                          : "border-border bg-card font-normal text-muted-foreground hover:bg-state-hover hover:text-foreground"
                       }`}
                     >
                       <span
                         className="size-3 rounded-full border border-black/15"
                         style={{ backgroundColor: opt[editingVariant].accent }}
                       />
-                      {opt.label}
-                    </button>
+                      <span>{opt.label}</span>
+                    </Button>
                   );
                 })}
               </div>
@@ -1110,10 +1112,11 @@ export function ChatgptSkinSettings() {
                           : "border-border bg-card"
                       }`}
                     >
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
                         onClick={() => handleApplyCustomTheme(saved)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 p-0 text-left font-normal hover:bg-transparent"
                       >
                         <span
                           className="flex size-7 shrink-0 items-center justify-center rounded-md border text-[10px] font-bold"
@@ -1133,7 +1136,7 @@ export function ChatgptSkinSettings() {
                             {saved.theme.surface} · {saved.theme.accent}
                           </div>
                         </div>
-                      </button>
+                      </Button>
                       <Button
                         type="button"
                         variant="ghost"

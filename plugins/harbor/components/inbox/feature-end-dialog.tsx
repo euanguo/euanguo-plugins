@@ -3,6 +3,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { harborRpcContract } from "@/server/contract";
 import { TypeToConfirmField } from "@/components/inbox/inbox-dialog-shell";
 import { Checkbox } from "@bb-ui/checkbox";
+import { Label } from "@bb-ui/label";
 import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { DialogError } from "@/components/ui/control";
 import { Modal } from "@/components/ui/modal";
@@ -167,9 +168,9 @@ export function FeatureEndDialog({
           </li>
         </ul>
         {finishing ? null : (
-          <label
+          <Label
             htmlFor={deleteBranchesId}
-            className="flex cursor-pointer items-center gap-2 text-foreground"
+            className="flex cursor-pointer items-center gap-2 font-normal text-foreground"
           >
             <Checkbox
               id={deleteBranchesId}
@@ -182,7 +183,7 @@ export function FeatureEndDialog({
                 ? "Keep every branch — none of these were created by Harbor"
                 : `Also delete the ${survey.createdBranches} ${survey.createdBranches === 1 ? "branch" : "branches"} Harbor created`}
             </span>
-          </label>
+          </Label>
         )}
         {healthFailed ? (
           <p className="text-2xs text-destructive">

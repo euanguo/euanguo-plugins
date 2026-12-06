@@ -1,5 +1,6 @@
-import { type DragEvent, memo } from "react";
+import { type DragEvent, memo, useRef } from "react";
 import { experimental_useSidebarThreadSplit as useSidebarThreadSplit } from "@get-bb/plugin-sdk/app";
+import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
 import { DiscCluster } from "@/components/inbox/disc";
 import {
@@ -61,6 +62,7 @@ export const ThreadCard = memo(function ThreadCard({
   const treeActions = useTreeActions();
   const live = useTreeLiveState();
   const actions = useThreadActions();
+  const selectionShiftKeyRef = useRef(false);
   const thread = family.root;
   const childThreads = family.children;
   const {
@@ -492,33 +494,44 @@ export const ThreadCard = memo(function ThreadCard({
   };
 
   const selectionCheckbox = selectionMode ? (
-    <input
-      type="checkbox"
-      checked={selected}
-      data-harbor-select-root={thread.id}
-      aria-label={
-        selectionDisabledReason === null
-          ? `${selected ? "Deselect" : "Select"} ${title}`
-          : `${title} cannot be selected: ${selectionDisabledReason}`
-      }
-      aria-describedby={selectionDisabledReason === null ? selectionHintId : undefined}
-      title={selectionDisabledReason ?? "Shift+click to select a range"}
-      disabled={selectionDisabledReason !== null}
-      onClick={(event) => {
-        event.stopPropagation();
-      }}
-      onChange={(event) => {
-        onToggleSelected({
-          selected: event.currentTarget.checked,
-          shiftKey: "shiftKey" in event.nativeEvent && event.nativeEvent.shiftKey === true,
-        });
-      }}
-      className={cn(
-        "pointer-events-auto relative z-10 size-4 shrink-0 cursor-pointer rounded border accent-primary transition-colors duration-150 ease-out motion-reduce:transition-none",
-        "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        selectionDisabledReason !== null && "cursor-not-allowed opacity-35",
-      )}
-    />
+    <HarborTooltip content={selectionDisabledReason ?? "Shift+click to select a range"}>
+      <span className="pointer-events-auto relative z-10 inline-flex shrink-0">
+        <Checkbox
+          checked={selected}
+          data-harbor-select-root={thread.id}
+          aria-label={
+            selectionDisabledReason === null
+              ? `${selected ? "Deselect" : "Select"} ${title}`
+              : `${title} cannot be selected: ${selectionDisabledReason}`
+          }
+          aria-describedby={selectionDisabledReason === null ? selectionHintId : undefined}
+          disabled={selectionDisabledReason !== null}
+          onPointerDown={(event) => {
+            selectionShiftKeyRef.current = event.shiftKey;
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            selectionShiftKeyRef.current = event.shiftKey;
+            event.stopPropagation();
+          }}
+          onKeyDown={(event) => {
+            selectionShiftKeyRef.current = event.shiftKey;
+          }}
+          onCheckedChange={(checked) => {
+            const shiftKey = selectionShiftKeyRef.current;
+            selectionShiftKeyRef.current = false;
+            onToggleSelected({
+              selected: checked === true,
+              shiftKey,
+            });
+          }}
+          className={cn(
+            "size-4 cursor-pointer transition-colors duration-150 ease-out motion-reduce:transition-none",
+            selectionDisabledReason !== null && "cursor-not-allowed opacity-35",
+          )}
+        />
+      </span>
+    </HarborTooltip>
   ) : undefined;
 
   return (

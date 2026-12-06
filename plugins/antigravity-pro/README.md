@@ -1,6 +1,6 @@
 # Antigravity Pro Plugin (`antigravity-pro`)
 
-Full-featured BB provider plugin (`v0.5.0`) for Google's official Antigravity CLI (`agy`).
+Full-featured BB provider plugin (`v0.5.1`) for Google's official Antigravity CLI (`agy`).
 
 > **Strict Official-API Compliance**: All features in this plugin operate exclusively through official `agy` CLI flags, the standard ACP protocol, BB's official plugin SDK, and read-only inspection of local thread/swarm files. There is **no** credential harvesting, OAuth token sharing, custom endpoint relay, or private API scraping.
 
@@ -60,7 +60,7 @@ Run `node ../../scripts/check-sanitization.mjs` from the repository root before 
 
 ## Reference Projects & Credits
 
-This plugin (`v0.5.0`) builds upon and synthesizes architecture and upstream work across the BB Antigravity ecosystem (each under its respective MIT license unless noted otherwise):
+This plugin (`v0.5.1`) builds upon and synthesizes architecture and upstream work across the BB Antigravity ecosystem (each under its respective MIT license unless noted otherwise):
 
 - **[`tymshe/bb-plugin-antigravity-plus`](https://github.com/tymshe/bb-plugin-antigravity-plus)** (`v0.2.15`, MIT — Tim Sherstyuk):
   Primary architecture reference for the `v0.3.0+` upgrade: stdio ACP proxy (`acp-proxy.ts`) with native system prompt re-injection (`_meta.antigravity.systemPrompt.append`), `/compact` outcome validation & `session_busy` handling, `bb-bridge` MCP tool auto-approval & URL re-pointing, `ask_question` card cleanup, tip forking (`agy-fork.ts`), ordered `5h`/`7d` quota reporting & quota-exhaustion buffering (`quota-limit.ts`), non-secret `stat`-based auth reload (`auth-state.ts`, `auth-reload.ts`), profile binding (`profile-bindings.ts`), CLI maintenance checks (`maintenance.ts`), orphan background-command recovery (`background-tasks.ts`), bounded primitives (`runtime-primitives.ts`), live `/swarm` board UI (`app.tsx`, `swarm-board.ts`), and sidebar error status badges (`thread-error-status.ts`).

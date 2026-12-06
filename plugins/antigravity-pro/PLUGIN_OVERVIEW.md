@@ -14,4 +14,4 @@ Maintained in [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugi
 
 ## Requirements
 
-Requires BB 0.51+, Node.js 22+, and an official installed Antigravity CLI (`agy >= 1.5.15`) on the host PATH. All capabilities rely strictly on official CLI flags, standard ACP messages, and read-only local thread metadata without bypassing credentials or vendor APIs.
+Requires BB 0.51+, Node.js 22+, and an official installed Antigravity CLI (`agy >= 1.5.15`) on the host PATH. All capabilities rely strictly on official CLI flags, standard ACP messages, and read-only local thread metadata without bypassing credentials or vendor APIs; interactive UI components subscribe to BB's canonical `@bb-ui/*` primitive mirror (`bb-ui.json`).

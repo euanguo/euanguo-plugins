@@ -339,7 +339,7 @@ export function NewAgentDialog({
           onValueChange={(v) => setModeTab(v as "quick" | "team" | "custom")}
           className="flex min-h-0 flex-col"
         >
-          <TabsList className="grid w-full shrink-0 grid-cols-3">
+          <TabsList className="grid h-auto min-h-9 w-full shrink-0 grid-cols-3">
             <TabsTrigger value="quick" className="gap-1.5 text-xs">
               <Icon name="concierge-sparkles" className="size-3.5" />
               {t("quickHireTab")}

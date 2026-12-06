@@ -1,4 +1,10 @@
+import { useId } from "react";
+import { Badge } from "@bb-ui/badge";
+import { Button } from "@bb-ui/button";
+import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
+import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import type { AppearanceKey } from "@/lib/domain/appearance";
 import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
@@ -80,44 +86,45 @@ export function QuickSegmentedRow<T extends string>({
   readonly onQuickFix?: () => void;
   readonly onChange: (next: T) => void;
 }) {
+  const labelId = useId();
   return (
     <div className={cn("space-y-1", disabled && "opacity-60")}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">{label}</span>
+        <Label id={labelId} className="text-xs font-medium text-foreground">
+          {label}
+        </Label>
         {disabled && quickFixLabel && onQuickFix ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             onClick={onQuickFix}
-            className="rounded px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10"
+            className="h-auto px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
           >
             {quickFixLabel}
-          </button>
+          </Button>
         ) : null}
       </div>
-      <div className="grid auto-cols-fr grid-flow-col gap-1 rounded-lg border border-border/60 bg-muted/40 p-0.5">
-        {options.map((option) => {
-          const active = option === value;
-          return (
-            <button
-              key={option}
-              type="button"
-              disabled={disabled}
-              aria-pressed={active}
-              onClick={() => {
-                if (!disabled && !active) onChange(option);
-              }}
-              className={cn(
-                "h-6.5 rounded-md px-1.5 text-2xs font-medium transition-colors",
-                active
-                  ? "bg-background text-foreground shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {labels[option]}
-            </button>
-          );
-        })}
-      </div>
+      <ToggleGroup
+        type="single"
+        value={value}
+        aria-labelledby={labelId}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next && !disabled && next !== value) onChange(next as T);
+        }}
+        className="grid w-full auto-cols-fr grid-flow-col gap-1 rounded-lg border border-border/60 bg-muted/40 p-0.5"
+      >
+        {options.map((option) => (
+          <ToggleGroupItem
+            key={option}
+            value={option}
+            className="h-auto min-h-6.5 rounded-md px-1.5 py-1 text-2xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-2xs"
+          >
+            {labels[option]}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
       {disabled && note ? (
         <p className="text-2xs leading-snug text-muted-foreground">{note}</p>
       ) : null}
@@ -136,16 +143,12 @@ export function QuickToggleChip({
   readonly disabled?: boolean;
   readonly onToggle: () => void;
 }) {
+  const id = useId();
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      aria-pressed={checked}
-      onClick={() => {
-        if (!disabled) onToggle();
-      }}
+    <Label
+      htmlFor={id}
       className={cn(
-        "flex h-8 items-center justify-between gap-2 rounded-lg border px-2.5 text-left text-xs transition-colors",
+        "flex h-auto min-h-8 cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
         checked
           ? "border-primary/45 bg-primary/8 font-medium text-foreground"
           : "border-border/60 bg-background text-muted-foreground hover:border-border hover:text-foreground",
@@ -153,18 +156,15 @@ export function QuickToggleChip({
       )}
     >
       <span className="truncate">{label}</span>
-      <span
-        aria-hidden
-        className={cn(
-          "flex size-4 shrink-0 items-center justify-center rounded border text-2xs",
-          checked
-            ? "border-primary bg-primary text-primary-foreground"
-            : "border-border/80 bg-muted/40 text-transparent",
-        )}
-      >
-        <Icon name="Check" className="size-2.5" />
-      </span>
-    </button>
+      <Checkbox
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={() => {
+          if (!disabled) onToggle();
+        }}
+      />
+    </Label>
   );
 }
 
@@ -240,29 +240,32 @@ export function ViewMenuPresetsTab({
               My presets
             </span>
             {dirtyUserPreset && onUpdateUserPreset ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => onUpdateUserPreset(dirtyUserPreset)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10"
+                className="h-auto gap-1 px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
               >
                 <Icon name="Edit" className="size-2.5" aria-hidden />
                 <span>Update “{dirtyUserPreset.name}”</span>
-              </button>
+              </Button>
             ) : null}
           </div>
           <div className="space-y-1">
             {userPresets.map((preset) => {
               const selected = activePresetId === preset.id;
               return (
-                <button
+                <Button
                   key={preset.id}
                   type="button"
+                  variant="outline"
                   aria-pressed={selected}
                   onClick={() => onApplyPreset(preset.id)}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                    "h-auto w-full items-center justify-between gap-2 whitespace-normal px-2.5 py-2 text-left font-normal shadow-none",
                     selected
-                      ? "border-primary/50 bg-primary/8 text-foreground"
+                      ? "border-primary/50 bg-primary/8 text-foreground hover:bg-primary/10"
                       : "border-border/60 bg-background hover:border-border hover:bg-muted/40",
                   )}
                 >
@@ -277,7 +280,7 @@ export function ViewMenuPresetsTab({
                   {selected ? (
                     <Icon name="Check" className="size-3.5 shrink-0 text-primary" aria-hidden />
                   ) : null}
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -291,24 +294,28 @@ export function ViewMenuPresetsTab({
           {SIDEBAR_PRESETS.map((preset) => {
             const selected = activePresetId === preset.id;
             return (
-              <button
+              <Button
                 key={preset.id}
                 type="button"
+                variant="outline"
                 aria-pressed={selected}
                 onClick={() => onApplyPreset(preset.id)}
                 className={cn(
-                  "flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  "h-auto w-full items-start justify-between gap-2 whitespace-normal px-2.5 py-2 text-left font-normal shadow-none",
                   selected
-                    ? "border-primary/50 bg-primary/8"
+                    ? "border-primary/50 bg-primary/8 hover:bg-primary/10"
                     : "border-border/60 bg-background hover:border-border hover:bg-muted/40",
                 )}
               >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs font-semibold text-foreground">{preset.label}</span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                    <Badge
+                      variant="secondary"
+                      className="px-1.5 py-0.5 text-2xs font-normal text-muted-foreground"
+                    >
                       {SIDEBAR_MODE_LABELS[preset.sidebarMode]}
-                    </span>
+                    </Badge>
                   </div>
                   <p className="line-clamp-2 text-2xs leading-snug text-muted-foreground">
                     {preset.tagline}
@@ -321,22 +328,23 @@ export function ViewMenuPresetsTab({
                     aria-hidden
                   />
                 ) : null}
-              </button>
+              </Button>
             );
           })}
         </div>
       </div>
-      <button
+      <Button
         type="button"
+        variant="outline"
         onClick={() => {
           onClosePopover();
           onRequestSavePreset();
         }}
-        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 text-xs font-medium text-foreground hover:border-border hover:bg-muted/50"
+        className="h-auto min-h-8 w-full justify-center gap-1.5 border-dashed border-border/80 bg-muted/20 px-3 py-1.5 text-xs font-medium text-foreground shadow-none hover:border-border hover:bg-muted/50"
       >
         <Icon name="Plus" className="size-3.5" aria-hidden />
         <span>Save current as preset…</span>
-      </button>
+      </Button>
     </div>
   );
 }
@@ -597,14 +605,15 @@ export function ViewMenuBlocksTab({
         onChange={(worktreeGrouping) => onPatchAppearance({ worktreeGrouping })}
       />
 
-      <button
+      <Button
         type="button"
+        variant="outline"
         onClick={onOpenFullStudio}
-        className="flex h-8 w-full items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-2.5 text-xs font-medium text-foreground hover:bg-muted/60"
+        className="h-auto min-h-8 w-full justify-between border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-none hover:bg-muted/60"
       >
         <span>Arrange sidebar & row blocks in Full Studio</span>
         <Icon name="ArrowRight" className="size-3.5 text-muted-foreground" aria-hidden />
-      </button>
+      </Button>
     </div>
   );
 }

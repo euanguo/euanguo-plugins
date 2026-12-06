@@ -2,15 +2,18 @@
   "compilerOptions": {
     "types": ["node"],
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
+    "paths": {
+      "@bb-ui/*": ["./bb-ui/components/ui/*"]
+    },
     "strict": true,
     "noEmit": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitReturns": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "*.tsx"]
+  "include": ["*.ts", "*.tsx", "bb-ui/**/*.ts", "bb-ui/**/*.tsx"]
 }

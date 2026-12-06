@@ -20,7 +20,15 @@ import {
   useElementWidth,
 } from "@/components/feature-hub/use-delivery-targets";
 import { Button } from "@bb-ui/button";
+import { EmptyState, EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
+import {
+  Table,
+  TableBody,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@bb-ui/table";
 import { useFeatureGitMutations } from "@/hooks/use-feature-git";
 import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import {
@@ -430,39 +438,43 @@ export function FeatureHubDelivery({
 
         {/* Attached member repositories */}
         {members.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-border p-4 text-center text-2xs text-muted-foreground">
-            <p>
-              {loadingStatus
-                ? "Inspecting repository delivery status…"
-                : "No repositories attached to this feature yet."}
-            </p>
+          <EmptyStatePanel className="flex flex-col items-center gap-2 p-4 text-2xs">
+            <EmptyState
+              icon="FolderGit"
+              message={
+                loadingStatus
+                  ? "Inspecting repository delivery status…"
+                  : "No repositories attached to this feature yet."
+              }
+              messageClassName="text-2xs"
+            />
             {!featureDisabled && !addOpen ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-6 px-2.5 text-2xs"
+                className="h-auto min-h-6 px-2.5 py-1 text-2xs"
                 onClick={() => setAddOpen(true)}
               >
                 <Icon name="Plus" className="mr-1 size-3" aria-hidden />
                 Add repository
               </Button>
             ) : null}
-          </div>
+          </EmptyStatePanel>
         ) : isWide && repos.length > 0 ? (
-          <div className="overflow-x-auto rounded-md border border-border">
-            <table className="w-full border-collapse text-left text-2xs">
-              <thead>
-                <tr className="border-b border-border/80 bg-muted/20 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  <th className="px-3 py-1.5 font-medium">Repo</th>
-                  <th className="px-2 py-1.5 font-medium">Branch</th>
-                  <th className="px-2 py-1.5 font-medium">Working Tree</th>
-                  <th className="px-2 py-1.5 font-medium">Sync</th>
-                  <th className="px-2 py-1.5 font-medium">PR</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
+          <div className="overflow-hidden rounded-md border border-border">
+            <Table className="text-left text-2xs">
+              <TableHeader>
+                <TableRow className="border-b border-border/80 bg-muted/20 text-[10px] uppercase tracking-wide text-muted-foreground hover:bg-muted/20">
+                  <TableHead className="h-auto px-3 py-1.5 font-medium">Repo</TableHead>
+                  <TableHead className="h-auto px-2 py-1.5 font-medium">Branch</TableHead>
+                  <TableHead className="h-auto px-2 py-1.5 font-medium">Working Tree</TableHead>
+                  <TableHead className="h-auto px-2 py-1.5 font-medium">Sync</TableHead>
+                  <TableHead className="h-auto px-2 py-1.5 font-medium">PR</TableHead>
+                  <TableHead className="h-auto px-3 py-1.5 text-right font-medium">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {repos.map((repo) => {
                   const member = memberByDir.get(repo.directory) ?? null;
                   const dirtyFiles = repo.changedFiles + repo.untrackedFiles;
@@ -553,8 +565,8 @@ export function FeatureHubDelivery({
                     />
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         ) : (
           <ul className="grid gap-1.5">

@@ -5,6 +5,7 @@ import { DialogActions, DialogError } from "@/components/ui/control";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
 import { triggerRepoFactsRefresh, triggerWorkspacePathsRefresh } from "@/hooks/use-harbor-state";
@@ -236,10 +237,10 @@ export function BatchPruneWorktreesDialog({
                 const itemId = `${idPrefix}-${c.environmentId}`;
                 return (
                   <li key={c.environmentId}>
-                    <label
+                    <Label
                       htmlFor={itemId}
                       className={cn(
-                        "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/50",
+                        "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-xs font-normal hover:bg-accent/50",
                         task.busy && "cursor-not-allowed opacity-60",
                       )}
                     >
@@ -286,13 +287,13 @@ export function BatchPruneWorktreesDialog({
                           <p className="text-2xs text-warning-foreground">{reason}</p>
                         ) : null}
                       </div>
-                    </label>
+                    </Label>
                   </li>
                 );
               })}
             </ul>
             <div className="space-y-1.5 pt-1 text-xs">
-              <label htmlFor={`${idPrefix}-del`} className="flex cursor-pointer items-center gap-2">
+              <Label htmlFor={`${idPrefix}-del`} className="flex cursor-pointer items-center gap-2 font-normal">
                 <Checkbox
                   id={`${idPrefix}-del`}
                   checked={deleteDirectory}
@@ -300,11 +301,11 @@ export function BatchPruneWorktreesDialog({
                   onCheckedChange={(v) => setDeleteDirectory(v === true)}
                 />
                 <span>Delete worktree directories from disk</span>
-              </label>
+              </Label>
               {dirtySelectedCount > 0 ? (
-                <label
+                <Label
                   htmlFor={`${idPrefix}-force`}
-                  className="flex cursor-pointer items-center gap-2 text-destructive"
+                  className="flex cursor-pointer items-center gap-2 font-normal text-destructive"
                 >
                   <Checkbox
                     id={`${idPrefix}-force`}
@@ -317,7 +318,7 @@ export function BatchPruneWorktreesDialog({
                     {dirtySelectedCount === 1 ? "worktree" : "worktrees"} with uncommitted or
                     unmerged changes
                   </span>
-                </label>
+                </Label>
               ) : null}
             </div>
           </>

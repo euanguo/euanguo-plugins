@@ -135,16 +135,24 @@ than a parallel custom UI kit:
 
 - Root `packages/bb-ui` mirrors `get-bb/bb`'s registry via
   `scripts/sync-bb-ui.mjs`, and `plugins/harbor/bb-ui/` holds the declared
-  closure (`plugins/harbor/bb-ui.json`, aliased as `@bb-ui/*`). Both the root
-  and plugin mirror are drift-checked by `node scripts/sync-bb-ui.mjs --check`
-  and `test/bb-ui-sync.test.ts` so git-installed plugins compile standalone while
-  preserving host and third-party theme selectors (`data-radix-*`,
-  `[data-tab-pill]`, `ResponsiveDrawerShell`).
+  closure (`plugins/harbor/bb-ui.json`, aliased as `@bb-ui/*`). All interactive
+  controls — including `Select` (desktop popovers and mobile sheets),
+  `Checkbox` + `Label`, `Toggle` / `ToggleGroup`, `Tabs` (using `h-auto` for
+  mobile `pointer: coarse` typography scaling), `Table`, `Alert`, `Badge`,
+  `Card`, `Collapsible`, `EmptyState`, `ScrollArea`, and
+  `coarse-pointer-sizing` tokens — come from `@bb-ui/*`, while clipboard copies
+  delegate to `@get-bb/plugin-sdk/app`'s `experimental_copyToClipboard`. Both
+  the root and plugin mirrors are drift-checked by
+  `node scripts/sync-bb-ui.mjs --check` and `test/bb-ui-sync.test.ts` so
+  git-installed plugins compile standalone while preserving host and
+  third-party theme selectors (`data-radix-*`, `[data-tab-pill]`,
+  `ResponsiveDrawerShell`).
 - Thin Harbor adapters in `components/ui/{modal,popover,menu,hover-card,tooltip}.tsx`
   and `components/inbox/row-context-menu.tsx` connect `@bb-ui/*` overlays to
   `overlayCoordinator` mutual exclusion and strict z-index tiers
   (`overlay-layers.ts`), preventing stacked hover cards, tooltips, context menus,
-  dialogs, and nested `<select>` popovers from colliding.
+  dialogs, and nested `SelectContent` popovers (`isChildOverlayTarget` inside
+  `PopoverContent`) from colliding or prematurely dismissing parent drawers.
 
 ## Transport, bundle, and regression boundaries
 
@@ -171,8 +179,9 @@ packaging around a strict backend/frontend split:
   chunks, while non-initial surfaces (`Settings`, `Studio`, `FeatureHub`,
   `NewChat`, dialogs) load as lazy ES chunks.
 - **Permanent regression firewall**: Historical fixes and architectural
-  invariants are locked in four automated suites covering DOM/CSS overlay and
-  pointer-event contracts (`test/regression-dom-and-css.test.ts`),
+  invariants are locked in five automated suites covering DOM/CSS overlay and
+  pointer-event contracts (`test/regression-dom-and-css.test.ts`), BB shared-UI
+  and clipboard best-practice guards (`test/ui-best-practices-guard.test.ts`),
   property-based scope/patch/worktree/tab-strip invariants
   (`test/regression-properties-and-invariants.test.ts`), incremental SQLite
   migration parity, icon caching, and agent security gating

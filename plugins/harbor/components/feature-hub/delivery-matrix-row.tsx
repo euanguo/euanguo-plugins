@@ -1,4 +1,6 @@
 import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
+import { HarborTooltip } from "@/components/ui/tooltip";
+import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
   DropdownMenu,
@@ -9,6 +11,7 @@ import {
 } from "@bb-ui/dropdown-menu";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { TableCell, TableRow } from "@bb-ui/table";
 import {
   canPushFeatureRepo,
   deliveryRepoReadiness,
@@ -91,18 +94,20 @@ export function DeliveryMatrixRow({
 
   return (
     <>
-      <tr
+      <TableRow
         className={cn(
           "border-b border-border/60 transition-colors last:border-b-0",
-          isSelected ? "bg-accent/35" : "hover:bg-muted/25",
+          isSelected ? "bg-accent/35 hover:bg-accent/35" : "hover:bg-muted/25",
         )}
       >
-        <td className="px-3 py-2 align-middle">
+        <TableCell className="px-3 py-2 align-middle">
           <div className="flex items-center gap-1.5">
-            <button
+            <Button
               type="button"
+              variant="link"
+              size="sm"
               onClick={onToggleInspect}
-              className="flex min-w-0 items-center gap-1.5 text-left font-medium text-foreground hover:underline"
+              className="h-auto min-w-0 justify-start gap-1.5 p-0 text-left text-2xs font-medium text-foreground"
             >
               <Icon
                 name={repo.role === "ref" ? "Link" : "FolderGit"}
@@ -110,29 +115,37 @@ export function DeliveryMatrixRow({
                 aria-hidden
               />
               <span className="truncate">{repo.directory}</span>
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
-                {repo.role === "ref" ? "Ref" : repo.role === "submodule" ? "Sub" : "WT"}
-              </span>
-            </button>
-            {activeThreads && activeThreads.total > 0 && onFilterThreads ? (
-              <button
-                type="button"
-                onClick={onFilterThreads}
-                title={`${activeThreads.total} active thread${activeThreads.total === 1 ? "" : "s"} in ${repo.directory}${activeThreads.needsYou > 0 ? ` (${activeThreads.needsYou} need you)` : activeThreads.working > 0 ? ` (${activeThreads.working} working)` : ""} — open in Threads`}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums transition-colors",
-                  activeThreads.needsYou > 0
-                    ? "harbor-badge-warning hover:opacity-90"
-                    : "bg-muted text-muted-foreground hover:bg-state-hover hover:text-foreground",
-                )}
+              <Badge
+                variant="secondary"
+                className="px-1 py-0.5 text-[10px] font-normal text-muted-foreground"
               >
-                <Icon name="MessageSquare" className="size-2.5 shrink-0" aria-hidden />
-                <span>{activeThreads.total}</span>
-              </button>
+                {repo.role === "ref" ? "Ref" : repo.role === "submodule" ? "Sub" : "WT"}
+              </Badge>
+            </Button>
+            {activeThreads && activeThreads.total > 0 && onFilterThreads ? (
+              <HarborTooltip
+                content={`${activeThreads.total} active thread${activeThreads.total === 1 ? "" : "s"} in ${repo.directory}${activeThreads.needsYou > 0 ? ` (${activeThreads.needsYou} need you)` : activeThreads.working > 0 ? ` (${activeThreads.working} working)` : ""} — open in Threads`}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onFilterThreads}
+                  className={cn(
+                    "h-auto shrink-0 gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums shadow-none",
+                    activeThreads.needsYou > 0
+                      ? "harbor-badge-warning hover:opacity-90"
+                      : "bg-muted text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  )}
+                >
+                  <Icon name="MessageSquare" className="size-2.5 shrink-0" aria-hidden />
+                  <span>{activeThreads.total}</span>
+                </Button>
+              </HarborTooltip>
             ) : null}
           </div>
-        </td>
-        <td className="px-2 py-2 align-middle font-mono text-[11px] text-foreground/90">
+        </TableCell>
+        <TableCell className="px-2 py-2 align-middle font-mono text-[11px] text-foreground/90">
           <div className="max-w-[14rem] truncate" title={repo.branch ?? "detached"}>
             {repo.branch ?? "detached"}
           </div>
@@ -141,8 +154,8 @@ export function DeliveryMatrixRow({
               → {repo.upstream}
             </div>
           ) : null}
-        </td>
-        <td className="px-2 py-2 align-middle tabular-nums">
+        </TableCell>
+        <TableCell className="px-2 py-2 align-middle tabular-nums">
           {readiness === "missing" ? (
             <span className="text-destructive">Missing</span>
           ) : readiness === "error" ? (
@@ -164,8 +177,8 @@ export function DeliveryMatrixRow({
               ) : null}
             </div>
           )}
-        </td>
-        <td className="px-2 py-2 align-middle tabular-nums text-muted-foreground">
+        </TableCell>
+        <TableCell className="px-2 py-2 align-middle tabular-nums text-muted-foreground">
           {repo.role === "ref" ? (
             "—"
           ) : (repo.aheadCommits ?? 0) > 0 || (repo.behindCommits ?? 0) > 0 ? (
@@ -178,23 +191,26 @@ export function DeliveryMatrixRow({
           ) : (
             "Local"
           )}
-        </td>
-        <td className="px-2 py-2 align-middle">
+        </TableCell>
+        <TableCell className="px-2 py-2 align-middle">
           {pullRequest && prView ? (
-            <button
-              type="button"
-              onClick={() => onOpenPr(pullRequest.url)}
-              title={pullRequest.title}
-              className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground hover:bg-accent"
-            >
-              <span className="font-mono">#{pullRequest.number}</span>
-              <span>{prView.label}</span>
-            </button>
+            <HarborTooltip content={pullRequest.title}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenPr(pullRequest.url)}
+                className="h-auto gap-1 px-1.5 py-0.5 text-[10px] font-normal text-foreground shadow-none"
+              >
+                <span className="font-mono">#{pullRequest.number}</span>
+                <span>{prView.label}</span>
+              </Button>
+            </HarborTooltip>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}
-        </td>
-        <td className="px-3 py-2 text-right align-middle">
+        </TableCell>
+        <TableCell className="px-3 py-2 text-right align-middle">
           <div className="inline-flex items-center justify-end gap-1">
             {repo.role === "ref" && onStartUpgradeRef ? (
               <Button
@@ -243,14 +259,16 @@ export function DeliveryMatrixRow({
             {hasSecondaryActions ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon"
                     disabled={busy}
                     aria-label={`More actions for ${repo.directory}`}
-                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:opacity-50"
+                    className="size-6 rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:opacity-50"
                   >
                     <Icon name="MoreHorizontal" className="size-3.5" aria-hidden />
-                  </button>
+                  </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="end"
@@ -290,12 +308,12 @@ export function DeliveryMatrixRow({
               </DropdownMenu>
             ) : null}
           </div>
-        </td>
-      </tr>
+        </TableCell>
+      </TableRow>
 
       {isEditingBranch && onBranchDraftChange && onSubmitBranchEdit && onCancelBranchEdit ? (
-        <tr className="border-b border-border/60 bg-muted/20 last:border-b-0">
-          <td colSpan={6} className="px-3 py-2">
+        <TableRow className="border-b border-border/60 bg-muted/20 last:border-b-0 hover:bg-muted/20">
+          <TableCell colSpan={6} className="px-3 py-2">
             <div className="grid gap-1">
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-2xs text-muted-foreground">
@@ -342,13 +360,13 @@ export function DeliveryMatrixRow({
                 </p>
               ) : null}
             </div>
-          </td>
-        </tr>
+          </TableCell>
+        </TableRow>
       ) : null}
 
       {isRemoving && onCancelRemove && onConfirmRemove ? (
-        <tr className="border-b border-border/60 bg-destructive/10 last:border-b-0">
-          <td colSpan={6} className="px-3 py-2">
+        <TableRow className="border-b border-border/60 bg-destructive/10 last:border-b-0 hover:bg-destructive/10">
+          <TableCell colSpan={6} className="px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <p className="min-w-0 flex-1 text-2xs text-destructive">
                 {removingMessage ??
@@ -375,8 +393,8 @@ export function DeliveryMatrixRow({
                 </Button>
               </div>
             </div>
-          </td>
-        </tr>
+          </TableCell>
+        </TableRow>
       ) : null}
     </>
   );

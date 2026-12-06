@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
 import { GroupIcon } from "@/components/ui/group-icon";
 import { Modal } from "@/components/ui/modal";
 import type { NestMigrationApi } from "@/hooks/use-harbor-mutations";
@@ -54,7 +55,7 @@ function MigrationSection({
   return (
     <section className="rounded-lg border border-border/60 p-3">
       <div className="flex items-center justify-between gap-2">
-        <label
+        <Label
           htmlFor={id}
           className={cn(
             "flex items-center gap-2 font-medium",
@@ -71,7 +72,7 @@ function MigrationSection({
             className="disabled:border-muted-foreground/50 disabled:bg-muted/40 disabled:opacity-70"
           />
           <span>{title}</span>
-        </label>
+        </Label>
         <span
           className={cn(
             "rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums",

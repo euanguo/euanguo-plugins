@@ -1,4 +1,5 @@
-import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
+import { Badge } from "@bb-ui/badge";
+import { Icon } from "@bb-ui/icon";
 import type { PlanStepStatus } from "./telemetry-contract.ts";
 import type { TelemetryTone } from "./ui-telemetry-hooks.ts";
 
@@ -22,12 +23,13 @@ export function TelemetryToneBadge({
   className?: string;
 }) {
   return (
-    <span
+    <Badge
+      variant="outline"
       title={title}
-      className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none ${TONE_PILL_CLASSES[tone]} ${className}`}
+      className={`shrink-0 gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none ${TONE_PILL_CLASSES[tone]} ${className}`}
     >
       {text}
-    </span>
+    </Badge>
   );
 }
 
@@ -39,7 +41,7 @@ export function PlanStepStatusIcon({ status }: { status: PlanStepStatus }) {
           className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
           aria-label="已完成"
         >
-          <BbIcon name="Check" className="h-2.5 w-2.5" />
+          <Icon name="Check" className="h-2.5 w-2.5" />
         </span>
       );
     case "in_progress":
@@ -57,7 +59,7 @@ export function PlanStepStatusIcon({ status }: { status: PlanStepStatus }) {
           className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-destructive/15 text-destructive"
           aria-label="失败"
         >
-          <BbIcon name="AlertCircle" className="h-2.5 w-2.5" />
+          <Icon name="AlertCircle" className="h-2.5 w-2.5" />
         </span>
       );
     case "skipped":

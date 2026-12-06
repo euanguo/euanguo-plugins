@@ -199,7 +199,7 @@ export function AvatarPicker({
           }
         }}
       >
-        <TabsList className="grid w-full grid-cols-3">
+        <TabsList className="grid h-auto min-h-9 w-full grid-cols-3">
           <TabsTrigger value="bot" className="text-xs">
             {t("avatarBotTab")}
           </TabsTrigger>

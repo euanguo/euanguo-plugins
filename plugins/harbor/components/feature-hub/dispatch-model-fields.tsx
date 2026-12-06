@@ -1,7 +1,9 @@
 import { useId } from "react";
 
 import { Button } from "@bb-ui/button";
+import { Checkbox } from "@bb-ui/checkbox";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import {
   Select,
   SelectContent,
@@ -149,9 +151,9 @@ export function DispatchModelFields({
       </div>
 
       <div className="flex min-w-0 flex-col gap-0.5">
-        <label htmlFor={modelControlId} className="text-[10px] text-muted-foreground">
+        <Label htmlFor={modelControlId} className="text-[10px] font-normal text-muted-foreground">
           Model
-        </label>
+        </Label>
         {!hasProvider ? (
           <Input
             id={modelControlId}
@@ -200,15 +202,13 @@ export function DispatchModelFields({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         {canParentSelf ? (
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
-            <input
-              type="checkbox"
+          <Label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs font-normal text-muted-foreground">
+            <Checkbox
               checked={parentSelf}
-              onChange={(e) => onParentSelfChange(e.target.checked)}
-              className="size-3 rounded border-border accent-primary"
+              onCheckedChange={(checked) => onParentSelfChange(checked === true)}
             />
             <span>Child of current thread</span>
-          </label>
+          </Label>
         ) : (
           <span />
         )}

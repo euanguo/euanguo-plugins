@@ -4,6 +4,7 @@ import type { PluginSidebarProject } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { cn } from "@/lib/ui/utils";
 
 /**
@@ -73,10 +74,10 @@ export function RepositoryPicker({
             const checkId = `${listId}-${project.id}`;
             return (
               <li key={project.id} className="border-b border-border/60 last:border-b-0">
-                <label
+                <Label
                   htmlFor={checkId}
                   className={cn(
-                    "flex cursor-pointer items-start gap-2 px-2 py-1.5 hover:bg-accent/50",
+                    "flex cursor-pointer items-start gap-2 px-2 py-1.5 font-normal hover:bg-accent/50",
                     disabled && "cursor-not-allowed opacity-60",
                   )}
                 >
@@ -109,7 +110,7 @@ export function RepositoryPicker({
                       </span>
                     ) : null}
                   </span>
-                </label>
+                </Label>
               </li>
             );
           })

@@ -188,6 +188,9 @@ export function experimental_ProviderIcon({ provider, providerKind: _pk, classNa
 export function useRpc() {
   return { call: async () => ({}) };
 }
+export async function experimental_copyToClipboard() {
+  return true;
+}
 `;
   }
   if (id === "@bb-ui/tabs") {
@@ -255,7 +258,15 @@ export function Popover({ children }) { return createElement(Fragment, null, chi
 export function PopoverTrigger({ asChild, children, ...rest }) {
   return asChild ? children : createElement("button", { type: "button", ...rest }, children);
 }
-export function PopoverContent({ children, align: _a, sideOffset: _s, ...rest }) {
+export function PopoverContent({
+  children,
+  align: _a,
+  sideOffset: _s,
+  onPointerDownOutside: _p,
+  onInteractOutside: _i,
+  onFocusOutside: _f,
+  ...rest
+}) {
   return createElement("div", { "data-stub-portal": "popover", ...rest }, children);
 }
 `;

@@ -90,28 +90,73 @@ function Popover({
   );
 }
 
+function isChildOverlayTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        '[data-harbor-overlay="dialog-popover"], [data-radix-select-content], [role="listbox"], [data-persistent-drawer-content]',
+      ),
+    )
+  );
+}
+
 const PopoverContent = React.forwardRef<
   HTMLDivElement,
   React.ComponentPropsWithoutRef<typeof BbPopoverContent>
->(({ className, align = "center", sideOffset = 4, ...props }, ref) => {
-  const isDialogOpen = useIsDialogOpen();
+>(
+  (
+    {
+      className,
+      align = "center",
+      sideOffset = 4,
+      onPointerDownOutside,
+      onInteractOutside,
+      onFocusOutside,
+      ...props
+    },
+    ref,
+  ) => {
+    const isDialogOpen = useIsDialogOpen();
 
-  return (
-    <BbPopoverContent
-      ref={ref}
-      data-harbor-overlay={isDialogOpen ? "dialog-popover" : "menu"}
-      data-radix-popover-content=""
-      align={align}
-      sideOffset={sideOffset}
-      className={cn(
-        isDialogOpen ? Z_DIALOG_POPOVER : Z_MENU,
-        "w-96 max-w-[calc(100vw-1rem)] rounded-xl border border-border/60 bg-popover p-4 text-popover-foreground shadow-lg outline-none",
-        className,
-      )}
-      {...props}
-    />
-  );
-});
+    return (
+      <BbPopoverContent
+        ref={ref}
+        data-harbor-overlay={isDialogOpen ? "dialog-popover" : "menu"}
+        data-radix-popover-content=""
+        align={align}
+        sideOffset={sideOffset}
+        onPointerDownOutside={(event) => {
+          if (isChildOverlayTarget(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          onPointerDownOutside?.(event);
+        }}
+        onInteractOutside={(event) => {
+          if (isChildOverlayTarget(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          onInteractOutside?.(event);
+        }}
+        onFocusOutside={(event) => {
+          if (isChildOverlayTarget(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          onFocusOutside?.(event);
+        }}
+        className={cn(
+          isDialogOpen ? Z_DIALOG_POPOVER : Z_MENU,
+          "w-96 max-w-[calc(100vw-1rem)] rounded-xl border border-border/60 bg-popover p-4 text-popover-foreground shadow-lg outline-none",
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
 PopoverContent.displayName = "PopoverContent";
 
 export { Popover, PopoverTrigger, PopoverContent };

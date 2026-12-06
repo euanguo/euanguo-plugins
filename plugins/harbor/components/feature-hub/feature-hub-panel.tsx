@@ -21,6 +21,8 @@ import { useFeatureThreadBoard } from "@/components/feature-hub/use-feature-thre
 import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
 import { RenameDialog } from "@/components/inbox/rename-dialog";
 import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
+import { HarborTooltipProvider } from "@/components/ui/tooltip";
+import { Badge } from "@bb-ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +30,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@bb-ui/dropdown-menu";
+import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
+import { ScrollArea } from "@bb-ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { useFeatureGitStatus } from "@/hooks/use-feature-git";
 import { useFeatures } from "@/hooks/use-harbor-mutations";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
@@ -423,155 +428,144 @@ export function FeatureHubContent({
   );
 
   return (
-    <div data-harbor-feature-hub={feature.id} className="flex h-full min-h-0 flex-col">
-      {hideHeader ? null : (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Icon
-              name="Layers"
-              className="size-4 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-            <span className="truncate text-xs font-semibold text-foreground">
-              {feature.name}
-            </span>
-            <span
-              className={cn(
-                "shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-medium",
-                feature.state === "parked"
-                  ? "harbor-badge-warning"
-                  : feature.state === "archived"
-                    ? "bg-muted text-muted-foreground"
-                    : "harbor-badge-success",
-              )}
-            >
-              {statusBadgeText}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <span className="max-w-[6.5rem] truncate font-mono text-[10px] text-muted-foreground">
-              {feature.slug}
-            </span>
-            {featureActionsMenu}
-          </div>
-        </div>
-      )}
-
-      {/* 3-Tab strip: comfortably fits 340px with zero horizontal clipping */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
-        <div
-          role="tablist"
-          aria-label="Feature Hub sections"
-          className="grid min-w-0 flex-1 grid-cols-3 gap-1"
-        >
-          {tabs.map((tab) => {
-            const active = section === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectTab(tab.id)}
+    <HarborTooltipProvider>
+      <div data-harbor-feature-hub={feature.id} className="flex h-full min-h-0 flex-col">
+        {hideHeader ? null : (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Icon
+                name="Layers"
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span className="truncate text-xs font-semibold text-foreground">
+                {feature.name}
+              </span>
+              <Badge
+                variant="secondary"
                 className={cn(
-                  "flex min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  active
-                    ? "bg-state-active font-semibold text-foreground shadow-xs ring-1 ring-border"
-                    : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  "shrink-0 px-1.5 py-0.5 text-[9.5px] font-medium",
+                  feature.state === "parked"
+                    ? "harbor-badge-warning"
+                    : feature.state === "archived"
+                      ? "bg-muted text-muted-foreground"
+                      : "harbor-badge-success",
                 )}
               >
-                <span className="truncate">{tab.label}</span>
-                {tab.badge !== undefined && tab.badge > 0 ? (
-                  <span
-                    title={tab.badgeTitle}
-                    className={cn(
-                      "shrink-0 rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
-                      tab.warnBadge ? "harbor-badge-warning" : "bg-foreground/10",
-                    )}
-                  >
-                    {tab.badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-        {hideHeader ? featureActionsMenu : null}
-      </div>
+                {statusBadgeText}
+              </Badge>
+            </div>
 
-      {/* Active tab body */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div
-          role="tabpanel"
-          hidden={section !== "threads"}
-          className={cn(
-            "min-h-0 flex-1 flex-col overflow-hidden",
-            section === "threads" ? "flex" : "hidden",
-          )}
-        >
-          {board !== null ? (
-            <FeatureHubThreads
-              feature={feature}
-              members={members}
-              api={api}
-              metaSummary={metaSummary}
-              board={board}
-              active={section === "threads"}
-              filter={threadFilter}
-              onFilterChange={setThreadFilter}
-              grouping={threadGrouping}
-              onGroupingChange={setThreadGrouping}
-              directoryFilter={threadDirectoryFilter}
-              onClearDirectoryFilter={() => setThreadDirectoryFilter(null)}
-              initialDispatchDir={dispatchRequest}
-              onOpenBrief={() => selectTab("brief")}
-              onClose={onClose}
-            />
-          ) : null}
-        </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="max-w-[6.5rem] truncate font-mono text-[10px] text-muted-foreground">
+                {feature.slug}
+              </span>
+              {featureActionsMenu}
+            </div>
+          </div>
+        )}
 
-        <div
-          role="tabpanel"
-          hidden={section !== "delivery"}
-          className={cn(
-            "min-h-0 flex-1 flex-col overflow-hidden",
-            section === "delivery" ? "flex" : "hidden",
-          )}
+        <Tabs
+          value={section}
+          onValueChange={(next) => selectTab(next as FeatureHubSection)}
+          className="flex min-h-0 flex-1 flex-col gap-0"
         >
-          <FeatureHubDelivery
-            feature={feature}
-            members={members}
-            gitSummary={gitSummary}
-            loadingStatus={gitStatusQuery.isLoading}
-            api={api}
-            active={section === "delivery"}
-            requestedDirectory={requestedDir}
-            activeCountByDirectory={board?.activeCountByDirectory}
-            linkedWorkspaces={board?.linkedWorkspaces ?? []}
-            onRefreshStatus={() => gitStatusQuery.refetch()}
-            onOpenThreadsForRepo={openThreadsForRepo}
-            onDispatchInRepo={openDispatchInRepo}
-            onClose={onClose}
-          />
-        </div>
+          {/* 3-Tab strip: comfortably fits 340px with zero horizontal clipping */}
+          <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
+            <TabsList
+              aria-label="Feature Hub sections"
+              className="grid h-auto min-h-7 min-w-0 flex-1 grid-cols-3 gap-1 bg-transparent p-0"
+            >
+              {tabs.map((tab) => (
+                <TabsTrigger
+                  key={tab.id}
+                  value={tab.id}
+                  className="flex h-auto min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground shadow-none hover:bg-state-hover hover:text-foreground data-[state=active]:bg-state-active data-[state=active]:font-semibold data-[state=active]:text-foreground data-[state=active]:shadow-xs data-[state=active]:ring-1 data-[state=active]:ring-border"
+                >
+                  <span className="truncate">{tab.label}</span>
+                  {tab.badge !== undefined && tab.badge > 0 ? (
+                    <span
+                      title={tab.badgeTitle}
+                      className={cn(
+                        "shrink-0 rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
+                        tab.warnBadge ? "harbor-badge-warning" : "bg-foreground/10",
+                      )}
+                    >
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {hideHeader ? featureActionsMenu : null}
+          </div>
 
-        <div
-          role="tabpanel"
-          hidden={section !== "brief"}
-          className={cn(
-            "min-h-0 flex-1 overflow-y-auto",
-            section === "brief" ? "block" : "hidden",
-          )}
-        >
-          <FeatureHubBrief
-            featureId={feature.id}
-            meta={fullMeta}
-            api={api}
-            onReloadMeta={reloadMeta}
-          />
-        </div>
-      </div>
+          {/* Active tab body: forceMount preserves draft state across tab switches */}
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <TabsContent
+              value="threads"
+              forceMount
+              className="mt-0 min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden"
+            >
+              {board !== null ? (
+                <FeatureHubThreads
+                  feature={feature}
+                  members={members}
+                  api={api}
+                  metaSummary={metaSummary}
+                  board={board}
+                  active={section === "threads"}
+                  filter={threadFilter}
+                  onFilterChange={setThreadFilter}
+                  grouping={threadGrouping}
+                  onGroupingChange={setThreadGrouping}
+                  directoryFilter={threadDirectoryFilter}
+                  onClearDirectoryFilter={() => setThreadDirectoryFilter(null)}
+                  initialDispatchDir={dispatchRequest}
+                  onOpenBrief={() => selectTab("brief")}
+                  onClose={onClose}
+                />
+              ) : null}
+            </TabsContent>
+
+            <TabsContent
+              value="delivery"
+              forceMount
+              className="mt-0 min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden"
+            >
+              <FeatureHubDelivery
+                feature={feature}
+                members={members}
+                gitSummary={gitSummary}
+                loadingStatus={gitStatusQuery.isLoading}
+                api={api}
+                active={section === "delivery"}
+                requestedDirectory={requestedDir}
+                activeCountByDirectory={board?.activeCountByDirectory}
+                linkedWorkspaces={board?.linkedWorkspaces ?? []}
+                onRefreshStatus={() => gitStatusQuery.refetch()}
+                onOpenThreadsForRepo={openThreadsForRepo}
+                onDispatchInRepo={openDispatchInRepo}
+                onClose={onClose}
+              />
+            </TabsContent>
+
+            <TabsContent
+              value="brief"
+              forceMount
+              className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+            >
+              <ScrollArea className="h-full">
+                <FeatureHubBrief
+                  featureId={feature.id}
+                  meta={fullMeta}
+                  api={api}
+                  onReloadMeta={reloadMeta}
+                />
+              </ScrollArea>
+            </TabsContent>
+          </div>
+        </Tabs>
 
       {/* Header overflow dialogs */}
       <Suspense fallback={null}>
@@ -604,7 +598,8 @@ export function FeatureHubContent({
           />
         ) : null}
       </Suspense>
-    </div>
+      </div>
+    </HarborTooltipProvider>
   );
 }
 
@@ -633,8 +628,11 @@ export function FeatureHubPanel(props: ExperimentalThreadTabProps) {
 
   if (feature === null) {
     return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-        Open or link a conversation inside a Harbor feature to use Feature Hub.
+      <div className="flex h-full items-center justify-center p-4">
+        <EmptyState
+          icon="Layers"
+          message="Open or link a conversation inside a Harbor feature to use Feature Hub."
+        />
       </div>
     );
   }

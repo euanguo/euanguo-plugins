@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { RowLayoutPreview } from "@/components/settings/row-layout-preview";
 import {
   SegmentedChoice,
@@ -101,11 +103,14 @@ export function ThreadListPanel({
             setAppearance={setAppearance}
           />
 
-          <div className="space-y-4">
-            <div
-              role="tablist"
+          <Tabs
+            value={composerTab}
+            onValueChange={(next) => setComposerTab(next as StudioComposerTab)}
+            className="space-y-4"
+          >
+            <TabsList
               aria-label="Sidebar Studio workbench tabs"
-              className="grid grid-cols-3 gap-1 rounded-xl border border-border/70 bg-muted/30 p-1"
+              className="grid h-auto min-h-10 w-full grid-cols-3 gap-1 rounded-xl border border-border/70 bg-muted/30 p-1"
             >
               {(
                 [
@@ -125,30 +130,19 @@ export function ThreadListPanel({
                     icon: "GridView",
                   },
                 ] as const
-              ).map((tab) => {
-                const selected = composerTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setComposerTab(tab.id)}
-                    className={cn(
-                      "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors",
-                      selected
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <Icon name={tab.icon} className="size-3.5 shrink-0" aria-hidden />
-                    <span className="truncate">{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+              ).map((tab) => (
+                <TabsTrigger
+                  key={tab.id}
+                  value={tab.id}
+                  className="inline-flex h-auto min-h-8 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground shadow-none data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+                >
+                  <Icon name={tab.icon} className="size-3.5 shrink-0" aria-hidden />
+                  <span className="truncate">{tab.label}</span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
 
-            {composerTab === "structure" ? (
+            <TabsContent value="structure" className="mt-0">
               <div className="rounded-xl border border-border/70 bg-muted/10 p-4">
                 <SidebarSectionLayoutEditor
                   preferences={preferences}
@@ -158,9 +152,9 @@ export function ThreadListPanel({
                   onHighlightSection={setHighlightedSection}
                 />
               </div>
-            ) : null}
+            </TabsContent>
 
-            {composerTab === "rows" ? (
+            <TabsContent value="rows" className="mt-0">
               <div className="space-y-4">
                 <div className="rounded-xl border border-border/70 bg-muted/10 p-4">
                   <SidebarRowLayoutEditor
@@ -193,9 +187,9 @@ export function ThreadListPanel({
                   />
                 </div>
               </div>
-            ) : null}
+            </TabsContent>
 
-            {composerTab === "containers" ? (
+            <TabsContent value="containers" className="mt-0">
               <SidebarBlockSections
                 values={values}
                 preferences={preferences}
@@ -208,8 +202,8 @@ export function ThreadListPanel({
                 setSidebarMode={setSidebarMode}
                 setAppearance={setAppearance}
               />
-            ) : null}
-          </div>
+            </TabsContent>
+          </Tabs>
         </div>
 
         {/* Responsive preview: sticky 2nd column >=760px; non-blocking slim sticky Peek drawer below 760px */}
@@ -219,11 +213,13 @@ export function ThreadListPanel({
               Live canvas · {SIDEBAR_MODE_LABELS[sidebarMode]} ·{" "}
               {compactRows ? "1-line" : "multi-line"} · {preferences.sidebarTextSize}
             </span>
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               aria-expanded={mobilePreviewExpanded}
               onClick={() => setMobilePreviewExpanded((prev) => !prev)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+              className="h-auto shrink-0 gap-1 border-border/70 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground shadow-none hover:bg-muted"
             >
               <Icon
                 name={mobilePreviewExpanded ? "ChevronUp" : "ChevronDown"}
@@ -231,7 +227,7 @@ export function ThreadListPanel({
                 aria-hidden
               />
               <span>{mobilePreviewExpanded ? "Hide preview" : "Peek preview"}</span>
-            </button>
+            </Button>
           </div>
           <div
             className={cn(

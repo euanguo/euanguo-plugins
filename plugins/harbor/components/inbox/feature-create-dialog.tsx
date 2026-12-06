@@ -13,6 +13,7 @@ import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
 import { Field } from "@/components/ui/control";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { Modal } from "@/components/ui/modal";
 import { useDialogTask } from "@/hooks/use-dialog-task";
 import { useFeatureGitMutations, useFeaturePresets } from "@/hooks/use-feature-git";
@@ -254,10 +255,10 @@ export function FeatureCreateDialog({
           </div>
         </Field>
 
-        <label
+        <Label
           htmlFor={discussFirstId}
           data-harbor-discuss-first-toggle=""
-          className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-xs text-foreground"
+          className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-xs font-normal text-foreground"
         >
           <Checkbox
             id={discussFirstId}
@@ -281,7 +282,7 @@ export function FeatureCreateDialog({
               worktrees in Feature Hub.
             </span>
           </span>
-        </label>
+        </Label>
 
         {showBranchOptions ? (
           <>
@@ -376,9 +377,9 @@ export function FeatureCreateDialog({
           />
         </Field>
 
-        <label
+        <Label
           htmlFor={startChatId}
-          className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+          className="flex cursor-pointer items-center gap-2 text-xs font-normal text-foreground"
         >
           <Checkbox
             id={startChatId}
@@ -386,8 +387,8 @@ export function FeatureCreateDialog({
             disabled={busy}
             onCheckedChange={(v) => setStart(v === true)}
           />
-          Start a conversation in it
-        </label>
+          <span>Start a conversation in it</span>
+        </Label>
       </div>
     </Modal>
   );

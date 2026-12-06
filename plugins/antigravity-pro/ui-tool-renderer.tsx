@@ -1,11 +1,24 @@
 import { useMemo, useState } from "react";
 import {
   Markdown,
-  experimental_Icon as BbIcon,
   experimental_useAppPanel,
   useBbNavigate,
   type PluginTimelineRendererProps,
 } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
+import { Icon } from "@bb-ui/icon";
+import { Separator } from "@bb-ui/separator";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import { formatToolCallForTimeline, type FormattedToolCard } from "./telemetry-format.ts";
 import { ANTIGRAVITY_PROVIDER_ID } from "./thread-error-status.ts";
 import { openArtifactsTab } from "./ui-telemetry-hooks.ts";
@@ -33,13 +46,15 @@ function ToolCardShell({
           <span className="font-medium text-foreground">{label}</span>
           {badge ? <TelemetryToneBadge text={badge.text} tone={badge.tone ?? "neutral"} /> : null}
         </div>
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           onClick={onToggleRaw}
-          className="shrink-0 rounded border border-border/70 bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="h-auto shrink-0 border-border/70 bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shadow-none hover:bg-accent hover:text-foreground"
         >
           {showRaw ? "摘要视图" : "Raw"}
-        </button>
+        </Button>
       </div>
       {showRaw ? <Original /> : children}
     </div>
@@ -58,18 +73,21 @@ function renderCardBody(
   switch (card.kind) {
     case "planSteps":
       return (
-        <div className="space-y-1.5">
+        <Collapsible open={expandedSteps} onOpenChange={setExpandedSteps} className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5">
             <span className="min-w-0 truncate text-foreground">{card.summaryLine}</span>
-            <button
-              type="button"
-              onClick={() => setExpandedSteps(!expandedSteps)}
-              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              {expandedSteps ? "收起步骤" : `展开 ${card.steps.length} 步`}
-            </button>
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-auto shrink-0 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+              >
+                {expandedSteps ? "收起步骤" : `展开 ${card.steps.length} 步`}
+              </Button>
+            </CollapsibleTrigger>
           </div>
-          {expandedSteps ? (
+          <CollapsibleContent>
             <ol className="space-y-0.5 pt-0.5">
               {card.steps.map((step, idx) => (
                 <li
@@ -88,8 +106,8 @@ function renderCardBody(
                 </li>
               ))}
             </ol>
-          ) : null}
-        </div>
+          </CollapsibleContent>
+        </Collapsible>
       );
 
     case "planMode":
@@ -101,34 +119,44 @@ function renderCardBody(
 
     case "planDocument":
       return (
-        <div className="space-y-1.5 rounded border border-border/60 bg-background/70 px-2.5 py-2">
+        <Collapsible
+          open={expandedPlanDoc}
+          onOpenChange={setExpandedPlanDoc}
+          className="space-y-1.5 rounded border border-border/60 bg-background/70 px-2.5 py-2"
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 truncate font-medium text-foreground">
               {card.summary ?? "提交实现方案"}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
+              <CollapsibleTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                >
+                  {expandedPlanDoc ? "收起方案" : "展开方案"}
+                </Button>
+              </CollapsibleTrigger>
+              <Button
                 type="button"
-                onClick={() => setExpandedPlanDoc(!expandedPlanDoc)}
-                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent"
-              >
-                {expandedPlanDoc ? "收起方案" : "展开方案"}
-              </button>
-              <button
-                type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => openArtifactsTab(panel, "artifacts", "__plan__")}
-                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="h-auto px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
               >
                 Artifacts 打开
-              </button>
+              </Button>
             </div>
           </div>
-          {expandedPlanDoc ? (
-            <div className="max-h-64 overflow-y-auto border-t border-border/50 pt-2">
+          <CollapsibleContent className="space-y-2 pt-0.5">
+            <Separator className="bg-border/50" />
+            <div className="max-h-64 overflow-y-auto">
               <Markdown content={card.markdown} className="text-xs leading-relaxed" />
             </div>
-          ) : null}
-        </div>
+          </CollapsibleContent>
+        </Collapsible>
       );
 
     case "bbThread":
@@ -144,23 +172,35 @@ function renderCardBody(
                   key={targetId}
                   className="inline-flex items-center overflow-hidden rounded border border-border bg-card text-[11px]"
                 >
-                  <button
-                    type="button"
-                    onClick={() => navigate.toThread(targetId)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-foreground hover:bg-accent"
-                    title={`打开线程 ${targetId}`}
-                  >
-                    <BbIcon name="GitBranch" className="h-3 w-3 text-muted-foreground" />
-                    {targetId}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate.toThread(targetId, { split: true })}
-                    className="border-l border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                    title="分屏打开子线程"
-                  >
-                    分屏
-                  </button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => navigate.toThread(targetId)}
+                        className="h-auto gap-1 rounded-none px-2 py-0.5 font-mono text-[11px] font-normal text-foreground"
+                      >
+                        <Icon name="GitBranch" className="h-3 w-3 text-muted-foreground" />
+                        <span>{targetId}</span>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>打开线程 {targetId}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => navigate.toThread(targetId, { split: true })}
+                        className="h-auto rounded-none border-l border-border px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground hover:text-foreground"
+                      >
+                        分屏
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>分屏打开子线程</TooltipContent>
+                  </Tooltip>
                 </span>
               ))}
             </div>
@@ -314,22 +354,24 @@ export function AntigravityToolRenderer({
   const header = getToolCardHeader(card);
 
   return (
-    <ToolCardShell
-      label={header.label}
-      badge={header.badge}
-      showRaw={showRaw}
-      onToggleRaw={() => setShowRaw((prev) => !prev)}
-      Original={Original}
-    >
-      {renderCardBody(
-        card,
-        navigate,
-        panel,
-        expandedSteps,
-        setExpandedSteps,
-        expandedPlanDoc,
-        setExpandedPlanDoc,
-      )}
-    </ToolCardShell>
+    <TooltipProvider delayDuration={350}>
+      <ToolCardShell
+        label={header.label}
+        badge={header.badge}
+        showRaw={showRaw}
+        onToggleRaw={() => setShowRaw((prev) => !prev)}
+        Original={Original}
+      >
+        {renderCardBody(
+          card,
+          navigate,
+          panel,
+          expandedSteps,
+          setExpandedSteps,
+          expandedPlanDoc,
+          setExpandedPlanDoc,
+        )}
+      </ToolCardShell>
+    </TooltipProvider>
   );
 }

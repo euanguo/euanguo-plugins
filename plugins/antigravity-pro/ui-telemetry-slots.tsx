@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import {
   experimental_DetailRow as DetailRow,
-  experimental_Icon as BbIcon,
   experimental_ThreadContextCardRow as ThreadContextCardRow,
   experimental_useAppPanel,
   experimental_useConversationOutline,
@@ -17,6 +16,17 @@ import {
   type ExperimentalThreadRowMetadataDataInput,
   type ExperimentalThreadRowMetadataProps,
 } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
+import { Button } from "@bb-ui/button";
+import { Card } from "@bb-ui/card";
+import { Icon } from "@bb-ui/icon";
+import { Separator } from "@bb-ui/separator";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
@@ -86,13 +96,15 @@ export function AntigravityInfoRows({ threadId }: ExperimentalThreadInfoProps) {
         <DetailRow label="交付与诊断" icon="FileText">
           <div className="flex flex-wrap items-center gap-1.5">
             {deliverablesCount > 0 ? (
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="sm"
                 onClick={() => openArtifactsTab(panel, "artifacts")}
-                className="text-xs font-medium text-foreground underline-offset-2 hover:underline"
+                className="h-auto p-0 text-xs font-medium text-foreground underline-offset-2"
               >
                 {deliverablesCount} 项交付物
-              </button>
+              </Button>
             ) : null}
             {usage.activeRetry ? (
               <TelemetryToneBadge text={`重试 #${usage.activeRetry.attempt}`} tone="warn" />
@@ -249,16 +261,18 @@ export function AntigravityAttentionSummary({
   if (items.length === 0) return null;
 
   return (
-    <button
+    <Button
       ref={toggleRef}
       type="button"
+      variant="outline"
+      size="sm"
       onClick={onToggle}
       aria-expanded={isExpanded}
-      className="inline-flex h-6 min-w-0 max-w-44 items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/12 px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 sm:max-w-72"
+      className="h-auto min-h-6 min-w-0 max-w-44 gap-1.5 rounded border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-800 shadow-none hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-300 sm:max-w-72"
     >
-      <BbIcon name="AlertTriangle" className="h-3 w-3 shrink-0" />
+      <Icon name="AlertTriangle" className="h-3 w-3 shrink-0" />
       <span className="truncate">{items.join(" · ")}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -277,19 +291,21 @@ export function AntigravityAttentionDetails({
   const { retry, feedback, highContextPct, lowCacheWarn } = deriveAttentionSignals(snapshot);
 
   return (
-    <div className="space-y-2 rounded-md border border-amber-500/30 bg-amber-500/8 p-2.5 text-xs">
+    <Alert className="space-y-2 rounded-md border-amber-500/30 bg-amber-500/8 p-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-amber-900 dark:text-amber-200">
+        <AlertTitle className="mb-0 text-xs font-medium text-amber-900 dark:text-amber-200">
           Antigravity 当前需要关注的事项
-        </span>
-        <button
+        </AlertTitle>
+        <Button
           ref={collapseRef}
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={onToggle}
-          className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background/60 hover:text-foreground"
+          className="h-auto px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground hover:bg-background/60 hover:text-foreground"
         >
           收起
-        </button>
+        </Button>
       </div>
 
       {retry ? (
@@ -298,15 +314,19 @@ export function AntigravityAttentionDetails({
             <div className="font-medium text-foreground">
               第 #{retry.attempt} 次 API 自动重试（Step #{retry.stepIndex}）
             </div>
-            <p className="break-words text-[11px] text-muted-foreground">{retry.error}</p>
+            <AlertDescription className="break-words text-[11px] text-muted-foreground">
+              {retry.error}
+            </AlertDescription>
           </div>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => openArtifactsTab(panel, "metrics")}
-            className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[11px] hover:bg-accent"
+            className="h-auto shrink-0 bg-card px-2 py-0.5 text-[11px] font-normal shadow-none"
           >
             指标详情
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -318,13 +338,15 @@ export function AntigravityAttentionDetails({
               <p className="text-[11px] text-muted-foreground">{feedback.summary}</p>
             ) : null}
           </div>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => openArtifactsTab(panel, "artifacts", feedback.relativePath ?? null)}
-            className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[11px] hover:bg-accent"
+            className="h-auto shrink-0 bg-card px-2 py-0.5 text-[11px] font-normal shadow-none"
           >
             打开预览
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -340,16 +362,18 @@ export function AntigravityAttentionDetails({
               可在指标面板查看缓存与压缩台账细节。
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => openArtifactsTab(panel, "metrics")}
-            className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[11px] hover:bg-accent"
+            className="h-auto shrink-0 bg-card px-2 py-0.5 text-[11px] font-normal shadow-none"
           >
             指标详情
-          </button>
+          </Button>
         </div>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
@@ -388,25 +412,27 @@ export function AntigravityRuntimeSummary({
   if (snapshot.childThreads.length > 0) parts.push(`${snapshot.childThreads.length} 子线程`);
 
   return (
-    <button
+    <Button
       ref={toggleRef}
       type="button"
+      variant="outline"
+      size="sm"
       onClick={onToggle}
       aria-expanded={isExpanded}
-      className={`inline-flex h-6 min-w-0 max-w-44 items-center gap-1.5 rounded border px-2 text-[11px] font-medium transition-colors sm:max-w-72 ${
+      className={`h-auto min-h-6 min-w-0 max-w-44 gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium shadow-none sm:max-w-72 ${
         hasTimeout
-          ? "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+          ? "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-300"
           : counts.totalActive > 0
-            ? "border-sky-500/30 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+            ? "border-sky-500/30 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-300"
             : "border-border bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
       }`}
     >
-      <BbIcon name="Users" className="h-3 w-3 shrink-0" />
+      <Icon name="Users" className="h-3 w-3 shrink-0" />
       <span className="truncate">
         {parts.join(" · ")}
         {counts.totalActive > 0 ? ` (${counts.totalActive} 活跃)` : ""}
       </span>
-    </button>
+    </Button>
   );
 }
 
@@ -423,27 +449,31 @@ export function AntigravityRuntimeDetails({
   if (!isExpanded || !snapshot) return null;
 
   return (
-    <div className="max-h-56 space-y-2 overflow-y-auto rounded-md border border-border/70 bg-card/90 p-2.5 text-xs">
+    <Card className="max-h-56 space-y-2 overflow-y-auto rounded-md border-border/70 bg-card/90 p-2.5 text-xs shadow-none">
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate font-medium text-foreground">
           后台子代理、定时器与 BB 子线程
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => openArtifactsTab(panel, "coop")}
-            className="inline-flex h-6 items-center whitespace-nowrap rounded border border-border bg-background px-2 text-[11px] hover:bg-accent"
+            className="h-auto min-h-6 whitespace-nowrap bg-background px-2 py-0.5 text-[11px] font-normal shadow-none"
           >
             协同看板
-          </button>
-          <button
+          </Button>
+          <Button
             ref={collapseRef}
             type="button"
+            variant="ghost"
+            size="sm"
             onClick={onToggle}
-            className="inline-flex h-6 items-center whitespace-nowrap rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="h-auto min-h-6 whitespace-nowrap px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
           >
             收起
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -502,27 +532,31 @@ export function AntigravityRuntimeDetails({
                   ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => navigate.toThread(child.threadId)}
-                    className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                    className="h-auto bg-card px-1.5 py-0.5 text-[10px] font-normal shadow-none"
                   >
                     打开
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => navigate.toThread(child.threadId, { split: true })}
-                    className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent"
+                    className="h-auto bg-card px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground shadow-none"
                   >
                     分屏
-                  </button>
+                  </Button>
                 </div>
               </div>
             ))}
           </div>
         </div>
       ) : null}
-    </div>
+    </Card>
   );
 }
 
@@ -650,39 +684,49 @@ export function AntigravityMilestonesRail({
   const recentMilestones = aligned.slice(-14);
 
   return (
-    <div className="w-28 max-w-28 space-y-1 overflow-hidden border-t border-border/60 pt-2 text-[10px]">
-      <div className="flex items-center justify-between px-1 text-[10px] font-medium text-muted-foreground">
-        <span>关键里程碑</span>
-        <span className="tabular-nums">{aligned.length}</span>
+    <TooltipProvider delayDuration={350}>
+      <div className="w-28 max-w-28 space-y-1 overflow-hidden pt-1 text-[10px]">
+        <Separator className="mb-1.5 bg-border/60" />
+        <div className="flex items-center justify-between px-1 text-[10px] font-medium text-muted-foreground">
+          <span>关键里程碑</span>
+          <span className="tabular-nums">{aligned.length}</span>
+        </div>
+        <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
+          {recentMilestones.map(({ milestone, messageSeq }) => {
+            const inView = visibleSeqs.has(messageSeq);
+            const labelText =
+              milestone.detail && milestone.kind === "plan"
+                ? `${milestone.title} · ${milestone.detail}`
+                : milestone.title;
+            return (
+              <Tooltip key={milestone.id}>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => navigate.toThread(threadId, { messageSeq })}
+                    className={`flex h-auto w-full justify-start gap-1.5 rounded px-1.5 py-1 text-left text-[10px] transition-colors ${
+                      inView
+                        ? "bg-accent font-medium text-foreground hover:bg-accent"
+                        : "font-normal text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${milestoneDotColor(milestone.kind)}`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{labelText}</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="left">
+                  {milestone.detail ? `${milestone.title} — ${milestone.detail}` : milestone.title}
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
       </div>
-      <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
-        {recentMilestones.map(({ milestone, messageSeq }) => {
-          const inView = visibleSeqs.has(messageSeq);
-          return (
-            <button
-              key={milestone.id}
-              type="button"
-              onClick={() => navigate.toThread(threadId, { messageSeq })}
-              title={milestone.detail ? `${milestone.title} — ${milestone.detail}` : milestone.title}
-              className={`flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left transition-colors ${
-                inView
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${milestoneDotColor(milestone.kind)}`}
-                aria-hidden="true"
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {milestone.detail && milestone.kind === "plan"
-                  ? `${milestone.title} · ${milestone.detail}`
-                  : milestone.title}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
+    </TooltipProvider>
   );
 }

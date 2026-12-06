@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { harborRpcContract } from "@/server/contract";
+import { Alert, AlertDescription } from "@bb-ui/alert";
+import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
 import { Modal } from "@/components/ui/modal";
 import { DialogError } from "@/components/ui/control";
 import { ConfirmDialogFooter } from "@/components/ui/confirm-dialog-footer";
@@ -43,6 +46,8 @@ export function RemoveWorktreeDialog({
   const [deleteDirectory, setDeleteDirectory] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [leftBehind, setLeftBehind] = useState<string | null>(null);
+  const deleteDirectoryId = useId();
+  const acknowledgedId = useId();
   const task = useDialogTask<unknown>();
   const currentIdRef = useRef(environmentId);
   currentIdRef.current = environmentId;
@@ -184,15 +189,18 @@ export function RemoveWorktreeDialog({
               />
             </div>
             <div className="space-y-2 rounded-lg border border-border p-2.5">
-              <label className="flex items-start gap-2 text-xs text-foreground">
-                <input
-                  type="checkbox"
+              <Label
+                htmlFor={deleteDirectoryId}
+                className="flex cursor-pointer items-start gap-2 text-xs font-normal text-foreground"
+              >
+                <Checkbox
+                  id={deleteDirectoryId}
                   className="mt-0.5"
                   checked={deleteDirectory}
                   disabled={
                     task.busy || plan.plan.directory.refusal !== null || leftBehind !== null
                   }
-                  onChange={(e) => setDeleteDirectory(e.target.checked)}
+                  onCheckedChange={(checked) => setDeleteDirectory(checked === true)}
                 />
                 <span className="min-w-0">
                   Also delete the directory from disk
@@ -203,7 +211,7 @@ export function RemoveWorktreeDialog({
                         : "bb did not create this directory; the tool that did keeps its own record of it.")}
                   </span>
                 </span>
-              </label>
+              </Label>
               {deleteDirectory && plan.plan.directory.refusal === null ? (
                 <div className="space-y-2 border-t border-border pt-2">
                   {warnings.length === 0 ? (
@@ -240,16 +248,19 @@ export function RemoveWorktreeDialog({
                       ))}
                     </ul>
                   )}
-                  <label className="flex items-start gap-2 text-2xs text-foreground">
-                    <input
-                      type="checkbox"
+                  <Label
+                    htmlFor={acknowledgedId}
+                    className="flex cursor-pointer items-start gap-2 text-2xs font-normal text-foreground"
+                  >
+                    <Checkbox
+                      id={acknowledgedId}
                       className="mt-0.5"
                       checked={acknowledged}
                       disabled={task.busy}
-                      onChange={(e) => setAcknowledged(e.target.checked)}
+                      onCheckedChange={(checked) => setAcknowledged(checked === true)}
                     />
-                    I understand this cannot be undone
-                  </label>
+                    <span>I understand this cannot be undone</span>
+                  </Label>
                 </div>
               ) : null}
             </div>
@@ -261,9 +272,11 @@ export function RemoveWorktreeDialog({
           </DialogError>
         ) : null}
         {leftBehind ? (
-          <p className="rounded border border-border bg-muted/40 px-2 py-1 text-2xs text-muted-foreground">
-            The row is gone, but the directory is still there: {leftBehind}
-          </p>
+          <Alert className="bg-muted/40 px-2 py-1">
+            <AlertDescription className="text-2xs text-muted-foreground">
+              The row is gone, but the directory is still there: {leftBehind}
+            </AlertDescription>
+          </Alert>
         ) : null}
       </div>
     </Modal>
@@ -271,13 +284,14 @@ export function RemoveWorktreeDialog({
 }
 
 function FixedStep({ label, hint, done }: { label: string; hint: string; done: boolean }) {
+  const id = useId();
   return (
-    <label className="flex items-start gap-2 text-xs text-foreground/90">
-      <input type="checkbox" className="mt-0.5" checked={!done} disabled readOnly />
+    <Label htmlFor={id} className="flex items-start gap-2 text-xs font-normal text-foreground/90">
+      <Checkbox id={id} className="mt-0.5" checked={!done} disabled />
       <span className="min-w-0">
         {label}
         <span className="block text-2xs text-muted-foreground">{hint}</span>
       </span>
-    </label>
+    </Label>
   );
 }

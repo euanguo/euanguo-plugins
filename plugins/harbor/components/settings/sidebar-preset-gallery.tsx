@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
+import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { Card } from "@bb-ui/card";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import {
@@ -225,21 +227,22 @@ function PresetCard({
   readonly onApply: () => void;
 }) {
   return (
-    <div
+    <Card
       data-harbor-user-preset={userPresetId}
       className={cn(
-        "flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-left transition-colors",
+        "flex flex-col justify-between gap-2.5 rounded-xl p-3 text-left shadow-none transition-colors",
         selected
           ? "border-primary bg-primary/8"
           : "border-border/70 bg-muted/15 hover:border-border hover:bg-muted/25",
       )}
     >
-      <button
+      <Button
         type="button"
+        variant="ghost"
         disabled={disabled}
         aria-pressed={selected}
         onClick={onApply}
-        className="flex flex-1 flex-col gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex h-auto flex-1 flex-col items-stretch gap-2.5 whitespace-normal rounded-lg p-0 text-left font-normal hover:bg-transparent"
       >
         <PresetWireframe sidebarMode={sidebarMode} blocks={blocks} />
         <div className="w-full space-y-1">
@@ -255,21 +258,22 @@ function PresetCard({
             <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">{description}</p>
           ) : null}
         </div>
-      </button>
+      </Button>
       <div className="flex flex-col gap-2 pt-0.5">
         <div className="flex flex-wrap gap-1.5">
           {chips.map((chip) => (
-            <span
+            <Badge
               key={chip}
-              className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+              variant="secondary"
+              className="rounded-md px-2 py-0.5 text-xs font-normal text-muted-foreground"
             >
               {chip}
-            </span>
+            </Badge>
           ))}
         </div>
         {footer}
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -459,16 +463,17 @@ export function SidebarPresetGallery({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-muted-foreground">Revert block:</span>
               {blockDiffs.map((diff) => (
-                <button
+                <Button
                   key={diff.key}
                   type="button"
-                  title={`Revert ${diff.label} back to ${String(diff.baselineValue)}`}
+                  variant="outline"
+                  size="sm"
                   onClick={() => setAppearance({ [diff.key]: diff.baselineValue })}
-                  className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:border-destructive/40 hover:bg-background"
+                  className="h-auto gap-1 border-border/70 bg-background/80 px-2 py-1 text-xs font-medium text-foreground shadow-none hover:border-destructive/40 hover:bg-background"
                 >
                   <span>{diff.label}</span>
                   <Icon name="X" className="size-3 text-muted-foreground" aria-hidden />
-                </button>
+                </Button>
               ))}
             </div>
           ) : null}

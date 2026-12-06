@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
+import { Toggle } from "@bb-ui/toggle";
 import {
   BlockToggleGrid,
   CATEGORY_TABS,
@@ -42,7 +44,6 @@ import {
   WORKTREE_LABEL_SEGMENT_OPTIONS,
 } from "@/lib/ui/appearance-controls";
 import type { SidebarElementCapabilities } from "@/lib/domain/sidebar-presets";
-import { cn } from "@/lib/ui/utils";
 
 interface SegmentedSpec {
   readonly key: AppearanceKey;
@@ -265,54 +266,42 @@ export function SidebarBlockSections({
     );
 
   return (
-    <div className="space-y-4">
+    <Tabs
+      value={activeCategory}
+      onValueChange={(next) => {
+        setChangedOnly(false);
+        onCategoryChange(next as StudioBlockCategory);
+      }}
+      className="space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
+        <TabsList
           aria-label="Filter container and behavior groups"
-          className="flex flex-wrap gap-1.5"
+          className="flex h-auto min-h-8 flex-wrap gap-1.5 bg-transparent p-0"
         >
-          {CATEGORY_TABS.map((tab) => {
-            const active = activeCategory === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setChangedOnly(false);
-                  onCategoryChange(tab.id);
-                }}
-                className={cn(
-                  "rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
-                  active
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-border/60 bg-muted/20 text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                )}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+          {CATEGORY_TABS.map((tab) => (
+            <TabsTrigger
+              key={tab.id}
+              value={tab.id}
+              className="h-auto rounded-lg border border-border/60 bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground shadow-none hover:bg-muted/40 hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/10 data-[state=active]:text-foreground data-[state=active]:shadow-none"
+            >
+              {tab.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
         <div className="flex flex-wrap items-center gap-2">
           {changedKeys.size > 0 ? (
-            <button
-              type="button"
-              aria-pressed={changedOnly}
-              onClick={() => setChangedOnly((prev) => !prev)}
-              className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors",
-                changedOnly
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border/70 bg-muted/20 text-muted-foreground hover:text-foreground",
-              )}
+            <Toggle
+              variant="outline"
+              size="sm"
+              pressed={changedOnly}
+              onPressedChange={setChangedOnly}
+              className="h-auto min-h-8 gap-1.5 rounded-md border-border/70 bg-muted/20 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
             >
               <span className="size-1.5 rounded-full bg-primary" />
               <span>Changed ({changedKeys.size})</span>
-            </button>
+            </Toggle>
           ) : null}
           <div className="relative min-w-[170px]">
             <Input
@@ -324,18 +313,22 @@ export function SidebarBlockSections({
               className="h-8 pr-7 text-xs"
             />
             {searchQuery ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 aria-label="Clear search"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                className="absolute right-1 top-1/2 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
                 <Icon name="X" className="size-3.5" aria-hidden />
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
       </div>
+
+      <TabsContent value={activeCategory} className="mt-0 space-y-4">
 
       {showGroup("containers") ? (
         <CollapsibleBlockGroup
@@ -422,6 +415,7 @@ export function SidebarBlockSections({
           />
         </>
       ) : null}
-    </div>
+      </TabsContent>
+    </Tabs>
   );
 }

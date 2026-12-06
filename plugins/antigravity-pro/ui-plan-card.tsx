@@ -2,11 +2,18 @@ import { useState } from "react";
 import {
   Markdown,
   experimental_CollapsibleStackCard as CollapsibleStackCard,
-  experimental_Icon as BbIcon,
   experimental_useAppPanel,
   useComposer,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
+import { Icon } from "@bb-ui/icon";
+import { Separator } from "@bb-ui/separator";
 import { formatPlanCardHeader, hasPlanCardContent } from "./telemetry-format.ts";
 import { openArtifactsTab, useAntigravityThreadTelemetry } from "./ui-telemetry-hooks.ts";
 import { PlanStepStatusIcon } from "./ui-telemetry-primitives.tsx";
@@ -135,18 +142,22 @@ export function AntigravityPlanBanner() {
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {snapshot.usage.activeRetry ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => openArtifactsTab(panel, "metrics")}
-                      className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                      className="h-auto min-h-6 gap-1 whitespace-nowrap rounded-md border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 shadow-none hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-300"
                     >
-                      <BbIcon name="AlertTriangle" className="h-3 w-3 shrink-0" />
+                      <Icon name="AlertTriangle" className="h-3 w-3 shrink-0" />
                       <span>重试 #{snapshot.usage.activeRetry.attempt}</span>
-                    </button>
+                    </Button>
                   ) : null}
                   {snapshot.pendingFeedback ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() =>
                         openArtifactsTab(
                           panel,
@@ -154,11 +165,11 @@ export function AntigravityPlanBanner() {
                           snapshot.pendingFeedback?.relativePath ?? null,
                         )
                       }
-                      className="inline-flex h-6 max-w-44 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                      className="h-auto min-h-6 max-w-44 gap-1 whitespace-nowrap rounded-md border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 shadow-none hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-300"
                     >
-                      <BbIcon name="FileText" className="h-3 w-3 shrink-0" />
+                      <Icon name="FileText" className="h-3 w-3 shrink-0" />
                       <span className="truncate">待确认: {snapshot.pendingFeedback.name}</span>
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </div>
@@ -212,34 +223,42 @@ export function AntigravityPlanBanner() {
         ) : null}
 
         {plan.planMarkdown ? (
-          <div className="mx-1.5 border-t border-border/50 pt-2">
+          <Collapsible
+            open={showInlinePlan}
+            onOpenChange={setShowInlinePlan}
+            className="mx-1.5 space-y-2 pt-0.5"
+          >
+            <Separator className="bg-border/50" />
             <div className="flex items-center justify-between gap-2">
               <span className="min-w-0 truncate text-[11px] text-muted-foreground">
                 方案：{plan.planSummary ?? "已生成实现方案"}
               </span>
               <div className="flex shrink-0 items-center gap-1">
-                <button
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-auto min-h-6 whitespace-nowrap px-2 py-0.5 text-[11px] font-medium text-foreground"
+                  >
+                    {showInlinePlan ? "收起正文" : "快速预览"}
+                  </Button>
+                </CollapsibleTrigger>
+                <Button
                   type="button"
-                  onClick={() => setShowInlinePlan((prev) => !prev)}
-                  className="inline-flex h-6 items-center whitespace-nowrap rounded px-2 text-[11px] font-medium text-foreground hover:bg-accent"
-                >
-                  {showInlinePlan ? "收起正文" : "快速预览"}
-                </button>
-                <button
-                  type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => openArtifactsTab(panel, "artifacts", "__plan__")}
-                  className="inline-flex h-6 items-center whitespace-nowrap rounded px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="h-auto min-h-6 whitespace-nowrap px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
                 >
                   侧栏打开
-                </button>
+                </Button>
               </div>
             </div>
-            {showInlinePlan ? (
-              <div className="mt-2 max-h-52 overflow-y-auto rounded-md border border-border/60 bg-background/70 p-2.5">
-                <Markdown content={plan.planMarkdown} className="text-xs leading-relaxed" />
-              </div>
-            ) : null}
-          </div>
+            <CollapsibleContent className="max-h-52 overflow-y-auto rounded-md border border-border/60 bg-background/70 p-2.5">
+              <Markdown content={plan.planMarkdown} className="text-xs leading-relaxed" />
+            </CollapsibleContent>
+          </Collapsible>
         ) : null}
       </div>
     </CollapsibleStackCard>

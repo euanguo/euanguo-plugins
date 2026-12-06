@@ -68,24 +68,27 @@ export function FeatureCreatePresetBar({
               key={preset.id}
               className="inline-flex items-center rounded border border-border bg-background/60 text-2xs"
             >
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 disabled={busy}
                 onClick={() => onApplyPreset(preset)}
-                className="px-2 py-0.5 text-foreground hover:bg-accent/50"
-                title={`Apply preset (${preset.repos.length} repos)`}
+                className="h-auto rounded-none px-2 py-0.5 text-2xs font-normal text-foreground shadow-none hover:bg-accent/50"
               >
                 {preset.name}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 aria-label={`Delete preset ${preset.name}`}
                 disabled={busy}
                 onClick={() => onDeletePreset(preset.id)}
-                className="px-1 py-0.5 text-muted-foreground hover:text-destructive"
+                className="size-auto rounded-none px-1.5 py-0.5 text-2xs text-muted-foreground shadow-none hover:bg-transparent hover:text-destructive"
               >
                 ×
-              </button>
+              </Button>
             </div>
           ))}
         </div>

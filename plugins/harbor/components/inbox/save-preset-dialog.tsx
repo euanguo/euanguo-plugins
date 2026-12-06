@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { DialogActions, DialogError, Field } from "@/components/ui/control";
 import { Modal } from "@/components/ui/modal";
 import {
@@ -200,9 +201,9 @@ export function SavePresetDialog({
         </Field>
 
         {showIncludeViewOrder ? (
-          <label
+          <Label
             htmlFor={includeOrderId}
-            className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-xs text-foreground"
+            className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-xs font-normal text-foreground"
           >
             <Checkbox
               id={includeOrderId}
@@ -220,7 +221,7 @@ export function SavePresetDialog({
                 organization, and tab strip style when applying this preset.
               </span>
             </span>
-          </label>
+          </Label>
         ) : null}
       </form>
     </Modal>

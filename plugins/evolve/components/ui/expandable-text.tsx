@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 
 const CLAMP_CLASS: Record<2 | 3 | 4, string> = {
@@ -111,20 +112,22 @@ export function ExpandableText({
         {text}
       </p>
       {canToggle ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={(e) => {
             e.stopPropagation();
             setExpanded((prev) => !prev);
           }}
-          className="mt-1 inline-flex min-h-6 items-center gap-0.5 py-0.5 text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
+          className="mt-1 h-auto min-h-6 gap-0.5 px-0 py-0.5 text-[11px] font-medium text-primary/90 hover:bg-transparent hover:text-primary"
         >
           <span>{expanded ? collapseLabel : expandLabel}</span>
           <Icon
             name={expanded ? "ChevronUp" : "ChevronDown"}
             className="size-3"
           />
-        </button>
+        </Button>
       ) : null}
     </div>
   );

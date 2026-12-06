@@ -154,16 +154,49 @@ test("compiled dist/app.js registers all P0/P1/P2 BB plugin slots cleanly", asyn
   globalThis.__bbPluginRuntime = {
     react: {
       default: {},
+      Children: { count: () => 0, toArray: () => [], map: () => [] },
+      Component: class {},
+      Fragment: Symbol("Fragment"),
+      cloneElement: noopComponent,
+      createContext: (def) => ({ Provider: noopComponent, Consumer: noopComponent, _currentValue: def }),
+      createElement: noopComponent,
+      forwardRef: (fn) => fn,
+      isValidElement: () => false,
+      memo: (c) => c,
+      useCallback: (fn) => fn,
+      useContext: () => ({}),
       useEffect: () => {},
+      useId: () => "id",
+      useLayoutEffect: () => {},
       useMemo: (fn) => fn(),
+      useReducer: (_r, init) => [init, () => {}],
       useRef: (init) => ({ current: init }),
       useState: (init) => [init, () => {}],
-      Fragment: Symbol("Fragment"),
+    },
+    reactDom: {
+      flushSync: (fn) => fn?.(),
+      createPortal: () => null,
     },
     jsxRuntime: {
       jsx: noopComponent,
       jsxs: noopComponent,
       Fragment: Symbol("Fragment"),
+    },
+    classVarianceAuthority: {
+      cva: () => () => "",
+    },
+    clsx: {
+      clsx: (...args) => args.filter(Boolean).join(" "),
+    },
+    tailwindMerge: {
+      twMerge: (...args) => args.filter(Boolean).join(" "),
+    },
+    radixTooltip: {
+      Provider: noopComponent,
+      Root: noopComponent,
+      Trigger: noopComponent,
+      Content: noopComponent,
+      Portal: noopComponent,
     },
     pluginSdkApp: {
       default: {},

@@ -3,6 +3,8 @@
  * and semantic badges stay 100% consistent across all Evolve views.
  */
 
+import { experimental_copyToClipboard } from "@get-bb/plugin-sdk/app";
+
 export const MEMORY_KIND_META: Record<
   string,
   { readonly label: string; readonly shortLabel: string; readonly badgeClass: string }
@@ -205,28 +207,6 @@ export function codegraphStatusBadgeClass(status: string): string {
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    if (typeof document !== "undefined") {
-      const el = document.createElement("textarea");
-      el.value = text;
-      el.style.position = "fixed";
-      el.style.opacity = "0";
-      document.body.appendChild(el);
-      el.select();
-      const ok = document.execCommand("copy");
-      document.body.removeChild(el);
-      return ok;
-    }
-  } catch {
-    return false;
-  }
-  return false;
+  if (text.length === 0) return false;
+  return experimental_copyToClipboard({ text });
 }

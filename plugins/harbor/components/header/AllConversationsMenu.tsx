@@ -5,6 +5,7 @@ import {
   StatusDot,
 } from "@/components/inbox/family-status";
 import { Icon } from "@bb-ui/icon";
+import { Input } from "@bb-ui/input";
 import { Menu, MenuLabel, MenuRow } from "@/components/ui/menu";
 import {
   filterWorkspaceTabs,
@@ -258,16 +259,16 @@ export function AllConversationsMenu({
     >
       {hasSearch ? (
         <div className={useTouchSizing ? "px-1 pb-2" : "px-2 pb-1"}>
-          <input
+          <Input
             ref={searchInputRef}
             value={query}
             aria-label="Search conversations"
             placeholder={`Search ${tabs.length} conversations`}
             className={cn(
-              "w-full border border-border bg-transparent text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
+              "w-full border border-border bg-transparent text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
               useTouchSizing
-                ? "h-10 rounded-lg px-3 text-base"
-                : "h-6 rounded-sm px-1.5 text-xs",
+                ? "h-10 rounded-lg px-3 text-base md:text-base"
+                : "h-6 rounded-sm px-1.5 text-xs md:text-xs",
             )}
             onFocus={() => {
               focusedRegionRef.current = "search";

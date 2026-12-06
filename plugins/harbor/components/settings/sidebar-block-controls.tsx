@@ -1,9 +1,17 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { Switch } from "@bb-ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
 import {
   type SettingsSetter,
   SettingsRowLabel,
@@ -74,102 +82,113 @@ export function SegmentedChoice<T extends string>({
         <div className="flex flex-wrap items-center gap-2">
           <SettingsRowLabel label={label} hint={hint} />
           {changed ? (
-            <span className="rounded bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
+            <Badge
+              variant="secondary"
+              className="bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary"
+            >
               Modified
-            </span>
+            </Badge>
           ) : null}
         </div>
         {disabled && quickFixLabel && onQuickFix ? (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={onQuickFix}
-            className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground hover:bg-muted"
+            className="h-auto gap-1 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground shadow-none hover:bg-muted"
           >
             <span>{quickFixLabel}</span>
             <Icon name="ArrowRight" className="size-3" aria-hidden />
-          </button>
+          </Button>
         ) : null}
       </div>
-      <div className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border/70 bg-muted/40 p-1">
-        {options.map((option) => {
-          const active = option.value === value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              disabled={disabled}
-              aria-pressed={active}
-              onClick={() => {
-                if (!disabled && !active) onChange(option.value);
-              }}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                active
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
+      <ToggleGroup
+        type="single"
+        value={value}
+        disabled={disabled}
+        aria-label={label}
+        onValueChange={(next) => {
+          if (next && !disabled && next !== value) onChange(next as T);
+        }}
+        className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border/70 bg-muted/40 p-1"
+      >
+        {options.map((option) => (
+          <ToggleGroupItem
+            key={option.value}
+            value={option.value}
+            className="h-auto rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+          >
+            {option.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
     </div>
   );
 }
 
 /** Compact multi-column toggle chip grid. */
 export function BlockToggleGrid({ items }: { readonly items: readonly ChipBlockItem[] }) {
+  const baseId = useId();
   if (items.length === 0) return null;
   return (
     <div className="grid gap-2.5 py-3 [grid-template-columns:repeat(auto-fill,minmax(220px,1fr))]">
-      {items.map((item) => (
-        <div
-          key={item.id}
-          className={cn(
-            "flex flex-col justify-between gap-2 rounded-lg border p-3 transition-colors",
-            item.checked ? "border-border bg-muted/25" : "border-border/60 bg-background/50",
-            item.disabled && "opacity-60",
-          )}
-        >
-          <div className="flex items-start justify-between gap-2.5">
-            <button
-              type="button"
-              disabled={item.disabled}
-              aria-pressed={item.checked}
-              onClick={item.onToggle}
-              className="min-w-0 flex-1 text-left focus-visible:outline-none"
-            >
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-medium text-foreground">{item.label}</span>
-                {item.changed ? (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-primary"
-                    title="Modified from preset"
-                  />
-                ) : null}
-              </div>
-              <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{item.hint}</p>
-            </button>
-            <Switch
-              checked={item.checked}
-              disabled={item.disabled}
-              aria-label={item.label}
-              onCheckedChange={() => item.onToggle()}
-              className="mt-0.5 shrink-0"
-            />
+      {items.map((item) => {
+        const switchId = `${baseId}-${item.id}`;
+        return (
+          <div
+            key={item.id}
+            className={cn(
+              "flex flex-col justify-between gap-2 rounded-lg border p-3 transition-colors",
+              item.checked ? "border-border bg-muted/25" : "border-border/60 bg-background/50",
+              item.disabled && "opacity-60",
+            )}
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <Label
+                htmlFor={switchId}
+                className={cn(
+                  "block min-w-0 flex-1 text-left font-normal",
+                  item.disabled ? "cursor-not-allowed" : "cursor-pointer",
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground">{item.label}</span>
+                  {item.changed ? (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-primary"
+                      />
+                      <span className="sr-only">Modified from preset</span>
+                    </>
+                  ) : null}
+                </span>
+                <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{item.hint}</p>
+              </Label>
+              <Switch
+                id={switchId}
+                checked={item.checked}
+                disabled={item.disabled}
+                aria-label={item.label}
+                onCheckedChange={() => item.onToggle()}
+                className="mt-0.5 shrink-0"
+              />
+            </div>
+            {item.disabled && item.quickFixLabel && item.onQuickFix ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={item.onQuickFix}
+                className="h-auto self-start bg-muted/50 px-2 py-1 text-xs font-medium text-foreground shadow-none hover:bg-muted"
+              >
+                {item.quickFixLabel}
+              </Button>
+            ) : null}
           </div>
-          {item.disabled && item.quickFixLabel && item.onQuickFix ? (
-            <button
-              type="button"
-              onClick={item.onQuickFix}
-              className="self-start rounded-md border border-border/70 bg-muted/50 px-2 py-1 text-xs font-medium text-foreground hover:bg-muted"
-            >
-              {item.quickFixLabel}
-            </button>
-          ) : null}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -191,33 +210,41 @@ export function CollapsibleBlockGroup({
 }) {
   const open = forcedOpen || expanded;
   return (
-    <section className="rounded-xl border border-border/70 bg-muted/10">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <Icon
-            name={open ? "ChevronDown" : "ChevronRight"}
-            className="size-4 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <span className="truncate text-xs font-semibold uppercase tracking-wider text-foreground">
-            {title}
-          </span>
-        </div>
-        <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-          {countLabel}
-        </span>
-      </button>
-      {open ? (
-        <div className="divide-y divide-border/40 border-t border-border/50 px-4 pb-2">
-          {children}
-        </div>
-      ) : null}
-    </section>
+    <Collapsible
+      open={open}
+      onOpenChange={() => {
+        if (!forcedOpen) onToggle();
+      }}
+      className="rounded-xl border border-border/70 bg-muted/10"
+    >
+      <CollapsibleTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="flex h-auto w-full items-center justify-between gap-2 rounded-none px-4 py-3 text-left font-normal hover:bg-muted/30"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Icon
+              name={open ? "ChevronDown" : "ChevronRight"}
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <span className="truncate text-xs font-semibold uppercase tracking-wider text-foreground">
+              {title}
+            </span>
+          </div>
+          <Badge
+            variant="secondary"
+            className="shrink-0 px-2 py-0.5 text-xs font-normal text-muted-foreground"
+          >
+            {countLabel}
+          </Badge>
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="divide-y divide-border/40 border-t border-border/50 px-4 pb-2">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
