@@ -6,6 +6,7 @@
     { "name": "antigravity-pro", "source": "./plugins/antigravity-pro" },
     { "name": "chatgpt-skin", "source": "./plugins/chatgpt-skin" },
     { "name": "concierge", "source": "./plugins/concierge" },
+    { "name": "default-full-access", "source": "./plugins/default-full-access" },
     { "name": "evolve", "source": "./plugins/evolve" },
     { "name": "harbor", "source": "./plugins/harbor" }
   ]

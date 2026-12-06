@@ -17,6 +17,7 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 | Antigravity Pro | [`plugins/antigravity-pro`](plugins/antigravity-pro) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, sticky plan progress, cache metrics, tip fork, `/compact`, live `/swarm` board, background task tracking, and extended async quiet hold. |
 | ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, and component states. |
 | Concierge | [`plugins/concierge`](plugins/concierge) | Calm Personal Agent command desk for BB ([README](plugins/concierge/README.md)): clean-room fusion built on [`denya/bb-plugin-agents`](https://github.com/denya/bb-plugin-agents) orchestration invariants and [`serjdrej/bb-pals`](https://github.com/serjdrej/bb-pals) relational governance, featuring balanced 4-Tab Desktop/Mobile UX (`Chats`, `Inbox`, `Routines`, `Console`), L0–L3 autonomy, machine pinning, live avatars, `#Channels`, and `@bb-ui`. |
+| Default Full Access | [`plugins/default-full-access`](plugins/default-full-access) | Lightweight helper that automatically selects **Full Access** on New Thread composers across providers while keeping Accept Edits and Approve for me selectable. |
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout & sandboxed CodeGraph across all Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Cockpit & Parallel Workbench for BB: active/parked features, Feature Hub & Delivery Matrix, decoupled projects/workspaces, and agent access control. |
 | Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
@@ -30,6 +31,7 @@ Install Harbor or other BB plugins from the BB Plugin Marketplace or directly fr
 bb plugin install harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin antigravity-pro
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin concierge
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
