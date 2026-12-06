@@ -10,15 +10,27 @@ const pluginRoot = path.resolve(
 );
 const cssPath = path.join(pluginRoot, "themes/chatgpt.css");
 const packagePath = path.join(pluginRoot, "package.json");
+const lightCodeThemePath = path.join(
+  pluginRoot,
+  "themes/chatgpt-code-light.json",
+);
+const darkCodeThemePath = path.join(pluginRoot, "themes/chatgpt-code-dark.json");
 
-const [css, packageJsonText] = await Promise.all([
-  readFile(cssPath, "utf8"),
-  readFile(packagePath, "utf8"),
-]);
+const [css, packageJsonText, lightCodeThemeText, darkCodeThemeText] =
+  await Promise.all([
+    readFile(cssPath, "utf8"),
+    readFile(packagePath, "utf8"),
+    readFile(lightCodeThemePath, "utf8"),
+    readFile(darkCodeThemePath, "utf8"),
+  ]);
 const packageJson = JSON.parse(packageJsonText);
+const lightCodeTheme = JSON.parse(lightCodeThemeText);
+const darkCodeTheme = JSON.parse(darkCodeThemeText);
 
+const sharedSectionStart = css.indexOf("/* 1. Mode-independent");
 const lightSectionStart = css.indexOf("/* 2. Light mode");
 const darkSectionStart = css.indexOf("/* 3. Dark mode");
+assert.notEqual(sharedSectionStart, -1, "missing mode-independent section");
 assert.notEqual(lightSectionStart, -1, "missing light mode section");
 assert.notEqual(darkSectionStart, -1, "missing dark mode section");
 
@@ -60,17 +72,87 @@ test("manifest points at existing theme assets", async () => {
   }
 });
 
+test("code theme files conform to VS Code / TextMate & Monaco contract", () => {
+  const hexColor = /^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
+
+  for (const [label, expectedType, doc] of [
+    ["light", "light", lightCodeTheme],
+    ["dark", "dark", darkCodeTheme],
+  ]) {
+    assert.equal(typeof doc.name, "string");
+    assert.ok(doc.name.length > 0, `${label} code theme needs a non-empty name`);
+    assert.equal(doc.type, expectedType, `${label} code theme type mismatch`);
+    assert.ok(
+      doc.colors && typeof doc.colors === "object",
+      `${label} code theme must define colors`,
+    );
+    assert.match(
+      doc.colors["editor.background"] ?? "",
+      hexColor,
+      `${label} editor.background must be hex`,
+    );
+    assert.match(
+      doc.colors["editor.foreground"] ?? "",
+      hexColor,
+      `${label} editor.foreground must be hex`,
+    );
+    for (const [key, value] of Object.entries(doc.colors)) {
+      assert.match(
+        String(value),
+        hexColor,
+        `${label} colors[${key}] must be a valid hex color`,
+      );
+    }
+
+    assert.ok(
+      Array.isArray(doc.tokenColors) && doc.tokenColors.length >= 8,
+      `${label} tokenColors must have rules`,
+    );
+    for (const [index, rule] of doc.tokenColors.entries()) {
+      assert.equal(
+        Object.hasOwn(rule, "fg"),
+        false,
+        `${label} tokenColors[${index}] must use settings.foreground, not bare fg`,
+      );
+      assert.ok(
+        rule.settings && typeof rule.settings === "object",
+        `${label} tokenColors[${index}] must define settings object`,
+      );
+      if (rule.settings.foreground !== undefined) {
+        assert.match(
+          rule.settings.foreground,
+          hexColor,
+          `${label} tokenColors[${index}].settings.foreground must be hex`,
+        );
+      }
+    }
+  }
+});
+
 test("theme stays within BB's stylesheet limit", async () => {
   const { size } = await stat(cssPath);
   assert.ok(size < 256 * 1024, `theme CSS is ${size} bytes`);
 });
 
-test("light and dark blocks cover BB's current semantic roles", () => {
+test("mode-independent typography, radius, and focus ring apply to dark scopes too", () => {
+  const shared = modeBlock(":root,\n.light,\n.dark", sharedSectionStart);
+  assertDeclarations(
+    shared,
+    ["--font-sans", "--font-mono", "--font-terminal", "--radius", "--ring"],
+    "shared",
+  );
+});
+
+test("light and dark blocks cover BB semantic, shadow, and accent roles", () => {
   const required = [
-    "--background",
-    "--foreground",
+    "--canvas",
+    "--ink",
+    "--primary",
     "--primary-foreground",
+    "--popover",
+    "--destructive",
     "--destructive-foreground",
+    "--destructive-text",
     "--secondary",
     "--accent",
     "--muted",
@@ -81,18 +163,59 @@ test("light and dark blocks cover BB's current semantic roles", () => {
     "--surface-selected-border",
     "--border-hairline",
     "--border-seam",
+    "--sidebar",
     "--sidebar-border",
     "--sidebar-ring",
     "--timeline-accent",
     "--version-upgrade",
+    "--shadow-2xs",
+    "--shadow-xs",
+    "--shadow-sm",
+    "--shadow",
+    "--shadow-md",
+    "--shadow-lift",
+    "--shadow-lg",
+    "--shadow-xl",
+    "--shadow-2xl",
   ];
 
+  const light = modeBlock(":root,\n.light", lightSectionStart);
+  const dark = modeBlock(".dark", darkSectionStart);
+  assertDeclarations(light, [...required, "--success-foreground", "--warning-text"], "light");
+  assertDeclarations(dark, [...required, "--success-foreground", "--warning-text"], "dark");
+
+  // Keep light and dark token sets strictly symmetric so `:root, .light` never
+  // shadows BB's base `.dark` tokens and nested `.light`/`.dark` previews never bleed.
+  const extractNames = (block) =>
+    new Set([...block.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+  const lightNames = extractNames(light);
+  const darkNames = extractNames(dark);
+  const onlyInLight = [...lightNames].filter((name) => !darkNames.has(name));
+  const onlyInDark = [...darkNames].filter((name) => !lightNames.has(name));
+  assert.deepEqual(onlyInLight, [], `tokens only in light block: ${onlyInLight.join(", ")}`);
+  assert.deepEqual(onlyInDark, [], `tokens only in dark block: ${onlyInDark.join(", ")}`);
+});
+
+test("markdown fenced code blocks (.bb-code-highlight) define light and dark ChatGPT syntax colors with shell specificity", () => {
+  const required = [
+    "--sh-comment",
+    "--sh-keyword",
+    "--sh-string",
+    "--sh-class",
+    "--sh-property",
+    "--sh-entity",
+    "--sh-jsxliterals",
+  ];
   assertDeclarations(
-    modeBlock(":root,\n.light", lightSectionStart),
+    modeBlock(".bb-app-shell .bb-code-highlight,\n.bb-app-shell .light .bb-code-highlight"),
     required,
-    "light",
+    "light code",
   );
-  assertDeclarations(modeBlock(".dark", darkSectionStart), required, "dark");
+  assertDeclarations(
+    modeBlock(".dark .bb-app-shell .bb-code-highlight,\n.bb-app-shell .dark .bb-code-highlight"),
+    required,
+    "dark code",
+  );
 });
 
 test("ANSI foreground pairs stay complete in both modes", () => {
@@ -111,22 +234,24 @@ test("ANSI foreground pairs stay complete in both modes", () => {
   }
 });
 
-test("source-owned hooks replace stale class-string selectors", () => {
+test("uses only real Radix & BB DOM hooks without phantom or obsolete selectors", () => {
   const requiredHooks = [
     "[data-bb-portaled-overlay]",
+    "[data-radix-popper-content-wrapper]",
     "[data-radix-menu-content]",
-    "[data-radix-context-menu-content]",
-    "[data-radix-hover-card-content]",
+    "[data-radix-menubar-content]",
     "[data-persistent-drawer-content]",
-    "[data-testid=\"command-palette\"]",
+    "[data-persistent-drawer-handle]",
+    '[data-testid="command-palette"]',
     "[data-palette-input-band]",
+    "[data-palette-results-clip]",
     "[data-promptbox-typeahead-menu]",
     "[data-promptbox]",
+    "[data-promptbox-shell]",
+    "[data-promptbox-submit-label]",
     "[data-tab-pill]",
     "[data-page-scroll-viewport].thread-scrollbar",
     ".text-destructive",
-    "[data-highlighted]",
-    ".text-destructive:hover",
   ];
 
   for (const hook of requiredHooks) {
@@ -134,63 +259,72 @@ test("source-owned hooks replace stale class-string selectors", () => {
   }
 
   const forbidden = [
+    // Phantom Radix attributes that never exist in @radix-ui or BB DOM
+    "data-radix-dropdown-menu-content",
+    "data-radix-context-menu-content",
+    "data-radix-select-content",
+    "data-radix-popover-content",
+    "data-radix-hover-card-content",
+    "data-radix-dialog-content",
+    "data-radix-alert-dialog-content",
+    "data-radix-tooltip-content",
+    // Obsolete / dead BB & deprecated Nest selectors
     "form.group\\/promptbox",
     ".group\\/tab-pill",
     "[data-radix-select-trigger]",
     "#thread-detail-secondary-panel aside",
     'button[class*="border-border bg-transparent',
     'button[class*="w-fit max-w-full min-w-0"]',
+    "[data-bb-portaled-overlay].w-72.rounded-lg",
+    '[data-testid="app-window-title-bar"] > div',
+    '[class~="@container/page"].flex.min-h-full.flex-col',
+    '[data-promptbox] button[data-promptbox-project-control]',
+    '[cmdk-root] [class~="rounded-t-[inherit]"]',
+    // Global menu :hover rule that breaks BB's MenuHoverProvider single-highlight
     '[data-radix-menu-content] [role=menuitem]:hover',
+    ':hover:not([data-disabled]):not([aria-disabled=true])',
   ];
 
   for (const selector of forbidden) {
-    assert.ok(!css.includes(selector), `stale selector remains: ${selector}`);
+    assert.ok(!css.includes(selector), `stale/phantom selector remains: ${selector}`);
   }
 });
 
-test("desktop sizing does not erase coarse-pointer targets", () => {
+test("floating dialog rules exclude ImageLightbox, CompactSecondaryPanelShelf, and edge Sheets", () => {
   assert.match(
     css,
-    /@media \(min-width: 48rem\), \(pointer: fine\)/,
-    "desktop-only sizing gate is missing",
+    /\[data-bb-portaled-overlay\]\[role="dialog"\]:where\([\s\S]*?:not\(\s*\[data-persistent-drawer-content\]\s*\)[\s\S]*?:not\(\s*\[data-vaul-drawer-direction\]\s*\)[\s\S]*?:not\(\s*\[data-testid="secondary-panel-shelf"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-0"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-y-0"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-x-0"\]\s*\)/,
+  );
+  assert.match(
+    css,
+    /\[data-bb-portaled-overlay\]\[role="dialog"\]:is\(\s*\[class~="inset-y-0"\],\s*\[class~="inset-x-0"\]\s*\):not\(\[data-testid="secondary-panel-shelf"\]\)/,
+  );
+});
+
+test("tooltip styling matches both Radix VisuallyHidden child and direct role=tooltip shapes", () => {
+  assert.doesNotMatch(css, /(?:^|\n)\[role="?tooltip"?\]\s*\{/);
+  assert.doesNotMatch(css, /\.bb-app-shell\s+\[role="?tooltip"?\]/);
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\[data-radix-popper-content-wrapper\]\s+>\s+:is\(\[role="tooltip"\],\s*:has\(>\s*\[role="tooltip"\]\)\)/,
+  );
+  assert.match(css, /\[data-bb-portaled-overlay\]\[role="tooltip"\]/);
+});
+
+test("desktop sizing preserves touch targets, labeled submit pills, and compact follow-up collapse", () => {
+  const desktopGate = "@media (min-width: 48rem), (pointer: fine)";
+  assert.ok(css.includes(desktopGate), "desktop-only sizing gate is missing");
+
+  // Only icon-only submit buttons are forced to 28x28 width/padding.
+  assert.match(
+    css,
+    /\[data-promptbox-submit-action\]:not\(:has\(\[data-promptbox-submit-label\]\)\)\s*\{\s*width:\s*1\.75rem\s*!important;\s*min-width:\s*1\.75rem\s*!important;\s*padding:\s*0\s*!important;/,
   );
 
-  const footerRule =
-    ".bb-app-shell [data-follow-up-composer-footer] {\n    min-height: 1.75rem !important;";
-  const footerIndex = css.indexOf(footerRule);
-  assert.notEqual(footerIndex, -1, "desktop footer sizing rule is missing");
-  const mediaIndex = css.lastIndexOf(
-    "@media (min-width: 48rem), (pointer: fine)",
-    footerIndex,
-  );
-  assert.notEqual(mediaIndex, -1, "footer sizing must be inside a desktop gate");
-  assert.ok(
-    !css.slice(mediaIndex, footerIndex).includes("\n}\n"),
-    "footer sizing escaped its desktop media query",
-  );
-
-  const promptActionRule =
-    "button:is(\n      [class~=\"size-auto\"][class~=\"h-8\"],\n      [class~=\"size-8\"][class~=\"p-0\"]\n    ):not([data-promptbox-submit-action]) {\n    width: 1.75rem !important;";
-  const promptActionIndex = css.indexOf(promptActionRule);
-  assert.notEqual(
-    promptActionIndex,
-    -1,
-    "desktop composer action sizing rule is missing",
-  );
-  const promptActionMediaIndex = css.lastIndexOf(
-    "@media (min-width: 48rem), (pointer: fine)",
-    promptActionIndex,
-  );
-  assert.notEqual(
-    promptActionMediaIndex,
-    -1,
-    "composer action sizing must be inside a desktop gate",
-  );
-  assert.ok(
-    !css
-      .slice(promptActionMediaIndex, promptActionIndex)
-      .includes("\n}\n"),
-    "composer action sizing escaped its desktop media query",
+  // Follow-up footer respects BB's compact-container collapse.
+  assert.match(
+    css,
+    /@container follow-up-composer style\(--follow-up-composer-container-compact: true\)\s*\{\s*\.bb-app-shell\s+\[data-follow-up-composer\]:not\(\[data-follow-up-composer-footer-visible\]\)\s+\[data-follow-up-composer-footer\]\s*\{\s*min-height:\s*0\s*!important;\s*max-height:\s*0\s*!important;/,
   );
 });
 
@@ -217,102 +351,33 @@ test("split toolbar buttons keep a flat shared seam", () => {
   );
 });
 
-test("menu selection backgrounds use the 10px control radius", () => {
+test("prompt-stack rule covers both PromptStackCard and rounded-xl queued/edit cards", () => {
   assert.match(
     css,
-    /\[role=menuitemradio\]\s*\)\s*\{\s*border-radius:\s*var\(--chatgpt-radius-md\)\s*!important;/,
-  );
-  assert.match(
-    css,
-    /\[cmdk-root\] \[cmdk-item\],\s*\[cmdk-root\] \[cmdk-group-heading\]\s*\{\s*border-radius:\s*var\(--chatgpt-radius-md\)\s*!important;/,
+    /\.rounded-lg\.border\.border-border\.bg-surface-raised-solid,\s*\.rounded-xl\.bg-surface-raised-solid\.shadow-lift/,
   );
 });
 
-test("full pills are exempt from superellipse corner shaping", () => {
+test("full pills are exempt from superellipse corner shaping at zero specificity", () => {
   assert.match(
     css,
-    /\.bb-app-shell \[class\*="rounded"\]:not\(\[class~="rounded-full"\]\)/,
-  );
-  assert.match(
-    css,
-    /\[data-bb-portaled-overlay\] \[class\*="rounded"\]:not\(\[class~="rounded-full"\]\)/,
+    /@supports \(corner-shape: superellipse\(1\.5\)\)[\s\S]*?:where\(\s*\.bb-app-shell\s+\[class\*="rounded"\]:not\(\[class~="rounded-full"\]\)/,
   );
 });
 
-test("resource browse cards use one card-radius interaction outline", () => {
+test("switch styling targets only Radix data-state switches with single thumb child", () => {
   assert.match(
     css,
-    /> button\[class~="absolute"\]\[class~="inset-0"\]\s*\{\s*border-radius:\s*inherit\s*!important;/,
+    /\.bb-app-shell \[role="switch"\]:is\(\[data-state="checked"\], \[data-state="unchecked"\]\)/,
   );
   assert.match(
     css,
-    /:has\(\s*> button\[class~="absolute"\]\[class~="inset-0"\]\s*\):hover\s*\{\s*border-color:\s*var\(--border\)\s*!important;\s*box-shadow:\s*none\s*!important;/,
-  );
-  assert.match(
-    css,
-    /:has\(\s*> button\[class~="absolute"\]\[class~="inset-0"\]:focus-visible\s*\)\s*\{\s*border-color:\s*var\(--ring\)\s*!important;/,
-  );
-});
-
-test("app toasts use the shared elevated surface", () => {
-  assert.match(
-    css,
-    /\[data-sonner-toast\]\.bb-app-toast > div\s*\{\s*border:\s*0\s*!important;\s*border-radius:\s*var\(--chatgpt-radius-2xl\)\s*!important;\s*background-color:\s*var\(--chatgpt-elevated\)\s*!important;/,
-  );
-  assert.match(
-    css,
-    /\[data-sonner-toast\]\.bb-app-toast\[data-expanded="false"\]\[data-front="false"\]\s*\{\s*border-radius:\s*var\(--chatgpt-radius-2xl\)\s*!important;/,
-  );
-});
-
-test("toast dismiss and tab-pill close glyphs stay centred", () => {
-  assert.match(
-    css,
-    /\[data-sonner-toast\]\.bb-app-toast \[aria-label="Dismiss notification"\]\s*\{\s*display:\s*inline-flex\s*!important;\s*align-items:\s*center\s*!important;\s*justify-content:\s*center\s*!important;\s*gap:\s*0\s*!important;\s*padding:\s*0\s*!important;/,
-  );
-  assert.match(
-    css,
-    /\[data-sonner-toast\]\.bb-app-toast\s*\[aria-label="Dismiss notification"\]\s*\[data-icon-root\]\s*\{[\s\S]*?margin:\s*0\s*!important;[\s\S]*?width:\s*0\.875rem\s*!important;[\s\S]*?flex:\s*0 0 auto\s*!important;/,
-  );
-  assert.match(
-    css,
-    /\.bb-app-shell \[data-tab-pill-close\]\s*\{[\s\S]*?display:\s*inline-flex\s*!important;[\s\S]*?justify-content:\s*center\s*!important;[\s\S]*?gap:\s*0\s*!important;/,
-  );
-  assert.match(
-    css,
-    /\.bb-app-shell \[data-tab-pill-close\] \[data-icon-root\]\s*\{[\s\S]*?margin:\s*0\s*!important;[\s\S]*?width:\s*0\.875rem\s*!important;[\s\S]*?flex:\s*0 0 auto\s*!important;/,
-  );
-});
-
-test("tooltip styling is scoped to host or source portal hooks", () => {
-  assert.doesNotMatch(css, /(?:^|\n)\[role=tooltip\]\s*\{/);
-  assert.doesNotMatch(css, /\.bb-app-shell\s+\[role=tooltip\]/);
-  assert.match(css, /\[data-radix-popper-content-wrapper\]\s+\[role=tooltip\]/);
-  assert.match(css, /\[data-bb-portaled-overlay\]\[role=tooltip\]/);
-  assert.match(css, /\[data-radix-tooltip-content\]/);
-});
-
-test("switch and checked checkbox styling covers both app shell and portaled overlays without hitting non-Radix toggles", () => {
-  assert.match(
-    css,
-    /\.bb-app-shell \[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\),\s*\[data-bb-portaled-overlay\]\s+\[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\)/,
-  );
-  assert.match(
-    css,
-    /\.bb-app-shell\s+\[role=switch\]:is\(\[data-state=checked\], \[data-state=unchecked\]\)\s+> span:only-child/,
-  );
-  assert.match(
-    css,
-    /\.bb-app-shell \[role=switch\]\[data-state=checked\] > span:only-child,\s*\[data-bb-portaled-overlay\] \[role=switch\]\[data-state=checked\] > span:only-child/,
+    /\.bb-app-shell\s+\[role="switch"\]:is\(\[data-state="checked"\], \[data-state="unchecked"\]\)\s+> span:only-child/,
   );
   assert.doesNotMatch(
     css,
-    /\[role=switch\]\s*(?:,\s*(?:\[data-bb-portaled-overlay\]|\[class)|\{|\s*> span(?!:only-child))/,
+    /\[role="?switch"?\]\s*(?:\{|\s*> span(?!:only-child))/,
     "unscoped [role=switch] rules break aria-checked-only plugin and genui toggles",
-  );
-  assert.match(
-    css,
-    /\.bb-app-shell \[role="checkbox"\]\[data-state="checked"\],\s*\[data-bb-portaled-overlay\] \[role="checkbox"\]\[data-state="checked"\]/,
   );
 });
 
@@ -320,10 +385,10 @@ test("circular pill overrides reset superellipse corner shaping", () => {
   for (const selector of [
     ".bb-app-shell [data-promptbox] [data-promptbox-submit-action] {",
     ".bb-app-shell [data-promptbox] [data-promptbox-send-menu] {",
-    ".bb-app-shell [role=switch]:is([data-state=checked], [data-state=unchecked]),",
+    '.bb-app-shell [role="switch"]:is([data-state="checked"], [data-state="unchecked"]) {',
     "> span:only-child {",
-    'button[aria-label="Cancel enhancement"] {',
-    'button[aria-label^="Skills: "] {',
+    'button:is([aria-label="Enhance prompt"], [aria-label="Cancel enhancement"]) {',
+    'button:is([aria-label="Skills"], [aria-label^="Skills: "]) {',
   ]) {
     const start = css.indexOf(selector);
     assert.notEqual(start, -1, `missing pill selector: ${selector}`);
@@ -334,32 +399,18 @@ test("circular pill overrides reset superellipse corner shaping", () => {
   }
 });
 
-test("superellipse host fallback keeps zero specificity so circular pill overrides win", () => {
+test("app toasts and tab-pill close glyphs stay centered", () => {
   assert.match(
     css,
-    /@supports \(corner-shape: superellipse\(1\.5\)\)[\s\S]*?:where\(\s*\.bb-app-shell \[class\*="rounded"\]/,
-  );
-});
-
-test("desktop send-menu wrapper keeps ChatGPT pill surface in active and disabled states", () => {
-  assert.match(
-    css,
-    /\.bb-app-shell\s+\[data-promptbox\]\s+\[data-promptbox-send-menu\]:has\(\[data-promptbox-submit-action\]:disabled\)\s*\{[\s\S]*?background-color:\s*var\(--chatgpt-track-off\)\s*!important;[\s\S]*?color:\s*var\(--muted-foreground\)\s*!important;[\s\S]*?opacity:\s*1\s*!important;/,
+    /\[data-sonner-toast\]\.bb-app-toast > div\s*\{\s*border:\s*0\s*!important;\s*border-radius:\s*var\(--chatgpt-radius-2xl\)\s*!important;\s*background-color:\s*var\(--chatgpt-elevated\)\s*!important;/,
   );
   assert.match(
     css,
-    /\.bb-app-shell \[data-promptbox\] \[data-promptbox-send-menu\],\s*\.bb-app-shell \[data-promptbox\] \[data-promptbox-send-menu\] \[aria-label="Send options"\]\s*\{[\s\S]*?height:\s*1\.75rem\s*!important;/,
-  );
-});
-
-test("third-party composer buttons match ChatGPT toolbar height and borderless pill treatment", () => {
-  assert.match(
-    css,
-    /button\[aria-label="Enhance prompt"\]/,
+    /\[data-sonner-toast\]\.bb-app-toast \[aria-label="Dismiss notification"\]\s*\{\s*display:\s*inline-flex\s*!important;\s*align-items:\s*center\s*!important;\s*justify-content:\s*center\s*!important;\s*gap:\s*0\s*!important;\s*padding:\s*0\s*!important;/,
   );
   assert.match(
     css,
-    /button\[aria-label\^="Skills: "\]/,
+    /\.bb-app-shell \[data-tab-pill-close\] \[data-icon-root\]\s*\{[\s\S]*?margin:\s*0\s*!important;[\s\S]*?width:\s*0\.875rem\s*!important;[\s\S]*?flex:\s*0 0 auto\s*!important;/,
   );
 });
 

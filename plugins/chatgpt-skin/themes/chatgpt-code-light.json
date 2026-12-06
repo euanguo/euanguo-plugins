@@ -3,11 +3,36 @@
   "type": "light",
   "colors": {
     "editor.background": "#ffffff",
-    "editor.foreground": "#1a1c1f"
+    "editor.foreground": "#1a1c1f",
+    "editorCursor.foreground": "#1a1c1f",
+    "editor.lineHighlightBackground": "#f6f6f6",
+    "editor.selectionBackground": "#339cff29",
+    "editor.inactiveSelectionBackground": "#1a1c1f14",
+    "editor.findMatchBackground": "#339cff40",
+    "editor.findMatchHighlightBackground": "#339cff24",
+    "editorLineNumber.foreground": "#8d8e8f",
+    "editorLineNumber.activeForeground": "#1a1c1f",
+    "editorIndentGuide.background": "#1a1c1f14",
+    "editorIndentGuide.activeBackground": "#1a1c1f2e",
+    "editorBracketMatch.background": "#339cff1f",
+    "editorBracketMatch.border": "#339cff80",
+    "editorGutter.addedBackground": "#40c977",
+    "editorGutter.deletedBackground": "#fa423e",
+    "editorGutter.modifiedBackground": "#339cff",
+    "diffEditor.insertedTextBackground": "#40c97726",
+    "diffEditor.removedTextBackground": "#fa423e24",
+    "scrollbarSlider.background": "#1a1c1f24",
+    "scrollbarSlider.hoverBackground": "#1a1c1f40",
+    "scrollbarSlider.activeBackground": "#1a1c1f59"
   },
   "tokenColors": [
     {
-      "fg": "#5c5c5c",
+      "settings": {
+        "background": "#ffffff",
+        "foreground": "#1a1c1f"
+      }
+    },
+    {
       "scope": [
         "comment",
         "punctuation.definition.comment",
@@ -15,34 +40,46 @@
         "comment.line.double-slash",
         "meta.diff.header.from-file",
         "meta.diff.header.to-file"
-      ]
+      ],
+      "settings": {
+        "foreground": "#5c5c5c",
+        "fontStyle": "italic"
+      }
     },
     {
-      "fg": "#ab4f7a",
       "scope": [
         "keyword",
         "keyword.control",
+        "keyword.operator.new",
+        "keyword.operator.expression",
         "storage",
         "storage.type",
         "storage.modifier",
         "variable.language",
         "keyword.other.unit",
-        "entity.name.tag"
-      ]
+        "entity.name.tag",
+        "markup.heading"
+      ],
+      "settings": {
+        "foreground": "#ab4f7a"
+      }
     },
     {
-      "fg": "#3a843f",
       "scope": [
         "string",
         "string.quoted",
+        "string.template",
         "punctuation.definition.string.begin",
         "punctuation.definition.string.end",
+        "markup.inserted",
         "markup.changed.diff",
         "meta.property-value.css"
-      ]
+      ],
+      "settings": {
+        "foreground": "#3a843f"
+      }
     },
     {
-      "fg": "#1f4e94",
       "scope": [
         "entity.name.function",
         "support.function",
@@ -53,11 +90,14 @@
         "meta.function",
         "entity.name.tag.css",
         "entity.name.tag.html",
-        "support.type"
-      ]
+        "support.type",
+        "markup.underline.link"
+      ],
+      "settings": {
+        "foreground": "#1f4e94"
+      }
     },
     {
-      "fg": "#643cae",
       "scope": [
         "variable",
         "variable.other",
@@ -65,11 +105,14 @@
         "variable.other.readwrite",
         "variable.other.property",
         "meta.definition.variable.name",
-        "support.variable"
-      ]
+        "support.variable",
+        "meta.property-name"
+      ],
+      "settings": {
+        "foreground": "#643cae"
+      }
     },
     {
-      "fg": "#ac4f23",
       "scope": [
         "constant",
         "constant.numeric",
@@ -77,26 +120,59 @@
         "constant.character",
         "constant.character.escape",
         "support.constant",
-        "constant.other.color"
-      ]
+        "constant.other.color",
+        "markup.inline.raw"
+      ],
+      "settings": {
+        "foreground": "#ac4f23"
+      }
     },
     {
-      "fg": "#b8802b",
       "scope": [
         "entity.other.attribute-name",
         "entity.other.attribute-name.class.css",
         "entity.other.attribute-name.id.css",
         "meta.attribute",
-        "meta.object-literal.key"
-      ]
+        "meta.object-literal.key",
+        "support.type.property-name.json"
+      ],
+      "settings": {
+        "foreground": "#b8802b"
+      }
     },
     {
-      "fg": "#ba2623",
+      "scope": [
+        "punctuation",
+        "keyword.operator",
+        "meta.brace",
+        "meta.delimiter"
+      ],
+      "settings": {
+        "foreground": "#5c5c5c"
+      }
+    },
+    {
       "scope": [
         "invalid",
         "invalid.illegal",
-        "message.error"
-      ]
+        "message.error",
+        "markup.deleted"
+      ],
+      "settings": {
+        "foreground": "#ba2623"
+      }
+    },
+    {
+      "scope": "markup.italic",
+      "settings": {
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": "markup.bold",
+      "settings": {
+        "fontStyle": "bold"
+      }
     }
   ]
 }

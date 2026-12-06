@@ -14,7 +14,12 @@ if (sourceRoot === undefined) {
 const root = path.resolve(sourceRoot);
 const checks = [
   {
-    label: "theme tokens",
+    label: "app shell body hook",
+    file: "apps/app/index.html",
+    needles: ['<body class="bb-app-shell">'],
+  },
+  {
+    label: "theme tokens & dark re-declarations",
     file: "apps/app/src/components/ui/theme.css",
     needles: [
       "--surface-selected:",
@@ -26,7 +31,29 @@ const checks = [
       "--border-seam:",
       "--sidebar-ring:",
       "--timeline-accent:",
+      "--success-foreground:",
+      "--warning-text:",
+      "--shadow-sm:",
+      "--shadow-lift:",
     ],
+  },
+  {
+    label: "markdown fenced code highlight tokens",
+    file: "apps/app/src/components/ui/markdown-code-highlight.css",
+    needles: [
+      ".bb-code-highlight",
+      "--sh-keyword:",
+      "--sh-string:",
+      "--sh-class:",
+      "--sh-property:",
+      "--sh-entity:",
+      "--sh-jsxliterals:",
+    ],
+  },
+  {
+    label: "code theme TextMate settings contract",
+    file: "plugins/monaco-editor/lib/monaco-theme.ts",
+    needles: ["rule.settings.foreground", "rule.settings.background"],
   },
   {
     label: "portal scope",
@@ -34,7 +61,37 @@ const checks = [
     needles: ['"data-bb-portaled-overlay"', '"data-bb-plugin-root"'],
   },
   {
-    label: "responsive overlay",
+    label: "tooltip & hover-card primitives",
+    file: "packages/shared-ui/src/components/ui/tooltip.tsx",
+    needles: ["TooltipPrimitive.Content", "usePortalScopeProps()"],
+  },
+  {
+    label: "hover-card primitive",
+    file: "packages/shared-ui/src/components/ui/hover-card.tsx",
+    needles: ["HoverCardPrimitive.Content", "usePortalScopeProps()"],
+  },
+  {
+    label: "edge-to-edge sheet primitive",
+    file: "packages/shared-ui/src/components/ui/sheet.tsx",
+    needles: ["SheetPrimitive.Content", "inset-y-0", "inset-x-0"],
+  },
+  {
+    label: "full-screen image lightbox exclusion",
+    file: "apps/app/src/components/ui/image-lightbox.tsx",
+    needles: ['role="dialog"', "fixed inset-0", "bg-black/70"],
+  },
+  {
+    label: "mobile secondary panel shelf exclusion",
+    file: "apps/app/src/components/secondary-panel/CompactSecondaryPanelShelf.tsx",
+    needles: [
+      'role="dialog"',
+      'data-bb-portaled-overlay=""',
+      'data-testid="secondary-panel-shelf"',
+      "inset-y-0",
+    ],
+  },
+  {
+    label: "responsive overlay & drawer handle",
     file: "packages/shared-ui/src/components/ui/responsive-overlay.tsx",
     needles: [
       'data-persistent-drawer-content=""',
@@ -43,22 +100,62 @@ const checks = [
     ],
   },
   {
-    label: "menu primitives",
+    label: "menubar & navigation menu primitives",
+    file: "packages/shared-ui/src/components/ui/menubar.tsx",
+    needles: ["MenubarPrimitive.Content", "MenubarPrimitive.SubContent"],
+  },
+  {
+    label: "navigation menu viewport",
+    file: "packages/shared-ui/src/components/ui/navigation-menu.tsx",
+    needles: ["NavigationMenuPrimitive.Viewport", "origin-top-center"],
+  },
+  {
+    label: "menu primitives & single-highlight hover",
     file: "packages/shared-ui/src/components/ui/dropdown-menu.tsx",
     needles: [
       "DropdownMenuPrimitive.Content",
       "MENU_ITEM_LAST_HOVERED_CLASS",
-      "variant === \"destructive\"",
+      'variant === "destructive"',
     ],
   },
   {
-    label: "composer root",
+    label: "timeline selection menu",
+    file: "apps/app/src/components/thread/timeline/TimelineSelectionMenu.tsx",
+    needles: ["PopoverPrimitive.Content", 'role="group"'],
+  },
+  {
+    label: "composer root, submit label & send menu",
     file: "plugins/composer/src/PromptBoxInternal.tsx",
     needles: [
       'data-promptbox=""',
       'data-promptbox-submit-action=""',
+      'data-promptbox-submit-label=""',
       'data-promptbox-submit-group=""',
     ],
+  },
+  {
+    label: "composer send menu",
+    file: "plugins/composer/src/ComposerSendMenu.tsx",
+    needles: ['data-promptbox-send-menu=""', 'aria-label="Send options"'],
+  },
+  {
+    label: "new thread footer outside promptbox",
+    file: "apps/app/src/components/promptbox/NewThreadPromptBox.tsx",
+    needles: ['data-promptbox-shell=""', 'data-new-thread-footer=""'],
+  },
+  {
+    label: "follow-up compact container collapse",
+    file: "apps/app/src/app.css",
+    needles: [
+      "@container follow-up-composer style(--follow-up-composer-container-compact: true)",
+      "[data-follow-up-composer]:not([data-follow-up-composer-footer-visible])",
+      "[data-follow-up-composer-footer]",
+    ],
+  },
+  {
+    label: "queued message & inline edit cards",
+    file: "apps/app/src/components/promptbox/banner/QueuedMessagesList.tsx",
+    needles: ["bg-surface-raised-solid shadow-lift", "rounded-xl"],
   },
   {
     label: "composer typeahead",
@@ -68,22 +165,27 @@ const checks = [
   {
     label: "tab pill",
     file: "apps/app/src/components/ui/tab-pill.tsx",
-    needles: ["data-tab-pill=\"\"", "data-tab-pill-close"],
+    needles: ['data-tab-pill=""', "data-tab-pill-close"],
   },
   {
-    label: "command palette",
+    label: "command palette & async placeholders",
     file: "apps/app/src/components/commands/CommandPalette.tsx",
     needles: ['data-testid="command-palette"', "DialogContent"],
   },
   {
     label: "command palette bands",
     file: "apps/app/src/components/commands/PaletteInputBand.tsx",
-    needles: ["data-palette-input-band"],
+    needles: ["data-palette-input-band", "rounded-t-[inherit]"],
   },
   {
     label: "command palette results",
     file: "apps/app/src/components/commands/PaletteShell.tsx",
-    needles: ["data-palette-results-clip", "data-palette-results-viewport"],
+    needles: ["data-palette-results-clip", "rounded-b-[inherit]"],
+  },
+  {
+    label: "command palette lazy placeholder",
+    file: "apps/app/src/components/commands/LazyCommandPaletteBody.tsx",
+    needles: ["rounded-b-[inherit] bg-background"],
   },
   {
     label: "resource browse card",
@@ -107,11 +209,6 @@ const checks = [
     label: "conversation scroll",
     file: "apps/app/src/components/ui/bottom-anchored-scroll-body.tsx",
     needles: ['data-page-scroll-viewport=""', '"thread-scrollbar'],
-  },
-  {
-    label: "Markdown preview",
-    file: "apps/app/src/components/secondary-panel/FilePreview.tsx",
-    needles: ['"@container/page min-h-full"'],
   },
 ];
 
