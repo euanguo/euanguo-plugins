@@ -299,31 +299,34 @@ export function FeatureHubThreads({
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <fieldset
             aria-label="Filter threads by status"
-            className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+            className="m-0 flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto border-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {filterPills.map((pill) => {
               const selected = filter === pill.id;
+              const showCount = pill.count > 0 || selected;
               return (
                 <button
                   key={pill.id}
                   type="button"
                   onClick={() => onFilterChange(pill.id)}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    "inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                     selected
                       ? "bg-state-active text-foreground ring-1 ring-border"
                       : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
                   )}
                 >
                   <span>{pill.label}</span>
-                  <span
-                    className={cn(
-                      "rounded-full px-1 text-[10px] tabular-nums",
-                      pill.warn ? "harbor-badge-warning" : "bg-foreground/10",
-                    )}
-                  >
-                    {pill.count}
-                  </span>
+                  {showCount ? (
+                    <span
+                      className={cn(
+                        "rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
+                        pill.warn ? "harbor-badge-warning" : "bg-foreground/10",
+                      )}
+                    >
+                      {pill.count}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -422,14 +425,14 @@ export function FeatureHubThreads({
             onSubmit={(e) => void handleDispatch(e)}
             className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2.5"
           >
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col gap-1.5">
               <label className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                <span>Target</span>
+                <span className="shrink-0">Target</span>
                 <select
                   aria-label="Dispatch target workspace"
                   value={dispatchFolder}
                   onChange={(e) => setDispatchFolder(e.target.value)}
-                  className="h-6 rounded-md border border-border bg-background px-2 text-2xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="h-6 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-2xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   <option value="">Feature Root (orchestrator)</option>
                   {writableMembers.map((member) => (
@@ -440,25 +443,27 @@ export function FeatureHubThreads({
                   ))}
                 </select>
               </label>
-              <Input
-                value={dispatchTitle}
-                onChange={(e) => setDispatchTitle(e.target.value)}
-                placeholder="Optional short title…"
-                className="h-6 min-w-[10rem] flex-1 text-2xs"
-              />
-              <button
-                type="button"
-                onClick={() => setShowAdvancedDispatch((v) => !v)}
-                className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
-              >
-                <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
-                {showAdvancedDispatch ? "Hide model" : "Model"}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  value={dispatchTitle}
+                  onChange={(e) => setDispatchTitle(e.target.value)}
+                  placeholder="Optional short title…"
+                  className="h-6 min-w-0 flex-1 text-2xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedDispatch((v) => !v)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Icon name="SlidersHorizontal" className="size-3" aria-hidden />
+                  {showAdvancedDispatch ? "Hide model" : "Model"}
+                </button>
+              </div>
             </div>
 
             {showAdvancedDispatch ? (
-              <div className="grid grid-cols-3 gap-1.5">
-                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-muted-foreground">
                   <span>Provider</span>
                   <select
                     aria-label="Dispatch provider"
@@ -467,7 +472,7 @@ export function FeatureHubThreads({
                       setDispatchProvider(e.target.value);
                       setDispatchModel("");
                     }}
-                    className="h-6 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
+                    className="h-6 min-w-0 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
                   >
                     <option value="">Default</option>
                     {providers.map((p) => (
@@ -477,7 +482,23 @@ export function FeatureHubThreads({
                     ))}
                   </select>
                 </label>
-                <div className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  <span>Reasoning</span>
+                  <select
+                    aria-label="Dispatch reasoning level"
+                    value={dispatchReasoning}
+                    onChange={(e) => setDispatchReasoning(e.target.value)}
+                    className="h-6 min-w-0 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
+                  >
+                    <option value="">Default</option>
+                    {reasoningOptions.map((level) => (
+                      <option key={level} value={level}>
+                        {level}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="col-span-2 flex min-w-0 flex-col gap-0.5 text-[10px] text-muted-foreground">
                   <label htmlFor={modelControlId}>Model</label>
                   {models.length > 0 ? (
                     <select
@@ -485,7 +506,7 @@ export function FeatureHubThreads({
                       aria-label="Dispatch model"
                       value={dispatchModel}
                       onChange={(e) => setDispatchModel(e.target.value)}
-                      className="h-6 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
+                      className="h-6 min-w-0 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
                     >
                       <option value="">Default</option>
                       {models.map((m) => (
@@ -499,27 +520,11 @@ export function FeatureHubThreads({
                       id={modelControlId}
                       value={dispatchModel}
                       onChange={(e) => setDispatchModel(e.target.value)}
-                      placeholder="Provider default"
+                      placeholder="Default"
                       className="h-6 text-2xs"
                     />
                   )}
                 </div>
-                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                  <span>Reasoning</span>
-                  <select
-                    aria-label="Dispatch reasoning level"
-                    value={dispatchReasoning}
-                    onChange={(e) => setDispatchReasoning(e.target.value)}
-                    className="h-6 rounded-md border border-border bg-background px-1.5 text-2xs text-foreground"
-                  >
-                    <option value="">Default</option>
-                    {reasoningOptions.map((level) => (
-                      <option key={level} value={level}>
-                        {level}
-                      </option>
-                    ))}
-                  </select>
-                </label>
               </div>
             ) : null}
 
@@ -531,30 +536,30 @@ export function FeatureHubThreads({
               className="min-h-[3.25rem] resize-y text-xs"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
-                <label className="inline-flex cursor-pointer items-center gap-1">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
                   <input
                     type="checkbox"
                     checked={dispatchAttachBrief}
                     onChange={(e) => setDispatchAttachBrief(e.target.checked)}
-                    className="size-3 rounded border-border"
+                    className="size-3 rounded border-border accent-primary"
                   />
                   <span>Attach brief &amp; decisions</span>
                 </label>
                 {bbContext.threadId ? (
-                  <label className="inline-flex cursor-pointer items-center gap-1">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
                       type="checkbox"
                       checked={dispatchParentSelf}
                       onChange={(e) => setDispatchParentSelf(e.target.checked)}
-                      className="size-3 rounded border-border"
+                      className="size-3 rounded border-border accent-primary"
                     />
                     <span>Child of current thread</span>
                   </label>
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-end gap-1.5">
                 <Button
                   type="button"
                   variant="ghost"
@@ -584,7 +589,7 @@ export function FeatureHubThreads({
               <Input
                 value={linkQuery}
                 onChange={(e) => setLinkQuery(e.target.value)}
-                placeholder="Search active threads from other projects to link…"
+                placeholder="Filter by title, project, or branch…"
                 className="h-6 flex-1 text-2xs"
               />
               <Button
@@ -602,7 +607,7 @@ export function FeatureHubThreads({
                 No matching unlinked active threads found.
               </div>
             ) : (
-              <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+              <ul className="flex max-h-[10.5rem] flex-col gap-0.5 overflow-y-auto pr-0.5">
                 {linkCandidates.map((candidate) => (
                   <li
                     key={candidate.id}

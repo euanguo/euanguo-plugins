@@ -146,7 +146,7 @@ export function OverviewReferencesSection({
           <Input
             value={newRefUrl}
             maxLength={MAX_REF_URL_LENGTH}
-            placeholder="https://… (optional if ticket/doc ID is set)"
+            placeholder="https://… (optional)"
             onChange={(e) => setNewRefUrl(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -157,11 +157,11 @@ export function OverviewReferencesSection({
             className="h-7 font-mono text-2xs"
           />
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1.5">
           <Input
             value={newRefId}
             maxLength={MAX_REF_ID_LENGTH}
-            placeholder="ID (e.g. TICKET-123)"
+            placeholder="ID (e.g. ENG-1)"
             onChange={(e) => setNewRefId(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -169,7 +169,7 @@ export function OverviewReferencesSection({
                 handleAddRef();
               }
             }}
-            className="h-7 w-48 font-mono text-2xs"
+            className="h-7 min-w-0 font-mono text-2xs"
           />
           <Input
             value={newRefTitle}
@@ -182,7 +182,7 @@ export function OverviewReferencesSection({
                 handleAddRef();
               }
             }}
-            className="h-7 flex-1 text-2xs"
+            className="h-7 min-w-0 text-2xs"
           />
           <Button
             variant="outline"

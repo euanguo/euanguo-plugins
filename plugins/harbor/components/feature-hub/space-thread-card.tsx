@@ -116,9 +116,10 @@ export function SpaceThreadCard({
             <button
               type="button"
               disabled={unlinking}
-              title="Remove external thread link from this feature"
+              title="Unlink from feature (keeps thread in project)"
+              aria-label="Unlink from feature"
               onClick={onUnlink}
-              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
             >
               <Icon name="CircleX" className="size-3" aria-hidden />
             </button>
@@ -162,13 +163,13 @@ export function SpaceThreadCard({
             className="size-2.5"
             aria-hidden
           />
-          <span className="max-w-[9rem] truncate">
+          <span className="max-w-[10.5rem] truncate">
             {card.isLinked ? `Linked · ${card.locationLabel}` : card.locationLabel}
           </span>
         </span>
 
         {card.branchName ? (
-          <span className="inline-flex max-w-[9rem] items-center gap-0.5 truncate font-mono">
+          <span className="inline-flex max-w-[7rem] items-center gap-0.5 truncate font-mono">
             <Icon name="GitBranch" className="size-2.5 shrink-0 opacity-70" aria-hidden />
             <span className="truncate">{card.branchName}</span>
           </span>

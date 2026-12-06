@@ -14,8 +14,21 @@ const MAX_SUMMARY_CHARS = 120;
 
 const summaryCache = new Map<string, ThreadSemanticSummary | null>();
 
+function stripMarkdownInline(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/gu, " ")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/(^|\s)#{1,6}\s+/gu, "$1")
+    .replace(/(\*\*|__)(.*?)\1/gu, "$2")
+    .replace(/(^|\s)[-*•]\s+/gu, "$1")
+    .replace(/(^|\s)>\s+/gu, "$1")
+    .replace(/[*`]+/gu, "");
+}
+
 function normalizeSnippet(raw: string): string {
-  const collapsed = raw.replace(/\s+/gu, " ").trim();
+  const collapsed = stripMarkdownInline(raw).replace(/\s+/gu, " ").trim();
   if (collapsed.length <= MAX_SUMMARY_CHARS) return collapsed;
   return `${collapsed.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…`;
 }

@@ -104,8 +104,8 @@ export function OverviewDispatchSection({
 
       {expanded ? (
         <div className="flex flex-col gap-2 border-t border-border/80 px-2.5 py-2.5">
-          <div className="grid grid-cols-3 gap-2">
-            <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex min-w-0 flex-col gap-1 text-[10px] text-muted-foreground">
               <span>Provider</span>
               <select
                 aria-label="Default provider"
@@ -114,9 +114,9 @@ export function OverviewDispatchSection({
                   setProvider(e.target.value);
                   setModel("");
                 }}
-                className="h-7 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
+                className="h-7 min-w-0 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
               >
-                <option value="">BB default</option>
+                <option value="">Default</option>
                 {providers.map((entry) => (
                   <option key={entry.id} value={entry.id}>
                     {entry.name}
@@ -125,7 +125,24 @@ export function OverviewDispatchSection({
               </select>
             </label>
 
-            <div className="flex flex-col gap-1 text-[10px] text-muted-foreground">
+            <label className="flex min-w-0 flex-col gap-1 text-[10px] text-muted-foreground">
+              <span>Reasoning</span>
+              <select
+                aria-label="Default reasoning level"
+                value={reasoning}
+                onChange={(e) => setReasoning(e.target.value)}
+                className="h-7 min-w-0 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
+              >
+                <option value="">Default</option>
+                {reasoningOptions.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="col-span-2 flex min-w-0 flex-col gap-1 text-[10px] text-muted-foreground">
               <label htmlFor={modelControlId}>Model</label>
               {models.length > 0 ? (
                 <select
@@ -133,9 +150,9 @@ export function OverviewDispatchSection({
                   aria-label="Default model"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  className="h-7 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
+                  className="h-7 min-w-0 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
                 >
-                  <option value="">Provider default</option>
+                  <option value="">Default</option>
                   {models.map((entry) => (
                     <option key={entry.id} value={entry.id}>
                       {entry.name}
@@ -147,45 +164,28 @@ export function OverviewDispatchSection({
                   id={modelControlId}
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder="Provider default"
+                  placeholder="Default"
                   className="h-7 text-2xs"
                 />
               )}
             </div>
-
-            <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
-              <span>Reasoning</span>
-              <select
-                aria-label="Default reasoning level"
-                value={reasoning}
-                onChange={(e) => setReasoning(e.target.value)}
-                className="h-7 rounded-md border border-border bg-background px-2 text-2xs text-foreground"
-              >
-                <option value="">Provider default</option>
-                {reasoningOptions.map((level) => (
-                  <option key={level} value={level}>
-                    {level}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
+          <div className="flex items-start justify-between gap-2 pt-0.5">
+            <label className="inline-flex cursor-pointer items-start gap-1.5 text-2xs leading-snug text-muted-foreground">
               <input
                 type="checkbox"
                 checked={autoAttachBrief}
                 onChange={(e) => setAutoAttachBrief(e.target.checked)}
-                className="size-3.5 rounded border-border"
+                className="mt-0.5 size-3.5 shrink-0 rounded border-border accent-primary"
               />
-              <span>Auto-attach feature brief &amp; confirmed decisions on dispatch</span>
+              <span>Auto-attach brief &amp; confirmed decisions on dispatch</span>
             </label>
 
             <Button
               type="button"
               size="sm"
-              className="h-6 px-2.5 text-2xs"
+              className="h-6 shrink-0 px-2.5 text-2xs"
               disabled={!dirty || saving}
               onClick={() => void handleSave()}
             >

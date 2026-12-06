@@ -290,7 +290,7 @@ export function FeatureHubContent({
       <div
         role="tablist"
         aria-label="Feature Hub sections"
-        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2.5 py-1.5"
+        className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {tabs.map((tab) => {
           const active = section === tab.id;
@@ -302,7 +302,7 @@ export function FeatureHubContent({
               aria-selected={active}
               onClick={() => selectTab(tab.id)}
               className={cn(
-                "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 active
                   ? "bg-state-active font-semibold text-foreground shadow-xs ring-1 ring-border"
                   : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
@@ -313,7 +313,7 @@ export function FeatureHubContent({
                 <span
                   title={tab.badgeTitle}
                   className={cn(
-                    "rounded-full px-1.5 text-[10px] tabular-nums",
+                    "rounded-full px-1 text-[9.5px] leading-tight tabular-nums",
                     tab.warnBadge ? "harbor-badge-warning" : "bg-foreground/10",
                   )}
                 >
