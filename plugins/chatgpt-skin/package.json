@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-chatgpt-skin",
-  "version": "0.3.0",
-  "description": "A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, and component states.",
+  "version": "0.4.0",
+  "description": "A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, 29 official presets, and custom theme studio.",
   "keywords": [
     "bb",
     "bb-plugin",
@@ -12,21 +12,22 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "bb": ">=0.43",
-    "bbPluginSdk": ">=0.4.87"
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "ChatGPT Skin",
-    "description": "Reproduces the ChatGPT desktop app's look: its surface ramp, text ladder, accent, and the hover/active/focus/disabled states of its buttons, menus, tooltips, and switches.",
+    "description": "Reproduces the ChatGPT desktop app's look with all 29 official theme presets, 8 ChatGPT accents, contrast tuning, and a custom theme studio.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
+    "app": "./app.tsx",
     "themes": [
       {
         "id": "chatgpt",
         "name": "ChatGPT",
-        "description": "ChatGPT desktop palette: its surface ramp, text ladder, accent, superellipse corners, and the hover/active/focus/disabled states of its buttons, menus, tooltips and switches. Light and dark.",
+        "description": "ChatGPT desktop palette: 29 official presets, 8 accents, superellipse corners, and live custom theme overrides. Light and dark.",
         "css": "./themes/chatgpt.css",
         "codeTheme": {
           "dark": "./themes/chatgpt-code-dark.json",
@@ -40,26 +41,48 @@
     "category": "themes-and-appearance"
   },
   "files": [
-    "dist/server.js",
-    "dist/server.meta.json",
+    "dist/",
     "themes/",
     "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "lib/",
+    "server/",
     "README.md",
+    "PLUGIN_OVERVIEW.md",
     "SELECTOR_AUDIT.md",
     "scripts/",
     "test/",
-    "server.ts"
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json"
   ],
-  "dependencies": {},
+  "dependencies": {
+    "@radix-ui/react-dialog": "^1.1.14",
+    "@radix-ui/react-label": "^2.1.7",
+    "@radix-ui/react-separator": "^1.1.7",
+    "@radix-ui/react-slider": "^1.3.5",
+    "@radix-ui/react-slot": "^1.2.3",
+    "@radix-ui/react-tabs": "^1.1.12",
+    "@radix-ui/react-tooltip": "^1.2.7",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.3.1",
+    "zod": "^4.3.6"
+  },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.5.9",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
-    "typescript": "^5.7.0"
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.8.3"
   },
   "scripts": {
     "audit:source": "node scripts/audit-bb-source.mjs",
     "build": "bb plugin build",
-    "test": "node --test test/*.test.mjs"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.mjs test/*.test.ts"
   }
 }

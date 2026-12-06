@@ -295,9 +295,15 @@ test("floating dialog rules exclude ImageLightbox, CompactSecondaryPanelShelf, a
     css,
     /\[data-bb-portaled-overlay\]\[role="dialog"\]:where\([\s\S]*?:not\(\s*\[data-persistent-drawer-content\]\s*\)[\s\S]*?:not\(\s*\[data-vaul-drawer-direction\]\s*\)[\s\S]*?:not\(\s*\[data-testid="secondary-panel-shelf"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-0"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-y-0"\]\s*\)[\s\S]*?:not\(\s*\[class~="inset-x-0"\]\s*\)/,
   );
+  // Edge Sheet rule must exclude mobile bottom drawers (which also carry role="dialog" + inset-x-0).
   assert.match(
     css,
-    /\[data-bb-portaled-overlay\]\[role="dialog"\]:is\(\s*\[class~="inset-y-0"\],\s*\[class~="inset-x-0"\]\s*\):not\(\[data-testid="secondary-panel-shelf"\]\)/,
+    /\[data-bb-portaled-overlay\]\[role="dialog"\]:is\(\s*\[class~="inset-y-0"\],\s*\[class~="inset-x-0"\]\s*\):not\(\[data-testid="secondary-panel-shelf"\]\):not\(\s*\[data-persistent-drawer-content\]\s*\):not\(\[data-vaul-drawer-direction\]\)/,
+  );
+  // Menus / cmdk nested inside a bottom drawer must not paint a nested floating card/curve.
+  assert.match(
+    css,
+    /\.bb-app-shell\s+:is\(\[data-persistent-drawer-content\],\s*\[data-vaul-drawer-direction\]\)\s+:is\(\[data-radix-menu-content\],\s*\[data-radix-menubar-content\],\s*\[cmdk-root\]\)\s*\{[\s\S]*?border-radius:\s*0\s*!important;[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
   );
 });
 
@@ -355,6 +361,25 @@ test("prompt-stack rule covers both PromptStackCard and rounded-xl queued/edit c
   assert.match(
     css,
     /\.rounded-lg\.border\.border-border\.bg-surface-raised-solid,\s*\.rounded-xl\.bg-surface-raised-solid\.shadow-lift/,
+  );
+});
+
+test("promptbox, prompt-stack cards, and focused inputs draw a single crisp border without double-ring seams", () => {
+  assert.doesNotMatch(css, /inset\s+0\s+0\s+1px\s+0\s+#fff3/);
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\[data-promptbox\]\s*\{[\s\S]*?border:\s*1px\s+solid\s+var\(--chatgpt-elevated-ring\)\s*!important;[\s\S]*?background-clip:\s*padding-box;/,
+  );
+
+  const stackBlock = css.match(
+    /\[data-promptbox-shell\]\s+:is\(\s*\.rounded-lg\.border\.border-border\.bg-surface-raised-solid,[\s\S]*?\)\s*\{([^}]*)\}/,
+  );
+  assert.ok(stackBlock, "prompt-stack rule block not found");
+  assert.doesNotMatch(stackBlock[1], /0\s+0\s+0\s+0\.5px/);
+
+  assert.match(
+    css,
+    /\.bb-app-shell\s+textarea:focus-visible\s*\{\s*border-color:\s*var\(--ring\)\s*!important;\s*box-shadow:\s*none\s*!important;\s*\}/,
   );
 });
 

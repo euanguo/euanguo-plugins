@@ -52,6 +52,7 @@
   --chatgpt-radius-2xl: 1.25rem;
   --chatgpt-radius-3xl: 1.5625rem;
   --chatgpt-overlay-blur: 8px;
+  --chatgpt-composer-blur: 16px;
 
   --radius: 0.625rem;
 
@@ -491,8 +492,9 @@
   border-radius: var(--chatgpt-radius-xl) !important;
 }
 
-/* Menus & Menubar outer padding and un-clipped submenu containers. */
-:is([data-radix-menu-content], [data-radix-menubar-content]) {
+/* Desktop popper menus & Menubar outer padding and un-clipped submenu containers. */
+[data-radix-popper-content-wrapper]
+  > :is([data-radix-menu-content], [data-radix-menubar-content]) {
   padding: 0.25rem !important;
 }
 
@@ -550,11 +552,14 @@
 /* ---- Edge-to-edge Sheets (left/right `inset-y-0`, top/bottom `inset-x-0`) ----
  * Excluded from the rounded floating dialog rule above; explicitly keep sharp
  * edges and an opaque popover surface without affecting the mobile secondary
- * panel shelf (`bg-sidebar`). */
+ * panel shelf (`bg-sidebar`) or mobile bottom drawers (`ResponsiveDrawerShell`
+ * / Vaul `DrawerContent`, which also carry `role="dialog"` + `inset-x-0`). */
 [data-bb-portaled-overlay][role="dialog"]:is(
   [class~="inset-y-0"],
   [class~="inset-x-0"]
-):not([data-testid="secondary-panel-shelf"]) {
+):not([data-testid="secondary-panel-shelf"]):not(
+  [data-persistent-drawer-content]
+):not([data-vaul-drawer-direction]) {
   border-radius: 0 !important;
   background-color: var(--popover) !important;
   backdrop-filter: none;
@@ -573,6 +578,7 @@
   border-radius: var(--chatgpt-radius-2xl) !important;
   border: 1px solid var(--chatgpt-elevated-ring) !important;
   background-color: var(--popover) !important;
+  background-clip: padding-box;
   color: var(--popover-foreground) !important;
   box-shadow: none !important;
 }
@@ -612,18 +618,22 @@
   flex: 0 0 auto !important;
 }
 
-/* ---- Composer card (PromptBox) ---------------------------------------- */
+/* ---- Composer card (PromptBox) ----------------------------------------
+ * Single crisp hairline border with `background-clip: padding-box` so semi-
+ * transparent backgrounds never bleed under a transparent border and produce
+ * a double-ring edge on Retina / mobile screens. */
 .bb-app-shell [data-promptbox] {
-  border-color: transparent !important;
+  border: 1px solid var(--chatgpt-elevated-ring) !important;
   border-radius: var(--chatgpt-radius-3xl) !important;
   background-color: var(--chatgpt-composer) !important;
-  backdrop-filter: blur(16px);
-  box-shadow: 0 0 0 1px #0000000a, 0 2px 8px 0 #0000000a,
-    0 4px 80px 8px #00000006 !important;
+  background-clip: padding-box;
+  backdrop-filter: blur(var(--chatgpt-composer-blur, 16px));
+  box-shadow: 0 2px 8px 0 rgba(0, 0, 0, 0.04),
+    0 4px 40px 4px rgba(0, 0, 0, 0.03) !important;
 }
 
 .dark .bb-app-shell [data-promptbox] {
-  box-shadow: inset 0 0 1px 0 #fff3 !important;
+  box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.28) !important;
 }
 
 /* ---- Composer option chips (inside `[data-promptbox]` & `[data-new-thread-footer]`) ----
@@ -924,9 +934,9 @@
     .rounded-xl.bg-surface-raised-solid.shadow-lift
   ) {
   background-color: var(--chatgpt-elevated) !important;
-  border-color: var(--chatgpt-elevated-ring) !important;
-  box-shadow: 0 0 0 0.5px var(--chatgpt-elevated-ring),
-    var(--chatgpt-elevated-shadow) !important;
+  background-clip: padding-box;
+  border: 1px solid var(--chatgpt-elevated-ring) !important;
+  box-shadow: var(--chatgpt-elevated-shadow) !important;
   backdrop-filter: blur(var(--chatgpt-overlay-blur));
 }
 
@@ -997,8 +1007,8 @@
     [type="file"]
   ):not([type="search"]):not([role="combobox"]):not([cmdk-input]):focus-visible,
 .bb-app-shell textarea:focus-visible {
-  border-color: transparent !important;
-  box-shadow: 0 0 0 1px var(--ring) !important;
+  border-color: var(--ring) !important;
+  box-shadow: none !important;
 }
 
 .bb-app-shell button[class~="border-border/60"][class~="bg-card"] {
@@ -1121,12 +1131,28 @@
   border-radius: var(--chatgpt-radius-md) !important;
 }
 
-/* Avoid double frosted backgrounds when a Dialog or Popover wraps `cmdk`. */
-[data-bb-portaled-overlay]:has(> [cmdk-root]),
+/* Avoid double frosted backgrounds when a centered Dialog or Popover wraps
+ * `cmdk` (bottom drawers keep their own surface while inner `cmdk` resets below). */
+[data-bb-portaled-overlay]:not([data-persistent-drawer-content]):not(
+  [data-vaul-drawer-direction]
+):has(> [cmdk-root]),
 .bb-app-shell [data-radix-popper-content-wrapper] > :has(> [cmdk-root]) {
   background-color: transparent !important;
   box-shadow: none !important;
   backdrop-filter: none;
+}
+
+/* Content nested inside a mobile bottom drawer (`ResponsiveDrawerShell` or Vaul
+ * `DrawerContent`) shares the drawer's own 20px top-rounded surface; never paint
+ * a second floating card, 20px curve, or ring border inside the drawer. */
+.bb-app-shell
+  :is([data-persistent-drawer-content], [data-vaul-drawer-direction])
+  :is([data-radix-menu-content], [data-radix-menubar-content], [cmdk-root]) {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
 }
 
 .bb-app-shell
