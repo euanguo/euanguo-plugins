@@ -109,6 +109,8 @@ describe("feature Park and Wake lifecycle", () => {
       getCached: (): FeatureSnapshot => ({
         features: store.list(),
         adoptions: { env_adopted: "f_active" },
+        threadLinks: {},
+        dispatchPolicies: {},
         members: [],
         refLinks: [],
         homeProjects: {},
@@ -119,6 +121,8 @@ describe("feature Park and Wake lifecycle", () => {
       refresh: async () => ({
         features: store.list(),
         adoptions: { env_adopted: "f_active" },
+        threadLinks: {},
+        dispatchPolicies: {},
         members: [],
         refLinks: [],
         homeProjects: {},

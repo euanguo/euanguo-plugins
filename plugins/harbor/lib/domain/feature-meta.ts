@@ -46,6 +46,7 @@ import type {
   DecisionStatus,
   FeatureBrief,
   FeatureDecision,
+  FeatureDispatchPolicy,
   FeatureMeta,
   FeatureMetaSummary,
   FeatureRef,
@@ -74,6 +75,7 @@ export {
   type DecisionStatus,
   type FeatureBrief,
   type FeatureDecision,
+  type FeatureDispatchPolicy,
   type FeatureMeta,
   type FeatureMetaSummary,
   type FeatureRef,
@@ -100,6 +102,67 @@ export const EMPTY_BRIEF: FeatureBrief = {
   blockers: [],
   updatedAt: null,
 };
+
+export const EMPTY_DISPATCH_POLICY: FeatureDispatchPolicy = {
+  defaultProvider: null,
+  defaultModel: null,
+  defaultReasoning: null,
+  autoAttachBrief: true,
+  updatedAt: null,
+};
+
+export function readDispatchPolicyInput(input: {
+  readonly defaultProvider?: unknown;
+  readonly defaultModel?: unknown;
+  readonly defaultReasoning?: unknown;
+  readonly autoAttachBrief?: unknown;
+}): Omit<FeatureDispatchPolicy, "updatedAt"> {
+  const cleanOpt = (value: unknown, max: number): string | null => {
+    const cleaned = cleanText(value, max).replace(/\s+/gu, " ");
+    return cleaned.length > 0 ? cleaned : null;
+  };
+  return {
+    defaultProvider: cleanOpt(input.defaultProvider, 120),
+    defaultModel: cleanOpt(input.defaultModel, 200),
+    defaultReasoning: cleanOpt(input.defaultReasoning, 60),
+    autoAttachBrief:
+      typeof input.autoAttachBrief === "boolean" ? input.autoAttachBrief : true,
+  };
+}
+
+/**
+ * Compact context prelude prepended when dispatching a thread into a feature
+ * with `attachBrief` enabled. Bounded tightly so child threads stay aligned
+ * with the feature's goal and confirmed decisions without bloating context.
+ */
+export function buildDispatchBriefPrelude(input: {
+  readonly featureName: string;
+  readonly brief: FeatureBrief;
+  readonly decisions: readonly FeatureDecision[];
+}): string | null {
+  const lines: string[] = [];
+  const goal = input.brief.goal.trim();
+  if (goal.length > 0) {
+    lines.push(`Goal: ${goal.slice(0, 260)}`);
+  }
+  const acceptance = input.brief.acceptance.trim();
+  if (acceptance.length > 0) {
+    lines.push(`Acceptance: ${acceptance.slice(0, 200)}`);
+  }
+  if (input.brief.blockers.length > 0) {
+    lines.push(`Blockers: ${input.brief.blockers.slice(0, 3).join("; ").slice(0, 180)}`);
+  }
+  const confirmed = activeDecisions(input.decisions).slice(-4);
+  if (confirmed.length > 0) {
+    const summary = confirmed
+      .map((d) => `#${d.seq} ${d.title}: ${d.choice}`)
+      .join(" | ")
+      .slice(0, 280);
+    lines.push(`Confirmed decisions: ${summary}`);
+  }
+  if (lines.length === 0) return null;
+  return [`[Feature: ${input.featureName}]`, ...lines].join("\n").slice(0, 900);
+}
 
 export const EMPTY_META_SUMMARY: FeatureMetaSummary = {
   decisionCount: 0,

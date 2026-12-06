@@ -266,6 +266,10 @@ export const ThreadCard = memo(function ThreadCard({
     thread.environment?.workspaceDisplayKind === "managed-worktree" ||
     thread.environment?.workspaceDisplayKind === "unmanaged-worktree";
   const branchName = thread.environment?.branchName ?? null;
+  const linkedFeature = (() => {
+    const info = treeActions.threadFeatureLink?.(thread) ?? null;
+    return info?.kind === "linked" ? info : null;
+  })();
 
   const slots: ThreadRowTokenSlots = {
     status: selectionMode ? null : (
@@ -306,18 +310,51 @@ export const ThreadCard = memo(function ThreadCard({
           <PinButton pinned={thread.isPinned} onToggle={togglePin} />
         </span>
       ) : null,
-    title: (
-      <span
-        title={title}
-        className={cn(
-          "block text-sm",
-          titleWrap ? "line-clamp-2 break-words leading-snug" : "truncate",
-          familyTitleClass(familyState.kind),
-        )}
-      >
-        {title}
-      </span>
-    ),
+    title:
+      linkedFeature === null ? (
+        <span
+          title={title}
+          className={cn(
+            "block text-sm",
+            titleWrap ? "line-clamp-2 break-words leading-snug" : "truncate",
+            familyTitleClass(familyState.kind),
+          )}
+        >
+          {title}
+        </span>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            title={title}
+            className={cn(
+              "min-w-0 flex-1 text-sm",
+              titleWrap ? "line-clamp-2 break-words leading-snug" : "truncate",
+              familyTitleClass(familyState.kind),
+            )}
+          >
+            {title}
+          </span>
+          <button
+            type="button"
+            data-harbor-linked-feature={linkedFeature.id}
+            title={`Linked to Feature "${linkedFeature.name}" — open Feature Hub`}
+            disabled={selectionMode}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              treeActions.onOpenFeatureHub?.(linkedFeature.id, "threads");
+            }}
+            className={cn(
+              interactiveTokenClass,
+              "inline-flex max-w-[6.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0 text-[10px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-state-hover hover:text-foreground",
+              selectionMode && "pointer-events-none opacity-40",
+            )}
+          >
+            <Icon name="Layers" className="size-2.5 shrink-0" aria-hidden />
+            <span className="truncate">{linkedFeature.name}</span>
+          </button>
+        </span>
+      ),
     time: showRootTime ? (
       <span data-harbor-root-time="" className="flex h-4 shrink-0 items-center whitespace-nowrap">
         <StatusOrTime

@@ -22,6 +22,7 @@ import {
   isFeatureRoot,
   type Feature,
 } from "@/lib/domain/features";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
 import { featureOpenTarget } from "@/lib/domain/feature-view";
 import { threadFamilies } from "@/lib/domain/inbox";
 import { rollupThreads } from "@/lib/domain/rollup";
@@ -166,7 +167,9 @@ export function useFeatureSurface(input: {
           : (featureWorkspaces.find((ws) => isFeatureRoot(feature, ws.path)) ?? null);
       const liveThreads = threads.filter(
         (thread) =>
-          !thread.isArchived && workspaceIndex.workspaceOfThread(thread)?.featureId === featureId,
+          !thread.isArchived &&
+          (workspaceIndex.workspaceOfThread(thread)?.featureId === featureId ||
+            api.threadLinks[thread.id] === featureId),
       );
       const families = threadFamilies(liveThreads, () => featureId);
       const rootFamilies = families.filter((family) => {
@@ -194,7 +197,7 @@ export function useFeatureSurface(input: {
         lastActiveThreadId,
       });
     },
-    [api.byId, now, threads, workspaceIndex],
+    [api.byId, api.threadLinks, now, threads, workspaceIndex],
   );
 
   const openFeature = useCallback(
@@ -260,27 +263,33 @@ export function useFeatureSurface(input: {
   const openHub = useCallback(
     (
       featureId: string,
-      section: FeatureHubSection = "overview",
+      section?: FeatureHubSection,
       directory: string | null = null,
     ) => {
+      const target = resolveFeatureTarget(featureId);
+      const resolvedSection: FeatureHubSection =
+        section ??
+        resolveDefaultHubSection({
+          draftCount: api.metaOf(featureId).draftCount,
+          threadCount: target.kind === "thread" ? 1 : 0,
+        });
       if (activeFeatureId === featureId) {
         setPendingHubOpen(null);
         const accepted = panel.openTab({
           tab: FEATURE_HUB_TAB_REF,
-          target: { section, directory },
+          target: { section: resolvedSection, directory },
         });
         if (!accepted) {
-          openDialog({ kind: "hub", featureId, section, directory });
+          openDialog({ kind: "hub", featureId, section: resolvedSection, directory });
         }
         return;
       }
 
-      const target = resolveFeatureTarget(featureId);
       if (target.kind === "thread") {
         setPendingHubOpen({
           featureId,
           threadId: target.threadId,
-          section,
+          section: resolvedSection,
           directory,
         });
         openThread(target.threadId);
@@ -289,9 +298,9 @@ export function useFeatureSurface(input: {
       }
 
       setPendingHubOpen(null);
-      openDialog({ kind: "hub", featureId, section, directory });
+      openDialog({ kind: "hub", featureId, section: resolvedSection, directory });
     },
-    [activeFeatureId, onNavigate, openDialog, openThread, panel, resolveFeatureTarget],
+    [activeFeatureId, api, onNavigate, openDialog, openThread, panel, resolveFeatureTarget],
   );
 
   const workspaceHandlers: Pick<
@@ -300,6 +309,9 @@ export function useFeatureSurface(input: {
     | "onRevealFeature"
     | "onAdoptWorkspace"
     | "adoptableFeatures"
+    | "threadFeatureLink"
+    | "onLinkThreadToFeature"
+    | "onOpenFeatureHub"
     | "onPromoteWorkspace"
     | "onActivateOrphanWorktree"
   > = useMemo(
@@ -324,6 +336,56 @@ export function useFeatureSurface(input: {
         id: feature.id,
         name: feature.name,
       })),
+      threadFeatureLink: (thread) => {
+        const ownedId = workspaceIndex.workspaceOfThread(thread)?.featureId ?? null;
+        if (ownedId !== null) {
+          const owned = active.find((feature) => feature.id === ownedId);
+          if (owned !== undefined) {
+            return { kind: "owned", id: owned.id, name: owned.name };
+          }
+        }
+        const linkedId = api.threadLinks[thread.id];
+        if (linkedId !== undefined) {
+          const linked = active.find((feature) => feature.id === linkedId);
+          if (linked !== undefined) {
+            return { kind: "linked", id: linked.id, name: linked.name };
+          }
+        }
+        return null;
+      },
+      onLinkThreadToFeature: (threadId, featureId) => {
+        if (featureId === null) {
+          void api
+            .unlinkThread(threadId)
+            .then(() => toast.success("Unlinked thread from feature."))
+            .catch((error: unknown) =>
+              toast.error(
+                error instanceof Error ? error.message : "Could not unlink thread.",
+              ),
+            );
+          return;
+        }
+        const targetFeature = active.find((feature) => feature.id === featureId);
+        void api
+          .linkThread(threadId, featureId)
+          .then((ok) => {
+            if (ok) {
+              toast.success(
+                targetFeature
+                  ? `Linked thread to ${targetFeature.name}.`
+                  : "Linked thread to feature.",
+              );
+            } else {
+              toast.error("Could not link thread.");
+            }
+          })
+          .catch((error: unknown) =>
+            toast.error(
+              error instanceof Error ? error.message : "Could not link thread.",
+            ),
+          );
+      },
+      onOpenFeatureHub: (featureId, section) => openHub(featureId, section),
       onPromoteWorkspace: (source) => openDialog({ kind: "promote", ...source }),
       onActivateOrphanWorktree: (target) => {
         void rpc
@@ -342,7 +404,17 @@ export function useFeatureSurface(input: {
           );
       },
     }),
-    [active, adopt, api.adoptions, navigate, openDialog, reveal, rpc],
+    [
+      active,
+      adopt,
+      api,
+      navigate,
+      openDialog,
+      openHub,
+      reveal,
+      rpc,
+      workspaceIndex,
+    ],
   );
 
   const rowActions: FeatureRowActions = useMemo(

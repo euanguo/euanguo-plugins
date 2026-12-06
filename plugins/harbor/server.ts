@@ -74,6 +74,11 @@ const migrations = [
   // Appended: project icons now remember the source file's mtime, so a changed
   // icon replaces its cached bytes instead of being believed forever.
   PROJECT_ICON_MTIME_MIGRATION,
+  // Appended: Space orchestration board — explicit external thread links and
+  // per-feature default dispatch policies.
+  FEATURE_THREAD_LINK_MIGRATION,
+  FEATURE_THREAD_LINK_INDEX_MIGRATION,
+  FEATURE_DISPATCH_POLICY_MIGRATION,
 ];
 
 export const HARBOR_MIGRATIONS: readonly string[] = migrations;
@@ -92,6 +97,11 @@ import {
 } from "./server/workspace-service.ts";
 import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
+import { FEATURE_DISPATCH_POLICY_MIGRATION } from "./lib/stores/feature-meta-store.ts";
+import {
+  FEATURE_THREAD_LINK_INDEX_MIGRATION,
+  FEATURE_THREAD_LINK_MIGRATION,
+} from "./lib/stores/feature-store.ts";
 import { registerStartupPrimeService } from "./server/startup-prime.ts";
 import { wireFeatures } from "./server/feature/wiring.ts";
 import { createAppearanceStore } from "./lib/stores/appearance-store.ts";

@@ -9,6 +9,7 @@ import { threadLinkUrl } from "@/lib/domain/thread-link";
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { RenameDialog } from "@/components/inbox/rename-dialog";
 import { RowMenu, type RowMenuItem } from "@/components/inbox/row-context-menu";
+import { useOptionalTreeActions } from "@/components/inbox/tree-row-handlers-context";
 import { resolveSnoozePresets } from "@/lib/domain/lifecycle";
 import { Modal } from "@/components/ui/modal";
 import { DialogActions } from "@/components/ui/control";
@@ -70,6 +71,7 @@ export function useThreadMenuActions({
   splitAvailable: boolean;
 }): ThreadMenuActions {
   const actions = useThreadActions();
+  const treeActions = useOptionalTreeActions();
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const tomorrow = () => {
@@ -136,6 +138,43 @@ export function useThreadMenuActions({
       onSelect: () => setRenaming(true),
     },
   );
+
+  if (!thread.isArchived && treeActions?.onLinkThreadToFeature) {
+    const linkInfo = treeActions.threadFeatureLink?.(thread) ?? null;
+    if (linkInfo?.kind === "linked") {
+      items.push(
+        {
+          key: "open-linked-feature-hub",
+          icon: "Layers",
+          label: `Open ${linkInfo.name} Hub`,
+          separatorBefore: true,
+          onSelect: () => treeActions.onOpenFeatureHub?.(linkInfo.id, "threads"),
+        },
+        {
+          key: "unlink-feature",
+          icon: "CircleX",
+          label: `Unlink from ${linkInfo.name}`,
+          onSelect: () => treeActions.onLinkThreadToFeature?.(thread.id, null),
+        },
+      );
+    } else if (
+      linkInfo === null &&
+      (treeActions.adoptableFeatures?.length ?? 0) > 0
+    ) {
+      items.push({
+        key: "link-to-feature",
+        icon: "Layers",
+        label: "Link to Feature",
+        separatorBefore: true,
+        choices: (treeActions.adoptableFeatures ?? []).map((feature) => ({
+          key: feature.id,
+          icon: "Layers" as const,
+          label: feature.name,
+          onSelect: () => treeActions.onLinkThreadToFeature?.(thread.id, feature.id),
+        })),
+      });
+    }
+  }
 
   if (canPark) {
     items.push(

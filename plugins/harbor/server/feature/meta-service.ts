@@ -16,11 +16,13 @@
 import {
   readBriefInput,
   readDecisionInput,
+  readDispatchPolicyInput,
   readRefInput,
   type DecisionAuthor,
   type DecisionStatus,
   type FeatureBrief,
   type FeatureDecision,
+  type FeatureDispatchPolicy,
   type FeatureMeta,
   type FeatureMetaSummary,
   type FeatureRef,
@@ -42,11 +44,20 @@ export interface FeatureMetaServiceDeps {
   readonly publish: () => void;
   /** Update the sidebar's counts without a host scan. */
   readonly setSummary: (featureId: string, summary: FeatureMetaSummary) => void;
+  /** Update the cached dispatch policy map without a host scan. */
+  readonly setPolicyCache?: (featureId: string, policy: FeatureDispatchPolicy) => void;
 }
 
 export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
-  const { metaStore, findFeature, membersOf, writeContext, publish, setSummary } =
-    deps;
+  const {
+    metaStore,
+    findFeature,
+    membersOf,
+    writeContext,
+    publish,
+    setSummary,
+    setPolicyCache,
+  } = deps;
 
   const afterWrite = async (featureId: string): Promise<void> => {
     const feature = findFeature(featureId);
@@ -168,9 +179,31 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
     return removed;
   };
 
+  const dispatchPolicy = (featureId: string): FeatureDispatchPolicy => {
+    requireFeature(featureId);
+    return metaStore.dispatchPolicy(featureId);
+  };
+
+  const setDispatchPolicy = async (
+    featureId: string,
+    input: Parameters<typeof readDispatchPolicyInput>[0],
+  ): Promise<FeatureDispatchPolicy> => {
+    requireFeature(featureId);
+    const parsed = readDispatchPolicyInput(input);
+    if (!metaStore.setDispatchPolicy(featureId, parsed)) {
+      throw new FeatureMetaError("That dispatch policy could not be saved.");
+    }
+    const saved = metaStore.dispatchPolicy(featureId);
+    setPolicyCache?.(featureId, saved);
+    publish();
+    return saved;
+  };
+
   return {
     meta,
     setBrief,
+    dispatchPolicy,
+    setDispatchPolicy,
     addRef,
     removeRef,
     addDecision,

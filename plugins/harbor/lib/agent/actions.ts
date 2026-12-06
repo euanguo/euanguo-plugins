@@ -35,6 +35,9 @@ export interface SpawnThreadInput {
   /** The calling thread's id, when the new thread should be its worker. */
   readonly parentThreadId?: string;
   readonly environment?: SpawnEnvironment;
+  readonly providerId?: string;
+  readonly model?: string;
+  readonly reasoningLevel?: string;
 }
 
 export interface DeleteThreadsOutcome {

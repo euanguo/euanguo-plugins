@@ -24,6 +24,8 @@ const FEATURE_LIFECYCLE_ACTIONS = [
   "reopen",
   "promote",
   "adopt",
+  "link_thread",
+  "unlink_thread",
   "delete",
 ] as const;
 
@@ -263,7 +265,7 @@ export function registerFeatureCockpitTools(
   registry.register({
     name: "harbor_feature_lifecycle",
     description:
-      "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (atomic/coordinated Feature Info update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, or delete (requires acknowledged: true on second call).",
+      "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (atomic/coordinated Feature Info update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, link_thread/unlink_thread (attach or detach an external thread in the Space board without moving its project), or delete (requires acknowledged: true on second call).",
     parameters: z.object({
       action: z.enum(FEATURE_LIFECYCLE_ACTIONS).describe("The lifecycle action to perform."),
       feature_id: z
@@ -353,6 +355,13 @@ export function registerFeatureCockpitTools(
         .min(1)
         .optional()
         .describe("Environment id (for adopt, or optional for promote)."),
+      thread_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Thread id (for link_thread / unlink_thread; omit to target the current thread).",
+        ),
       reason: z
         .string()
         .trim()
@@ -532,6 +541,33 @@ export function registerFeatureCockpitTools(
           return targetFeatureId === null
             ? `Released ${params.environment_id} from its feature.`
             : `Filed ${params.environment_id} under ${quoteName(targetName ?? targetFeatureId)}.`;
+        }
+
+        case "link_thread": {
+          if (params.feature_id === null) {
+            return "feature_id cannot be null for link_thread.";
+          }
+          if (!port.linkThread) {
+            return "Linking external threads is unavailable in this Harbor runtime.";
+          }
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
+          if ("error" in target) return target.error;
+          const targetThreadId = params.thread_id ?? context.threadId;
+          const linked = await port.linkThread(target.featureId, targetThreadId);
+          return linked
+            ? `Linked thread ${targetThreadId} to ${quoteName(target.name)}.`
+            : `Could not link thread ${targetThreadId} to ${quoteName(target.name)}.`;
+        }
+
+        case "unlink_thread": {
+          if (!port.unlinkThread) {
+            return "Unlinking external threads is unavailable in this Harbor runtime.";
+          }
+          const targetThreadId = params.thread_id ?? context.threadId;
+          const removed = await port.unlinkThread(targetThreadId);
+          return removed
+            ? `Unlinked thread ${targetThreadId} from its feature.`
+            : `Thread ${targetThreadId} was not linked to any feature.`;
         }
 
         case "delete": {

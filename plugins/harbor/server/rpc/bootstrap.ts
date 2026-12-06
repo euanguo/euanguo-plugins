@@ -137,6 +137,8 @@ export function bootstrapHandlers(
               members: snapshot.members,
               refLinks: snapshot.refLinks,
               adoptions: snapshot.adoptions,
+              threadLinks: snapshot.threadLinks,
+              dispatchPolicies: snapshot.dispatchPolicies,
               homeProjects: snapshot.homeProjects,
               featureProjectIds: snapshot.featureProjectIds,
               meta: snapshot.meta,

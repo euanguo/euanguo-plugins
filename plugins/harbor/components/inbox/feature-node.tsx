@@ -37,6 +37,7 @@ import type {
   FeatureNode as FeatureNodeModel,
   FeatureWorkspaceNode,
 } from "@/lib/domain/feature-view";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
 import { visibleRows } from "@/lib/domain/paging";
 import { projectBadgePresentation } from "@/lib/domain/project-colors";
 import { rollupSignalCount } from "@/lib/domain/rollup";
@@ -142,8 +143,10 @@ export const FeatureNode = memo(function FeatureNode({
     (rowIcons.disclosure && hasExpandableChildren);
   const hubAttention =
     node.meta.draftCount > 0 || node.meta.blockerCount > 0;
-  const preferredHubSection: FeatureHubSection =
-    node.meta.draftCount > 0 ? "decisions" : "overview";
+  const preferredHubSection: FeatureHubSection = resolveDefaultHubSection({
+    draftCount: node.meta.draftCount,
+    threadCount: node.threadCount,
+  });
 
   /**
    * Inside a feature, reordering is off. A feature's conversations and

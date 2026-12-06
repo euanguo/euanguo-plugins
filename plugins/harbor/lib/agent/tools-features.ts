@@ -34,6 +34,15 @@ export interface FeatureRepositoryOutcome {
   readonly reason: string | null;
 }
 
+export interface FeatureThreadSummaryRow {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly location: string;
+  readonly origin: "root" | "member" | "adopted" | "linked";
+  readonly parentThreadId: string | null;
+}
+
 export interface FeatureAgentPort {
   readonly locate: (path: string | null) => {
     readonly feature: Feature;
@@ -138,6 +147,14 @@ export interface FeatureAgentPort {
     featureId: string,
     baseBranch?: string | null,
   ) => Promise<FeatureGitSummary>;
+  readonly listFeatureThreads?: (
+    featureId: string,
+  ) => Promise<readonly FeatureThreadSummaryRow[]>;
+  readonly linkedFeatureOfThread?: (
+    threadId: string,
+  ) => { readonly featureId: string; readonly name: string } | null;
+  readonly linkThread?: (featureId: string, threadId: string) => Promise<boolean>;
+  readonly unlinkThread?: (threadId: string) => Promise<boolean>;
 }
 
 export async function resolveFeatureTarget(
@@ -157,13 +174,17 @@ export async function resolveFeatureTarget(
   }
   await port.refresh().catch(() => undefined);
   const located = port.locate(await port.threadPath(threadId));
-  if (located === null) {
-    return {
-      error:
-        "This thread is not running inside a feature folder. Pass feature_id from harbor_feature_list.",
-    };
+  if (located !== null) {
+    return { featureId: located.feature.id, name: located.feature.name };
   }
-  return { featureId: located.feature.id, name: located.feature.name };
+  const linked = port.linkedFeatureOfThread?.(threadId) ?? null;
+  if (linked !== null) {
+    return linked;
+  }
+  return {
+    error:
+      "This thread is not running inside a feature folder. Pass feature_id from harbor_feature_list.",
+  };
 }
 
 async function resolveFeatureProjects(port: FeatureAgentPort, requested: readonly string[]) {
@@ -238,7 +259,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
   registry.register({
     name: "harbor_feature_brief",
     description:
-      "Read a feature's goal, acceptance criteria, open questions, blockers, ticket/document references, and full decision log including drafts. Pass feature_id or omit for this thread's feature.",
+      "Read a feature's goal, acceptance criteria, open questions, blockers, ticket/document references, decision log (including drafts), dispatch defaults, and active Space threads fleet. Pass feature_id or omit for this thread's feature.",
     parameters: z.object({
       feature_id: z
         .string()
@@ -249,7 +270,10 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
     async execute({ feature_id }, context) {
       const target = await resolveFeatureTarget(port, feature_id, context.threadId);
       if ("error" in target) return target.error;
-      return describeMeta(port.meta(target.featureId));
+      const fleet = port.listFeatureThreads
+        ? await port.listFeatureThreads(target.featureId).catch(() => [])
+        : [];
+      return describeMeta(port.meta(target.featureId), fleet);
     },
   });
 
@@ -584,7 +608,10 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
   });
 }
 
-function describeMeta(meta: FeatureMeta): string {
+function describeMeta(
+  meta: FeatureMeta,
+  fleet: readonly FeatureThreadSummaryRow[] = [],
+): string {
   const { brief } = meta;
   const parts: string[] = [];
   const field = (label: string, value: string) =>
@@ -616,6 +643,30 @@ function describeMeta(meta: FeatureMeta): string {
       ? "Decisions: none."
       : `Decisions\n${meta.decisions.map(describeDecision).join("\n")}`,
   );
+  if (meta.dispatchPolicy) {
+    const p = meta.dispatchPolicy;
+    const settings = [
+      p.defaultProvider ? `provider=${p.defaultProvider}` : null,
+      p.defaultModel ? `model=${p.defaultModel}` : null,
+      p.defaultReasoning ? `reasoning=${p.defaultReasoning}` : null,
+      `autoAttachBrief=${p.autoAttachBrief ? "true" : "false"}`,
+    ].filter((entry): entry is string => entry !== null);
+    if (
+      p.defaultProvider !== null ||
+      p.defaultModel !== null ||
+      p.defaultReasoning !== null ||
+      !p.autoAttachBrief
+    ) {
+      parts.push(`Dispatch defaults: ${settings.join(", ")}`);
+    }
+  }
+  if (fleet.length > 0) {
+    const lines = fleet.map((row) => {
+      const parent = row.parentThreadId === null ? "" : ` (parent: ${row.parentThreadId})`;
+      return `- ${row.id} [${row.status}, ${row.location}] ${quoteName(row.title)}${parent}`;
+    });
+    parts.push(`Active threads (${fleet.length})\n${lines.join("\n")}`);
+  }
   return parts.join("\n\n");
 }
 

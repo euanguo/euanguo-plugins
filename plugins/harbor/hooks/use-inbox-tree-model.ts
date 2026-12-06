@@ -220,8 +220,22 @@ export function useInboxTreeModel(input: {
     }
     const thread = threads.find((candidate) => candidate.id === activeThreadId);
     if (thread === undefined) return null;
-    return workspaceIndex.workspaceOfThread(thread)?.featureId ?? null;
-  }, [activeNewChat, activeThreadId, threads, workspaceIndex]);
+    const ownedFeatureId = workspaceIndex.workspaceOfThread(thread)?.featureId ?? null;
+    if (ownedFeatureId !== null) return ownedFeatureId;
+    const linkedFeatureId = sources.featuresApi.threadLinks[thread.id];
+    if (linkedFeatureId !== undefined) {
+      const linked = sources.featuresApi.byId.get(linkedFeatureId);
+      if (linked !== undefined && linked.state !== "archived") return linked.id;
+    }
+    return null;
+  }, [
+    activeNewChat,
+    activeThreadId,
+    sources.featuresApi.byId,
+    sources.featuresApi.threadLinks,
+    threads,
+    workspaceIndex,
+  ]);
 
   const openPullRequestWorkspaceKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -346,6 +360,7 @@ export function useInboxTreeModel(input: {
         showWorkingSection,
         features: sources.featuresApi.features,
         featureAdoptions: sources.featuresApi.adoptions,
+        featureThreadLinks: sources.featuresApi.threadLinks,
         featureMembers: sources.featuresApi.members,
         featureMeta: sources.featuresApi.meta,
         featureProjectIds: sources.featuresApi.featureProjectIds,
@@ -382,6 +397,7 @@ export function useInboxTreeModel(input: {
       workspaceOwnership,
       sources.featuresApi.features,
       sources.featuresApi.adoptions,
+      sources.featuresApi.threadLinks,
       sources.featuresApi.featureProjectIds,
       sources.featuresApi.members,
       sources.featuresApi.meta,

@@ -163,15 +163,18 @@ export function createFeatureRefresher(input: {
       projects: await bb.sdk.projects.list({}).catch(() => []),
       containerPaths,
     });
+    const featureIds = features.map((feature) => feature.id);
     const next: FeatureSnapshot = {
       features,
       adoptions,
+      threadLinks: store.threadLinks(),
+      dispatchPolicies: metaStore.dispatchPolicies(featureIds),
       members,
       refLinks: trackedRefLinks,
       homeProjects,
       featureProjectIds,
       memberScanFailures: [...failedHosts],
-      meta: metaStore.summaries(features.map((feature) => feature.id)),
+      meta: metaStore.summaries(featureIds),
     };
     setCached(next);
     return next;

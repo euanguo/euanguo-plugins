@@ -72,6 +72,11 @@ export function createHarborAgentActions(input: {
           ? {}
           : { parentThreadId: input.parentThreadId }),
         ...(input.environment === undefined ? {} : { environment: input.environment }),
+        ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
+        ...(input.model === undefined ? {} : { model: input.model }),
+        ...(input.reasoningLevel === undefined
+          ? {}
+          : { reasoningLevel: input.reasoningLevel }),
       } as Parameters<typeof bb.sdk.threads.spawn>[0]);
       return spawned.id ?? null;
     },

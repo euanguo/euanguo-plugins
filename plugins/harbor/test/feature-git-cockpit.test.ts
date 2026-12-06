@@ -244,6 +244,8 @@ describe("feature multi-repo Git Cockpit host and service layer", () => {
         getCached: () => ({
           features: store.list(),
           adoptions: {},
+          threadLinks: {},
+          dispatchPolicies: {},
           members: [refMember],
           refLinks: refLinks.list(),
           homeProjects: {},
@@ -339,6 +341,8 @@ describe("feature multi-repo Git Cockpit host and service layer", () => {
       getCached: () => ({
         features: store.list(),
         adoptions: {},
+        threadLinks: {},
+        dispatchPolicies: {},
         members: [refMember],
         refLinks: refLinks.list(),
         homeProjects: {},
@@ -396,6 +400,8 @@ describe("feature multi-repo Git Cockpit host and service layer", () => {
       getCached: () => ({
         features: store.list(),
         adoptions: {},
+        threadLinks: {},
+        dispatchPolicies: {},
         members: [member],
         refLinks: [],
         homeProjects: {},

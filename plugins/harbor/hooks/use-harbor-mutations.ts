@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { useHarborStore } from "@/hooks/use-harbor-store";
 import {
+  EMPTY_DISPATCH_POLICY,
   EMPTY_META_SUMMARY,
   type FeatureBrief,
   type FeatureDecision,
+  type FeatureDispatchPolicy,
   type FeatureMeta,
   type FeatureMetaSummary,
   type FeatureRef,
@@ -332,19 +334,48 @@ export interface PromoteFeatureInput {
   }[];
 }
 
+export interface DispatchPolicyInput {
+  readonly defaultProvider?: string | null;
+  readonly defaultModel?: string | null;
+  readonly defaultReasoning?: string | null;
+  readonly autoAttachBrief?: boolean;
+}
+
+export interface DispatchThreadInput {
+  readonly featureId: string;
+  readonly folder?: string | null;
+  readonly prompt: string;
+  readonly title?: string | null;
+  readonly parentThreadId?: string | null;
+  readonly providerId?: string | null;
+  readonly model?: string | null;
+  readonly reasoningLevel?: string | null;
+  readonly attachBrief?: boolean;
+}
+
 export interface FeaturesApi {
   readonly features: readonly Feature[];
   readonly members: readonly FeatureMember[];
   readonly refLinks: readonly FeatureRefLink[];
   readonly adoptions: FeatureAssignment;
+  readonly threadLinks: Readonly<Record<string, string>>;
+  readonly dispatchPolicies: Readonly<Record<string, FeatureDispatchPolicy>>;
   readonly homeProjects: Readonly<Record<string, string>>;
   readonly featureProjectIds: readonly string[];
   readonly meta: Readonly<Record<string, FeatureMetaSummary>>;
   readonly ready: boolean;
   readonly byId: ReadonlyMap<string, Feature>;
   metaOf: (featureId: string) => FeatureMetaSummary;
+  policyOf: (featureId: string) => FeatureDispatchPolicy;
   getMeta: (featureId: string) => Promise<FeatureMeta>;
   saveBrief: (featureId: string, brief: BriefInput) => Promise<FeatureBrief>;
+  saveDispatchPolicy: (
+    featureId: string,
+    policy: DispatchPolicyInput,
+  ) => Promise<FeatureDispatchPolicy>;
+  linkThread: (threadId: string, featureId: string) => Promise<boolean>;
+  unlinkThread: (threadId: string) => Promise<boolean>;
+  dispatchThread: (input: DispatchThreadInput) => Promise<{ readonly threadId: string }>;
   addRef: (featureId: string, ref: RefInput) => Promise<FeatureRef>;
   removeRef: (featureId: string, refId: string) => Promise<boolean>;
   addDecision: (featureId: string, decision: DecisionInput) => Promise<FeatureDecision>;
@@ -405,6 +436,11 @@ export function useFeatures(): FeaturesApi {
     (featureId: string): FeatureMetaSummary => snapshot.meta[featureId] ?? EMPTY_META_SUMMARY,
     [snapshot.meta],
   );
+  const policyOf = useCallback(
+    (featureId: string): FeatureDispatchPolicy =>
+      snapshot.dispatchPolicies[featureId] ?? EMPTY_DISPATCH_POLICY,
+    [snapshot.dispatchPolicies],
+  );
 
   const actions = useMemo(() => {
     const run = async <T>(
@@ -440,6 +476,35 @@ export function useFeatures(): FeaturesApi {
             blockers: [...brief.blockers],
           },
         }).then((r) => r.brief),
+      saveDispatchPolicy: (featureId: string, policy: DispatchPolicyInput) =>
+        meta<{ policy: FeatureDispatchPolicy }>({
+          action: "setDispatchPolicy",
+          featureId,
+          policy,
+        }).then((r) => r.policy),
+      linkThread: (threadId: string, featureId: string) =>
+        repos<{ ok?: boolean }>(
+          { action: "linkThread", threadId, featureId },
+          okFlag,
+        ).then(okFlag),
+      unlinkThread: (threadId: string) =>
+        repos<{ ok?: boolean }>({ action: "unlinkThread", threadId }, okFlag).then(okFlag),
+      dispatchThread: (input: DispatchThreadInput) =>
+        repos<{ threadId: string }>(
+          {
+            action: "dispatchThread",
+            featureId: input.featureId,
+            folder: input.folder ?? null,
+            prompt: input.prompt,
+            title: input.title ?? null,
+            parentThreadId: input.parentThreadId ?? null,
+            providerId: input.providerId ?? null,
+            model: input.model ?? null,
+            reasoningLevel: input.reasoningLevel ?? null,
+            ...(input.attachBrief === undefined ? {} : { attachBrief: input.attachBrief }),
+          },
+          () => false,
+        ),
       addRef: (featureId: string, ref: RefInput) =>
         meta<{ ref: FeatureRef }>({
           action: "addRef",
@@ -554,7 +619,7 @@ export function useFeatures(): FeaturesApi {
   }, [rpc, refresh]);
 
   return useMemo(
-    () => ({ ...snapshot, byId, metaOf, refresh, ...actions }),
-    [snapshot, byId, metaOf, refresh, actions],
+    () => ({ ...snapshot, byId, metaOf, policyOf, refresh, ...actions }),
+    [snapshot, byId, metaOf, policyOf, refresh, actions],
   );
 }

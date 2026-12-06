@@ -190,6 +190,7 @@ export interface FeatureViewInput {
   readonly members: readonly FeatureMember[];
   readonly workspaceIndex: WorkspaceIndex;
   readonly meta?: Readonly<Record<string, FeatureMetaSummary>>;
+  readonly threadLinks?: Readonly<Record<string, string>>;
   readonly workspaceChanges?: ReadonlyMap<
     string,
     { readonly insertions: number; readonly deletions: number }
@@ -331,12 +332,32 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
     meta.openQuestionCount > 0;
 
   const familiesByKey = new Map<string, ThreadFamily[]>();
+  const linkedThreadsByFeature = new Map<string, PluginSidebarThread[]>();
+  const threadLinks = input.threadLinks ?? {};
   for (const family of families) {
     const workspace = workspaceIndex.workspaceOfThread(family.root);
-    if (workspace === null || !inActiveFeature(workspace, active)) continue;
-    const bucket = familiesByKey.get(workspace.key) ?? [];
-    bucket.push(family);
-    familiesByKey.set(workspace.key, bucket);
+    if (workspace !== null && inActiveFeature(workspace, active)) {
+      const bucket = familiesByKey.get(workspace.key) ?? [];
+      bucket.push(family);
+      familiesByKey.set(workspace.key, bucket);
+      continue;
+    }
+    const familyThreads = [family.root, ...family.children];
+    const rootLinkId = threadLinks[family.root.id];
+    if (rootLinkId !== undefined && active.has(rootLinkId)) {
+      const list = linkedThreadsByFeature.get(rootLinkId) ?? [];
+      list.push(...familyThreads);
+      linkedThreadsByFeature.set(rootLinkId, list);
+      continue;
+    }
+    for (const child of family.children) {
+      const childLinkId = threadLinks[child.id];
+      if (childLinkId !== undefined && active.has(childLinkId)) {
+        const list = linkedThreadsByFeature.get(childLinkId) ?? [];
+        list.push(child);
+        linkedThreadsByFeature.set(childLinkId, list);
+      }
+    }
   }
 
   const workspaceNode = (
@@ -362,7 +383,9 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
     const unfilteredFamilies = inFeature.flatMap(
       (workspace) => familiesByKey.get(workspace.key) ?? [],
     );
-    const unfilteredRollup = rollupThreads(threadsOf(unfilteredFamilies), now);
+    const linkedThreads = linkedThreadsByFeature.get(feature.id) ?? [];
+    const unfilteredThreads = [...threadsOf(unfilteredFamilies), ...linkedThreads];
+    const unfilteredRollup = rollupThreads(unfilteredThreads, now);
 
     if (filter === "needs-you") {
       if (
@@ -375,7 +398,7 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
     } else if (filter === "dirty") {
       if (!inFeature.some(isDirtyWorkspace)) return null;
     } else if (filter === "stale") {
-      if (unfilteredFamilies.length === 0 || unfilteredRollup.kind !== "stale") {
+      if (unfilteredThreads.length === 0 || unfilteredRollup.kind !== "stale") {
         return null;
       }
     }
@@ -438,8 +461,13 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
       ...(root?.families ?? []),
       ...memberRows.flatMap((node) => node.families),
     ];
+    const matchedLinkedThreads =
+      query.length === 0 || featureMatches
+        ? linkedThreads
+        : linkedThreads.filter((thread) => matches(threadTitle(thread)));
+    const allThreads = [...threadsOf(all), ...matchedLinkedThreads];
     const visible =
-      all.length > 0 ||
+      allThreads.length > 0 ||
       memberRows.length > 0 ||
       root !== null ||
       (filter === "all" && (showEmpty || featureMatches)) ||
@@ -452,8 +480,8 @@ export function buildFeatureView(input: FeatureViewInput): FeatureView {
       rootFamilies: root?.families ?? [],
       workspaces: memberRows,
       members: members.filter((member) => member.featureId === feature.id),
-      rollup: rollupThreads(threadsOf(all), now),
-      threadCount: threadsOf(all).length,
+      rollup: rollupThreads(allThreads, now),
+      threadCount: allThreads.length,
     };
   };
 
@@ -583,14 +611,29 @@ export function rollupFeatureFamilies(input: {
   readonly families: readonly ThreadFamily[];
   readonly features: readonly Feature[];
   readonly workspaceIndex: WorkspaceIndex;
+  readonly threadLinks?: Readonly<Record<string, string>>;
   readonly now: number;
 }): StatusRollup {
   const shown = activeFeatureIds(input.features);
-  const threads = input.families
-    .filter((family) =>
-      inActiveFeature(input.workspaceIndex.workspaceOfThread(family.root), shown),
-    )
-    .flatMap((family) => [family.root, ...family.children]);
+  const links = input.threadLinks ?? {};
+  const threads: PluginSidebarThread[] = [];
+  for (const family of input.families) {
+    if (inActiveFeature(input.workspaceIndex.workspaceOfThread(family.root), shown)) {
+      threads.push(family.root, ...family.children);
+      continue;
+    }
+    const rootLinkId = links[family.root.id];
+    if (rootLinkId !== undefined && shown.has(rootLinkId)) {
+      threads.push(family.root, ...family.children);
+      continue;
+    }
+    for (const child of family.children) {
+      const childLinkId = links[child.id];
+      if (childLinkId !== undefined && shown.has(childLinkId)) {
+        threads.push(child);
+      }
+    }
+  }
   return rollupThreads(threads, input.now);
 }
 

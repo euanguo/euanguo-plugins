@@ -167,6 +167,7 @@ export interface InboxViewInput {
   readonly mergeRepos: boolean;
   readonly features: readonly Feature[];
   readonly featureAdoptions: FeatureAssignment;
+  readonly featureThreadLinks?: Readonly<Record<string, string>>;
   readonly featureMembers?: readonly FeatureMember[];
   /** featureId -> what the feature has recorded, as counts. */
   readonly featureMeta?: Readonly<Record<string, FeatureMetaSummary>>;
@@ -377,6 +378,9 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     families: allProjectGroups.flatMap((group) => group.families),
     features,
     workspaceIndex,
+    ...(input.featureThreadLinks === undefined
+      ? {}
+      : { threadLinks: input.featureThreadLinks }),
     now,
   }).kind;
   const featureSummary = {
@@ -453,6 +457,9 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       features,
       members: featureMembers,
       ...(featureMeta === undefined ? {} : { meta: featureMeta }),
+      ...(input.featureThreadLinks === undefined
+        ? {}
+        : { threadLinks: input.featureThreadLinks }),
       ...(workspaceChanges === undefined ? {} : { workspaceChanges }),
       filter: featureFilter,
       ...(input.featureSort === undefined ? {} : { sort: input.featureSort }),

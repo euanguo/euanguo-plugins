@@ -194,18 +194,35 @@ A **feature** is one piece of work across repositories, living in one folder
 whose subfolders are writable worktrees or read-only `ref` symlinks. Switch the
 top **Features | Projects** bar to **Features** to browse Active, Parked, and
 Finished features; clicking a feature or opening **Feature Hub** opens the single
-canonical four-tab cockpit (**Overview**, **Changes**, **Repos**, and
-**Decisions**):
+canonical five-tab Space cockpit (**Threads**, **Overview**, **Changes**,
+**Repos**, and **Decisions**). Opening Feature Hub without an explicit section
+lands on **Decisions** when draft decisions await confirmation, **Threads** when
+the feature already has conversations, or **Overview** when empty:
 
-- **Overview**: requirement (goal, non-goals, acceptance), open questions,
-  blockers, external references (tickets, docs, links), and **Park & Wake**.
+- **Threads**: Space orchestration board across the feature root, writable
+  member worktrees, adopted worktrees, and explicitly linked external threads —
+  with status triage filters (`All`, `Needs you`, `Working`, `Ready`,
+  `Settled`), `Next needs you` jump, **Status / Repo** grouping, stay-and-fan-out
+  **+ Dispatch** composer, **+ Link** external thread picker, live semantic
+  subtitles (pending questions, active TODO steps, or latest assistant note),
+  and bottom **Delivery Pulse**.
+- **Overview**: requirement (goal, non-goals, acceptance), collapsible
+  **Dispatch Defaults** (default provider, model, reasoning level, and
+  auto-attach brief), open questions, blockers, external references (tickets,
+  docs, links), and **Park & Wake**.
 - **Changes**: cross-repo **Delivery Matrix** with writable vs `ref` roles,
+  clickable active-thread badges jumping back into `Threads` filtered by repo,
   dirty/unpushed indicators, batch push for clean ahead repos, and direct handoff
   into BB's native Git diff/commit panel.
-- **Repos**: attach writable repository worktrees or read-only `ref` symlinks,
-  apply/save feature presets, or remove members.
+- **Repos**: attach writable repository worktrees (with 1-click **Dispatch**) or
+  read-only `ref` symlinks, apply/save feature presets, or remove members.
 - **Decisions**: append-only decision log and confirmation of agent-recorded
   drafts.
+
+External threads linked to a feature (from **Threads → + Link** or a thread's
+**Link to Feature** context menu) stay in place under their original project in
+**Projects** with a compact clickable Feature pill, while also surfacing in the
+feature's **Threads** board and attention rollups.
 
 The decision log is append-only. A confirmed decision is never edited; changing
 your mind records a new decision that supersedes the old one, and the old one
@@ -687,16 +704,24 @@ project trees or project `unseen-worktree` diagnostics. The owning project keeps
 one compact reference indicator (`↗ N in features`) linking back to the feature.
 The Features container project is hidden as an ordinary project row.
 
-**Feature Hub** exposes four tabs (**Overview**, **Changes**, **Repos**,
-**Decisions**), with native support for:
+**Feature Hub** exposes five tabs (**Threads**, **Overview**, **Changes**,
+**Repos**, **Decisions**), with native support for:
 
-- **Park & Wake**: Park a waiting feature with an optional reason tag, context
-  note, scheduled `wake_at` timer, or automatic wake on thread activity,
-  without deleting its worktrees or archiving its threads.
+- **Space Orchestration (`Threads`)**: Triage every conversation belonging to a
+  feature (root, member worktrees, adopted worktrees, and linked external
+  threads) by **Status** or **Repo**, jump across `Needs you` threads in one
+  click, fan out parallel worker threads with **+ Dispatch** without losing your
+  place, and inspect the bottom **Delivery Pulse**.
+- **Dispatch Defaults & Park/Wake (`Overview`)**: Configure per-feature default
+  provider/model/reasoning and automatic brief injection for both UI dispatch
+  and `harbor_thread_spawn`, or park a waiting feature with an optional reason
+  tag, context note, scheduled `wake_at` timer, or automatic wake on thread
+  activity, without deleting its worktrees or archiving its threads.
 - **Cross-Repo Delivery Matrix (`Changes`)**: View writable vs `[ref]`
-  read-only roles, dirty/untracked file counts, diff deltas, ahead/behind counts,
-  push one clean ahead repository or batch-push all clean ahead repositories, and
-  jump straight to each repo's thread/BB native Git view for diffs and commits.
+  read-only roles, per-repo active thread badges linking to `Threads`,
+  dirty/untracked file counts, diff deltas, ahead/behind counts, push one clean
+  ahead repository or batch-push all clean ahead repositories, and jump straight
+  to each repo's thread/BB native Git view for diffs and commits.
 - **Read-only references & presets (`Repos`)**: Attach reference repositories as
   read-only symlinks (`ref`), save reusable multi-repo feature presets,
   export/import `<slug>.code-workspace` manifests, or promote a single-repo

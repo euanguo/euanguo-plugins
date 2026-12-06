@@ -58,13 +58,28 @@ tab clicks launch optimistic compositor-only Web Animations API keyframes
 immediately and hand off `document.timeline` `startTime` plus per-workspace
 scroll offset across host header remounts.
 
-**Feature Hub** is the single multi-repo workspace cockpit with four tabs:
-**Overview** (brief, external references, park/wake), **Changes** (a
-cross-repo **Delivery Matrix** with repo status, clean-repo batch push, and
-handoff), **Repos** (writable worktrees and read-only `ref` symlinks), and
-**Decisions** (append-only log with draft confirmation). Per-repo staging, diff
-inspection, and commits remain on bb's native git surface rather than being
-reimplemented inside Harbor.
+**Feature Hub** is the single multi-repo Space orchestration cockpit with five
+tabs: **Threads** (Space orchestration board with 4-state triage strip,
+`Next needs you` jump, **Status / Repo** lane grouping, inline stay-and-fan-out
+**+ Dispatch**, external thread **+ Link**, live semantic subtitles, and bottom
+**Delivery Pulse**), **Overview** (brief, **Dispatch Defaults**, external
+references, park/wake), **Changes** (a cross-repo **Delivery Matrix** with repo
+status, active thread badges linking back to `Threads`, clean-repo batch push,
+and handoff), **Repos** (writable worktrees with quick **Dispatch** trigger and
+read-only `ref` symlinks), and **Decisions** (append-only log with draft
+confirmation). Opening Feature Hub without an explicit section lands on
+**Decisions** when unconfirmed drafts wait, else **Threads** when the feature
+has conversations, else **Overview**. Per-repo staging, diff inspection, and
+commits remain on bb's native git surface rather than being reimplemented inside
+Harbor.
+
+External threads linked via `feature_thread_links` stay in place inside the
+**Projects** tree (preserving Filesystem derived ownership) with a lightweight
+Feature pill linking to Feature Hub, while appearing on the feature's **Threads**
+board (`Linked · <project>` chip with 1-click unlink) and rolling up into the
+feature's attention counts. Per-feature dispatch defaults
+(`feature_dispatch_policies`: default provider, model, reasoning level, and
+`autoAttachBrief`) apply to both UI `+ Dispatch` and `harbor_thread_spawn`.
 
 Inside the **Features** surface, Feature rows represent the orchestrator root
 folder rather than repeating it as a synthetic child row: clicking any Active or
@@ -168,12 +183,15 @@ defaulting to **`read-only`**:
 - **`off`**: registers zero active session tools, injects zero skills, and
   contributes `null` system instructions.
 - **`read-only`** *(default)*: exposes only read-only inspection tools
-  (`harbor_sidebar_map`, `harbor_feature_list`, plus `harbor_feature_brief` and
-  `harbor_feature_git_status` inside feature folders) with compact sidebar
-  context kept under 1,000 tokens.
+  (`harbor_sidebar_map`, `harbor_feature_list`, plus `harbor_feature_brief` —
+  including dispatch defaults and active Space thread fleet — and
+  `harbor_feature_git_status` inside feature folders or linked threads) with
+  compact sidebar context kept under 1,000 tokens.
 - **`full`**: enables all 10 consolidated Harbor tools, adding
-  `harbor_feature_meta`, `harbor_feature_repos`, `harbor_feature_lifecycle`,
-  `harbor_sidebar_organize`, `harbor_thread_spawn`, and `harbor_admin_delete`.
+  `harbor_feature_meta`, `harbor_feature_repos`, `harbor_feature_lifecycle`
+  (including `link_thread` / `unlink_thread`), `harbor_sidebar_organize`,
+  `harbor_thread_spawn` (inheriting per-feature dispatch defaults and optional
+  brief prelude), and `harbor_admin_delete`.
 
 A single canonical table (`lib/domain/agent-access.ts`) drives tool visibility
 in `bb.agents.configure`, runtime execution gating in `registerTool`, and the

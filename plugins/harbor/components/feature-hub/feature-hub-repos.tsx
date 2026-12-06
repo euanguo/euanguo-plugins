@@ -32,6 +32,7 @@ export function FeatureHubRepos({
   gitSummary,
   api,
   requestedDirectory,
+  onDispatchInRepo,
   onMutated,
 }: {
   readonly feature: Feature;
@@ -39,6 +40,7 @@ export function FeatureHubRepos({
   readonly gitSummary?: FeatureGitSummary | null;
   readonly api: FeaturesApi;
   readonly requestedDirectory?: { readonly directory: string; readonly seq: number } | string;
+  readonly onDispatchInRepo?: (directory: string) => void;
   readonly onMutated?: () => void;
 }) {
   const sdk = useSdk();
@@ -413,6 +415,18 @@ export function FeatureHubRepos({
                         >
                           <Icon name="GitBranch" className="mr-1 size-3" aria-hidden />
                           Init worktree
+                        </Button>
+                      ) : null}
+                      {!isRef && !isSub && onDispatchInRepo ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-2xs"
+                          disabled={busy}
+                          onClick={() => onDispatchInRepo(member.directory)}
+                        >
+                          <Icon name="Plus" className="mr-1 size-3" aria-hidden />
+                          Dispatch
                         </Button>
                       ) : null}
                       {!isRef && !isSub ? (

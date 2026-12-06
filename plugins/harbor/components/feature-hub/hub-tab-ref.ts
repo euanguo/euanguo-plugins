@@ -7,6 +7,7 @@ import {
 export const FEATURE_HUB_TAB_ID = "feature-hub";
 
 export type FeatureHubSection =
+  | "threads"
   | "overview"
   | "changes"
   | "repos"
@@ -43,7 +44,13 @@ export function hubDirectoryForWorkspace(input: {
   return base.length > 0 ? base : input.label;
 }
 
-const SECTIONS = new Set<string>(["overview", "changes", "repos", "decisions"]);
+const SECTIONS = new Set<string>([
+  "threads",
+  "overview",
+  "changes",
+  "repos",
+  "decisions",
+]);
 
 /** Normalizes an optional Hub section with an explicit fallback. */
 export function resolveHubSection(
@@ -95,10 +102,12 @@ export const FEATURE_HUB_TAB_REF = {
  * environment path or adopted worktree assignment.
  */
 export function resolveThreadFeature(input: {
+  readonly threadId?: string | null;
   readonly environmentId: string | null;
   readonly environmentPath: string | null;
   readonly features: readonly Feature[];
   readonly adoptions: FeatureAssignment;
+  readonly threadLinks?: Readonly<Record<string, string>>;
 }): Feature | null {
   const candidates = input.features.filter(
     (feature) => feature.state !== "archived",
@@ -110,7 +119,18 @@ export function resolveThreadFeature(input: {
   if (input.environmentId !== null) {
     const adoptedId = input.adoptions[input.environmentId];
     if (adoptedId !== undefined) {
-      return candidates.find((feature) => feature.id === adoptedId) ?? null;
+      const adopted = candidates.find((feature) => feature.id === adoptedId);
+      if (adopted !== undefined) return adopted;
+    }
+  }
+  if (
+    input.threadId !== undefined &&
+    input.threadId !== null &&
+    input.threadLinks !== undefined
+  ) {
+    const linkedId = input.threadLinks[input.threadId];
+    if (linkedId !== undefined) {
+      return candidates.find((feature) => feature.id === linkedId) ?? null;
     }
   }
   return null;

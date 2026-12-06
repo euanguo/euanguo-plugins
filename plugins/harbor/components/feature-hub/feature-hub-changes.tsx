@@ -23,6 +23,7 @@ import {
   type FeatureGitSummary,
   type FeatureRepoGitStatus,
 } from "@/lib/domain/feature-git";
+import type { SpaceRepoThreadSummary } from "@/lib/domain/feature-space-board";
 import { findDiffTabKey } from "@/lib/domain/workspace-tabs";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 
@@ -35,6 +36,8 @@ export function FeatureHubChanges({
   active = true,
   onRefreshStatus,
   requestedDirectory,
+  activeCountByDirectory,
+  onOpenThreadsForRepo,
   onOpenRepos,
   onClose,
 }: {
@@ -44,6 +47,8 @@ export function FeatureHubChanges({
   readonly active?: boolean;
   readonly onRefreshStatus: () => void;
   readonly requestedDirectory?: { readonly directory: string; readonly seq: number } | string;
+  readonly activeCountByDirectory?: ReadonlyMap<string, SpaceRepoThreadSummary>;
+  readonly onOpenThreadsForRepo?: (directory: string) => void;
   readonly onOpenRepos?: (directory: string) => void;
   readonly onClose?: () => void;
 }) {
@@ -201,12 +206,16 @@ export function FeatureHubChanges({
                 key={repo.directory}
                 repo={repo}
                 pullRequest={targets.get(repo.directory)?.pullRequest ?? null}
+                activeThreads={activeCountByDirectory?.get(repo.directory)}
                 isSelected={selectedDir === repo.directory}
                 pushing={mutations.pushRepo.isPending || batchPushing}
                 onToggleInspect={() => setSelectedDir(selectedDir === repo.directory ? null : repo.directory)}
                 onPush={() => handlePushRepo(repo.directory)}
                 onOpenDiffAndCommit={() => handleOpenDiffAndCommit(repo)}
                 onOpenPr={(url) => navigate.openUrl(url)}
+                onFilterThreads={
+                  onOpenThreadsForRepo ? () => onOpenThreadsForRepo(repo.directory) : undefined
+                }
               />
             ))}
           </tbody>

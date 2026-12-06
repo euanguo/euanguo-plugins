@@ -16,8 +16,10 @@ import { parseJsonStringArray } from "./sqlite-helpers.ts";
 
 import {
   EMPTY_BRIEF,
+  EMPTY_DISPATCH_POLICY,
   MAX_DECISIONS,
   MAX_REFS,
+  readDispatchPolicyInput,
   summaryOf,
   validDecisionAuthor,
   validDecisionStatus,
@@ -28,6 +30,7 @@ import {
   type DecisionStatus,
   type FeatureBrief,
   type FeatureDecision,
+  type FeatureDispatchPolicy,
   type FeatureMeta,
   type FeatureMetaSummary,
   type FeatureRef,
@@ -78,6 +81,20 @@ export const FEATURE_DECISION_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_de
 
 export const FEATURE_DECISION_INDEX_MIGRATION = `CREATE INDEX IF NOT EXISTS feature_decisions_feature_idx
   ON feature_decisions (feature_id, seq)`;
+
+/**
+ * Default thread-dispatch preferences per feature (provider/model/reasoning and
+ * whether to attach a compact brief prelude). Appended at the end of
+ * `HARBOR_MIGRATIONS` so existing migration indices stay immutable.
+ */
+export const FEATURE_DISPATCH_POLICY_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_dispatch_policies (
+  feature_id        TEXT PRIMARY KEY,
+  default_provider  TEXT,
+  default_model     TEXT,
+  default_reasoning TEXT,
+  auto_attach_brief INTEGER NOT NULL DEFAULT 1,
+  updated_at        INTEGER NOT NULL
+)`;
 
 /** The metadata tables keyed by feature id, for callers that own a transaction. */
 export const FEATURE_META_TABLES = [
@@ -132,9 +149,23 @@ interface DecisionRow {
   created_at: unknown;
 }
 
+interface DispatchPolicyRow {
+  default_provider: unknown;
+  default_model: unknown;
+  default_reasoning: unknown;
+  auto_attach_brief: unknown;
+  updated_at: unknown;
+}
+
 export interface FeatureMetaStore {
   brief(featureId: string): FeatureBrief;
   setBrief(featureId: string, brief: Omit<FeatureBrief, "updatedAt">): boolean;
+  dispatchPolicy(featureId: string): FeatureDispatchPolicy;
+  dispatchPolicies(featureIds: readonly string[]): Record<string, FeatureDispatchPolicy>;
+  setDispatchPolicy(
+    featureId: string,
+    policy: Omit<FeatureDispatchPolicy, "updatedAt">,
+  ): boolean;
   refs(featureId: string): FeatureRef[];
   addRef(featureId: string, input: RefInput): FeatureRef | null;
   removeRef(featureId: string, refId: string): boolean;
@@ -156,6 +187,78 @@ export interface FeatureMetaStore {
 }
 
 export function createFeatureMetaStore(db: Database.Database): FeatureMetaStore {
+  const hasDispatchPolicyTable = (): boolean => {
+    const row = db
+      .prepare(
+        `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'feature_dispatch_policies'`,
+      )
+      .get() as { ok?: unknown } | undefined;
+    return row !== undefined;
+  };
+
+  const dispatchPolicy: FeatureMetaStore["dispatchPolicy"] = (featureId) => {
+    if (!hasDispatchPolicyTable()) return EMPTY_DISPATCH_POLICY;
+    const row = db
+      .prepare(
+        `SELECT default_provider, default_model, default_reasoning, auto_attach_brief, updated_at
+           FROM feature_dispatch_policies WHERE feature_id = ?`,
+      )
+      .get(featureId) as DispatchPolicyRow | undefined;
+    if (row === undefined) return EMPTY_DISPATCH_POLICY;
+    const parsed = readDispatchPolicyInput({
+      defaultProvider: row.default_provider,
+      defaultModel: row.default_model,
+      defaultReasoning: row.default_reasoning,
+      autoAttachBrief: row.auto_attach_brief !== 0,
+    });
+    return {
+      ...parsed,
+      updatedAt:
+        typeof row.updated_at === "number" && Number.isFinite(row.updated_at)
+          ? row.updated_at
+          : null,
+    };
+  };
+
+  const dispatchPolicies: FeatureMetaStore["dispatchPolicies"] = (featureIds) => {
+    const out: Record<string, FeatureDispatchPolicy> = {};
+    if (!hasDispatchPolicyTable()) return out;
+    for (const featureId of featureIds) {
+      const policy = dispatchPolicy(featureId);
+      if (policy.updatedAt !== null) {
+        out[featureId] = policy;
+      }
+    }
+    return out;
+  };
+
+  const setDispatchPolicy: FeatureMetaStore["setDispatchPolicy"] = (
+    featureId,
+    input,
+  ) => {
+    if (featureId.trim().length === 0 || !hasDispatchPolicyTable()) return false;
+    const parsed = readDispatchPolicyInput(input);
+    db.prepare(
+      `INSERT INTO feature_dispatch_policies
+         (feature_id, default_provider, default_model, default_reasoning, auto_attach_brief, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(feature_id) DO UPDATE SET
+         default_provider  = excluded.default_provider,
+         default_model     = excluded.default_model,
+         default_reasoning = excluded.default_reasoning,
+         auto_attach_brief = excluded.auto_attach_brief,
+         updated_at        = excluded.updated_at`,
+    ).run(
+      featureId,
+      parsed.defaultProvider,
+      parsed.defaultModel,
+      parsed.defaultReasoning,
+      parsed.autoAttachBrief ? 1 : 0,
+      Date.now(),
+    );
+    return true;
+  };
+
   const brief = (featureId: string): FeatureBrief => {
     const row = db
       .prepare(
@@ -434,6 +537,7 @@ export function createFeatureMetaStore(db: Database.Database): FeatureMetaStore 
     brief: brief(featureId),
     refs: refs(featureId),
     decisions: decisions(featureId),
+    dispatchPolicy: dispatchPolicy(featureId),
   });
 
   const summary = (featureId: string): FeatureMetaSummary =>
@@ -451,11 +555,19 @@ export function createFeatureMetaStore(db: Database.Database): FeatureMetaStore 
     for (const table of FEATURE_META_TABLES) {
       db.prepare(`DELETE FROM ${table} WHERE feature_id = ?`).run(featureId);
     }
+    if (hasDispatchPolicyTable()) {
+      db.prepare(`DELETE FROM feature_dispatch_policies WHERE feature_id = ?`).run(
+        featureId,
+      );
+    }
   };
 
   return {
     brief,
     setBrief,
+    dispatchPolicy,
+    dispatchPolicies,
+    setDispatchPolicy,
     refs,
     addRef,
     removeRef,

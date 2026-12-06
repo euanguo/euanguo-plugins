@@ -190,10 +190,29 @@ export const featureDecisionSchema = z.object({
 });
 export type FeatureDecision = Readonly<z.infer<typeof featureDecisionSchema>>;
 
+export const featureDispatchPolicySchema = z.object({
+  defaultProvider: z.string().trim().min(1).max(120).nullable(),
+  defaultModel: z.string().trim().min(1).max(200).nullable(),
+  defaultReasoning: z.string().trim().min(1).max(60).nullable(),
+  autoAttachBrief: z.boolean(),
+  updatedAt: z.number().nullable(),
+});
+export type FeatureDispatchPolicy = Readonly<
+  z.infer<typeof featureDispatchPolicySchema>
+>;
+
+export const featureDispatchPolicyInputSchema = z.object({
+  defaultProvider: z.string().trim().max(120).nullable().optional(),
+  defaultModel: z.string().trim().max(200).nullable().optional(),
+  defaultReasoning: z.string().trim().max(60).nullable().optional(),
+  autoAttachBrief: z.boolean().optional(),
+});
+
 export const featureMetaSchema = z.object({
   brief: featureBriefSchema,
   refs: z.array(featureRefSchema).readonly(),
   decisions: z.array(featureDecisionSchema).readonly(),
+  dispatchPolicy: featureDispatchPolicySchema.optional(),
 });
 export type FeatureMeta = Readonly<z.infer<typeof featureMetaSchema>>;
 

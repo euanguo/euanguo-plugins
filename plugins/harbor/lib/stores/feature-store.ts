@@ -103,6 +103,20 @@ export const FEATURE_BRANCH_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_bran
   PRIMARY KEY (feature_id, repository_path, branch)
 )`;
 
+/**
+ * Explicit thread -> feature links for external conversations adopted into a
+ * feature's Space orchestration board without moving their physical checkout.
+ */
+export const FEATURE_THREAD_LINK_MIGRATION = `CREATE TABLE IF NOT EXISTS feature_thread_links (
+  thread_id  TEXT PRIMARY KEY,
+  feature_id TEXT NOT NULL,
+  linked_at  INTEGER NOT NULL,
+  linked_by  TEXT NOT NULL DEFAULT 'user'
+)`;
+
+export const FEATURE_THREAD_LINK_INDEX_MIGRATION = `CREATE INDEX IF NOT EXISTS feature_thread_links_feature_idx
+  ON feature_thread_links (feature_id, linked_at)`;
+
 /** The statements this module owns, in Harbor v1 creation order. */
 export const FEATURE_STORE_MIGRATIONS = [
   FEATURE_MIGRATION,
@@ -132,11 +146,20 @@ interface LabelRow {
   feature_id: unknown;
 }
 
+interface ThreadLinkRow {
+  thread_id: unknown;
+  feature_id: unknown;
+}
+
 export interface FeatureStore {
   list(): Feature[];
   find(featureId: string): Feature | undefined;
   /** environmentId -> featureId, already stripped of deleted features. */
   adoptions(): FeatureAssignment;
+  /** threadId -> featureId for externally linked conversations, stripped of deleted features. */
+  threadLinks(): Readonly<Record<string, string>>;
+  linkThread(threadId: string, featureId: string, linkedBy?: "user" | "agent"): boolean;
+  unlinkThread(threadId: string): boolean;
   create(input: {
     id: string;
     name: string;
@@ -192,8 +215,16 @@ function featuresHasParkColumns(db: Database.Database): boolean {
   return columns.some((column) => column.name === "parked_at");
 }
 
+function dbHasTable(db: Database.Database, tableName: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(tableName) as { ok?: unknown } | undefined;
+  return row !== undefined;
+}
+
 export function createFeatureStore(db: Database.Database): FeatureStore {
   const hasParkColumns = featuresHasParkColumns(db);
+  const hasThreadLinksTable = () => dbHasTable(db, "feature_thread_links");
 
   const readRows = (): FeatureRow[] => {
     return db
@@ -280,6 +311,60 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
       assignment[row.environment_id] = row.feature_id;
     }
     return liveAssignment(assignment, validIds);
+  };
+
+  const threadLinks: FeatureStore["threadLinks"] = () => {
+    if (!hasThreadLinksTable()) return {};
+    const validIds = new Set(
+      list()
+        .filter((feature) => feature.state !== "archived")
+        .map((feature) => feature.id),
+    );
+    const rows = db
+      .prepare(`SELECT thread_id, feature_id FROM feature_thread_links`)
+      .all() as ThreadLinkRow[];
+    const links: Record<string, string> = {};
+    for (const row of rows) {
+      if (typeof row.thread_id !== "string" || row.thread_id.trim().length === 0) {
+        continue;
+      }
+      if (typeof row.feature_id !== "string" || !validIds.has(row.feature_id)) {
+        continue;
+      }
+      links[row.thread_id] = row.feature_id;
+    }
+    return links;
+  };
+
+  const linkThread: FeatureStore["linkThread"] = (
+    threadId,
+    featureId,
+    linkedBy = "user",
+  ) => {
+    const trimmedThread = threadId.trim();
+    if (trimmedThread.length === 0 || !validFeatureId(featureId)) return false;
+    if (!hasThreadLinksTable()) return false;
+    const feature = find(featureId);
+    if (feature === undefined || feature.state === "archived") return false;
+    const source = linkedBy === "agent" ? "agent" : "user";
+    db.prepare(
+      `INSERT INTO feature_thread_links (thread_id, feature_id, linked_at, linked_by)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         feature_id = excluded.feature_id,
+         linked_at = excluded.linked_at,
+         linked_by = excluded.linked_by`,
+    ).run(trimmedThread, featureId, Date.now(), source);
+    return true;
+  };
+
+  const unlinkThread: FeatureStore["unlinkThread"] = (threadId) => {
+    const trimmedThread = threadId.trim();
+    if (trimmedThread.length === 0 || !hasThreadLinksTable()) return false;
+    const result = db
+      .prepare(`DELETE FROM feature_thread_links WHERE thread_id = ?`)
+      .run(trimmedThread);
+    return result.changes > 0;
   };
 
   const create: FeatureStore["create"] = (input) => {
@@ -411,6 +496,11 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
       db.prepare(`DELETE FROM feature_workspace_labels WHERE feature_id = ?`).run(
         featureId,
       );
+      if (hasThreadLinksTable()) {
+        db.prepare(`DELETE FROM feature_thread_links WHERE feature_id = ?`).run(
+          featureId,
+        );
+      }
       db.prepare(`DELETE FROM feature_branches WHERE feature_id = ?`).run(featureId);
       db.prepare(`DELETE FROM features WHERE id = ?`).run(featureId);
     })();
@@ -533,6 +623,9 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     list,
     find,
     adoptions,
+    threadLinks,
+    linkThread,
+    unlinkThread,
     create,
     rename,
     setState,

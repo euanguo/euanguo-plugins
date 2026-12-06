@@ -1,5 +1,6 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
+import type { FeatureHubSection } from "@/components/feature-hub/hub-tab-ref";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import type { LifecycleApi } from "@/hooks/use-harbor-state";
 import type { HostSummary } from "@/lib/domain/host-identity";
@@ -110,6 +111,14 @@ export interface TreeActions {
   readonly onRevealFeature?: (featureId: string) => void;
   readonly onAdoptWorkspace?: (environmentId: string, featureId: string | null) => void;
   readonly adoptableFeatures?: readonly { readonly id: string; readonly name: string }[];
+  /** Resolves whether a thread belongs to an active/parked feature physically or via explicit link. */
+  readonly threadFeatureLink?: (thread: PluginSidebarThread) => {
+    readonly kind: "owned" | "linked";
+    readonly id: string;
+    readonly name: string;
+  } | null;
+  readonly onLinkThreadToFeature?: (threadId: string, featureId: string | null) => void;
+  readonly onOpenFeatureHub?: (featureId: string, section?: FeatureHubSection) => void;
   readonly onPromoteWorkspace?: (input: {
     readonly environmentId: string;
     readonly workspaceLabel: string;

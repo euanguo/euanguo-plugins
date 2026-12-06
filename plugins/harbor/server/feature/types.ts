@@ -1,7 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import type { worktreeDirectoryContract } from "../../host/contract.ts";
-import type { FeatureMetaSummary } from "../../lib/domain/feature-meta.ts";
+import type {
+  FeatureDispatchPolicy,
+  FeatureMetaSummary,
+} from "../../lib/domain/feature-meta.ts";
 import type {
   Feature,
   FeatureAssignment,
@@ -48,6 +51,10 @@ export interface FeatureHost {
 export interface FeatureSnapshot {
   readonly features: readonly Feature[];
   readonly adoptions: FeatureAssignment;
+  /** External threadId -> featureId links for the Feature Space orchestration board. */
+  readonly threadLinks: Readonly<Record<string, string>>;
+  /** Per-feature default thread dispatch policy (only features with saved policies appear). */
+  readonly dispatchPolicies: Readonly<Record<string, FeatureDispatchPolicy>>;
   readonly members: readonly FeatureMember[];
   readonly refLinks: readonly FeatureRefLink[];
   /**

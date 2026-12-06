@@ -9,6 +9,7 @@ import {
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
 import { useFeatureGitStatus } from "@/hooks/use-feature-cockpit";
+import { resolveDefaultHubSection } from "@/lib/domain/feature-space-board";
 
 interface FeatureSummaryViewModel {
   readonly featureLabel: string;
@@ -19,8 +20,9 @@ interface FeatureSummaryViewModel {
 
 function useThreadFeatureSummary(
   environment: ExperimentalThreadContextCardProps["environment"],
+  threadId: string,
 ): FeatureSummaryViewModel | null {
-  const { feature, members } = useThreadFeature(environment);
+  const { feature, members, api } = useThreadFeature(environment, threadId);
   const panel = useAppPanel();
   const gitStatus = useFeatureGitStatus(feature?.id ?? null, {
     enabled: feature !== null,
@@ -45,6 +47,10 @@ function useThreadFeatureSummary(
     (summary.additions > 0 || summary.deletions > 0)
       ? `Open Feature Hub (+${summary.additions} −${summary.deletions})`
       : "Open Feature Hub workbench";
+  const defaultSection = resolveDefaultHubSection({
+    draftCount: api.metaOf(feature.id).draftCount,
+    threadCount: 1,
+  });
 
   return {
     featureLabel,
@@ -53,7 +59,7 @@ function useThreadFeatureSummary(
     openHub: () =>
       panel.openTab({
         tab: FEATURE_HUB_TAB_REF,
-        target: { section: "overview", directory: null },
+        target: { section: defaultSection, directory: null },
       }),
   };
 }
@@ -80,8 +86,9 @@ function FeatureSummaryChip({
 
 export function FeatureContextCardSummaryRow({
   environment,
+  threadId,
 }: ExperimentalThreadContextCardProps) {
-  const summary = useThreadFeatureSummary(environment);
+  const summary = useThreadFeatureSummary(environment, threadId);
   if (summary === null) return null;
 
   return (
@@ -98,8 +105,9 @@ export function FeatureContextCardSummaryRow({
 /** Info tab detail row counterpart to {@link FeatureContextCardSummaryRow}. */
 export function FeatureInfoSummaryRow({
   environment,
+  threadId,
 }: ExperimentalThreadInfoProps) {
-  const summary = useThreadFeatureSummary(environment);
+  const summary = useThreadFeatureSummary(environment, threadId);
   if (summary === null) return null;
 
   return (

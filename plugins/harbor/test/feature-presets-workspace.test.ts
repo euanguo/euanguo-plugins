@@ -120,6 +120,8 @@ describe("feature presets and .code-workspace interoperability", () => {
       getCached: () => ({
         features: [],
         adoptions: {},
+        threadLinks: {},
+        dispatchPolicies: {},
         members: [],
         refLinks: [],
         homeProjects: {},

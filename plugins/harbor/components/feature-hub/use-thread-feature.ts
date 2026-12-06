@@ -7,6 +7,7 @@ import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 
 export function useThreadFeature(
   environment: ExperimentalThreadTabProps["environment"],
+  threadId?: string | null,
 ) {
   const api = useFeatures();
   const index = useWorkspaceIndex();
@@ -21,12 +22,14 @@ export function useThreadFeature(
   const feature = useMemo(
     () =>
       resolveThreadFeature({
+        threadId: threadId ?? null,
         environmentId,
         environmentPath,
         features: api.features,
         adoptions: api.adoptions,
+        threadLinks: api.threadLinks,
       }),
-    [api.adoptions, api.features, environmentId, environmentPath],
+    [api.adoptions, api.features, api.threadLinks, environmentId, environmentPath, threadId],
   );
 
   const members = useMemo(
@@ -56,6 +59,6 @@ export function useThreadFeature(
 }
 
 export function useFeatureHubVisible(props: ExperimentalThreadTabProps): boolean {
-  const { feature } = useThreadFeature(props.environment);
+  const { feature } = useThreadFeature(props.environment, props.threadId);
   return feature !== null;
 }

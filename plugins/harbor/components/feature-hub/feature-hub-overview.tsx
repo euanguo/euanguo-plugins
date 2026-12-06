@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { OverviewBriefSection } from "@/components/feature-hub/overview-brief-section";
+import { OverviewDispatchSection } from "@/components/feature-hub/overview-dispatch-section";
 import { OverviewParkSection } from "@/components/feature-hub/overview-park-section";
 import { OverviewReferencesSection } from "@/components/feature-hub/overview-references-section";
 import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
@@ -96,6 +97,8 @@ export function FeatureHubOverview({
           </div>
         </div>
       </div>
+
+      <OverviewDispatchSection featureId={feature.id} api={api} />
 
       <OverviewBriefSection
         featureId={feature.id}

@@ -56,6 +56,10 @@ export function useTreeActions(): TreeActions {
   return actions;
 }
 
+export function useOptionalTreeActions(): TreeActions | null {
+  return useContext(TreeActionsContext);
+}
+
 export function useTreeLiveState(): TreeLiveState {
   const live = useContext(TreeLiveStateContext);
   if (live === null) {

@@ -13,7 +13,7 @@
 import { APPEARANCE_DEFAULTS, resolveAppearance, type AppearanceValues } from "@/lib/domain/appearance";
 import { DEFAULT_AGENT_ACCESS_TIER, type AgentAccessTier } from "@/lib/domain/agent-access";
 import type { Feature, FeatureAssignment, FeatureMember, FeatureRefLink } from "@/lib/domain/features";
-import type { FeatureMetaSummary } from "@/lib/domain/feature-meta";
+import type { FeatureDispatchPolicy, FeatureMetaSummary } from "@/lib/domain/feature-meta";
 import type { GroupAssignment, ProjectGroup } from "@/lib/domain/groups";
 import { rowsMatch, type ThreadLifecycleRow } from "@/lib/domain/lifecycle";
 import type { ManualOrderMap } from "@/lib/domain/manual-order";
@@ -70,6 +70,8 @@ export interface FeatureStateSlice {
   readonly members: readonly FeatureMember[];
   readonly refLinks: readonly FeatureRefLink[];
   readonly adoptions: FeatureAssignment;
+  readonly threadLinks: Readonly<Record<string, string>>;
+  readonly dispatchPolicies: Readonly<Record<string, FeatureDispatchPolicy>>;
   readonly homeProjects: Readonly<Record<string, string>>;
   readonly featureProjectIds: readonly string[];
   readonly meta: Readonly<Record<string, FeatureMetaSummary>>;
@@ -157,6 +159,8 @@ const EMPTY_FEATURES: FeatureStateSlice = {
   members: [],
   refLinks: [],
   adoptions: {},
+  threadLinks: {},
+  dispatchPolicies: {},
   homeProjects: {},
   featureProjectIds: [],
   meta: {},
@@ -366,8 +370,20 @@ function createHarborStore(): HarborStoreInstance {
         next = { ...next, sidebarPresets: pr.presets, sidebarPresetsReady: true };
       }
       if (data.features !== undefined) {
-        const f = data.features as Omit<FeatureStateSlice, "ready">;
-        next = { ...next, features: { ...f, ready: true } };
+        const f = data.features as Partial<Omit<FeatureStateSlice, "ready">> &
+          Pick<
+            FeatureStateSlice,
+            "features" | "members" | "refLinks" | "adoptions" | "homeProjects" | "featureProjectIds" | "meta"
+          >;
+        next = {
+          ...next,
+          features: {
+            ...f,
+            threadLinks: f.threadLinks ?? {},
+            dispatchPolicies: f.dispatchPolicies ?? {},
+            ready: true,
+          },
+        };
       }
       if (data.nestMigration !== undefined) {
         next = {

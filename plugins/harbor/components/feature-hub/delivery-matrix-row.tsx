@@ -5,6 +5,7 @@ import {
   deliveryRepoReadiness,
   type FeatureRepoGitStatus,
 } from "@/lib/domain/feature-git";
+import type { SpaceRepoThreadSummary } from "@/lib/domain/feature-space-board";
 import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import { cn } from "@/lib/ui/utils";
@@ -12,21 +13,25 @@ import { cn } from "@/lib/ui/utils";
 export function DeliveryMatrixRow({
   repo,
   pullRequest,
+  activeThreads,
   isSelected,
   pushing,
   onToggleInspect,
   onPush,
   onOpenDiffAndCommit,
   onOpenPr,
+  onFilterThreads,
 }: {
   readonly repo: FeatureRepoGitStatus;
   readonly pullRequest: WorkspacePullRequest | null;
+  readonly activeThreads?: SpaceRepoThreadSummary;
   readonly isSelected: boolean;
   readonly pushing: boolean;
   readonly onToggleInspect: () => void;
   readonly onPush: () => void;
   readonly onOpenDiffAndCommit: () => void;
   readonly onOpenPr: (url: string) => void;
+  readonly onFilterThreads?: () => void;
 }) {
   const prView = pullRequest ? pullRequestPresentation(pullRequest) : null;
   const readiness = deliveryRepoReadiness(repo);
@@ -46,21 +51,39 @@ export function DeliveryMatrixRow({
       )}
     >
       <td className="px-3 py-2 align-middle">
-        <button
-          type="button"
-          onClick={onToggleInspect}
-          className="flex items-center gap-1.5 text-left font-medium text-foreground hover:underline"
-        >
-          <Icon
-            name={repo.role === "ref" ? "Link" : "FolderGit"}
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <span className="truncate">{repo.directory}</span>
-          <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
-            {repo.role === "ref" ? "Ref" : repo.role === "submodule" ? "Sub" : "WT"}
-          </span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleInspect}
+            className="flex min-w-0 items-center gap-1.5 text-left font-medium text-foreground hover:underline"
+          >
+            <Icon
+              name={repo.role === "ref" ? "Link" : "FolderGit"}
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <span className="truncate">{repo.directory}</span>
+            <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+              {repo.role === "ref" ? "Ref" : repo.role === "submodule" ? "Sub" : "WT"}
+            </span>
+          </button>
+          {activeThreads && activeThreads.total > 0 && onFilterThreads ? (
+            <button
+              type="button"
+              onClick={onFilterThreads}
+              title={`${activeThreads.total} active thread${activeThreads.total === 1 ? "" : "s"} in ${repo.directory}${activeThreads.needsYou > 0 ? ` (${activeThreads.needsYou} need you)` : activeThreads.working > 0 ? ` (${activeThreads.working} working)` : ""} — open in Threads`}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums transition-colors",
+                activeThreads.needsYou > 0
+                  ? "harbor-badge-warning hover:opacity-90"
+                  : "bg-muted text-muted-foreground hover:bg-state-hover hover:text-foreground",
+              )}
+            >
+              <Icon name="MessageSquare" className="size-2.5 shrink-0" aria-hidden />
+              <span>{activeThreads.total}</span>
+            </button>
+          ) : null}
+        </div>
       </td>
       <td className="px-2 py-2 align-middle font-mono text-[11px] text-foreground/90">
         <div className="max-w-[14rem] truncate" title={repo.branch ?? "detached"}>

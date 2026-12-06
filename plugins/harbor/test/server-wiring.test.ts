@@ -139,7 +139,7 @@ function createFakeServerHarness() {
 }
 
 describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", () => {
-  it("runs all 28 append-only migrations idempotently without bb.settings.define", async () => {
+  it("runs all 31 append-only migrations idempotently without bb.settings.define", async () => {
     const harness = createFakeServerHarness();
     plugin(harness.bb);
 
@@ -148,11 +148,12 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(harness.migratedBatches.length, 1);
 
       const statements = harness.migratedBatches[0] ?? [];
-      assert.equal(statements.length, 28);
+      assert.equal(statements.length, 31);
       assert.match(statements[0] ?? "", /CREATE TABLE IF NOT EXISTS thread_lifecycle/u);
       assert.match(statements[9] ?? "", /CREATE TABLE IF NOT EXISTS sidebar_index/u);
       assert.match(statements[10] ?? "", /CREATE TABLE IF NOT EXISTS features/u);
-      assert.match(statements.at(-1) ?? "", /ALTER TABLE project_icons ADD COLUMN source_mtime/u);
+      assert.match(statements[27] ?? "", /ALTER TABLE project_icons ADD COLUMN source_mtime/u);
+      assert.match(statements.at(-1) ?? "", /CREATE TABLE IF NOT EXISTS feature_dispatch_policies/u);
 
       // All CREATE TABLE / CREATE INDEX statements remain safe to re-execute idempotently.
       for (const sql of statements) {
@@ -186,6 +187,8 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
         "feature_decisions",
         "feature_ref_links",
         "feature_presets",
+        "feature_thread_links",
+        "feature_dispatch_policies",
       ]) {
         assert.equal(tables.has(expected), true, `missing expected table ${expected}`);
       }

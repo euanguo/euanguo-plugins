@@ -7,12 +7,19 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   HOME_FEATURES_FOLDER,
   daemonDataRoot,
+  featureRootParent,
   featuresFolderIn,
   isWithinPath,
   normalizePath,
   reservedWorkspaceReason,
 } from "../../lib/domain/feature-root.ts";
-import { featureForPath, isFeatureRoot, type Feature } from "../../lib/domain/features.ts";
+import { buildDispatchBriefPrelude } from "../../lib/domain/feature-meta.ts";
+import {
+  featureForPath,
+  isFeatureRoot,
+  normalizeFeaturePath,
+  type Feature,
+} from "../../lib/domain/features.ts";
 import { FEATURES_CHANNEL } from "../../lib/realtime-channels.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
@@ -61,9 +68,12 @@ export function createFeatureService(input: {
     invalidate(["features"]);
   };
 
+  const initialFeatures = store.list();
   let cached: FeatureSnapshot = {
-    features: store.list(),
+    features: initialFeatures,
     adoptions: store.adoptions(),
+    threadLinks: store.threadLinks(),
+    dispatchPolicies: metaStore.dispatchPolicies(initialFeatures.map((f) => f.id)),
     members: [],
     refLinks: repository.refLinks.list(),
     homeProjects: {},
@@ -208,6 +218,13 @@ export function createFeatureService(input: {
       cached = { ...cached, meta: { ...cached.meta, [featureId]: summary } };
       invalidate(["features", `feature:${featureId}`]);
     },
+    setPolicyCache: (featureId, policy) => {
+      cached = {
+        ...cached,
+        dispatchPolicies: { ...cached.dispatchPolicies, [featureId]: policy },
+      };
+      invalidate(["features", `feature:${featureId}`]);
+    },
   });
 
   let disposed = false;
@@ -287,6 +304,132 @@ export function createFeatureService(input: {
         publish();
       }
       return ok;
+    },
+    linkThread: (
+      threadId: string,
+      featureId: string,
+      linkedBy: "user" | "agent" = "user",
+    ) => {
+      const ok = store.linkThread(threadId, featureId, linkedBy);
+      if (ok) {
+        cached = { ...cached, threadLinks: store.threadLinks() };
+        publish();
+      }
+      return ok;
+    },
+    unlinkThread: (threadId: string) => {
+      const ok = store.unlinkThread(threadId);
+      if (ok) {
+        cached = { ...cached, threadLinks: store.threadLinks() };
+        publish();
+      }
+      return ok;
+    },
+    dispatchThread: async (args: {
+      readonly featureId: string;
+      readonly folder?: string | null;
+      readonly prompt: string;
+      readonly title?: string | null;
+      readonly parentThreadId?: string | null;
+      readonly providerId?: string | null;
+      readonly model?: string | null;
+      readonly reasoningLevel?: string | null;
+      readonly attachBrief?: boolean;
+    }): Promise<{ readonly threadId: string }> => {
+      const feature = requireFeature(args.featureId);
+      if (feature.state === "archived") {
+        throw new FeatureError("Cannot dispatch a thread into an archived feature.", "invalid");
+      }
+      if (feature.rootPath === null || feature.hostId === null) {
+        throw new FeatureError("That feature has no folder or machine yet.", "unavailable");
+      }
+      const trimmedPrompt = args.prompt.trim();
+      if (trimmedPrompt.length === 0) {
+        throw new FeatureError("A prompt is required to dispatch a thread.", "invalid");
+      }
+
+      let targetPath = feature.rootPath;
+      const folder = args.folder?.trim() ?? "";
+      if (folder.length > 0) {
+        let members = membersOf(feature.id);
+        if (members.length === 0) {
+          await refresh().catch(() => undefined);
+          members = membersOf(feature.id);
+        }
+        const member = members.find((candidate) => candidate.directory === folder);
+        if (member === undefined) {
+          throw new FeatureError(`Repository folder "${folder}" was not found in "${feature.name}".`, "not-found");
+        }
+        if (member.role === "ref") {
+          throw new FeatureError(
+            `"${folder}" is a read-only reference repository. Dispatch into the Feature Root or a writable worktree instead.`,
+            "invalid",
+          );
+        }
+        targetPath = member.path;
+      }
+
+      const containerPath = featureRootParent(feature.rootPath);
+      const containerKey = normalizeFeaturePath(containerPath);
+      let projectId: string | null = cached.homeProjects[containerKey] ?? null;
+      if (projectId === null) {
+        projectId = await homeProjectOf(feature.hostId, containerPath);
+        if (projectId !== null) {
+          cached = {
+            ...cached,
+            homeProjects: { ...cached.homeProjects, [containerKey]: projectId },
+          };
+        }
+      }
+      if (projectId === null) {
+        throw new FeatureError(
+          "The Features project for this machine is not ready yet. Try again in a moment.",
+          "unavailable",
+        );
+      }
+
+      const policy = metaStore.dispatchPolicy(feature.id);
+      const providerId =
+        args.providerId?.trim() || policy.defaultProvider || undefined;
+      const model = args.model?.trim() || policy.defaultModel || undefined;
+      const reasoningLevel =
+        args.reasoningLevel?.trim() || policy.defaultReasoning || undefined;
+      const shouldAttachBrief = args.attachBrief ?? policy.autoAttachBrief;
+
+      let finalPrompt = trimmedPrompt;
+      if (shouldAttachBrief) {
+        const prelude = buildDispatchBriefPrelude({
+          featureName: feature.name,
+          brief: metaStore.brief(feature.id),
+          decisions: metaStore.decisions(feature.id),
+        });
+        if (prelude !== null) {
+          finalPrompt = `${prelude}\n\n${trimmedPrompt}`;
+        }
+      }
+
+      const cleanTitle = args.title?.trim() || undefined;
+      const parentThreadId = args.parentThreadId?.trim() || undefined;
+
+      const spawned = await bb.sdk.threads.spawn({
+        projectId,
+        prompt: finalPrompt,
+        origin: "plugin",
+        ...(cleanTitle === undefined ? {} : { title: cleanTitle }),
+        ...(parentThreadId === undefined ? {} : { parentThreadId }),
+        ...(providerId === undefined ? {} : { providerId }),
+        ...(model === undefined ? {} : { model }),
+        ...(reasoningLevel === undefined ? {} : { reasoningLevel }),
+        environment: {
+          type: "host",
+          hostId: feature.hostId,
+          workspace: { type: "unmanaged", path: targetPath },
+        },
+      } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+      if (!spawned.id) {
+        throw new FeatureError("bb did not return a thread id.", "unavailable");
+      }
+      return { threadId: spawned.id };
     },
     ...metaService,
     park: parkController.park,

@@ -30,6 +30,8 @@ import {
   featureBriefSchema,
   featureDecisionInputSchema,
   featureDecisionSchema,
+  featureDispatchPolicyInputSchema,
+  featureDispatchPolicySchema,
   featureGitSummarySchema,
   featureHealthReportSchema,
   featureIdSchema,
@@ -140,6 +142,8 @@ const featureSnapshotOutputSchema = z.object({
   members: z.array(featureMemberSchema).readonly(),
   refLinks: z.array(featureRefLinkSchema).readonly(),
   adoptions: z.record(z.string(), z.string()),
+  threadLinks: z.record(z.string(), z.string()).optional(),
+  dispatchPolicies: z.record(z.string(), featureDispatchPolicySchema).optional(),
   homeProjects: z.record(z.string(), z.string()),
   featureProjectIds: z.array(z.string()).readonly(),
   meta: z.record(z.string(), featureMetaSummarySchema),
@@ -652,9 +656,31 @@ export const harborRpcContract = defineRpcContract({
         directory: z.string().min(1),
         force: z.boolean(),
       }),
+      z.object({
+        action: z.literal("linkThread"),
+        threadId: z.string().trim().min(1),
+        featureId: featureIdSchema,
+      }),
+      z.object({
+        action: z.literal("unlinkThread"),
+        threadId: z.string().trim().min(1),
+      }),
+      z.object({
+        action: z.literal("dispatchThread"),
+        featureId: featureIdSchema,
+        folder: z.string().trim().min(1).nullable().optional(),
+        prompt: z.string().trim().min(1).max(20_000),
+        title: z.string().trim().min(1).max(200).nullable().optional(),
+        parentThreadId: z.string().trim().min(1).nullable().optional(),
+        providerId: z.string().trim().min(1).max(120).nullable().optional(),
+        model: z.string().trim().min(1).max(200).nullable().optional(),
+        reasoningLevel: z.string().trim().min(1).max(60).nullable().optional(),
+        attachBrief: z.boolean().optional(),
+      }),
     ]),
     output: z.union([
       z.object({ ok: z.boolean() }),
+      z.object({ threadId: z.string() }),
       z.object({
         plans: z
           .array(
@@ -708,10 +734,16 @@ export const harborRpcContract = defineRpcContract({
         featureId: featureIdSchema,
         decisionId: z.string().min(1),
       }),
+      z.object({
+        action: z.literal("setDispatchPolicy"),
+        featureId: featureIdSchema,
+        policy: featureDispatchPolicyInputSchema,
+      }),
     ]),
     output: z.union([
       featureMetaSchema,
       z.object({ brief: featureBriefSchema }),
+      z.object({ policy: featureDispatchPolicySchema }),
       z.object({ ref: featureRefSchema }),
       z.object({ decision: featureDecisionSchema }),
       z.object({ ok: z.boolean() }),

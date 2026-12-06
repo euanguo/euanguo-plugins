@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import type { FeatureDispatchPolicy } from "../domain/feature-meta.ts";
 import { featureRootParent } from "../domain/feature-root.ts";
 import type { Feature, FeatureMember } from "../domain/features.ts";
 import type { SpawnEnvironment, SpawnThreadInput } from "./actions.ts";
@@ -15,6 +16,14 @@ export interface ThreadSpawnPort {
     readonly feature: Feature;
     readonly members: readonly FeatureMember[];
     readonly inRoot: boolean;
+  } | null;
+  readonly locateFeatureById?: (featureId: string) => {
+    readonly feature: Feature;
+    readonly members: readonly FeatureMember[];
+  } | null;
+  readonly featureDispatchContext?: (featureId: string) => {
+    readonly policy: FeatureDispatchPolicy;
+    readonly briefPrelude: string;
   } | null;
   readonly threadPath: (threadId: string) => Promise<string | null>;
   readonly environment: (
@@ -33,15 +42,20 @@ export function registerSpawnTool(
   registry.register({
     name: "harbor_thread_spawn",
     description:
-      "Start a new thread with a first prompt. Inside a feature, omit environment_id to start in the feature folder, or pass folder to start in a writable repository worktree; elsewhere pass environment_id. Optional title, project, and as_child (defaults true to parent under this thread).",
+      "Start a new thread with a first prompt. Inside a feature (or with feature_id), omit environment_id to start in the feature folder, or pass folder to start in a writable repository worktree; inherits the feature's default provider/model/reasoning and brief context unless overridden. Elsewhere pass environment_id.",
     parameters: z.object({
       prompt: z.string().min(1).describe("The first message of the new thread."),
       title: z.string().min(1).max(200).optional().describe("A short title for the sidebar."),
+      feature_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional feature id from harbor_feature_list to spawn into from any thread."),
       folder: z
         .string()
         .min(1)
         .optional()
-        .describe("A writable repository folder inside this thread's feature, e.g. acme-web."),
+        .describe("A writable repository folder inside the target feature, e.g. acme-web."),
       environment_id: z
         .string()
         .min(1)
@@ -52,18 +66,57 @@ export function registerSpawnTool(
         .min(1)
         .optional()
         .describe("A bb project name or id for the thread; defaults to the folder's owner."),
+      provider_id: z
+        .string()
+        .trim()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe("Optional provider id override; defaults to the feature's dispatch policy."),
+      model: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Optional model id override; defaults to the feature's dispatch policy."),
+      reasoning_level: z
+        .string()
+        .trim()
+        .min(1)
+        .max(60)
+        .optional()
+        .describe("Optional reasoning level override; defaults to the feature's dispatch policy."),
+      include_brief: z
+        .boolean()
+        .optional()
+        .describe(
+          "When spawning inside a feature, prepend its goal and confirmed decisions (defaults to the feature's autoAttachBrief setting).",
+        ),
       as_child: z
         .boolean()
         .default(true)
         .describe("True parents the new thread to this one; false starts a peer thread."),
     }),
     async execute(
-      { prompt, title, folder, environment_id, project, as_child },
+      {
+        prompt,
+        title,
+        feature_id,
+        folder,
+        environment_id,
+        project,
+        provider_id,
+        model,
+        reasoning_level,
+        include_brief,
+        as_child,
+      },
       context,
     ) {
       const environment =
         environment_id === undefined
-          ? await featureEnvironment(port, context.threadId, folder)
+          ? await featureEnvironment(port, context.threadId, feature_id, folder)
           : await environmentOf(port, environment_id);
       if ("error" in environment) return environment.error;
 
@@ -79,12 +132,33 @@ export function registerSpawnTool(
         return "Could not tell which project the new thread belongs to. Pass `project`.";
       }
 
+      const dispatchCtx =
+        environment.featureId !== undefined
+          ? (port.featureDispatchContext?.(environment.featureId) ?? null)
+          : null;
+      const effectiveProvider =
+        provider_id ?? dispatchCtx?.policy.defaultProvider ?? undefined;
+      const effectiveModel = model ?? dispatchCtx?.policy.defaultModel ?? undefined;
+      const effectiveReasoning =
+        reasoning_level ?? dispatchCtx?.policy.defaultReasoning ?? undefined;
+      const shouldAttachBrief =
+        include_brief ?? dispatchCtx?.policy.autoAttachBrief ?? false;
+      const effectivePrompt =
+        shouldAttachBrief && dispatchCtx && dispatchCtx.briefPrelude.length > 0
+          ? `${dispatchCtx.briefPrelude}\n\n${prompt}`
+          : prompt;
+
       const threadId = await port.spawn({
         projectId,
-        prompt,
+        prompt: effectivePrompt,
         ...(title === undefined ? {} : { title }),
         ...(as_child ? { parentThreadId: context.threadId } : {}),
         environment: environment.environment,
+        ...(effectiveProvider === undefined ? {} : { providerId: effectiveProvider }),
+        ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+        ...(effectiveReasoning === undefined
+          ? {}
+          : { reasoningLevel: effectiveReasoning }),
       });
       if (threadId === null) {
         return "bb did not return a thread id; the thread was not started.";
@@ -98,7 +172,12 @@ export function registerSpawnTool(
 }
 
 type Location =
-  | { readonly environment: SpawnEnvironment; readonly projectId: string; readonly where: string }
+  | {
+      readonly environment: SpawnEnvironment;
+      readonly projectId: string;
+      readonly where: string;
+      readonly featureId?: string;
+    }
   | { readonly error: string };
 
 async function environmentOf(
@@ -117,13 +196,19 @@ async function environmentOf(
 async function featureEnvironment(
   port: ThreadSpawnPort,
   threadId: string,
+  explicitFeatureId: string | undefined,
   folder: string | undefined,
 ): Promise<Location> {
-  const located = port.locate(await port.threadPath(threadId));
+  const located =
+    explicitFeatureId !== undefined
+      ? (port.locateFeatureById?.(explicitFeatureId) ?? null)
+      : port.locate(await port.threadPath(threadId));
   if (located === null || located.feature.hostId === null) {
     return {
       error:
-        "This thread is not running inside a feature folder. Pass environment_id to choose where the new thread starts.",
+        explicitFeatureId !== undefined
+          ? `Feature ${explicitFeatureId} was not found or has no host folder.`
+          : "This thread is not running inside a feature folder. Pass feature_id or environment_id to choose where the new thread starts.",
     };
   }
   const { feature, members } = located;
@@ -167,5 +252,6 @@ async function featureEnvironment(
     },
     projectId,
     where: path,
+    featureId: feature.id,
   };
 }

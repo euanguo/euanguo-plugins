@@ -180,6 +180,22 @@ export function featureHandlers(deps: {
             directory: input.directory,
             force: input.force,
           });
+        case "linkThread":
+          return { ok: service.linkThread(input.threadId, input.featureId, "user") };
+        case "unlinkThread":
+          return { ok: service.unlinkThread(input.threadId) };
+        case "dispatchThread":
+          return service.dispatchThread({
+            featureId: input.featureId,
+            folder: input.folder ?? null,
+            prompt: input.prompt,
+            title: input.title ?? null,
+            parentThreadId: input.parentThreadId ?? null,
+            providerId: input.providerId ?? null,
+            model: input.model ?? null,
+            reasoningLevel: input.reasoningLevel ?? null,
+            ...(input.attachBrief === undefined ? {} : { attachBrief: input.attachBrief }),
+          });
       }
     },
 
@@ -216,6 +232,10 @@ export function featureHandlers(deps: {
         case "deleteDecisionDraft":
           return {
             ok: await service.removeDraft(input.featureId, input.decisionId),
+          };
+        case "setDispatchPolicy":
+          return {
+            policy: await service.setDispatchPolicy(input.featureId, input.policy),
           };
       }
     },
