@@ -159,6 +159,9 @@ export function createFeatureRefresher(input: {
       if (feature.rootPath !== null) {
         containerPaths.add(featureRootParent(feature.rootPath));
       }
+      if (feature.draftRootPath !== null && feature.draftRootPath !== undefined) {
+        containerPaths.add(featureRootParent(feature.draftRootPath));
+      }
     }
     const featureProjectIds = featureContainerProjectIds({
       projects: await bb.sdk.projects.list({}).catch(() => []),

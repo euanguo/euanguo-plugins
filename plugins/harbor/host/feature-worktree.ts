@@ -6,8 +6,10 @@ import {
   mkdir,
   readFile,
   readdir,
+  readlink,
   rmdir,
   stat,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -25,6 +27,7 @@ import {
   MANIFEST_FILE,
   isHarborManagedFile,
   mergeAgentsFile,
+  renderDraftMovedStub,
   renderManagedBlock,
   renderManifest,
   type ContextMember,
@@ -490,6 +493,7 @@ export async function writeFeatureContext(input: {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
+  readonly previousSlug?: string | null;
   /** The branch suggested for a repository that has not been given one. */
   readonly suggestedBranch: string;
   /** The requirement, references and decisions, already rendered as Markdown. */
@@ -547,6 +551,134 @@ export async function writeFeatureContext(input: {
     await writeFile(
       join(featureDirectory, `${input.slug}.code-workspace`),
       workspaceContent,
+      "utf8",
+    );
+    if (
+      typeof input.previousSlug === "string" &&
+      input.previousSlug.length > 0 &&
+      input.previousSlug !== input.slug
+    ) {
+      await unlink(join(featureDirectory, `${input.previousSlug}.code-workspace`)).catch(
+        () => undefined,
+      );
+    }
+    return { status: "ok" };
+  } catch (error) {
+    return { status: "failed", message: messageOf(error) };
+  }
+}
+
+/**
+ * Migrate an unmaterialized draft folder (user notes in `AGENTS.md`, user files,
+ * and `ref` symlinks) into the materialized feature directory, leaving a quiet
+ * Harbor-managed stub in the old draft folder so open draft threads keep a valid cwd.
+ */
+export async function migrateDraftFeatureDirectory(input: {
+  readonly oldDirectory: string;
+  readonly newDirectory: string;
+  readonly name: string;
+  readonly previousSlug?: string | null;
+  readonly signal?: AbortSignal;
+}): Promise<{ status: "ok" } | { status: "failed"; message: string }> {
+  const { oldDirectory, newDirectory, name } = input;
+  if (!isAbsolute(oldDirectory) || !isAbsolute(newDirectory)) {
+    return { status: "failed", message: "Draft migration requires absolute directory paths." };
+  }
+  if (samePath(oldDirectory, newDirectory)) {
+    return { status: "ok" };
+  }
+
+  const existedBefore = existsSync(newDirectory);
+  if (existedBefore) {
+    try {
+      const existingEntries = await readdir(newDirectory);
+      const blocking = existingEntries.filter(
+        (entry) => entry !== ".DS_Store" && !isHarborManagedFile(entry),
+      );
+      if (blocking.length > 0) {
+        return {
+          status: "failed",
+          message: `${newDirectory} already exists and is not empty.`,
+        };
+      }
+    } catch (error) {
+      return { status: "failed", message: messageOf(error) };
+    }
+  }
+
+  const ensured = await ensureFeatureDirectory({
+    path: newDirectory,
+    signal: input.signal,
+  });
+  if (ensured.status === "failed") return ensured;
+
+  if (!existsSync(oldDirectory)) {
+    return { status: "ok" };
+  }
+
+  let oldEntries: string[];
+  try {
+    oldEntries = await readdir(oldDirectory);
+  } catch (error) {
+    return { status: "failed", message: messageOf(error) };
+  }
+
+  // Guard: refuse if a real git worktree exists inside the draft folder.
+  for (const entry of oldEntries) {
+    if (entry.startsWith(".")) continue;
+    const entryPath = join(oldDirectory, entry);
+    try {
+      const info = await lstat(entryPath);
+      if (info.isDirectory() && existsSync(join(entryPath, ".git"))) {
+        return {
+          status: "failed",
+          message: `Draft folder contains a git worktree (${entry}/); refusing automatic directory move.`,
+        };
+      }
+    } catch {
+      // Ignore unreadable entries.
+    }
+  }
+
+  try {
+    // 1. Preserve AGENTS.md user notes if target does not have AGENTS.md yet.
+    const oldAgents = join(oldDirectory, AGENTS_FILE);
+    const newAgents = join(newDirectory, AGENTS_FILE);
+    if (existsSync(oldAgents) && !existsSync(newAgents)) {
+      await copyFile(oldAgents, newAgents);
+    }
+
+    // 2. Recreate symlinks and move regular user files; clean Harbor files in old dir.
+    for (const entry of oldEntries) {
+      if (entry === ".DS_Store") continue;
+      const oldEntry = join(oldDirectory, entry);
+      const newEntry = join(newDirectory, entry);
+      const info = await lstat(oldEntry);
+      if (info.isSymbolicLink()) {
+        const target = await readlink(oldEntry);
+        const resolvedTarget = isAbsolute(target) ? target : resolve(oldDirectory, target);
+        if (!existsSync(newEntry)) {
+          await symlink(resolvedTarget, newEntry);
+        }
+        await unlink(oldEntry);
+        continue;
+      }
+      if (isHarborManagedFile(entry)) {
+        if (entry !== AGENTS_FILE) {
+          await unlink(oldEntry).catch(() => undefined);
+        }
+        continue;
+      }
+      if (info.isFile() && !existsSync(newEntry)) {
+        await copyFile(oldEntry, newEntry);
+        await unlink(oldEntry);
+      }
+    }
+
+    // 3. Leave a quiet Harbor-managed stub AGENTS.md in oldDirectory.
+    await writeFile(
+      oldAgents,
+      renderDraftMovedStub({ name, newDirectory }),
       "utf8",
     );
     return { status: "ok" };

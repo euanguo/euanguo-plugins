@@ -24,8 +24,14 @@
 /** The folder under bb's data directory that holds this plugin's features. */
 const FEATURES_FOLDER = "harbor-features";
 
+/** The sibling folder under bb's data directory that holds unmaterialized draft features. */
+const DRAFTS_FOLDER = "harbor-drafts";
+
 /** Fallback home-folder name when bb's data directory is unavailable. */
 export const HOME_FEATURES_FOLDER = "HarborFeatures";
+
+/** Fallback home-folder name for unmaterialized draft features. */
+export const HOME_DRAFTS_FOLDER = "HarborDrafts";
 
 /** The data-directory children bb reserves for its own workspaces. */
 const RESERVED_WORKSPACE_ROOTS = ["worktrees", "personal-workspaces"] as const;
@@ -58,6 +64,24 @@ export function isWithinPath(root: string, path: string): boolean {
  */
 export function featuresFolderIn(dataDir: string): string {
   return `${normalizePath(dataDir)}/${FEATURES_FOLDER}`;
+}
+
+export function draftsFolderIn(dataDir: string): string {
+  return `${normalizePath(dataDir)}/${DRAFTS_FOLDER}`;
+}
+
+/**
+ * Derive the drafts container directory corresponding to a resolved features folder.
+ */
+export function draftsFolderForFeaturesFolder(featuresFolder: string): string {
+  const normalized = normalizePath(featuresFolder);
+  const slash = normalized.lastIndexOf("/");
+  const parent = slash <= 0 ? (slash === 0 ? "/" : "") : normalized.slice(0, slash);
+  const base = slash === -1 ? normalized : normalized.slice(slash + 1);
+  const child = base === HOME_FEATURES_FOLDER ? HOME_DRAFTS_FOLDER : DRAFTS_FOLDER;
+  if (parent === "/") return `/${child}`;
+  if (parent.length === 0) return child;
+  return `${parent}/${child}`;
 }
 
 /**

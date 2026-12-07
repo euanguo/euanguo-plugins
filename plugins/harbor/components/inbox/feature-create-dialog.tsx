@@ -166,6 +166,7 @@ export function FeatureCreateDialog({
       const created = await onCreate({
         name: effectiveName,
         slug: showBranchOptions && slug.trim() ? slug.trim() : null,
+        draft: discussFirst && !hasWritableRepo,
         baseBranch: base,
         repositories: repositories.map((projectId) => {
           const role = roleOf(projectId);
@@ -276,10 +277,10 @@ export function FeatureCreateDialog({
               Discuss first — link repos as read-only refs, branch after alignment
             </span>
             <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
-              Starts chat using{" "}
+              Starts an isolated draft using{" "}
               <span className="font-medium text-foreground/85">{effectiveName}</span> with zero
-              premature branches. Once aligned, ask the agent to update Feature Info or initialize
-              worktrees in Feature Hub.
+              premature branches. Once aligned, update Feature Info or initialize worktrees to
+              materialize the real feature folder.
             </span>
           </span>
         </Label>

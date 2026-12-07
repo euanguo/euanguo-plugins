@@ -42,6 +42,7 @@ export function featureHandlers(deps: {
           const created = await service.create({
             name: resolvedName,
             slug: input.slug,
+            ...(input.draft === undefined ? {} : { draft: input.draft }),
             baseBranch: input.baseBranch ?? null,
             repositories: input.repositories.map((repo) => ({
               projectId: repo.projectId,
@@ -51,6 +52,18 @@ export function featureHandlers(deps: {
             })),
           });
           return { feature: created.feature, repositories: created.repositories };
+        }
+        case "materialize": {
+          const resolvedName =
+            input.name === undefined ? undefined : featureNameIntent(input.name);
+          if (resolvedName === null) {
+            throw new Error("A feature needs a name of up to 60 characters.");
+          }
+          return service.materialize({
+            featureId: input.featureId,
+            ...(resolvedName === undefined ? {} : { name: resolvedName }),
+            ...(input.slug === undefined ? {} : { slug: input.slug }),
+          });
         }
         case "rename": {
           const stored = featureNameIntent(input.name);

@@ -97,6 +97,25 @@ Per-feature dispatch defaults live in a dedicated `FeatureDispatchStore`
 `autoAttachBrief`) and apply consistently to both UI `+ Dispatch` and
 `harbor_thread_spawn`.
 
+Features use an explicit two-phase lifecycle (`phase: "draft" | "materialized"`
+plus `draft_root_path` on `features`):
+- **Draft isolation (`harbor-drafts/<featureId>`)**: Discussions created with a
+  draft name or read-only `ref` symlinks start under `harbor-drafts/<id>` (never
+  creating writable git worktrees there) and are tracked in `feature_containers`
+  so they stay hidden from `Projects`.
+- **One-time materialization (`draft` → `materialized`)**: Naming/configuring a
+  draft via `update_info`, adding a writable `worktree`, upgrading a `ref`, or
+  calling `materialize` promotes the feature into `harbor-features/<slug>` —
+  migrating `AGENTS.md` user notes, user files, and `ref` symlinks, auto-linking
+  open draft threads via `feature_thread_links` (preserving single-root
+  `featureForPath` identity), and removing the old directory immediately when 0
+  threads live there (or leaving a quiet Harbor-managed `AGENTS.md` stub under
+  `draft_root_path` until draft threads finish/archive, then garbage-collecting
+  it during `syncContextFiles` or `remove`).
+- **Post-materialization decoupling**: Once `materialized`, `rename` /
+  `update_info` updates `name` and `slug` (and replaces `<old-slug>.code-workspace`)
+  while keeping `rootPath` fixed so live worktree git metadata stays intact.
+
 Inside the **Features** surface, Feature rows represent the orchestrator root
 folder rather than repeating it as a synthetic child row: clicking any Active or
 Parked Feature row jumps straight to its urgent, remembered, or latest

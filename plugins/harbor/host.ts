@@ -16,6 +16,7 @@ import {
   deleteBranch,
   ensureFeatureDirectory,
   inspectWorktrees,
+  migrateDraftFeatureDirectory,
   probeWorktree,
   readHomeDirectory,
   removeFeatureDirectory,
@@ -45,6 +46,8 @@ export default experimental_defineHostEntry({
       worktrees: await inspectWorktrees({ ...input, signal: context.signal }),
     }),
     removeFeatureDirectory: (input) => removeFeatureDirectory(input.featureDirectory),
+    migrateDraftFeatureDirectory: (input, context) =>
+      migrateDraftFeatureDirectory({ ...input, signal: context.signal }),
     probeFeatureWorktree: (input, context) => probeWorktree({ ...input, signal: context.signal }),
     createFeatureWorktree: (input, context) => createWorktree({ ...input, signal: context.signal }),
     writeFeatureContext: (input) => writeFeatureContext(input),

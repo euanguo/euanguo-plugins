@@ -10,12 +10,14 @@ import {
 import {
   featureBranch,
   generateDraftFeatureName,
+  isDraftFeatureName,
   newFeatureId,
   suggestFeatureSlug,
   validFeatureSlug,
   type Feature,
   type FeatureRefLink,
 } from "../../lib/domain/features.ts";
+import { materializeDraftFeature } from "./materialize-draft.ts";
 import {
   CREATE_TIMEOUT_MS,
   FeatureError,
@@ -65,6 +67,7 @@ export function createFeatureProvisioner(input: {
     writeContext,
     ensureDirectory,
     featuresFolderOf,
+    draftsFolderOf,
     pickHost,
   } = core;
 
@@ -72,7 +75,10 @@ export function createFeatureProvisioner(input: {
   const ensureRoot = async (feature: Feature): Promise<Feature> => {
     if (feature.rootPath !== null && feature.hostId !== null) return feature;
     const hostId = feature.hostId ?? (await pickHost([]));
-    const rootPath = `${await featuresFolderOf(hostId)}/${feature.slug}`;
+    const rootPath =
+      feature.phase === "draft"
+        ? `${await draftsFolderOf(hostId)}/${feature.id}`
+        : `${await featuresFolderOf(hostId)}/${feature.slug}`;
     await ensureDirectory(rootPath, hostId);
     store.setRoot(feature.id, rootPath, hostId);
     store.recordContainer(featureRootParent(rootPath));
@@ -80,6 +86,12 @@ export function createFeatureProvisioner(input: {
     await writeContext(next, []);
     return next;
   };
+
+  const materialize = (args: {
+    readonly featureId: string;
+    readonly name?: string | null;
+    readonly slug?: string | null;
+  }) => materializeDraftFeature({ core, refresh, args });
 
   const isRefLinked = (featureId: string, directory: string): boolean =>
     repoStore.refLinks.list(featureId).some((link) => link.directory === directory);
@@ -118,7 +130,13 @@ export function createFeatureProvisioner(input: {
       baseBranch?: string | null;
     }[];
   }): Promise<readonly RepositoryResult[]> => {
-    const feature = await ensureRoot(requireFeature(args.featureId));
+    const needsMaterialize = args.repositories.some((repo) => repo.role !== "ref");
+    let feature = requireFeature(args.featureId);
+    if (needsMaterialize && feature.phase === "draft") {
+      feature = (await materialize({ featureId: args.featureId })).feature;
+    } else {
+      feature = await ensureRoot(feature);
+    }
     const results = await mapConcurrent(
       args.repositories,
       PROVISION_CONCURRENCY,
@@ -494,7 +512,10 @@ export function createFeatureProvisioner(input: {
     branch?: string | null;
     baseBranch?: string | null;
   }): Promise<RepositoryResult> => {
-    const feature = requireFeature(args.featureId);
+    let feature = requireFeature(args.featureId);
+    if (feature.phase === "draft") {
+      feature = (await materialize({ featureId: args.featureId })).feature;
+    }
     const refLink = repoStore.refLinks
       .list(feature.id)
       .find((link) => link.directory === args.directory);
@@ -528,6 +549,7 @@ export function createFeatureProvisioner(input: {
   const create = async (args: {
     name?: string;
     slug?: string | null;
+    draft?: boolean;
     baseBranch?: string | null;
     repositories?: readonly {
       projectId: string;
@@ -553,20 +575,31 @@ export function createFeatureProvisioner(input: {
       throw new FeatureError(`Another feature already uses the slug ${requested}.`, "conflict");
     }
     const slug = requested.length > 0 ? requested : suggestFeatureSlug(resolvedName, takenSlugs);
-    const hostId = await pickHost((args.repositories ?? []).map((repo) => repo.projectId));
-    const container = await featuresFolderOf(hostId);
-    const rootPath = `${container}/${slug}`;
-    await ensureDirectory(rootPath, hostId);
-    store.recordContainer(container);
+    const hasWritableRepo = (args.repositories ?? []).some(
+      (repo) => (repo.role ?? "worktree") === "worktree",
+    );
+    const isDraft =
+      !hasWritableRepo &&
+      (args.draft === true ||
+        (requested.length === 0 &&
+          ((args.name ?? "").trim().length === 0 ||
+            isDraftFeatureName(args.name ?? "") ||
+            (args.repositories?.length ?? 0) > 0)));
     const takenIds = new Set(existing.map((feature) => feature.id));
     let id = newFeatureId();
     while (takenIds.has(id)) id = newFeatureId();
+    const hostId = await pickHost((args.repositories ?? []).map((repo) => repo.projectId));
+    const container = isDraft ? await draftsFolderOf(hostId) : await featuresFolderOf(hostId);
+    const rootPath = isDraft ? `${container}/${id}` : `${container}/${slug}`;
+    await ensureDirectory(rootPath, hostId);
+    store.recordContainer(container);
     const feature = store.create({
       id,
       name: resolvedName,
       slug,
       rootPath,
       hostId,
+      phase: isDraft ? "draft" : "materialized",
     });
     if (feature === null) throw new FeatureError("That feature could not be saved.", "unavailable");
     await writeContext(feature, []);
@@ -587,6 +620,7 @@ export function createFeatureProvisioner(input: {
 
   return {
     ensureRoot,
+    materialize,
     plan,
     addRepositories,
     addReferenceRepo,

@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { createFeatureMetaStore } from "../lib/stores/feature-meta-store.ts";
 import { createFeatureStore } from "../lib/stores/feature-store.ts";
 import {
+  ALL_FEATURE_MIGRATIONS,
   FEATURE_REPOSITORY_MIGRATIONS,
   createFeatureRepository,
 } from "../lib/stores/feature-repository.ts";
@@ -589,6 +590,138 @@ describe("feature destruction keeps a retry handle", () => {
       assert.deepEqual(
         store.branches("f_draft").map((b) => b.branch),
         ["feat/notify"],
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("isolates draft features in harbor-drafts, materializes cleanly, and cleans up stubs", async () => {
+    const db = new Database(":memory:");
+    for (const statement of ALL_FEATURE_MIGRATIONS) db.exec(statement);
+    const store = createFeatureStore(db);
+    const metaStore = createFeatureMetaStore(db);
+    const repository = createFeatureRepository(db, metaStore, undefined, store);
+
+    const DRAFTS_CONTAINER = `${DATA_DIR}/harbor-drafts`;
+    let liveDraftThreads: { id: string }[] = [{ id: "thr_draft_1" }];
+    let archivedDraftThreads: { id: string }[] = [];
+    let draftEnvPath = `${DRAFTS_CONTAINER}/unknown`;
+    const hostCalls: { method: string; payload: unknown }[] = [];
+
+    const service = createFeatureService({
+      store,
+      metaStore,
+      repository,
+      projectSource: async (projectId) =>
+        projectId === "proj_web" ? { path: "/code/acme-web", hostId: "host_1" } : null,
+      host: {
+        call: async (method: string, payload: unknown) => {
+          hostCalls.push({ method, payload });
+          if (method === "readDataDirectory") {
+            return { dataDir: `${DATA_DIR}/plugins/harbor/host-data` };
+          }
+          if (method === "ensureFeatureDirectory") return { status: "ok" };
+          if (method === "writeFeatureContext") return { status: "ok" };
+          if (method === "linkFeatureReference") {
+            const p = payload as { featureDirectory: string; directory: string };
+            return { status: "ok", path: `${p.featureDirectory}/${p.directory}` };
+          }
+          if (method === "migrateDraftFeatureDirectory") return { status: "ok" };
+          if (method === "removeFeatureDirectory") return { status: "removed", reason: null };
+          if (method === "scanFeatureDirectories") return { results: [] };
+          return { status: "ok" };
+        },
+      } as never,
+      bb: {
+        log: { warn: () => {} },
+        realtime: { publish: () => {} },
+        storage: { pathFor: async () => DATA_DIR },
+        sdk: {
+          hosts: { list: async () => [{ id: "host_1", status: "connected" }] },
+          projects: { list: async () => [] },
+          environments: {
+            list: async () => [{ id: "env_draft_1", path: draftEnvPath }],
+          },
+          threads: {
+            list: async (opts: { environmentId?: string; archived?: boolean }) => {
+              if (!opts.environmentId) return [];
+              return opts.archived ? archivedDraftThreads : liveDraftThreads;
+            },
+          },
+        },
+      } as never,
+    });
+
+    try {
+      // 1. Draft creation isolates directory in harbor-drafts/<id>
+      const created = await service.create({
+        draft: true,
+        repositories: [{ projectId: "proj_web", branch: null, role: "ref" }],
+      });
+      const draftId = created.feature.id;
+      draftEnvPath = `${DRAFTS_CONTAINER}/${draftId}`;
+      assert.equal(created.feature.phase, "draft");
+      assert.equal(created.feature.rootPath, draftEnvPath);
+      assert.ok(store.containers().includes(DRAFTS_CONTAINER));
+
+      // 2. Materializing with an active draft thread auto-links it and retains draftRootPath stub.
+      const materializedWithThread = await service.materialize({
+        featureId: draftId,
+        name: "Order Notify",
+      });
+      assert.equal(materializedWithThread.feature.phase, "materialized");
+      assert.equal(materializedWithThread.feature.slug, "order-notify");
+      assert.equal(
+        materializedWithThread.feature.rootPath,
+        `${DATA_DIR}/harbor-features/order-notify`,
+      );
+      assert.equal(materializedWithThread.feature.draftRootPath, draftEnvPath);
+      assert.equal(materializedWithThread.linkedThreadCount, 1);
+      assert.equal(store.threadLinks().thr_draft_1, draftId);
+      assert.equal(
+        hostCalls.some((c) => c.method === "removeFeatureDirectory"),
+        false,
+      );
+
+      // 3. Once draft threads are gone, syncContextFiles garbage-collects the stub and clears draftRootPath.
+      liveDraftThreads = [];
+      archivedDraftThreads = [];
+      await service.syncContextFiles();
+      assert.equal(store.find(draftId)?.draftRootPath, null);
+      assert.ok(
+        hostCalls.some(
+          (c) =>
+            c.method === "removeFeatureDirectory" &&
+            (c.payload as { featureDirectory: string }).featureDirectory === draftEnvPath,
+        ),
+      );
+
+      // 4. Post-materialization rename updates slug while keeping rootPath fixed.
+      await service.rename(draftId, "Checkout Flow");
+      const renamed = store.find(draftId);
+      assert.equal(renamed?.name, "Checkout Flow");
+      assert.equal(renamed?.slug, "checkout-flow");
+      assert.equal(renamed?.rootPath, `${DATA_DIR}/harbor-features/order-notify`);
+
+      // 5. Materializing a draft with 0 threads deletes draftRootPath immediately.
+      const createdEmpty = await service.create({
+        draft: true,
+        repositories: [],
+      });
+      draftEnvPath = `${DRAFTS_CONTAINER}/${createdEmpty.feature.id}`;
+      hostCalls.length = 0;
+      const materializedClean = await service.materialize({
+        featureId: createdEmpty.feature.id,
+        name: "Clean Empty",
+      });
+      assert.equal(materializedClean.feature.draftRootPath, null);
+      assert.ok(
+        hostCalls.some(
+          (c) =>
+            c.method === "removeFeatureDirectory" &&
+            (c.payload as { featureDirectory: string }).featureDirectory === draftEnvPath,
+        ),
       );
     } finally {
       db.close();

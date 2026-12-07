@@ -225,6 +225,8 @@ export const MAX_PRESETS = 50;
 export const MAX_PRESET_REPOS = 20;
 export const FEATURE_STATES = ["active", "parked", "archived"] as const;
 export type FeatureState = (typeof FEATURE_STATES)[number];
+export const FEATURE_PHASES = ["draft", "materialized"] as const;
+export type FeaturePhase = (typeof FEATURE_PHASES)[number];
 export const PARK_REASON_PRESETS = [
   "waiting-qa",
   "waiting-backend",

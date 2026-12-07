@@ -513,6 +513,7 @@ export const harborRpcContract = defineRpcContract({
         action: z.literal("create"),
         name: z.string().trim().max(MAX_FEATURE_NAME_LENGTH).optional().default(""),
         slug: z.string().trim().nullable(),
+        draft: z.boolean().optional(),
         baseBranch: z.string().trim().min(1).max(200).nullable().optional(),
         repositories: z
           .array(
@@ -524,6 +525,12 @@ export const harborRpcContract = defineRpcContract({
             }),
           )
           .max(20),
+      }),
+      z.object({
+        action: z.literal("materialize"),
+        featureId: featureIdSchema,
+        name: featureNameSchema.optional(),
+        slug: z.string().trim().nullable().optional(),
       }),
       z.object({ action: z.literal("rename"), featureId: featureIdSchema, name: featureNameSchema }),
       z.object({
@@ -570,6 +577,11 @@ export const harborRpcContract = defineRpcContract({
       z.object({
         feature: featureSchema,
         repositories: z.array(repositoryResultSchema).readonly(),
+      }),
+      z.object({
+        feature: featureSchema,
+        migratedFrom: z.string().nullable(),
+        linkedThreadCount: z.number().int().nonnegative(),
       }),
       z.object({ ok: z.boolean() }),
       z.object({ feature: featureSchema }),

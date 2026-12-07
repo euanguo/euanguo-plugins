@@ -5,6 +5,7 @@
  */
 
 import { z } from "zod";
+import { isDraftFeatureName } from "../domain/features.ts";
 import { quoteName } from "./instructions.ts";
 import { resolveProjects } from "./resolve-projects.ts";
 import { confirmStepGate, type AgentToolRegistry } from "./toolkit.ts";
@@ -19,6 +20,7 @@ const FEATURE_LIFECYCLE_ACTIONS = [
   "create",
   "rename",
   "update_info",
+  "materialize",
   "park",
   "unpark",
   "reopen",
@@ -49,6 +51,7 @@ const repoBranchSpecSchema = z.object({
 
 interface UpdateInfoParams {
   readonly name?: string;
+  readonly slug?: string;
   readonly goal?: string;
   readonly non_goals?: string;
   readonly acceptance?: string;
@@ -63,6 +66,28 @@ interface UpdateInfoParams {
   readonly ref_id?: string;
   readonly ref_title?: string;
   readonly ref_kind?: "ticket" | "document" | "link";
+}
+
+function formatMaterializedContinuityLines(input: {
+  readonly oldRoot: string | null;
+  readonly newRoot: string | null;
+  readonly linkedThreadCount: number;
+}): string[] {
+  if (
+    input.oldRoot === null ||
+    input.newRoot === null ||
+    input.oldRoot === input.newRoot
+  ) {
+    return [];
+  }
+  const linkedNote =
+    input.linkedThreadCount > 0
+      ? ` (${input.linkedThreadCount} existing draft thread${input.linkedThreadCount === 1 ? "" : "s"} auto-linked)`
+      : "";
+  return [
+    `- Feature folder materialized: ${input.oldRoot} -> ${input.newRoot}${linkedNote}`,
+    `- Continuity: if this thread is running in ${input.oldRoot}, call \`update_environment_directory\` with \`path: "${input.newRoot}"\` and finish this turn so the next turn starts in the materialized folder (or spawn implementation threads via \`harbor_thread_spawn\`).`,
+  ];
 }
 
 async function executeUpdateInfo(
@@ -87,21 +112,55 @@ async function executeUpdateInfo(
     params.initialize_refs === true;
   const nextName = params.name?.trim();
   const hasName = nextName !== undefined && nextName.length > 0;
+  const nextSlug = params.slug?.trim();
+  const hasSlug = nextSlug !== undefined && nextSlug.length > 0;
 
-  if (!hasName && !hasBrief && !hasRefLink && !hasRepoUpdate) {
-    return "Provide at least one field to update: name, goal/acceptance/non_goals/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, or initialize_refs.";
+  if (!hasName && !hasSlug && !hasBrief && !hasRefLink && !hasRepoUpdate) {
+    return "Provide at least one field to update: name, slug, goal/acceptance/non_goals/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, or initialize_refs.";
   }
 
   const lines: string[] = [];
   let createdWorktree = false;
+  const beforeFeature = port.features().find((candidate) => candidate.id === featureId);
+  const beforeRootPath = beforeFeature?.rootPath ?? null;
+  let migratedFrom: string | null = null;
+  let migratedTo: string | null = null;
+  let linkedThreadCount = 0;
 
-  if (hasName && nextName !== currentName) {
-    const renamed = await port.rename(featureId, nextName);
-    lines.push(
-      renamed
-        ? `- Feature renamed: ${quoteName(currentName)} -> ${quoteName(nextName)}`
-        : `- Feature rename to ${quoteName(nextName)} refused.`,
-    );
+  const shouldMaterializeNow =
+    beforeFeature?.phase === "draft" &&
+    ((hasName && !isDraftFeatureName(nextName)) || hasSlug || hasRepoUpdate);
+
+  if (shouldMaterializeNow && port.materialize) {
+    const materialized = await port.materialize({
+      featureId,
+      ...(hasName ? { name: nextName } : {}),
+      ...(hasSlug ? { slug: nextSlug } : {}),
+    });
+    migratedFrom = materialized.migratedFrom;
+    migratedTo = materialized.feature.rootPath;
+    linkedThreadCount = materialized.linkedThreadCount;
+    if (hasName && materialized.feature.name !== currentName) {
+      lines.push(
+        `- Feature renamed: ${quoteName(currentName)} -> ${quoteName(materialized.feature.name)}`,
+      );
+    }
+    if (hasSlug) {
+      lines.push(`- Feature slug set: ${materialized.feature.slug}`);
+    }
+  } else {
+    if (hasName && nextName !== currentName) {
+      const renamed = await port.rename(featureId, nextName);
+      lines.push(
+        renamed
+          ? `- Feature renamed: ${quoteName(currentName)} -> ${quoteName(nextName)}`
+          : `- Feature rename to ${quoteName(nextName)} refused.`,
+      );
+    }
+    if (hasSlug && port.updateSlug) {
+      const updated = await port.updateSlug(featureId, nextSlug);
+      lines.push(`- Feature slug set: ${updated.slug}`);
+    }
   }
 
   if (hasBrief) {
@@ -196,6 +255,25 @@ async function executeUpdateInfo(
     }
   }
 
+  if (migratedFrom === null && beforeRootPath !== null) {
+    const afterFeature = port.features().find((candidate) => candidate.id === featureId);
+    if (
+      afterFeature?.rootPath !== undefined &&
+      afterFeature.rootPath !== null &&
+      afterFeature.rootPath !== beforeRootPath
+    ) {
+      migratedFrom = beforeRootPath;
+      migratedTo = afterFeature.rootPath;
+    }
+  }
+  lines.push(
+    ...formatMaterializedContinuityLines({
+      oldRoot: migratedFrom,
+      newRoot: migratedTo,
+      linkedThreadCount,
+    }),
+  );
+
   if (createdWorktree) {
     lines.push(
       "Dependencies are not installed in newly initialized worktrees; AGENTS.md lists each repository's install command.",
@@ -264,7 +342,7 @@ export function registerFeatureCockpitTools(
   registry.register({
     name: "harbor_feature_lifecycle",
     description:
-      "Manage Harbor feature lifecycle: create (optional name — omits to auto-generate a draft name, optional repositories, optional role 'worktree' | 'ref'), rename (name, feature_id), update_info (coordinated brief/name/links/branches update after requirement clarification: name, goal/non_goals/acceptance/notes/open_questions/blockers, ref_url/ref_id/ref_title, branch, repo_branches, initialize_refs), park/unpark, reopen, promote, adopt, link_thread/unlink_thread (attach or detach an external thread in Feature Hub Threads without moving its project), or delete (requires acknowledged: true on second call).",
+      "Manage Harbor feature lifecycle: create (optional name/draft/slug/repositories/role), rename (name, feature_id), update_info (coordinated brief/name/slug/links/branches update; auto-materializes draft features into harbor-features/<slug>), materialize (promote an unmaterialized draft folder to harbor-features/<slug>), park/unpark, reopen, promote, adopt, link_thread/unlink_thread (attach or detach an external thread in Feature Hub Threads without moving its project), or delete (requires acknowledged: true on second call).",
     parameters: z.object({
       action: z.enum(FEATURE_LIFECYCLE_ACTIONS).describe("The lifecycle action to perform."),
       feature_id: z
@@ -280,7 +358,21 @@ export function registerFeatureCockpitTools(
         .trim()
         .max(60)
         .optional()
-        .describe("Feature name (for create [optional draft], rename, update_info, promote)."),
+        .describe(
+          "Feature name (for create [optional draft], rename, update_info, materialize, promote).",
+        ),
+      slug: z
+        .string()
+        .trim()
+        .max(40)
+        .optional()
+        .describe("Optional URL/folder/branch slug (for create, update_info, materialize)."),
+      draft: z
+        .boolean()
+        .optional()
+        .describe(
+          "For create: start in isolated draft phase under harbor-drafts/ even when a name is provided.",
+        ),
       repositories: z
         .array(z.string().min(1))
         .max(10)
@@ -396,12 +488,15 @@ export function registerFeatureCockpitTools(
       switch (action) {
         case "create": {
           const name = params.name?.trim() ?? "";
+          const slug = params.slug?.trim() ?? "";
           const { resolved, problems } = await resolveProjects(
             () => port.projects(),
             params.repositories ?? [],
           );
           const created = await port.create({
             ...(name.length > 0 ? { name } : {}),
+            ...(slug.length > 0 ? { slug } : {}),
+            ...(params.draft === undefined ? {} : { draft: params.draft }),
             repositories: resolved.map((item) => item.projectId),
             ...(params.role === undefined ? {} : { role: params.role }),
           });
@@ -412,6 +507,33 @@ export function registerFeatureCockpitTools(
           ]
             .filter((part) => part.length > 0)
             .join("\n");
+        }
+
+        case "materialize": {
+          if (params.feature_id === null) {
+            return "feature_id cannot be null for materialize.";
+          }
+          if (!port.materialize) {
+            return "Materializing draft features is unavailable in this Harbor runtime.";
+          }
+          const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
+          if ("error" in target) return target.error;
+          const result = await port.materialize({
+            featureId: target.featureId,
+            ...(params.name ? { name: params.name } : {}),
+            ...(params.slug ? { slug: params.slug } : {}),
+          });
+          if (result.migratedFrom === null) {
+            return `Feature ${quoteName(result.feature.name)} (${result.feature.slug}) is already materialized at ${result.feature.rootPath}.`;
+          }
+          return [
+            `Materialized ${quoteName(result.feature.name)} (slug ${result.feature.slug}).`,
+            ...formatMaterializedContinuityLines({
+              oldRoot: result.migratedFrom,
+              newRoot: result.feature.rootPath,
+              linkedThreadCount: result.linkedThreadCount,
+            }),
+          ].join("\n");
         }
 
         case "update_info": {

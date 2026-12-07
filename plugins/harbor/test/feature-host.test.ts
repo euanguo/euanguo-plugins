@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, readlink, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,7 +10,9 @@ import {
   createWorktree,
   ensureFeatureDirectory,
   inspectWorktrees,
+  migrateDraftFeatureDirectory,
   probeWorktree,
+  removeFeatureDirectory,
   scanFeatureDirectories,
   writeFeatureContext,
 } from "../host/feature-worktree.ts";
@@ -146,5 +149,95 @@ describe("feature host commands, against real git", () => {
       featureId: string;
     };
     assert.equal(manifest.featureId, "f_1");
+
+    // Passing previousSlug cleans up stale .code-workspace files on slug change.
+    assert.equal(existsSync(join(feature, "ai-voice.code-workspace")), true);
+    assert.deepEqual(
+      await writeFeatureContext({
+        featureDirectory: feature,
+        id: "f_1",
+        name: "Order Notify",
+        slug: "order-notify",
+        previousSlug: "ai-voice",
+        suggestedBranch: "feat/order-notify",
+        members: [
+          {
+            directory: "acme-web",
+            repository: "acme-web",
+            branch: "feat/ai-voice",
+            path: join(feature, "acme-web"),
+          },
+        ],
+      }),
+      { status: "ok" },
+    );
+    assert.equal(existsSync(join(feature, "ai-voice.code-workspace")), false);
+    assert.equal(existsSync(join(feature, "order-notify.code-workspace")), true);
+  });
+
+  it("migrates a draft directory to materialized root, preserving notes, files, and ref symlinks", async () => {
+    const { repo, root } = await scratch();
+    const draftDir = join(root, "harbor-drafts", "f_draft");
+    const newDir = join(root, "harbor-features", "order-notify");
+    await mkdir(draftDir, { recursive: true });
+    await writeFeatureContext({
+      featureDirectory: draftDir,
+      id: "f_draft",
+      name: "Draft · amber-anchor",
+      slug: "draft-amber-anchor",
+      suggestedBranch: "feat/draft-amber-anchor",
+      members: [],
+    });
+    const prevAgents = await readFile(join(draftDir, "AGENTS.md"), "utf8");
+    await writeFile(join(draftDir, "AGENTS.md"), `${prevAgents}\n- keep this draft note\n`);
+    await writeFile(join(draftDir, "scratch-notes.md"), "architecture notes\n");
+    await symlink(repo, join(draftDir, "acme-web"));
+
+    const migrated = await migrateDraftFeatureDirectory({
+      oldDirectory: draftDir,
+      newDirectory: newDir,
+      name: "Order Notify",
+      previousSlug: "draft-amber-anchor",
+    });
+    assert.deepEqual(migrated, { status: "ok" });
+
+    assert.equal(lstatSync(join(newDir, "acme-web")).isSymbolicLink(), true);
+    assert.equal(await readlink(join(newDir, "acme-web")), repo);
+    assert.equal(existsSync(join(draftDir, "acme-web")), false);
+    assert.equal(await readFile(join(newDir, "scratch-notes.md"), "utf8"), "architecture notes\n");
+    assert.equal(existsSync(join(draftDir, "scratch-notes.md")), false);
+    assert.match(await readFile(join(newDir, "AGENTS.md"), "utf8"), /keep this draft note/u);
+    assert.match(await readFile(join(draftDir, "AGENTS.md"), "utf8"), /draft moved/u);
+
+    // Stub in draftDir contains only Harbor-managed AGENTS.md so GC can remove it cleanly.
+    const gcResult = await removeFeatureDirectory(draftDir);
+    assert.equal(gcResult.status, "removed");
+    assert.equal(existsSync(draftDir), false);
+  });
+
+  it("refuses draft migration if destination is non-empty or draft holds a git worktree", async () => {
+    const { repo, root } = await scratch();
+    const draftDir = join(root, "harbor-drafts", "f_guard");
+    const occupiedDir = join(root, "harbor-features", "occupied");
+    await mkdir(draftDir, { recursive: true });
+    await mkdir(occupiedDir, { recursive: true });
+    await writeFile(join(occupiedDir, "existing.txt"), "do not overwrite\n");
+
+    const occupiedRes = await migrateDraftFeatureDirectory({
+      oldDirectory: draftDir,
+      newDirectory: occupiedDir,
+      name: "Occupied",
+    });
+    assert.equal(occupiedRes.status, "failed");
+
+    const cleanTarget = join(root, "harbor-features", "clean-target");
+    git(repo, "worktree", "add", "-q", "-b", "feat/accidental", join(draftDir, "acme-web"));
+    const worktreeRes = await migrateDraftFeatureDirectory({
+      oldDirectory: draftDir,
+      newDirectory: cleanTarget,
+      name: "Clean Target",
+    });
+    assert.equal(worktreeRes.status, "failed");
+    assert.match(worktreeRes.message, /git worktree/u);
   });
 });

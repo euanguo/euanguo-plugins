@@ -17,6 +17,7 @@ export function createFeatureContextWriter(input: {
   readonly contextWritten: Set<string>;
 }) {
   const { bb, metaStore, call, contextWritten } = input;
+  const lastSlugByFeatureId = new Map<string, string>();
   const contextInFlight = new Map<
     string,
     { readonly key: string; readonly promise: Promise<boolean> }
@@ -58,6 +59,7 @@ export function createFeatureContextWriter(input: {
     summary: string,
   ): Promise<boolean> => {
     if (feature.rootPath === null || feature.hostId === null) return false;
+    const previousSlug = lastSlugByFeatureId.get(feature.id);
     const answer = await call<{ status: "ok" } | { status: "failed"; message: string }>(
       "writeFeatureContext",
       {
@@ -65,6 +67,9 @@ export function createFeatureContextWriter(input: {
         id: feature.id,
         name: feature.name,
         slug: feature.slug,
+        ...(previousSlug !== undefined && previousSlug !== feature.slug
+          ? { previousSlug }
+          : {}),
         suggestedBranch: featureBranch(feature.slug),
         summary,
         members: members.map((member) => ({
@@ -82,6 +87,7 @@ export function createFeatureContextWriter(input: {
       bb.log.warn(`could not write the context files of ${feature.slug}: ${answer.message}`);
       return false;
     }
+    lastSlugByFeatureId.set(feature.id, feature.slug);
     contextWritten.add(feature.id);
     return true;
   };

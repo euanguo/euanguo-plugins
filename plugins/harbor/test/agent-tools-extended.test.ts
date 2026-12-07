@@ -760,4 +760,63 @@ describe("feature cockpit, repos, and workspace instructions", () => {
     assert.match(rendered, /Draft\/discussion mode:/u);
     assert.match(rendered, /harbor_feature_lifecycle\(action='update_info'\)/u);
   });
+
+  it("materializes draft features in update_info and materialize actions with continuity guidance", async () => {
+    const draftFeature: Feature = {
+      ...FEATURE,
+      id: "f_draft_1",
+      name: "Draft · amber-anchor",
+      slug: "draft-amber-anchor",
+      rootPath: "/home/u/.bb/harbor-drafts/f_draft_1",
+      phase: "draft",
+      draftRootPath: null,
+    };
+    const { port, calls } = portWith({
+      features: () => [draftFeature],
+      materialize: async ({ featureId, name, slug }) => {
+        calls.push({ name: "materialize", args: [featureId, name, slug] });
+        return {
+          feature: {
+            ...draftFeature,
+            name: name ?? "Order Notify",
+            slug: slug ?? "order-notify",
+            rootPath: `/home/u/.bb/harbor-features/${slug ?? "order-notify"}`,
+            phase: "materialized",
+            draftRootPath: draftFeature.rootPath,
+          },
+          migratedFrom: draftFeature.rootPath,
+          linkedThreadCount: 1,
+        };
+      },
+    });
+    const { tool } = registryWith((registry) => registerFeatureCockpitTools(registry, port));
+    const lifecycle = tool("harbor_feature_lifecycle");
+
+    const updated = await lifecycle.execute(
+      {
+        action: "update_info",
+        feature_id: "f_draft_1",
+        name: "Order Notify",
+        slug: "order-notify",
+      },
+      CONTEXT,
+    );
+    assert.match(updated, /Feature folder materialized:/u);
+    assert.match(updated, /1 existing draft thread auto-linked/u);
+    assert.match(updated, /update_environment_directory/u);
+    assert.equal(calls[0]?.name, "materialize");
+
+    calls.length = 0;
+    const explicit = await lifecycle.execute(
+      {
+        action: "materialize",
+        feature_id: "f_draft_1",
+        name: "Order Notify",
+      },
+      CONTEXT,
+    );
+    assert.match(explicit, /Materialized "Order Notify"/u);
+    assert.match(explicit, /update_environment_directory/u);
+    assert.equal(calls[0]?.name, "materialize");
+  });
 });

@@ -8,6 +8,7 @@ import {
   DECISION_STATUSES,
   DIFF_FILE_STATUSES,
   FEATURE_MEMBER_ROLES,
+  FEATURE_PHASES,
   FEATURE_REPO_ROLES,
   FEATURE_STATES,
   MAX_BRIEF_FIELD_LENGTH,
@@ -43,6 +44,7 @@ export {
   DECISION_STATUSES,
   DIFF_FILE_STATUSES,
   FEATURE_MEMBER_ROLES,
+  FEATURE_PHASES,
   FEATURE_REPO_ROLES,
   FEATURE_STATES,
   MAX_BRIEF_FIELD_LENGTH,
@@ -94,6 +96,8 @@ export const featureNameSchema = z
 
 export const featureStateSchema = z.enum(FEATURE_STATES);
 export type FeatureState = z.infer<typeof featureStateSchema>;
+export const featurePhaseSchema = z.enum(FEATURE_PHASES);
+export type FeaturePhase = z.infer<typeof featurePhaseSchema>;
 export type ParkReasonPreset = (typeof PARK_REASON_PRESETS)[number];
 
 export const refKindSchema = z.enum(REF_KINDS);
@@ -125,8 +129,10 @@ export const featureSchema = z.object({
   name: featureNameSchema,
   slug: z.string(),
   state: featureStateSchema,
+  phase: featurePhaseSchema.optional(),
   position: z.number(),
   rootPath: z.string().nullable(),
+  draftRootPath: z.string().nullable().optional(),
   hostId: z.string().nullable(),
   parkedAt: z.number().nullable().optional(),
   parkedReason: z.string().max(MAX_PARK_REASON_LENGTH).nullable().optional(),

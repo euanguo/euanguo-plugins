@@ -79,6 +79,9 @@ const migrations = [
   FEATURE_THREAD_LINK_MIGRATION,
   FEATURE_THREAD_LINK_INDEX_MIGRATION,
   FEATURE_DISPATCH_POLICY_MIGRATION,
+  // Appended: explicit draft vs materialized phase and retired draft root path
+  // tracking for clean draft isolation and garbage collection.
+  ...FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
 ];
 
 export const HARBOR_MIGRATIONS: readonly string[] = migrations;
@@ -99,6 +102,7 @@ import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
 import { FEATURE_DISPATCH_POLICY_MIGRATION } from "./lib/stores/feature-dispatch-store.ts";
 import {
+  FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
   FEATURE_THREAD_LINK_INDEX_MIGRATION,
   FEATURE_THREAD_LINK_MIGRATION,
 } from "./lib/stores/feature-store.ts";

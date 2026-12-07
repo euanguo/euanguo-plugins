@@ -16,6 +16,7 @@ import type {
 } from "../domain/feature-meta.ts";
 import type { FeatureThreadOrigin } from "../domain/feature-membership.ts";
 import {
+  isDraftFeature,
   isDraftFeatureName,
   type Feature,
   type FeatureMember,
@@ -68,9 +69,21 @@ export interface FeatureAgentPort {
   readonly refresh: () => Promise<unknown>;
   readonly create: (input: {
     name?: string;
+    slug?: string | null;
+    draft?: boolean;
     repositories: readonly string[];
     role?: "worktree" | "ref";
   }) => Promise<{ feature: Feature; repositories: readonly FeatureRepositoryOutcome[] }>;
+  readonly materialize?: (input: {
+    featureId: string;
+    name?: string | null;
+    slug?: string | null;
+  }) => Promise<{
+    feature: Feature;
+    migratedFrom: string | null;
+    linkedThreadCount: number;
+  }>;
+  readonly updateSlug?: (featureId: string, slug: string) => Promise<Feature>;
   readonly addRepositories: (input: {
     featureId: string;
     baseBranch?: string | null;
@@ -744,7 +757,7 @@ function renderWorkspaceFoldersXml(
   const lines = ["<workspace_folders>"];
   if (feature.rootPath !== null) {
     lines.push(
-      `  <folder role="root" path="${escapeXmlAttr(feature.rootPath)}" name="${escapeXmlAttr(feature.name)}" />`,
+      `  <folder role="root" phase="${escapeXmlAttr(feature.phase ?? "materialized")}" path="${escapeXmlAttr(feature.rootPath)}" name="${escapeXmlAttr(feature.name)}" />`,
     );
   }
   for (const member of members) {
@@ -785,7 +798,9 @@ export function featureInstructions(
         ? "It has no repositories yet; harbor_feature_repos brings them in."
         : "It has no repositories yet."
       : `Repositories: ${members.map((member) => `${member.directory}/ (${member.role === "ref" ? "read-only ref" : (member.branch ?? "detached")})`).join(", ")}.`;
+  const isDraft = isDraftFeature(feature);
   const isDiscussionDraft =
+    isDraft ||
     isDraftFeatureName(feature.name) ||
     (members.length > 0 && members.every((member) => member.role === "ref"));
   const infoHint =
@@ -793,7 +808,9 @@ export function featureInstructions(
       ? [
           ...(isDiscussionDraft
             ? [
-                "Draft/discussion mode: after aligning on requirements with the user, propose the final feature name, brief, and target branch(es), then call harbor_feature_lifecycle(action='update_info') once confirmed.",
+                isDraft
+                  ? "Draft/discussion mode: this draft is isolated under harbor-drafts; after aligning on requirements with the user, propose the final feature name, brief, and target branch(es), then call harbor_feature_lifecycle(action='update_info') once confirmed to materialize the real feature folder under harbor-features/<slug>."
+                  : "Draft/discussion mode: after aligning on requirements with the user, propose the final feature name, brief, and target branch(es), then call harbor_feature_lifecycle(action='update_info') once confirmed.",
               ]
             : []),
           "When updating the feature brief, name, links, or repo branches together, call harbor_feature_lifecycle(action='update_info').",

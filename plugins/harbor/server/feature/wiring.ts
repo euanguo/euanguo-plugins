@@ -96,15 +96,19 @@ export function wireFeatures(input: {
     projects: async () =>
       (await bb.sdk.projects.list({})).map((project) => ({ id: project.id, name: project.name })),
     refresh: service.refresh,
-    create: ({ name, repositories, role }) =>
+    create: ({ name, slug, draft, repositories, role }) =>
       service.create({
         ...(name === undefined ? {} : { name }),
+        ...(slug === undefined ? {} : { slug }),
+        ...(draft === undefined ? {} : { draft }),
         repositories: repositories.map((projectId) => ({
           projectId,
           branch: null,
           ...(role === undefined ? {} : { role }),
         })),
       }),
+    materialize: service.materialize,
+    updateSlug: service.updateSlug,
     addRepositories: service.addRepositories,
     rename: service.rename,
     renameMemberBranch: service.renameMemberBranch,

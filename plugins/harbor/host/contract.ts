@@ -113,6 +113,18 @@ export const worktreeDirectoryContract = defineRpcContract({
       })
       .strict(),
   },
+  /** Migrate an unmaterialized draft folder (user notes, files, ref symlinks) into its real feature folder. */
+  migrateDraftFeatureDirectory: {
+    input: z
+      .object({
+        oldDirectory: z.string().min(1),
+        newDirectory: z.string().min(1),
+        name: z.string().min(1),
+        previousSlug: z.string().min(1).nullable().optional(),
+      })
+      .strict(),
+    output: statusOrFailure(z.object({ status: z.literal("ok") }).strict()),
+  },
   /**
    * What each of a feature's worktrees still holds.
    *
@@ -200,6 +212,7 @@ export const worktreeDirectoryContract = defineRpcContract({
         id: z.string().min(1),
         name: z.string().min(1),
         slug: z.string().min(1),
+        previousSlug: z.string().min(1).nullable().optional(),
         /** The branch suggested for a repository that has not been given one. */
         suggestedBranch: z.string().min(1),
         /**

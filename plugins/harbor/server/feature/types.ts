@@ -117,6 +117,7 @@ export interface FeatureServiceCore {
   readonly homeOf: (hostId: string) => Promise<string>;
   readonly ensureDirectory: (path: string, hostId: string) => Promise<void>;
   readonly featuresFolderOf: (hostId: string) => Promise<string>;
+  readonly draftsFolderOf: (hostId: string) => Promise<string>;
   readonly homeProjectOf: (hostId: string, folder: string) => Promise<string | null>;
   readonly pickHost: (projectIds: readonly string[]) => Promise<string>;
 }

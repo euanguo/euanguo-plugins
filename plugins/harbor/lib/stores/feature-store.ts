@@ -15,12 +15,14 @@
 import type Database from "better-sqlite3";
 import { collectValidRows } from "./sqlite-helpers.ts";
 import {
+  DEFAULT_FEATURE_PHASE,
   DEFAULT_FEATURE_STATE,
   MAX_FEATURES,
   canonicalFeatureName,
   liveAssignment,
   normalizeParkNote,
   normalizeParkReason,
+  readFeaturePhase,
   readFeatureState,
   validFeatureId,
   validFeatureName,
@@ -28,6 +30,7 @@ import {
   validFeatureState,
   type Feature,
   type FeatureAssignment,
+  type FeaturePhase,
   type FeatureState,
 } from "../domain/features.ts";
 
@@ -49,6 +52,11 @@ export const FEATURE_PARK_MIGRATIONS = [
   `ALTER TABLE features ADD COLUMN parked_note TEXT`,
   `ALTER TABLE features ADD COLUMN wake_at INTEGER`,
   `ALTER TABLE features ADD COLUMN wake_on_activity INTEGER NOT NULL DEFAULT 0`,
+] as const;
+
+export const FEATURE_LIFECYCLE_PHASE_MIGRATIONS = [
+  `ALTER TABLE features ADD COLUMN phase TEXT NOT NULL DEFAULT 'materialized'`,
+  `ALTER TABLE features ADD COLUMN draft_root_path TEXT`,
 ] as const;
 
 /**
@@ -131,8 +139,10 @@ interface FeatureRow {
   name: unknown;
   slug: unknown;
   state: unknown;
+  phase?: unknown;
   position: unknown;
   root_path: unknown;
+  draft_root_path?: unknown;
   host_id: unknown;
   parked_at?: unknown;
   parked_reason?: unknown;
@@ -170,8 +180,20 @@ export interface FeatureStore {
     slug: string;
     rootPath: string;
     hostId: string;
+    phase?: FeaturePhase;
   }): Feature | null;
   rename(featureId: string, name: string): boolean;
+  updateSlug(featureId: string, slug: string): boolean;
+  materialize(
+    featureId: string,
+    input: {
+      name?: string;
+      slug: string;
+      rootPath: string;
+      draftRootPath: string | null;
+    },
+  ): boolean;
+  clearDraftRoot(featureId: string): boolean;
   setState(featureId: string, state: FeatureState): boolean;
   park(
     featureId: string,
@@ -222,6 +244,16 @@ function featuresHasParkColumns(db: Database.Database): boolean {
   return columns.some((column) => column.name === "parked_at");
 }
 
+function featuresHasPhaseColumns(db: Database.Database): boolean {
+  const columns = db.prepare(`PRAGMA table_info(features)`).all() as {
+    name?: unknown;
+  }[];
+  return (
+    columns.some((column) => column.name === "phase") &&
+    columns.some((column) => column.name === "draft_root_path")
+  );
+}
+
 function dbHasTable(db: Database.Database, tableName: string): boolean {
   const row = db
     .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`)
@@ -231,19 +263,22 @@ function dbHasTable(db: Database.Database, tableName: string): boolean {
 
 export function createFeatureStore(db: Database.Database): FeatureStore {
   const hasParkColumns = featuresHasParkColumns(db);
+  const hasPhaseColumns = featuresHasPhaseColumns(db);
   const hasThreadLinksTable = dbHasTable(db, "feature_thread_links");
 
   const readRows = (): FeatureRow[] => {
+    const cols = ["id", "name", "slug", "state", "position", "root_path", "host_id"];
+    if (hasParkColumns) {
+      cols.push("parked_at", "parked_reason", "parked_note", "wake_at", "wake_on_activity");
+    }
+    if (hasPhaseColumns) {
+      cols.push("phase", "draft_root_path");
+    }
     return db
       .prepare(
-        hasParkColumns
-          ? `SELECT id, name, slug, state, position, root_path, host_id,
-                    parked_at, parked_reason, parked_note, wake_at, wake_on_activity
-               FROM features
-              ORDER BY position ASC, name ASC LIMIT ?`
-          : `SELECT id, name, slug, state, position, root_path, host_id
-               FROM features
-              ORDER BY position ASC, name ASC LIMIT ?`,
+        `SELECT ${cols.join(", ")}
+           FROM features
+          ORDER BY position ASC, name ASC LIMIT ?`,
       )
       .all(MAX_FEATURES + 1) as FeatureRow[];
   };
@@ -258,6 +293,7 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
       const slug = row.slug;
       takenSlugs.add(slug);
       const state = readFeatureState(row.state);
+      const phase = hasPhaseColumns ? readFeaturePhase(row.phase) : DEFAULT_FEATURE_PHASE;
       const position =
         typeof row.position === "number" && Number.isFinite(row.position)
           ? row.position
@@ -268,10 +304,17 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
         name,
         slug,
         state,
+        phase,
         position,
         rootPath:
           typeof row.root_path === "string" && row.root_path.length > 0
             ? row.root_path
+            : null,
+        draftRootPath:
+          hasPhaseColumns &&
+          typeof row.draft_root_path === "string" &&
+          row.draft_root_path.length > 0
+            ? row.draft_root_path
             : null,
         hostId:
           typeof row.host_id === "string" && row.host_id.length > 0
@@ -384,25 +427,46 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     if (current.length >= MAX_FEATURES) return null;
     if (current.some((feature) => feature.id === input.id)) return null;
     if (current.some((feature) => feature.slug === input.slug)) return null;
+    const phase = readFeaturePhase(input.phase);
     const now = Date.now();
     // New features land at the top of the list: a person who just named
     // something is about to work on it, and the bottom of a long list is where
     // it would be least findable.
-    db.prepare(
-      `INSERT INTO features
-         (id, name, slug, state, position, root_path, host_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      input.id,
-      canonicalFeatureName(input.name),
-      input.slug,
-      DEFAULT_FEATURE_STATE,
-      nextPosition(current),
-      input.rootPath,
-      input.hostId,
-      now,
-      now,
-    );
+    if (hasPhaseColumns) {
+      db.prepare(
+        `INSERT INTO features
+           (id, name, slug, state, phase, position, root_path, draft_root_path, host_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        input.id,
+        canonicalFeatureName(input.name),
+        input.slug,
+        DEFAULT_FEATURE_STATE,
+        phase,
+        nextPosition(current),
+        input.rootPath,
+        null,
+        input.hostId,
+        now,
+        now,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO features
+           (id, name, slug, state, position, root_path, host_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        input.id,
+        canonicalFeatureName(input.name),
+        input.slug,
+        DEFAULT_FEATURE_STATE,
+        nextPosition(current),
+        input.rootPath,
+        input.hostId,
+        now,
+        now,
+      );
+    }
     return find(input.id) ?? null;
   };
 
@@ -411,6 +475,66 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     if (find(featureId) === undefined) return false;
     db.prepare(`UPDATE features SET name = ?, updated_at = ? WHERE id = ?`).run(
       canonicalFeatureName(name),
+      Date.now(),
+      featureId,
+    );
+    return true;
+  };
+
+  const updateSlug: FeatureStore["updateSlug"] = (featureId, slug) => {
+    if (!validFeatureId(featureId) || !validFeatureSlug(slug)) return false;
+    const current = list();
+    if (current.find((feature) => feature.id === featureId) === undefined) return false;
+    if (current.some((feature) => feature.id !== featureId && feature.slug === slug)) return false;
+    db.prepare(`UPDATE features SET slug = ?, updated_at = ? WHERE id = ?`).run(
+      slug,
+      Date.now(),
+      featureId,
+    );
+    return true;
+  };
+
+  const materialize: FeatureStore["materialize"] = (featureId, input) => {
+    if (!validFeatureId(featureId) || !validFeatureSlug(input.slug)) return false;
+    if (input.rootPath.trim().length === 0) return false;
+    if (input.name !== undefined && !validFeatureName(input.name)) return false;
+    const current = list();
+    const existing = current.find((feature) => feature.id === featureId);
+    if (existing === undefined) return false;
+    if (current.some((feature) => feature.id !== featureId && feature.slug === input.slug)) {
+      return false;
+    }
+    const nextName =
+      input.name !== undefined ? canonicalFeatureName(input.name) : existing.name;
+    const now = Date.now();
+    if (hasPhaseColumns) {
+      db.prepare(
+        `UPDATE features
+            SET name = ?,
+                slug = ?,
+                phase = 'materialized',
+                root_path = ?,
+                draft_root_path = ?,
+                updated_at = ?
+          WHERE id = ?`,
+      ).run(nextName, input.slug, input.rootPath, input.draftRootPath, now, featureId);
+    } else {
+      db.prepare(
+        `UPDATE features
+            SET name = ?,
+                slug = ?,
+                root_path = ?,
+                updated_at = ?
+          WHERE id = ?`,
+      ).run(nextName, input.slug, input.rootPath, now, featureId);
+    }
+    return true;
+  };
+
+  const clearDraftRoot: FeatureStore["clearDraftRoot"] = (featureId) => {
+    if (!validFeatureId(featureId) || !hasPhaseColumns) return false;
+    if (find(featureId) === undefined) return false;
+    db.prepare(`UPDATE features SET draft_root_path = NULL, updated_at = ? WHERE id = ?`).run(
       Date.now(),
       featureId,
     );
@@ -635,6 +759,9 @@ export function createFeatureStore(db: Database.Database): FeatureStore {
     unlinkThread,
     create,
     rename,
+    updateSlug,
+    materialize,
+    clearDraftRoot,
     setState,
     park,
     unpark,

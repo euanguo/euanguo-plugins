@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { describe, it } from "node:test";
 
-import { FEATURE_STORE_MIGRATIONS, createFeatureStore } from "../lib/stores/feature-store.ts";
+import {
+  FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
+  FEATURE_STORE_MIGRATIONS,
+  createFeatureStore,
+} from "../lib/stores/feature-store.ts";
 
 /** A database that ran the whole journal, the way bb runs it. */
 function createStore() {
   const db = new Database(":memory:");
-  for (const statement of FEATURE_STORE_MIGRATIONS) db.exec(statement);
+  for (const statement of [
+    ...FEATURE_STORE_MIGRATIONS,
+    ...FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
+  ]) {
+    db.exec(statement);
+  }
   return { db, store: createFeatureStore(db) };
 }
 
@@ -129,6 +138,56 @@ describe("feature store", () => {
       assert.equal(store.find("f_a")?.state, "archived");
       assert.equal(store.setState("f_a", "active"), true);
       assert.equal(store.find("f_a")?.state, "active");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("tracks draft phase, updateSlug, materialize, and clearDraftRoot", () => {
+    const { db, store } = createStore();
+    try {
+      const draft = store.create({
+        id: "f_draft",
+        name: "Draft · amber-anchor",
+        slug: "draft-amber-anchor",
+        rootPath: "/home/u/.bb/harbor-drafts/f_draft",
+        hostId: "host_a",
+        phase: "draft",
+      });
+      assert.equal(draft?.phase, "draft");
+      assert.equal(draft?.draftRootPath, null);
+
+      store.create({
+        id: "f_taken",
+        name: "Taken",
+        slug: "taken-slug",
+        rootPath: "/home/u/.bb/harbor-features/taken-slug",
+        hostId: "host_a",
+      });
+
+      assert.equal(store.updateSlug("f_draft", "taken-slug"), false);
+      assert.equal(store.updateSlug("f_draft", "Bad Slug"), false);
+      assert.equal(store.updateSlug("f_draft", "planned-slug"), true);
+      assert.equal(store.find("f_draft")?.slug, "planned-slug");
+
+      assert.equal(
+        store.materialize("f_draft", {
+          name: "Order Notify",
+          slug: "order-notify",
+          rootPath: "/home/u/.bb/harbor-features/order-notify",
+          draftRootPath: "/home/u/.bb/harbor-drafts/f_draft",
+        }),
+        true,
+      );
+      const materialized = store.find("f_draft");
+      assert.equal(materialized?.phase, "materialized");
+      assert.equal(materialized?.name, "Order Notify");
+      assert.equal(materialized?.slug, "order-notify");
+      assert.equal(materialized?.rootPath, "/home/u/.bb/harbor-features/order-notify");
+      assert.equal(materialized?.draftRootPath, "/home/u/.bb/harbor-drafts/f_draft");
+
+      assert.equal(store.clearDraftRoot("f_draft"), true);
+      assert.equal(store.find("f_draft")?.draftRootPath, null);
     } finally {
       db.close();
     }

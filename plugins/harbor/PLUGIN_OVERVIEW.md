@@ -1,6 +1,6 @@
 ## Multi-repo Features & Feature Hub
 
-Harbor replaces BB's flat scrolling thread list with a project-first sidebar and a focused **Feature Hub** for cross-repository work. Track active or parked features across repositories, orchestrate all feature threads (root, member worktrees, adopted worktrees, and linked external threads) from **Feature Hub → Threads** with stay-and-fan-out dispatch and per-feature model defaults, manage repos and delivery readiness in **Delivery**, and keep requirements, external links, and confirmed decisions together in **Brief**.
+Harbor replaces BB's flat scrolling thread list with a project-first sidebar and a focused **Feature Hub** for cross-repository work. Track active or parked features across repositories (starting isolated in `harbor-drafts/` during early discussion and materializing cleanly into `harbor-features/<slug>` once named or branched), orchestrate all feature threads (root, member worktrees, adopted worktrees, and linked external threads) from **Feature Hub → Threads** with stay-and-fan-out dispatch and per-feature model defaults, manage repos and delivery readiness in **Delivery**, and keep requirements, external links, and confirmed decisions together in **Brief**.
 
 ## Projects, Groups, Workspaces & Workspace Tabs
 

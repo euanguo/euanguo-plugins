@@ -48,6 +48,10 @@ export function createFeatureRemoval(input: {
     return environments.filter(
       (environment) =>
         featureForPath([feature], environment.path) !== null ||
+        (feature.draftRootPath !== null &&
+          feature.draftRootPath !== undefined &&
+          typeof environment.path === "string" &&
+          isWithinPath(feature.draftRootPath, environment.path)) ||
         cached.adoptions[environment.id] === feature.id,
     );
   };
@@ -244,6 +248,19 @@ export function createFeatureRemoval(input: {
         PROBE_TIMEOUT_MS,
       ).catch(() => ({ status: "kept" }));
       removedFolder = answer.status === "removed";
+    }
+    if (
+      feature.draftRootPath !== null &&
+      feature.draftRootPath !== undefined &&
+      feature.hostId !== null &&
+      feature.draftRootPath !== feature.rootPath
+    ) {
+      await call<{ status: string }>(
+        "removeFeatureDirectory",
+        { featureDirectory: feature.draftRootPath },
+        feature.hostId,
+        PROBE_TIMEOUT_MS,
+      ).catch(() => ({ status: "kept" }));
     }
     repository.remove(args.featureId);
     await refresh();

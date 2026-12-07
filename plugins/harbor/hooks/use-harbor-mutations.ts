@@ -387,9 +387,19 @@ export interface FeaturesApi {
   create: (input: {
     name?: string;
     slug: string | null;
+    draft?: boolean;
     baseBranch?: string | null;
     repositories: readonly RepositorySpecInput[];
   }) => Promise<{ feature: Feature; repositories: readonly RepositoryResult[] }>;
+  materialize: (input: {
+    featureId: string;
+    name?: string;
+    slug?: string | null;
+  }) => Promise<{
+    feature: Feature;
+    migratedFrom: string | null;
+    linkedThreadCount: number;
+  }>;
   rename: (featureId: string, name: string) => Promise<boolean>;
   adopt: (input: {
     readonly featureId: string | null;
@@ -551,6 +561,15 @@ export function useFeatures(): FeaturesApi {
           action: "create",
           ...input,
           repositories: [...input.repositories],
+        }),
+      materialize: (input: Parameters<FeaturesApi["materialize"]>[0]) =>
+        life<{
+          feature: Feature;
+          migratedFrom: string | null;
+          linkedThreadCount: number;
+        }>({
+          action: "materialize",
+          ...input,
         }),
       rename: (featureId: string, name: string) =>
         life<{ ok?: boolean }>({ action: "rename", featureId, name }, okFlag).then(okFlag),

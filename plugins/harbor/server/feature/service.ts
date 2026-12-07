@@ -7,6 +7,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   HOME_FEATURES_FOLDER,
   daemonDataRoot,
+  draftsFolderForFeaturesFolder,
   featureRootParent,
   featuresFolderIn,
   isWithinPath,
@@ -22,6 +23,8 @@ import { resolveThreadFeatureMembership } from "../../lib/domain/feature-members
 import {
   isFeatureRoot,
   normalizeFeaturePath,
+  resolveUpdatedSlug,
+  validFeatureSlug,
   type Feature,
 } from "../../lib/domain/features.ts";
 import { FEATURES_CHANNEL } from "../../lib/realtime-channels.ts";
@@ -123,6 +126,12 @@ export function createFeatureService(input: {
     timeoutMs: PROBE_TIMEOUT_MS,
   });
 
+  const draftsFolderOf = async (hostId: string): Promise<string> => {
+    const folder = draftsFolderForFeaturesFolder(await featuresFolderOf(hostId));
+    store.recordContainer(folder);
+    return folder;
+  };
+
   const pickHost = async (projectIds: readonly string[]): Promise<string> => {
     for (const projectId of projectIds) {
       const source = await projectSource(projectId).catch(() => null);
@@ -175,11 +184,87 @@ export function createFeatureService(input: {
     homeOf,
     ensureDirectory,
     featuresFolderOf,
+    draftsFolderOf,
     homeProjectOf,
     pickHost,
   };
 
-  const { refresh, syncContextFiles } = createFeatureRefresher({ core, contextWritten });
+  const { refresh, syncContextFiles: syncBaseContextFiles } = createFeatureRefresher({
+    core,
+    contextWritten,
+  });
+
+  const cleanupRetiredDraftRoots = async (): Promise<void> => {
+    const retired = store
+      .list()
+      .filter(
+        (feature) =>
+          feature.phase === "materialized" &&
+          feature.draftRootPath !== null &&
+          feature.draftRootPath !== undefined &&
+          feature.hostId !== null,
+      );
+    if (retired.length === 0) return;
+    const envsByHost = new Map<
+      string,
+      readonly { readonly id: string; readonly path: string | null }[]
+    >();
+    for (const feature of retired) {
+      if (feature.hostId === null || feature.draftRootPath === null || feature.draftRootPath === undefined) {
+        continue;
+      }
+      if (feature.draftRootPath === feature.rootPath) {
+        store.clearDraftRoot(feature.id);
+        continue;
+      }
+      let envs = envsByHost.get(feature.hostId);
+      if (envs === undefined) {
+        try {
+          envs = await bb.sdk.environments.list({ hostId: feature.hostId, limit: 1_000 });
+          envsByHost.set(feature.hostId, envs);
+        } catch {
+          continue;
+        }
+      }
+      const matchingEnvs = envs.filter(
+        (env) =>
+          typeof env.path === "string" &&
+          isWithinPath(feature.draftRootPath as string, env.path),
+      );
+      let stillHasThread = false;
+      let threadProbeFailed = false;
+      for (const env of matchingEnvs) {
+        try {
+          const [live, archived] = await Promise.all([
+            bb.sdk.threads.list({ environmentId: env.id, archived: false, limit: 1 }),
+            bb.sdk.threads.list({ environmentId: env.id, archived: true, limit: 1 }),
+          ]);
+          if (live.length > 0 || archived.length > 0) {
+            stillHasThread = true;
+            break;
+          }
+        } catch {
+          threadProbeFailed = true;
+          break;
+        }
+      }
+      if (stillHasThread || threadProbeFailed) continue;
+      const answer = await call<{ status: string }>(
+        "removeFeatureDirectory",
+        { featureDirectory: feature.draftRootPath },
+        feature.hostId,
+        PROBE_TIMEOUT_MS,
+      ).catch(() => ({ status: "kept" }));
+      if (answer.status === "removed") {
+        store.clearDraftRoot(feature.id);
+      }
+    }
+  };
+
+  const syncContextFiles = async () => {
+    await syncBaseContextFiles();
+    await cleanupRetiredDraftRoots();
+  };
   const provisioner = createFeatureProvisioner({ core, refresh });
   const removal = createFeatureRemoval({ core, refresh });
   const createdBranchCount = (featureId: string) => store.branches(featureId).length;
@@ -289,6 +374,7 @@ export function createFeatureService(input: {
     syncContextFiles,
     prime,
     create: provisioner.create,
+    materialize: provisioner.materialize,
     plan: provisioner.plan,
     addRepositories: provisioner.addRepositories,
     addReferenceRepo: provisioner.addReferenceRepo,
@@ -315,12 +401,55 @@ export function createFeatureService(input: {
       ),
     createdBranchCount,
     rename: async (featureId: string, name: string) => {
+      const existing = store.find(featureId);
+      if (existing === undefined) return false;
       if (!store.rename(featureId, name)) return false;
+      const takenSlugs = new Set(
+        store
+          .list()
+          .filter((candidate) => candidate.id !== featureId)
+          .map((candidate) => candidate.slug),
+      );
+      const slugResult = resolveUpdatedSlug({
+        currentSlug: existing.slug,
+        nextName: name,
+        takenSlugs,
+      });
+      if (slugResult.ok && slugResult.slug !== existing.slug) {
+        store.updateSlug(featureId, slugResult.slug);
+      }
       await refresh();
       const feature = store.find(featureId);
       if (feature !== undefined) await writeContext(feature, membersOf(featureId));
       publish();
+      invalidate(["features", `feature:${featureId}`]);
       return true;
+    },
+    updateSlug: async (featureId: string, slug: string) => {
+      const existing = requireFeature(featureId);
+      const trimmed = slug.trim();
+      if (!validFeatureSlug(trimmed)) {
+        throw new FeatureError(
+          "A slug is lowercase letters, digits and single dashes, up to 40 characters.",
+          "invalid",
+        );
+      }
+      const conflict = store
+        .list()
+        .some((candidate) => candidate.id !== featureId && candidate.slug === trimmed);
+      if (conflict) {
+        throw new FeatureError(`Another feature already uses the slug ${trimmed}.`, "conflict");
+      }
+      if (existing.slug === trimmed) return existing;
+      if (!store.updateSlug(featureId, trimmed)) {
+        throw new FeatureError("Could not update the feature slug.", "unavailable");
+      }
+      await refresh();
+      const updated = store.find(featureId) ?? existing;
+      await writeContext(updated, membersOf(featureId));
+      publish();
+      invalidate(["features", `feature:${featureId}`]);
+      return updated;
     },
     adopt: (input: {
       readonly featureId: string | null;

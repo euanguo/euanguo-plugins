@@ -330,3 +330,17 @@ export function renderManifest(context: FeatureContext): string {
     2,
   )}\n`;
 }
+
+/** Quiet stub written to a retired draft folder while older draft threads still reference it as cwd. */
+export function renderDraftMovedStub(input: {
+  readonly name: string;
+  readonly newDirectory: string;
+}): string {
+  return `${BEGIN}
+# ${neutralizeBlockMarkers(input.name)} (draft moved)
+
+This draft feature has been materialized into \`${input.newDirectory}\`.
+Worktrees, branches, and active \`AGENTS.md\` context now live in that directory.
+${END}
+`;
+}

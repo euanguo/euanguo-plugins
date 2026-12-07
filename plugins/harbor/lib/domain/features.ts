@@ -28,6 +28,7 @@
  */
 
 import {
+  FEATURE_PHASES,
   FEATURE_STATES,
   MAX_FEATURE_ID_LENGTH,
   MAX_FEATURE_NAME_LENGTH,
@@ -41,12 +42,14 @@ import type {
   Feature,
   FeatureMember,
   FeatureMemberRole,
+  FeaturePhase,
   FeatureRefLink,
   FeatureState,
   ParkReasonPreset,
 } from "../schemas/feature.ts";
 
 export {
+  FEATURE_PHASES,
   FEATURE_STATES,
   MAX_FEATURE_ID_LENGTH,
   MAX_FEATURE_NAME_LENGTH,
@@ -58,6 +61,7 @@ export {
   type Feature,
   type FeatureMember,
   type FeatureMemberRole,
+  type FeaturePhase,
   type FeatureRefLink,
   type FeatureState,
   type ParkReasonPreset,
@@ -67,6 +71,11 @@ const CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/;
 const CONTROL_CHARACTER_ALL = /[\u0000-\u001F\u007F]/g;
 
 export const DEFAULT_FEATURE_STATE: FeatureState = "active";
+export const DEFAULT_FEATURE_PHASE: FeaturePhase = "materialized";
+
+export function readFeaturePhase(value: unknown): FeaturePhase {
+  return value === "draft" ? "draft" : "materialized";
+}
 
 export function validFeatureState(value: unknown): value is FeatureState {
   return (
@@ -313,6 +322,77 @@ export function generateDraftFeatureName(
 /** Whether a feature still carries an auto-generated or explicit draft title. */
 export function isDraftFeatureName(name: string): boolean {
   return /^draft(?:\s*[·:-]|\s+|$)/iu.test(name.trim());
+}
+
+/** Whether a feature is still in its unmaterialized draft discussion phase. */
+export function isDraftFeature(feature: Pick<Feature, "phase" | "name">): boolean {
+  if (feature.phase === "draft") return true;
+  if (feature.phase === "materialized") return false;
+  return isDraftFeatureName(feature.name);
+}
+
+function isPlaceholderSlug(slug: string): boolean {
+  return slug.startsWith("draft-") || /^f-[a-z0-9]+$/u.test(slug);
+}
+
+/**
+ * Resolve the updated slug when a feature's name or explicit slug changes.
+ *
+ * - An explicit valid `explicitSlug` wins when free.
+ * - Otherwise, if `nextName` yields >= 2 ASCII slug characters, derive a unique
+ *   slug from `nextName`.
+ * - If `nextName` has < 2 ASCII characters (e.g., pure CJK), keep a meaningful
+ *   existing slug instead of replacing it with a random `f-xxxx`, unless the
+ *   existing slug is still a `draft-*` placeholder (or `forceReplaceDraft`).
+ */
+export function resolveUpdatedSlug(input: {
+  readonly currentSlug: string;
+  readonly nextName: string;
+  readonly explicitSlug?: string | null;
+  readonly takenSlugs: ReadonlySet<string>;
+  readonly forceReplaceDraft?: boolean;
+}):
+  | { readonly ok: true; readonly slug: string }
+  | { readonly ok: false; readonly reason: string; readonly code: "invalid" | "conflict" } {
+  const taken = new Set(input.takenSlugs);
+  taken.delete(input.currentSlug);
+
+  const requested = input.explicitSlug?.trim() ?? "";
+  if (requested.length > 0) {
+    if (!validFeatureSlug(requested)) {
+      return {
+        ok: false,
+        code: "invalid",
+        reason: "A slug is lowercase letters, digits and single dashes, up to 40 characters.",
+      };
+    }
+    if (taken.has(requested)) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: `Another feature already uses the slug ${requested}.`,
+      };
+    }
+    return { ok: true, slug: requested };
+  }
+
+  const ascii = asciiSlug(input.nextName);
+  if (ascii.length >= 2) {
+    return { ok: true, slug: uniqueSlug(ascii, taken) };
+  }
+
+  if (
+    !isPlaceholderSlug(input.currentSlug) &&
+    input.forceReplaceDraft !== true
+  ) {
+    return { ok: true, slug: input.currentSlug };
+  }
+
+  if (input.currentSlug.startsWith("draft-") || input.forceReplaceDraft === true) {
+    return { ok: true, slug: suggestFeatureSlug(input.nextName, taken) };
+  }
+
+  return { ok: true, slug: input.currentSlug };
 }
 
 function randomTail(): string {

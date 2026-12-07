@@ -70,19 +70,27 @@ not invent an id.
 
 ## Updating the Feature Brief & initializing drafts
 
-Features often start in **draft / discussion mode** (auto-generated `Draft · ...`
-name and/or read-only `ref` symlinks so the agent can inspect repositories
-before creating git branches). When the user clarifies requirements and asks to
-**initialize or update the Feature Brief**:
+Features often start in **draft / discussion mode** (isolated under
+`harbor-drafts/<id>` with an auto-generated `Draft · ...` name and/or read-only
+`ref` symlinks so the agent can inspect repositories before creating git
+branches or a final `harbor-features/<slug>` directory). When the user clarifies
+requirements and asks to **initialize or update the Feature Brief**:
 
-1. Gather or propose the concise updates: final feature `name`, requirement
-   `goal` / `acceptance` brief, reference link (`ref_url` / `ref_id`), and
-   semantic branch name(s). Confirm destructive/branch changes cleanly first when
-   appropriate.
-2. Call `harbor_feature_lifecycle` with `action: "update_info"` to coordinate
-   renaming the feature, saving the brief, linking references, renaming existing
-   member worktree branches, and upgrading `ref` links into writable worktrees in
-   one pass (`initialize_refs: true` or `repo_branches`).
+1. Gather or propose the concise updates: final feature `name` (and optional
+   `slug`), requirement `goal` / `acceptance` brief, reference link (`ref_url` /
+   `ref_id`), and semantic branch name(s). Confirm destructive/branch changes
+   cleanly first when appropriate.
+2. Call `harbor_feature_lifecycle` with `action: "update_info"` (or
+   `action: "materialize"` when only promoting the draft directory) to
+   materialize `harbor-drafts/<id>` → `harbor-features/<slug>`, migrate notes
+   and `ref` symlinks, auto-link active draft threads, save the brief/links, and
+   upgrade `ref` links into writable worktrees (`initialize_refs: true` or
+   `repo_branches`).
+3. If `update_info` or `materialize` reports that the feature folder moved from
+   `harbor-drafts/<id>` to `harbor-features/<slug>` while this thread is running
+   in the old draft directory, call `update_environment_directory` with the new
+   `rootPath` and end the turn so the next turn runs inside the materialized
+   folder (or spawn implementation threads directly with `harbor_thread_spawn`).
 
 You can also perform single-repository operations via `harbor_feature_repos`:
 

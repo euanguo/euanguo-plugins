@@ -117,7 +117,11 @@ export function FeatureDialogs({
         <RenameDialog
           open
           title="Rename feature"
-          subtitle="The folder and the branch keep their name."
+          subtitle={
+            feature.phase === "draft"
+              ? "Draft stays isolated until materialized; updates name and planned slug."
+              : "The folder and existing worktree branches keep their path."
+          }
           fieldLabel="Feature name"
           currentName={feature.name}
           maxLength={60}
