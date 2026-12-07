@@ -23,7 +23,11 @@ import { changeCountFor } from "@/lib/ui/workspace-change-counts";
 import type { WorkspaceNode } from "@/lib/domain/tree";
 import { workspaceRowLabel } from "@/lib/domain/workspace";
 import type { Workspace } from "@/lib/domain/workspace-index";
-import { workspaceGlyphKind, workspaceOpenTarget } from "@/lib/domain/workspace-view";
+import {
+  workspaceGlyphKind,
+  workspaceNewThreadAction,
+  workspaceOpenTarget,
+} from "@/lib/domain/workspace-view";
 
 const WORKSPACE_DRAG_TYPE = "application/x-harbor-workspace";
 
@@ -52,6 +56,8 @@ export function useWorkspaceRow({
   const renameInput = useRef<HTMLInputElement>(null);
 
   const ref = node.ref as Workspace;
+  const newThreadAction = workspaceNewThreadAction(ref);
+  const canOpenNewThread = newThreadAction.kind !== "unavailable";
   const expanded =
     variant === "group" &&
     (viewState.isWorkspaceExpanded(ref.key) ||
@@ -169,6 +175,30 @@ export function useWorkspaceRow({
     }
   };
 
+  const openNewThread = () => {
+    switch (newThreadAction.kind) {
+      case "open-environment":
+        navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
+          subPath: newThreadAction.environmentId,
+        });
+        if (variant === "group") treeActions.onNavigate();
+        return;
+      case "activate-orphan":
+        activateOrphan();
+        return;
+      case "seed-workspace":
+        treeActions.onNewThreadInWorkspace({ node, projectId, projectName });
+        if (variant === "group") treeActions.onNavigate();
+        return;
+      case "unavailable":
+        return;
+      default: {
+        const exhaustive: never = newThreadAction;
+        return exhaustive;
+      }
+    }
+  };
+
   const openCard = () => {
     const target = workspaceOpenTarget({
       rollup: node.rollup,
@@ -180,13 +210,7 @@ export function useWorkspaceRow({
       treeActions.onNavigate();
       return;
     }
-    if (ref.canonicalEnvironmentId !== null) {
-      navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-        subPath: ref.canonicalEnvironmentId,
-      });
-      return;
-    }
-    if (ref.unseen) activateOrphan();
+    openNewThread();
   };
 
   const onSectionDragOver = (event: DragEvent<HTMLElement>) => {
@@ -242,8 +266,8 @@ export function useWorkspaceRow({
   return {
     actions,
     active,
-    activateOrphan,
     archiving,
+    canOpenNewThread,
     canReorder,
     changes,
     dragStarted,
@@ -255,12 +279,18 @@ export function useWorkspaceRow({
     hostName,
     isRemoteHost,
     live,
-    navigate,
+    newThreadLabel:
+      newThreadAction.kind === "activate-orphan"
+        ? `Activate & chat in ${rowLabel.label}`
+        : newThreadAction.kind === "unavailable"
+          ? `New conversation unavailable in ${rowLabel.label}`
+          : `New conversation in ${rowLabel.label}`,
     onButtonDragStart,
     onButtonKeyDown,
     onSectionDragOver,
     onSectionDrop,
     openCard,
+    openNewThread,
     preview,
     pullRequest,
     ref,

@@ -302,12 +302,14 @@ and hunting for it.
 
 ### New threads start from a row
 
-Every project row and every worktree row opens a modal seeded
-from that row: the project is filled in, and a worktree row additionally seeds
-that exact environment. The seed is a seed, not a lock -- the project picker stays
-editable, and the environment picker can still be aimed at another worktree or at
-a **newly created** one from inside the dialog. Submitting spawns the thread
-through the plugin, so it is attributed to Harbor on the thread itself.
+Every project row and every worktree row can start a conversation in its own
+context. A workspace with a bb environment opens its full-screen New Chat page;
+an environment-less Feature member with a host path opens the seeded composer,
+and its first thread registers that directory with BB. An unseen worktree
+activates before it can be used. The seed remains editable rather than locked:
+the project picker and environment picker can still be aimed elsewhere.
+Submitting spawns the thread through the plugin, so it is attributed to Harbor
+on the thread itself.
 
 ### Project row actions
 

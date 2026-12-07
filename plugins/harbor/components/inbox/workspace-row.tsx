@@ -1,6 +1,5 @@
 import { memo, useId } from "react";
 
-import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
 import { FamilyRow } from "@/components/inbox/family-row";
 import { FamilyStatusIcon } from "@/components/inbox/family-status";
 import { PageControls } from "@/components/inbox/page-controls";
@@ -75,19 +74,6 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   const label = isCard ? row.rowLabel.label : row.ref.label;
   const showRollup = !isCard && (!row.expanded || paged.hasMore);
 
-  const openNewChat = (allowGroupFallback: boolean) => {
-    if (row.ref.canonicalEnvironmentId !== null) {
-      row.navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-        subPath: row.ref.canonicalEnvironmentId,
-      });
-      if (allowGroupFallback) row.treeActions.onNavigate();
-    } else if (row.ref.unseen) {
-      row.activateOrphan();
-    } else if (allowGroupFallback) {
-      row.treeActions.onNewThreadInWorkspace({ node, projectId, projectName });
-    }
-  };
-
   const badges = (
     <WorkspaceBadges
       showConflict={row.showConflictBadge}
@@ -102,18 +88,13 @@ export const WorkspaceRow = memo(function WorkspaceRow({
     />
   );
 
-  const newChatLabel =
-    row.ref.canonicalEnvironmentId === null && row.ref.unseen
-      ? `Activate & chat in ${label}`
-      : `New conversation in ${label}`;
-
   const rowActions = !row.showQuickActions ? null : isCard ? (
     <RowActions className="relative">
       <RowActionButton
-        label={newChatLabel}
+        label={row.newThreadLabel}
         icon="Plus"
-        disabled={row.ref.canonicalEnvironmentId === null && !row.ref.unseen}
-        onClick={() => openNewChat(false)}
+        disabled={!row.canOpenNewThread}
+        onClick={row.openNewThread}
       />
       <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
     </RowActions>
@@ -129,7 +110,12 @@ export const WorkspaceRow = memo(function WorkspaceRow({
           onFallback={() => row.setExpanded(!row.expanded)}
         />
       ) : null}
-      <RowActionButton label={newChatLabel} icon="Plus" onClick={() => openNewChat(true)} />
+      <RowActionButton
+        label={row.newThreadLabel}
+        icon="Plus"
+        disabled={!row.canOpenNewThread}
+        onClick={row.openNewThread}
+      />
       <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
       <RowDisclosure
         label={`${row.expanded ? "Collapse" : "Expand"} ${label}`}

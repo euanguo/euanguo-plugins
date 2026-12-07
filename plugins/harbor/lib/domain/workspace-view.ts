@@ -19,6 +19,38 @@ export type WorkspaceOpenTarget =
   | { readonly kind: "thread"; readonly threadId: string }
   | { readonly kind: "new-chat" };
 
+export type WorkspaceNewThreadAction =
+  | { readonly kind: "open-environment"; readonly environmentId: string }
+  | { readonly kind: "activate-orphan" }
+  | { readonly kind: "seed-workspace" }
+  | { readonly kind: "unavailable" };
+
+/**
+ * How a workspace row starts a new conversation.
+ *
+ * A concrete environment is the strongest launch target. An unseen worktree
+ * activates first so bb can adopt the directory. A feature member can already
+ * have a host path without a bb environment yet; in that state the composer is
+ * the right destination and the first spawn registers the environment.
+ */
+export function workspaceNewThreadAction(
+  ref: Pick<
+    Workspace,
+    "canonicalEnvironmentId" | "unseen" | "path" | "hostId"
+  >,
+): WorkspaceNewThreadAction {
+  if (ref.canonicalEnvironmentId !== null) {
+    return {
+      kind: "open-environment",
+      environmentId: ref.canonicalEnvironmentId,
+    };
+  }
+  if (ref.path === null || ref.hostId === null) {
+    return { kind: "unavailable" };
+  }
+  return ref.unseen ? { kind: "activate-orphan" } : { kind: "seed-workspace" };
+}
+
 /**
  * The conversation a click on a workspace row opens.
  *

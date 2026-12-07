@@ -6,10 +6,12 @@ import { buildInboxView } from "../lib/domain/inbox-view.ts";
 import type { ThreadFamily } from "../lib/domain/inbox.ts";
 import { rollupThreads } from "../lib/domain/rollup.ts";
 import type { WorkspaceEnvironmentDescriptor } from "../lib/domain/workspace.ts";
+import type { Workspace } from "../lib/domain/workspace-index.ts";
 import { personalWorkspaceKey } from "../lib/domain/workspace-key.ts";
 import { workspaceTabs } from "../lib/domain/workspace-tabs.ts";
 import {
   workspaceGlyphKind,
+  workspaceNewThreadAction,
   workspaceOpenTarget,
   workspaceTypeIcon,
 } from "../lib/domain/workspace-view.ts";
@@ -125,6 +127,74 @@ describe("where a click on a workspace row goes", () => {
         lastActiveThreadId: null,
       }),
       { kind: "new-chat" },
+    );
+  });
+});
+
+describe("starting a new conversation from a workspace row", () => {
+  type NewThreadWorkspace = Pick<
+    Workspace,
+    "canonicalEnvironmentId" | "unseen" | "path" | "hostId"
+  >;
+  const workspace = (
+    overrides: Partial<NewThreadWorkspace> = {},
+  ): NewThreadWorkspace => ({
+    canonicalEnvironmentId: "env_a",
+    unseen: false,
+    path: "/work/a",
+    hostId: "host_a",
+    ...overrides,
+  });
+
+  it("opens the canonical environment when one exists", () => {
+    assert.deepEqual(workspaceNewThreadAction(workspace()), {
+      kind: "open-environment",
+      environmentId: "env_a",
+    });
+  });
+
+  it("activates an unseen worktree before using its path directly", () => {
+    assert.deepEqual(
+      workspaceNewThreadAction(
+        workspace({
+          canonicalEnvironmentId: null,
+          unseen: true,
+        }),
+      ),
+      { kind: "activate-orphan" },
+    );
+  });
+
+  it("seeds the composer for an environment-less feature member with a host path", () => {
+    assert.deepEqual(
+      workspaceNewThreadAction(
+        workspace({
+          canonicalEnvironmentId: null,
+          unseen: false,
+        }),
+      ),
+      { kind: "seed-workspace" },
+    );
+  });
+
+  it("disables the action only when no environment or host path can be used", () => {
+    assert.deepEqual(
+      workspaceNewThreadAction(
+        workspace({
+          canonicalEnvironmentId: null,
+          path: null,
+        }),
+      ),
+      { kind: "unavailable" },
+    );
+    assert.deepEqual(
+      workspaceNewThreadAction(
+        workspace({
+          canonicalEnvironmentId: null,
+          hostId: null,
+        }),
+      ),
+      { kind: "unavailable" },
     );
   });
 });

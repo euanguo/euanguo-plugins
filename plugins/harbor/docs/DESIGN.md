@@ -51,6 +51,13 @@ was deliberate.
 owners. The mode changes only where conversations are drawn: Threads expands a
 workspace into thread families and keeps Pinned above the tree; Workspaces stops
 at the workspace and draws its conversations as tabs under the thread header.
+Both modes resolve a workspace row's `+` through one launch contract: a
+canonical environment opens the workspace's new-chat page, an unseen worktree
+activates first, and a known host path without a bb environment opens the
+seeded composer so the first spawn can register it. The action is disabled only
+when none of those launch paths exists. This keeps Feature member worktrees
+launchable immediately after Harbor creates them and prevents the same
+workspace from behaving differently between Threads and Workspaces.
 In the non-compact strip, the selected conversation renders as a 3-piece
 browser-tab cutout (`cap-start`, `body`, `cap-end`) over a recessed track so its
 `var(--background)` fill merges seamlessly into the conversation canvas below;
