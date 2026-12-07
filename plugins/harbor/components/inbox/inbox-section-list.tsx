@@ -1,10 +1,12 @@
 import type { ComponentProps, ReactNode } from "react";
+import { FeaturesSwitch } from "@/components/inbox/features-switch";
 import { GroupTabs } from "@/components/inbox/group-tabs";
 import { CHROME_EDGE_CLASS } from "@/components/inbox/inbox-layout";
 import { ParkedShelf } from "@/components/inbox/parked-shelf";
 import { PinnedSection } from "@/components/inbox/pinned-section";
 import { SegmentedBar } from "@/components/inbox/segmented-bar";
 import { WorkingSection } from "@/components/inbox/working-section";
+import type { FamilyStatusKind } from "@/lib/domain/family-status";
 import type { WorkingEntry } from "@/lib/domain/focus-view";
 import {
   SIDEBAR_MODE_LABELS,
@@ -26,6 +28,8 @@ export interface InboxMacroSlots {
     readonly visible: boolean;
     readonly surface: SidebarSurface;
     readonly count: number;
+    readonly featuresStatusKind: FamilyStatusKind | null;
+    readonly projectsStatusKind: FamilyStatusKind | null;
     readonly panelId: string;
     readonly onChange: (surface: SidebarSurface) => void;
   };
@@ -109,31 +113,13 @@ export function InboxSectionList({
                 data-harbor-section="featuresSwitch"
                 className={sticky ? undefined : "-mx-1.5 mb-1"}
               >
-                <SegmentedBar
-                  ariaLabel="What the sidebar lists"
-                  steadyLabel
-                  value={slots.featuresSwitch.surface}
+                <FeaturesSwitch
+                  surface={slots.featuresSwitch.surface}
+                  count={slots.featuresSwitch.count}
+                  featuresStatusKind={slots.featuresSwitch.featuresStatusKind}
+                  projectsStatusKind={slots.featuresSwitch.projectsStatusKind}
+                  panelId={slots.featuresSwitch.panelId}
                   onChange={slots.featuresSwitch.onChange}
-                  items={[
-                    {
-                      value: "features",
-                      label: "Features",
-                      icon: "Puzzle",
-                      ariaControls: slots.featuresSwitch.panelId,
-                      badge:
-                        slots.featuresSwitch.count > 0 ? (
-                          <span className="tabular-nums opacity-70">
-                            {slots.featuresSwitch.count}
-                          </span>
-                        ) : undefined,
-                    },
-                    {
-                      value: "projects",
-                      label: "Projects",
-                      icon: "GridView",
-                      ariaControls: slots.featuresSwitch.panelId,
-                    },
-                  ]}
                 />
               </div>
             );

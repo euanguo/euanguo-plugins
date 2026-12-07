@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import type { FamilyStatusKind } from "@/lib/domain/family-status";
 import type { SidebarSurface } from "@/lib/ui/view-state";
 import { ViewMenu } from "@/components/inbox/view-menu";
 import { Icon } from "@bb-ui/icon";
@@ -102,8 +101,6 @@ export interface InboxChromeProps {
   readonly toolbarButtons: ReactNode;
   /** What the Features bar needs for filter, sort, row icons, and creation. */
   readonly features: {
-    readonly count: number;
-    readonly statusKind: FamilyStatusKind | null;
     readonly filter: FeatureFilterPreset;
     readonly onFilterChange: (filter: FeatureFilterPreset) => void;
     readonly sort: FeatureSortMode;

@@ -15,7 +15,12 @@ import type {
 } from "../lib/domain/workspace.ts";
 import { testWorkspaceIndex } from "./_workspace-index.ts";
 
-function thread(id: string, projectId: string, environmentId: string): PluginSidebarThread {
+function thread(
+  id: string,
+  projectId: string,
+  environmentId: string,
+  overrides: Partial<PluginSidebarThread> = {},
+): PluginSidebarThread {
   return {
     id,
     projectId,
@@ -57,6 +62,7 @@ function thread(id: string, projectId: string, environmentId: string): PluginSid
     updatedAt: 0,
     lastReadAt: null,
     latestAttentionAt: 0,
+    ...overrides,
   } as PluginSidebarThread;
 }
 
@@ -106,6 +112,7 @@ function viewOf(options: {
   readonly surface?: "features" | "projects";
   readonly sidebarMode?: SidebarMode;
   readonly features?: readonly Feature[];
+  readonly threads?: readonly PluginSidebarThread[];
 } = {}) {
   const features = options.features ?? [
     feature("ai", { position: 0 }),
@@ -126,7 +133,7 @@ function viewOf(options: {
     },
   };
   const input: InboxViewInput = {
-    threads: [
+    threads: options.threads ?? [
       thread("thr_lobby", "proj_core", "env_core"),
       thread("thr_ai_core", "proj_core", "env_ai_core"),
       thread("thr_ai_shop", "proj_shop", "env_ai_shop"),
@@ -264,5 +271,54 @@ describe("the Features switch in both modes", () => {
     });
     assert.deepEqual(view.treeNodes, []);
     assert.deepEqual(view.featureNodes.map((node) => node.feature.id), ["ai", "pay"]);
+  });
+
+  it("isolates featureSummary and projectSummary statusKind across both switcher options", () => {
+    const view = viewOf({
+      surface: "features",
+      threads: [
+        thread("thr_lobby", "proj_core", "env_core", { indicator: "runtime" }),
+        thread("thr_ai_core", "proj_core", "env_ai_core", {
+          indicator: "waiting-for-input",
+          hasPendingInteraction: true,
+        }),
+        thread("thr_plan", "proj_features", "env_root", { isUnread: true }),
+      ],
+    });
+    assert.equal(view.featureSummary.statusKind, "needs-you");
+    assert.equal(view.projectSummary.statusKind, "working");
+    assert.deepEqual(
+      view.groupTabs.map((tab) => [tab.label, tab.statusKind]),
+      [
+        ["All", "working"],
+        ["Core", "working"],
+        ["Infra", null],
+      ],
+    );
+  });
+
+  it("does not leak feature worktree threads into projectSummary or parked features into featureSummary", () => {
+    const view = viewOf({
+      surface: "features",
+      features: [
+        feature("ai", { state: "parked", position: 0 }),
+        feature("pay", { state: "active", position: 1 }),
+      ],
+      threads: [
+        thread("thr_lobby", "proj_core", "env_core"),
+        thread("thr_ai_core", "proj_core", "env_ai_core", { indicator: "unread-error" }),
+        thread("thr_plan", "proj_features", "env_root", { indicator: "runtime" }),
+      ],
+    });
+    assert.equal(view.featureSummary.statusKind, null);
+    assert.equal(view.projectSummary.statusKind, null);
+    assert.deepEqual(
+      view.groupTabs.map((tab) => [tab.label, tab.statusKind]),
+      [
+        ["All", null],
+        ["Core", null],
+        ["Infra", null],
+      ],
+    );
   });
 });

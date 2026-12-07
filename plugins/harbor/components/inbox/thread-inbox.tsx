@@ -313,6 +313,8 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
       visible: featuresSurfaceVisible,
       surface: effectiveSurface,
       count: treeModel.featureSummary.count,
+      featuresStatusKind: treeModel.featureSummary.statusKind,
+      projectsStatusKind: treeModel.projectSummary.statusKind,
       panelId: treePanelId,
       onChange: (surface) => patchViewState({ surface }),
     },
@@ -409,7 +411,6 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
                   presetLabel={presetLabel}
                   toolbarButtons={toolbarButtons}
                   features={{
-                    ...treeModel.featureSummary,
                     filter: viewState.featureFilter,
                     onFilterChange: (featureFilter) => patchViewState({ featureFilter }),
                     sort: viewState.featureSort,

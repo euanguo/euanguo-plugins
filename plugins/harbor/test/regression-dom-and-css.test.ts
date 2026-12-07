@@ -67,6 +67,7 @@ function compileHarnessModules(): void {
       },
       include: [
         path.join(pluginRoot, "components/settings/settings-tabs.tsx"),
+        path.join(pluginRoot, "components/inbox/features-switch.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-lines.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-link.tsx"),
         path.join(pluginRoot, "components/inbox/row-metadata.tsx"),
@@ -347,6 +348,7 @@ const compiledImport = (rel: string) =>
 
 const [
   { ThreadRowLines },
+  { FeaturesSwitch },
   { ThreadRowLink },
   { SettingsTabs },
   { ChangeCounts, HostDeviceBadge, WorkspaceConflictBadge },
@@ -365,6 +367,7 @@ const [
   { familyStatusPresentation },
 ] = await Promise.all([
   compiledImport("components/inbox/thread-row-lines.js"),
+  compiledImport("components/inbox/features-switch.js"),
   compiledImport("components/inbox/thread-row-link.js"),
   compiledImport("components/settings/settings-tabs.js"),
   compiledImport("components/inbox/row-metadata.js"),
@@ -818,5 +821,36 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(conflictHtml, /data-harbor-workspace-conflict=""/);
     assert.match(conflictHtml, /role="img"/);
     assert.match(conflictHtml, /aria-label="Multiple active threads sharing this workspace"/);
+  });
+
+  it("renders status dots on both Features and Projects switcher options when active/attention threads exist", () => {
+    const withStatusesHtml = renderToStaticMarkup(
+      createElement(FeaturesSwitch, {
+        surface: "features",
+        count: 19,
+        featuresStatusKind: "needs-you",
+        projectsStatusKind: "working",
+        panelId: "panel_1",
+        onChange: () => {},
+      }),
+    );
+    assert.match(withStatusesHtml, />19<\/span>/);
+    assert.match(withStatusesHtml, /role="img"[^>]*aria-label="Needs you:/);
+    assert.match(withStatusesHtml, /role="img"[^>]*aria-label="Working:/);
+    assert.match(withStatusesHtml, /title="Features \(Needs you:/);
+    assert.match(withStatusesHtml, /title="Projects \(Working:/);
+
+    const quietHtml = renderToStaticMarkup(
+      createElement(FeaturesSwitch, {
+        surface: "projects",
+        count: 3,
+        featuresStatusKind: null,
+        projectsStatusKind: null,
+        panelId: "panel_1",
+        onChange: () => {},
+      }),
+    );
+    assert.match(quietHtml, />3<\/span>/);
+    assert.doesNotMatch(quietHtml, /role="img"/);
   });
 });

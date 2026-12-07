@@ -200,6 +200,10 @@ export interface InboxView {
     readonly count: number;
     readonly statusKind: FamilyStatusKind | null;
   };
+  /** What the Projects switch carries: how the projects queue is doing. */
+  readonly projectSummary: {
+    readonly statusKind: FamilyStatusKind | null;
+  };
   /**
    * Which primary layout the caller should draw.
    *
@@ -310,6 +314,24 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     (group) => !containerProjectIds.has(group.project.id),
   );
 
+  const ownedFeatures = featuresSurfaceVisible
+    ? ownedFeatureIds(features)
+    : new Set<string>();
+  const featureOrder = featuresSurfaceVisible
+    ? sortFeatures(
+        features.filter((feature) => ownedFeatures.has(feature.id)),
+      ).map((feature) => feature.id)
+    : [];
+  const featureWorkspaceKeys = featuresSurfaceVisible
+    ? new Set(
+        workspaceIndex.list
+          .filter((workspace) => inActiveFeature(workspace, ownedFeatures))
+          .map((workspace) => workspace.key),
+      )
+    : new Set<string>();
+  const threadInActiveOrParkedFeature = (thread: PluginSidebarThread): boolean =>
+    inActiveFeature(workspaceIndex.workspaceOfThread(thread), ownedFeatures);
+
   const tabStats = new Map<
     string,
     { count: number; statusKind: FamilyStatusKind | null }
@@ -331,6 +353,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     allCount += 1;
     let projectWorst: FamilyStatusKind | null = null;
     for (const family of group.families) {
+      if (threadInActiveOrParkedFeature(family.root)) continue;
       const kind = familyStatus([family.root, ...family.children], now).kind;
       projectWorst = mergeTabStatus(projectWorst, kind);
     }
@@ -359,21 +382,6 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       tabStats.set(assignedGroupId, entry);
     }
   }
-  const ownedFeatures = featuresSurfaceVisible
-    ? ownedFeatureIds(features)
-    : new Set<string>();
-  const featureOrder = featuresSurfaceVisible
-    ? sortFeatures(
-        features.filter((feature) => ownedFeatures.has(feature.id)),
-      ).map((feature) => feature.id)
-    : [];
-  const featureWorkspaceKeys = featuresSurfaceVisible
-    ? new Set(
-        workspaceIndex.list
-          .filter((workspace) => inActiveFeature(workspace, ownedFeatures))
-          .map((workspace) => workspace.key),
-      )
-    : new Set<string>();
   const featureKind = rollupFeatureFamilies({
     families: allProjectGroups.flatMap((group) => group.families),
     features,
@@ -387,6 +395,9 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     count: featureOrder.length,
     statusKind:
       featureKind === "inactive" || featureKind === "stale" ? null : featureKind,
+  };
+  const projectSummary = {
+    statusKind: allStatusKind,
   };
   const groupTabs: GroupTab[] = [
     {
@@ -421,9 +432,6 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       statusKind: ungroupedStatusKind,
     });
   }
-
-  const threadInActiveOrParkedFeature = (thread: PluginSidebarThread): boolean =>
-    inActiveFeature(workspaceIndex.workspaceOfThread(thread), ownedFeatures);
 
   const threadMatchesSurfaceScope = (thread: PluginSidebarThread): boolean => {
     if (surface === "features") {
@@ -480,6 +488,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       projectGroups: [],
       groupTabs,
       featureSummary,
+      projectSummary,
       treeNodes: [],
       featureNodes: featureView.features,
       parkedFeatures: featureView.parked,
@@ -646,6 +655,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     projectGroups,
     groupTabs,
     featureSummary,
+    projectSummary,
     treeNodes,
     featureNodes: [],
     parkedFeatures: [],
