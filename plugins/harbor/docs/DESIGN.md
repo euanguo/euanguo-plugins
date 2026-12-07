@@ -102,16 +102,21 @@ plus `draft_root_path` on `features`):
 - **Draft isolation (`harbor-drafts/<featureId>`)**: Discussions created with a
   draft name or read-only `ref` symlinks start under `harbor-drafts/<id>` (never
   creating writable git worktrees there) and are tracked in `feature_containers`
-  so they stay hidden from `Projects`.
+  so they stay hidden from `Projects` and `harbor_sidebar_map`. All draft
+  conversations reuse the host's single `"Features"` BB project
+  (`harbor-features`), never creating a duplicate `"Features"` project for
+  `harbor-drafts`.
 - **One-time materialization (`draft` → `materialized`)**: Naming/configuring a
   draft via `update_info`, adding a writable `worktree`, upgrading a `ref`, or
   calling `materialize` promotes the feature into `harbor-features/<slug>` —
   migrating `AGENTS.md` user notes, user files, and `ref` symlinks, auto-linking
   open draft threads via `feature_thread_links` (preserving single-root
-  `featureForPath` identity), and removing the old directory immediately when 0
-  threads live there (or leaving a quiet Harbor-managed `AGENTS.md` stub under
-  `draft_root_path` until draft threads finish/archive, then garbage-collecting
-  it during `syncContextFiles` or `remove`).
+  `featureForPath` identity), and removing the old directory and empty draft
+  environment immediately when 0 threads live there (or leaving a quiet
+  Harbor-managed `AGENTS.md` stub under `draft_root_path` until draft threads
+  move or finish, then removing both the stub and orphaned draft environment via
+  `cleanupRetiredDraftRoots` on thread activity/deletion, `syncContextFiles`, or
+  `remove`).
 - **Post-materialization decoupling**: Once `materialized`, `rename` /
   `update_info` updates `name` and `slug` (and replaces `<old-slug>.code-workspace`)
   while keeping `rootPath` fixed so live worktree git metadata stays intact.

@@ -8,6 +8,11 @@ import type {
 } from "../lib/agent/index-cache.ts";
 import type { FeatureMember } from "../lib/domain/features.ts";
 import {
+  draftsFolderForFeaturesFolder,
+  featureContainerProjectIds,
+  featureRootParent,
+} from "../lib/domain/feature-root.ts";
+import {
   inferRepos,
   type FeatureOwnedPathInput,
   type WorkspaceFacts,
@@ -280,11 +285,23 @@ function detectLocalHostId(
           }
         }
       };
+      const containerPaths = new Set<string>(featureStore?.containers() ?? []);
       for (const feature of featureStore?.list() ?? []) {
         pushFeaturePath(feature.hostId, feature.rootPath);
+        if (feature.rootPath !== null) {
+          containerPaths.add(featureRootParent(feature.rootPath));
+        }
+        if (feature.draftRootPath !== null && feature.draftRootPath !== undefined) {
+          pushFeaturePath(feature.hostId, feature.draftRootPath);
+          containerPaths.add(featureRootParent(feature.draftRootPath));
+        }
       }
       for (const root of featureStore?.featuresRoots() ?? []) {
         pushFeaturePath(root.hostId, root.rootPath);
+        containerPaths.add(root.rootPath);
+        const draftContainer = draftsFolderForFeaturesFolder(root.rootPath);
+        pushFeaturePath(root.hostId, draftContainer);
+        containerPaths.add(draftContainer);
       }
       for (const container of featureStore?.containers() ?? []) {
         pushFeaturePath(null, container);
@@ -320,11 +337,19 @@ function detectLocalHostId(
         };
       });
       const list = await bb.sdk.projects.list({});
+      const featureProjectIds =
+        featureStore === undefined
+          ? []
+          : featureContainerProjectIds({
+              projects: list,
+              containerPaths,
+            });
       const next: SidebarIndex = {
         projects: list.map((project) => ({
           id: project.id,
           name: project.name,
         })),
+        ...(featureProjectIds.length > 0 ? { featureProjectIds } : {}),
         groups: groups.list(),
         assignment: groups.assignments(),
         repoFacts: {

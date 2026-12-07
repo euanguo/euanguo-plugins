@@ -246,6 +246,31 @@ describe("the map an agent reads", () => {
     assert.match(text, /has not read the sidebar structure yet/);
     assert.doesNotMatch(renderSidebarMap(index()), /harbor_project_set_group/);
   });
+
+  it("hides Harbor feature container projects and their diagnostics from harbor_sidebar_map", () => {
+    const base = index();
+    const withContainer = {
+      ...base,
+      projects: [...base.projects, { id: "proj_features", name: "Features" }],
+      featureProjectIds: ["proj_features"],
+      repoFacts: {
+        ...base.repoFacts,
+        diagnostics: [
+          ...base.repoFacts.diagnostics,
+          {
+            code: "multi-repo-project" as const,
+            repoKey: "dir:harbor-features",
+            subjects: ["proj_features", "dir:harbor-features"],
+            message: "Internal container noise",
+          },
+        ],
+      },
+    };
+    const rendered = renderSidebarMap(withContainer);
+    assert.doesNotMatch(rendered, /proj_features/);
+    assert.doesNotMatch(rendered, /Internal container noise/);
+    assert.match(rendered, /proj_main/);
+  });
 });
 
 describe("consolidated sidebar organization tool", () => {

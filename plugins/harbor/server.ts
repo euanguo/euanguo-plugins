@@ -352,6 +352,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", ({ thread }) => {
     clear(thread.id);
     featureWiring.service.unlinkThread(thread.id);
+    void featureWiring.service.cleanupRetiredDraftRoots();
   });
 
   /**

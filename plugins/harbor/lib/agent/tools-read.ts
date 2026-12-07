@@ -42,6 +42,11 @@ export function renderSidebarMap(index: SidebarIndex): string {
     return index.groups.find((group) => group.id === id)?.name ?? "Ungrouped";
   };
 
+  const hiddenProjectIds = new Set(index.featureProjectIds ?? []);
+  const visibleProjects = index.projects.filter(
+    (project) => !hiddenProjectIds.has(project.id),
+  );
+
   const lines: string[] = ["# Harbor sidebar"];
 
   lines.push("", "## Groups");
@@ -49,7 +54,7 @@ export function renderSidebarMap(index: SidebarIndex): string {
     lines.push("  (none — every project is Ungrouped)");
   } else {
     const counts = new Map<string, number>();
-    for (const project of index.projects) {
+    for (const project of visibleProjects) {
       const groupId = index.assignment[project.id] ?? "";
       counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
     }
@@ -67,10 +72,10 @@ export function renderSidebarMap(index: SidebarIndex): string {
   }
 
   lines.push("", "## Projects");
-  if (index.projects.length === 0) {
+  if (visibleProjects.length === 0) {
     lines.push("  (none)");
   }
-  for (const project of index.projects) {
+  for (const project of visibleProjects) {
     const groupId = index.assignment[project.id] ?? null;
     const repoKey = index.repoFacts.repoKeyByProject[project.id] ?? null;
     const repo =
@@ -142,11 +147,15 @@ export function renderSidebarMap(index: SidebarIndex): string {
     }
   }
 
+  const visibleDiagnostics = index.repoFacts.diagnostics.filter(
+    (diagnostic) =>
+      !diagnostic.subjects.some((subject) => hiddenProjectIds.has(subject)),
+  );
   lines.push("", "## Findings");
-  if (index.repoFacts.diagnostics.length === 0) {
+  if (visibleDiagnostics.length === 0) {
     lines.push("  Every workspace agrees with the project bb filed it under.");
   } else {
-    for (const diagnostic of index.repoFacts.diagnostics) {
+    for (const diagnostic of visibleDiagnostics) {
       lines.push(`  [${diagnostic.code}] ${diagnostic.message}`);
       if (diagnostic.subjects.length > 0) {
         lines.push(`    ${diagnostic.subjects.join(", ")}`);

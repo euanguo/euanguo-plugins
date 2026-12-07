@@ -7,6 +7,7 @@
  * in `syncContextFiles` so reads stay free of directory/file writes.
  */
 import {
+  draftsFolderForFeaturesFolder,
   featureContainerProjectIds,
   featureRootParent,
 } from "../../lib/domain/feature-root.ts";
@@ -138,16 +139,35 @@ export function createFeatureRefresher(input: {
         await scanHost(hostId, onHost);
         const roots = new Set<string>();
         const defaultRoot = await featuresFolderOf(hostId).catch(() => null);
-        if (defaultRoot !== null) roots.add(normalizeFeaturePath(defaultRoot));
+        const normalizedDefault =
+          defaultRoot === null ? null : normalizeFeaturePath(defaultRoot);
+        const draftContainer =
+          defaultRoot === null
+            ? null
+            : normalizeFeaturePath(draftsFolderForFeaturesFolder(defaultRoot));
+        if (normalizedDefault !== null) roots.add(normalizedDefault);
+        const draftAliasContainers = new Set<string>();
+        if (draftContainer !== null) draftAliasContainers.add(draftContainer);
         for (const feature of onHost) {
-          if (feature.rootPath !== null) {
-            roots.add(normalizeFeaturePath(featureRootParent(feature.rootPath)));
+          if (feature.rootPath === null) continue;
+          const parent = normalizeFeaturePath(featureRootParent(feature.rootPath));
+          if (feature.phase === "draft" || parent === draftContainer) {
+            draftAliasContainers.add(parent);
+          } else {
+            roots.add(parent);
           }
         }
         for (const root of roots) {
           if (homeProjects[root] !== undefined) continue;
           const projectId = await homeProjectOf(hostId, root);
           if (projectId !== null) homeProjects[root] = projectId;
+        }
+        const defaultProjectId =
+          normalizedDefault === null ? undefined : homeProjects[normalizedDefault];
+        if (defaultProjectId !== undefined) {
+          for (const draftRoot of draftAliasContainers) {
+            homeProjects[draftRoot] = defaultProjectId;
+          }
         }
       }),
     );

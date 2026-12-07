@@ -91,6 +91,7 @@ export async function materializeDraftFeature(input: {
   store.recordContainer(container);
 
   let liveThreadIds: string[] = [];
+  let draftEnvIds: string[] = [];
   let hasAnyDraftThread = false;
   if (oldRootPath !== null) {
     const environments = await bb.sdk.environments
@@ -99,6 +100,7 @@ export async function materializeDraftFeature(input: {
     const draftEnvs = environments.filter(
       (env) => typeof env.path === "string" && isWithinPath(oldRootPath, env.path),
     );
+    draftEnvIds = draftEnvs.map((env) => env.id);
     if (draftEnvs.length > 0) {
       const threadLists = await Promise.all(
         draftEnvs.map(async (env) => {
@@ -164,6 +166,9 @@ export async function materializeDraftFeature(input: {
       hostId,
       PROBE_TIMEOUT_MS,
     ).catch(() => ({ status: "kept" }));
+    for (const environmentId of draftEnvIds) {
+      await bb.sdk.environments.delete?.({ environmentId }).catch(() => undefined);
+    }
   }
 
   await refresh();

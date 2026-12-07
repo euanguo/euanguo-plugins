@@ -52,6 +52,7 @@ export const SIDEBAR_INDEX_MIGRATION = `CREATE TABLE IF NOT EXISTS sidebar_index
  */
 export interface SidebarIndex {
   readonly projects: readonly { readonly id: string; readonly name: string }[];
+  readonly featureProjectIds?: readonly string[];
   readonly groups: readonly ProjectGroup[];
   /** projectId -> groupId; a project absent from this is in Ungrouped. */
   readonly assignment: GroupAssignment;
@@ -105,9 +106,26 @@ function decodeSidebarIndex(raw: string): SidebarIndex | null {
     return null;
   }
   if (!isSidebarIndexPayload(parsed)) return null;
-  const { projects, groups, assignment, repoFacts, environments, projectSources, truncated, updatedAt } = parsed;
+  const {
+    projects,
+    featureProjectIds,
+    groups,
+    assignment,
+    repoFacts,
+    environments,
+    projectSources,
+    truncated,
+    updatedAt,
+  } = parsed;
   return {
     projects,
+    ...(Array.isArray(featureProjectIds)
+      ? {
+          featureProjectIds: featureProjectIds.filter(
+            (id): id is string => typeof id === "string",
+          ),
+        }
+      : {}),
     groups,
     assignment,
     repoFacts,

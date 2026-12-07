@@ -194,7 +194,11 @@ export function createFeatureService(input: {
     contextWritten,
   });
 
-  const cleanupRetiredDraftRoots = async (): Promise<void> => {
+  let disposed = false;
+  let cleanupInFlight: Promise<void> | null = null;
+
+  const runCleanupRetiredDraftRoots = async (): Promise<void> => {
+    if (disposed) return;
     const retired = store
       .list()
       .filter(
@@ -210,6 +214,7 @@ export function createFeatureService(input: {
       readonly { readonly id: string; readonly path: string | null }[]
     >();
     for (const feature of retired) {
+      if (disposed) return;
       if (feature.hostId === null || feature.draftRootPath === null || feature.draftRootPath === undefined) {
         continue;
       }
@@ -248,7 +253,7 @@ export function createFeatureService(input: {
           break;
         }
       }
-      if (stillHasThread || threadProbeFailed) continue;
+      if (stillHasThread || threadProbeFailed || disposed) continue;
       const answer = await call<{ status: string }>(
         "removeFeatureDirectory",
         { featureDirectory: feature.draftRootPath },
@@ -256,9 +261,23 @@ export function createFeatureService(input: {
         PROBE_TIMEOUT_MS,
       ).catch(() => ({ status: "kept" }));
       if (answer.status === "removed") {
-        store.clearDraftRoot(feature.id);
+        for (const env of matchingEnvs) {
+          await bb.sdk.environments.delete?.({ environmentId: env.id }).catch(() => undefined);
+        }
+        if (!disposed) {
+          store.clearDraftRoot(feature.id);
+        }
       }
     }
+  };
+
+  const cleanupRetiredDraftRoots = (): Promise<void> => {
+    if (cleanupInFlight === null) {
+      cleanupInFlight = runCleanupRetiredDraftRoots().finally(() => {
+        cleanupInFlight = null;
+      });
+    }
+    return cleanupInFlight;
   };
 
   const syncContextFiles = async () => {
@@ -337,7 +356,6 @@ export function createFeatureService(input: {
     return saved;
   };
 
-  let disposed = false;
   let primeTimer: ReturnType<typeof setTimeout> | undefined;
   let resolvePrimeWait: (() => void) | undefined;
 
@@ -536,7 +554,10 @@ export function createFeatureService(input: {
 
       let projectId: string | null = args.projectIdOverride?.trim() || null;
       if (projectId === null) {
-        const containerPath = featureRootParent(feature.rootPath);
+        const containerPath =
+          feature.phase === "draft"
+            ? await featuresFolderOf(feature.hostId)
+            : featureRootParent(feature.rootPath);
         const containerKey = normalizeFeaturePath(containerPath);
         projectId = cached.homeProjects[containerKey] ?? null;
         if (projectId === null) {
@@ -602,7 +623,11 @@ export function createFeatureService(input: {
     ...metaService,
     park: parkController.park,
     unpark: parkController.unpark,
-    handleThreadActivity: parkController.handleThreadActivity,
+    handleThreadActivity: async (threadId: string) => {
+      await parkController.handleThreadActivity(threadId);
+      await cleanupRetiredDraftRoots();
+    },
+    cleanupRetiredDraftRoots,
     scheduleNextWake: parkController.scheduleNextWake,
     dispose: () => {
       disposed = true;

@@ -608,6 +608,8 @@ describe("feature destruction keeps a retry handle", () => {
     let archivedDraftThreads: { id: string }[] = [];
     let draftEnvPath = `${DRAFTS_CONTAINER}/unknown`;
     const hostCalls: { method: string; payload: unknown }[] = [];
+    const createdProjectPaths: string[] = [];
+    const deletedEnvIds: string[] = [];
 
     const service = createFeatureService({
       store,
@@ -639,9 +641,19 @@ describe("feature destruction keeps a retry handle", () => {
         storage: { pathFor: async () => DATA_DIR },
         sdk: {
           hosts: { list: async () => [{ id: "host_1", status: "connected" }] },
-          projects: { list: async () => [] },
+          projects: {
+            list: async () => [],
+            create: async (opts: { source: { path: string } }) => {
+              createdProjectPaths.push(opts.source.path);
+              return { id: "proj_features_main" };
+            },
+          },
           environments: {
             list: async () => [{ id: "env_draft_1", path: draftEnvPath }],
+            delete: async (opts: { environmentId: string }) => {
+              deletedEnvIds.push(opts.environmentId);
+              return { ok: true };
+            },
           },
           threads: {
             list: async (opts: { environmentId?: string; archived?: boolean }) => {
@@ -654,7 +666,7 @@ describe("feature destruction keeps a retry handle", () => {
     });
 
     try {
-      // 1. Draft creation isolates directory in harbor-drafts/<id>
+      // 1. Draft creation isolates directory in harbor-drafts/<id> and reuses single Features project
       const created = await service.create({
         draft: true,
         repositories: [{ projectId: "proj_web", branch: null, role: "ref" }],
@@ -664,6 +676,11 @@ describe("feature destruction keeps a retry handle", () => {
       assert.equal(created.feature.phase, "draft");
       assert.equal(created.feature.rootPath, draftEnvPath);
       assert.ok(store.containers().includes(DRAFTS_CONTAINER));
+      assert.deepEqual(createdProjectPaths, [`${DATA_DIR}/harbor-features`]);
+      assert.equal(
+        service.snapshot().homeProjects[DRAFTS_CONTAINER],
+        "proj_features_main",
+      );
 
       // 2. Materializing with an active draft thread auto-links it and retains draftRootPath stub.
       const materializedWithThread = await service.materialize({
@@ -684,11 +701,12 @@ describe("feature destruction keeps a retry handle", () => {
         false,
       );
 
-      // 3. Once draft threads are gone, syncContextFiles garbage-collects the stub and clears draftRootPath.
+      // 3. Once draft threads move or disappear, cleanup removes stub dir + orphaned draft env.
       liveDraftThreads = [];
       archivedDraftThreads = [];
-      await service.syncContextFiles();
+      await service.handleThreadActivity("thr_draft_1");
       assert.equal(store.find(draftId)?.draftRootPath, null);
+      assert.deepEqual(deletedEnvIds, ["env_draft_1"]);
       assert.ok(
         hostCalls.some(
           (c) =>
