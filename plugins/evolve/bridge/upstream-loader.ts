@@ -11,6 +11,7 @@ import type * as IndexMod from "../vendor/self-evolving-workflow/dist/index.js";
 import type * as KbMod from "../vendor/self-evolving-workflow/dist/kb.js";
 import type * as MemoryMod from "../vendor/self-evolving-workflow/dist/memory.js";
 import type * as MemoryConsolidateMod from "../vendor/self-evolving-workflow/dist/memory-consolidate.js";
+import type * as SkillLearningsMod from "../vendor/self-evolving-workflow/dist/skill-learnings.js";
 import type * as WikiMod from "../vendor/self-evolving-workflow/dist/wiki.js";
 import type * as WikiChangeMod from "../vendor/self-evolving-workflow/dist/wiki-change.js";
 import type * as WorkflowRuntimeMod from "../vendor/self-evolving-workflow/dist/workflow-runtime.js";
@@ -34,6 +35,7 @@ export interface UpstreamCapabilities {
   readonly closeout: boolean;
   readonly workflowRuntime: boolean;
   readonly workflowSkills: boolean;
+  readonly skillLearnings: boolean;
   readonly knowledgeLint: boolean;
   readonly knowledgeTelemetry: boolean;
   readonly knowledgeExport: boolean;
@@ -90,6 +92,10 @@ export interface UpstreamCoreBundle {
   readonly closeout: typeof CloseoutMod | null;
   readonly workflowRuntime: typeof WorkflowRuntimeMod | null;
   readonly workflowSkills: typeof WorkflowSkillsMod | null;
+  readonly skillLearnings: Pick<
+    typeof SkillLearningsMod,
+    "learningBloat" | "readSkillLearnings" | "skillLearningUsage"
+  > | null;
   readonly knowledgeLint: KnowledgeLintAdapter | null;
   readonly knowledgeTelemetry: KnowledgeTelemetryAdapter | null;
   readonly knowledgeExport: KnowledgeExportAdapter | null;
@@ -443,6 +449,7 @@ export function loadUpstreamCore(args: {
       knowledgeTelemetryRaw,
       knowledgeExportRaw,
       wikiChangeRaw,
+      skillLearningsRaw,
     ] = await Promise.all([
       importFirstCandidate<typeof IndexMod>(
         resolveEntryCandidates(activeVendorRoot, vendorPkg, {
@@ -551,6 +558,13 @@ export function loadUpstreamCore(args: {
             "proposeWikiChange",
             "applyWikiChange",
           ]),
+      ),
+      importFirstCandidate<typeof SkillLearningsMod>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: ["./skill-learnings"],
+          fallbackRelPaths: ["dist/skill-learnings.js"],
+        }),
+        (m) => hasFunctions(m, ["learningBloat", "skillLearningUsage"]),
       ),
     ]);
 
@@ -691,6 +705,7 @@ export function loadUpstreamCore(args: {
       closeout: closeout !== null,
       workflowRuntime: workflowRuntime !== null,
       workflowSkills: workflowSkills !== null,
+      skillLearnings: skillLearningsRaw !== null,
       knowledgeLint: knowledgeLint !== null,
       knowledgeTelemetry: knowledgeTelemetry !== null,
       knowledgeExport: knowledgeExport !== null,
@@ -710,6 +725,13 @@ export function loadUpstreamCore(args: {
       closeout,
       workflowRuntime,
       workflowSkills,
+      skillLearnings: skillLearningsRaw
+        ? {
+            learningBloat: skillLearningsRaw.learningBloat,
+            readSkillLearnings: skillLearningsRaw.readSkillLearnings,
+            skillLearningUsage: skillLearningsRaw.skillLearningUsage,
+          }
+        : null,
       knowledgeLint,
       knowledgeTelemetry,
       knowledgeExport,

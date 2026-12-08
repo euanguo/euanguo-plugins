@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
+import { useOptionalEvolveTasks } from "../../hooks/use-evolve-tasks.tsx";
 import type {
   ConsolidateReportDto,
   ConsolidationMode,
@@ -43,6 +44,9 @@ export function MemoryConsolidateDialog({
   onConsolidated,
 }: MemoryConsolidateDialogProps) {
   const rpc = useRpc<EvolveRpcContract>();
+  const taskActivity = useOptionalEvolveTasks();
+  const runTrackedTask = taskActivity?.runTrackedTask ?? null;
+
   const [mode, setMode] = useState<ConsolidationMode>("auto");
   const [forceFold, setForceFold] = useState(false);
   const [upgradeExtractiveWithLlm, setUpgradeExtractiveWithLlm] =
@@ -55,13 +59,34 @@ export function MemoryConsolidateDialog({
     setBusy(dryRun ? "dry" : "run");
     setErrorMsg(null);
     try {
-      const res = await rpc.call("consolidateMemories", {
-        projectKey,
-        mode,
-        dryRun,
-        forceFold,
-        upgradeExtractiveWithLlm,
-      });
+      const exec = () =>
+        rpc.call("consolidateMemories", {
+          projectKey,
+          mode,
+          dryRun,
+          forceFold,
+          upgradeExtractiveWithLlm,
+        });
+
+      const res = runTrackedTask
+        ? await runTrackedTask({
+            kind: "consolidate",
+            title: dryRun
+              ? `预演记忆分层与 Fuzzy 聚簇 (${mode})`
+              : `执行记忆分层与 Fuzzy 聚簇 (${mode})`,
+            projectKey,
+            cancellable: false,
+            initialLog: `mode=${mode}, forceFold=${String(forceFold)}, llmUpgrade=${String(upgradeExtractiveWithLlm)}`,
+            task: async () => {
+              const out = await exec();
+              return {
+                result: out,
+                summary: `${dryRun ? "[Dry-Run] " : ""}新增 Fuzzy ${out.summary.fuzzyCreated} 个 · 折叠成员 ${out.summary.membersFolded} 条 · 降温 Warm ${out.summary.demotedToWarm} 条`,
+              };
+            },
+          })
+        : await exec();
+
       setReport(res);
       if (!dryRun) {
         onConsolidated();

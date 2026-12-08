@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_SourceCode as SourceCode,
   useRpc,
@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
+import { useEvolveTasks } from "../../hooks/use-evolve-tasks.tsx";
 import type {
   CodeGraphOverviewDto,
   CodeNeighborDto,
@@ -38,6 +39,11 @@ import {
   dedentCodeSnippet,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import {
+  CodeCallGraphSvg,
+  FileDependencyGraphSvg,
+  SymbolKindDistributionBar,
+} from "../charts/evolve-charts.tsx";
 
 interface CodegraphViewProps {
   readonly detail: ProjectDetailData;
@@ -50,7 +56,9 @@ interface CodegraphViewProps {
 interface InspectedSymbolState {
   readonly symbol: CodeSymbolHitDto & { content: string };
   readonly neighbors: CodeNeighborDto[];
+  readonly oppositeNeighbors: CodeNeighborDto[];
   readonly direction: "callers" | "callees";
+  readonly depth: 1 | 2 | 3;
   readonly projectKey: string;
   readonly worktreeKey: string;
 }
@@ -63,6 +71,7 @@ export function CodegraphView({
   onRefresh,
 }: CodegraphViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
+  const { runTrackedTask } = useEvolveTasks();
   const { project, worktrees } = detail;
   const isComposite = project.topology === "composite-workspace";
   const activeMembers = project.members.filter(
@@ -75,6 +84,9 @@ export function CodegraphView({
   const [selectedMemberTarget, setSelectedMemberTarget] = useState<string>("all");
   const [query, setQuery] = useState(initialQuery ?? "");
   const [hits, setHits] = useState<CodeSymbolHitDto[]>([]);
+  const [groupByFile, setGroupByFile] = useState(false);
+  const [fileFilter, setFileFilter] = useState<string | null>(null);
+  const [hopDepth, setHopDepth] = useState<1 | 2 | 3>(1);
   const [overview, setOverview] = useState<CodeGraphOverviewDto | null>(null);
   const [trail, setTrail] = useState<InspectedSymbolState[]>([]);
   const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
@@ -83,6 +95,22 @@ export function CodegraphView({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const currentSymbol = trail.at(-1) ?? null;
+
+  const filteredHits = useMemo(() => {
+    if (!fileFilter) return hits;
+    return hits.filter((h) => h.filePath === fileFilter);
+  }, [fileFilter, hits]);
+
+  const groupedHits = useMemo(() => {
+    const groups = new Map<string, CodeSymbolHitDto[]>();
+    for (const h of filteredHits) {
+      const key = h.sourceRepo ? `[${h.sourceRepo}] ${h.filePath}` : h.filePath;
+      const list = groups.get(key) ?? [];
+      list.push(h);
+      groups.set(key, list);
+    }
+    return Array.from(groups.entries());
+  }, [filteredHits]);
 
   useEffect(() => {
     const exists = worktrees.some((w) => w.worktreeKey === selectedWorktreeKey);
@@ -211,12 +239,16 @@ export function CodegraphView({
               worktreeKey: targetWorktreeKey,
               symbolId: first.id,
               direction: "callees",
+              depth: hopDepth,
+              includeOpposite: true,
             });
             setTrail([
               {
                 symbol: inspected.symbol,
                 neighbors: inspected.neighbors,
+                oppositeNeighbors: inspected.oppositeNeighbors ?? [],
                 direction: "callees",
+                depth: hopDepth,
                 projectKey: targetProjectKey,
                 worktreeKey: targetWorktreeKey,
               },
@@ -232,6 +264,7 @@ export function CodegraphView({
     [
       activeWorktree,
       hasCompositeTargets,
+      hopDepth,
       isComposite,
       project.projectKey,
       rpc,
@@ -259,22 +292,41 @@ export function CodegraphView({
     setBusyAction(mode);
     setActionError(null);
     try {
-      const res = isComposite
-        ? selectedMember
-          ? await rpc.call("indexCodegraph", {
-              projectKey: selectedMember.memberProjectKey,
-              worktreeKey: selectedMember.memberWorktreeKey,
-              mode,
-            })
-          : await rpc.call("indexCodegraph", {
-              projectKey: project.projectKey,
-              mode,
-            })
-        : await rpc.call("indexCodegraph", {
-            projectKey: project.projectKey,
-            worktreeKey: wt?.worktreeKey,
-            mode,
-          });
+      const res = await runTrackedTask({
+        kind: "codegraph",
+        title:
+          mode === "rebuild"
+            ? `全量重建 CodeGraph (${project.displayName})`
+            : `增量同步 CodeGraph (${project.displayName})`,
+        projectKey: project.projectKey,
+        projectName: project.displayName,
+        cancellable: false,
+        initialLog: isComposite
+          ? `target=${selectedMember ? selectedMember.dirName : "all-members"}`
+          : `worktree=${wt?.branch ?? wt?.worktreeKey}`,
+        task: async () => {
+          const out = isComposite
+            ? selectedMember
+              ? await rpc.call("indexCodegraph", {
+                  projectKey: selectedMember.memberProjectKey,
+                  worktreeKey: selectedMember.memberWorktreeKey,
+                  mode,
+                })
+              : await rpc.call("indexCodegraph", {
+                  projectKey: project.projectKey,
+                  mode,
+                })
+            : await rpc.call("indexCodegraph", {
+                projectKey: project.projectKey,
+                worktreeKey: wt?.worktreeKey,
+                mode,
+              });
+          return {
+            result: out,
+            summary: out.ok ? "CodeGraph 索引同步完成" : out.error ?? "建图存在警告",
+          };
+        },
+      });
       if (!res.ok && res.error) setActionError(res.error);
       onRefresh();
     } catch (err) {
@@ -321,6 +373,7 @@ export function CodegraphView({
     direction: "callers" | "callees",
     overrideTarget?: { projectKey: string; worktreeKey: string },
     navMode: "push" | "replace" | "swap-dir" = "replace",
+    depthOverride?: 1 | 2 | 3,
   ) => {
     const targetProjectKey =
       overrideTarget?.projectKey ??
@@ -332,6 +385,7 @@ export function CodegraphView({
       activeWorktree?.worktreeKey;
     if (!targetWorktreeKey) return;
 
+    const effectiveDepth = depthOverride ?? hopDepth;
     setBusyAction(`inspect:${symbolId}`);
     setActionError(null);
     try {
@@ -340,11 +394,15 @@ export function CodegraphView({
         worktreeKey: targetWorktreeKey,
         symbolId,
         direction,
+        depth: effectiveDepth,
+        includeOpposite: true,
       });
       const nextState: InspectedSymbolState = {
         symbol: res.symbol,
         neighbors: res.neighbors,
+        oppositeNeighbors: res.oppositeNeighbors ?? [],
         direction,
+        depth: effectiveDepth,
         projectKey: targetProjectKey,
         worktreeKey: targetWorktreeKey,
       };
@@ -616,25 +674,45 @@ export function CodegraphView({
                   {hits.length === 0 ? (
                     overview?.indexed ? (
                       <div className="space-y-3">
-                        <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
-                          <div className="mb-2 flex items-center justify-between">
+                        <div className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3 text-xs">
+                          <div className="flex items-center justify-between">
                             <span className="font-semibold text-foreground">
-                              架构概览与高频枢纽 (Hubs)
+                              架构概览与符号配比
                             </span>
                             <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
                               {overview.stats.files} 文件 · {overview.stats.symbols} 符号 · {overview.stats.edges} 边
                             </span>
                           </div>
                           {overview.kindCounts.length > 0 ? (
-                            <div className="flex flex-wrap gap-1">
-                              {overview.kindCounts.slice(0, 8).map((kc) => (
-                                <Pill key={kc.kind} variant="outline" size="sm">
-                                  {kc.kind} · {kc.count}
-                                </Pill>
-                              ))}
-                            </div>
+                            <SymbolKindDistributionBar
+                              kindCounts={overview.kindCounts}
+                            />
                           ) : null}
                         </div>
+
+                        {overview.files.length > 0 || overview.hubs.length > 0 ? (
+                          <FileDependencyGraphSvg
+                            hubs={overview.hubs}
+                            files={overview.files}
+                            onSelectHub={(hub) => {
+                              const matchedMember = hub.sourceRepo
+                                ? activeMembers.find((m) => m.dirName === hub.sourceRepo)
+                                : undefined;
+                              const override = matchedMember
+                                ? {
+                                    projectKey: matchedMember.memberProjectKey,
+                                    worktreeKey: matchedMember.memberWorktreeKey,
+                                  }
+                                : undefined;
+                              void handleInspect(hub.id, "callers", override, "replace");
+                            }}
+                            onSelectFile={(fp) => {
+                              const stem = fp.split("/").pop()?.replace(/\.[^.]+$/u, "") ?? fp;
+                              setQuery(stem);
+                              void executeSearch(stem);
+                            }}
+                          />
+                        ) : null}
 
                         {overview.hubs.length > 0 ? (
                           <div className="space-y-1.5">
@@ -724,57 +802,132 @@ export function CodegraphView({
                       />
                     )
                   ) : (
-                    hits.map((hit) => {
-                      const active = currentSymbol?.symbol.id === hit.id;
-                      const override =
-                        hit.sourceProjectKey && hit.sourceWorktreeKey
-                          ? {
-                              projectKey: hit.sourceProjectKey,
-                              worktreeKey: hit.sourceWorktreeKey,
-                            }
-                          : undefined;
-                      return (
-                        <Button
-                          key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
-                          variant={active ? "secondary" : "outline"}
-                          onClick={() =>
-                            void handleInspect(
-                              hit.id,
-                              currentSymbol?.direction ?? "callees",
-                              override,
-                              "replace",
-                            )
-                          }
-                          className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 overflow-hidden p-2.5 text-left font-normal"
-                        >
-                          <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                            <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-foreground">
-                              {hit.name}
-                            </span>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {hit.sourceRepo ? (
-                                <Badge
-                                  variant="secondary"
-                                  className="px-1.5 py-0 text-[10px]"
-                                >
-                                  {hit.sourceRepo}
-                                </Badge>
-                              ) : null}
-                              <Pill variant="outline" size="sm">
-                                {hit.kind}
-                              </Pill>
-                              <Icon
-                                name="ChevronRight"
-                                className="size-3.5 text-muted-foreground lg:hidden"
-                              />
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <span className="text-muted-foreground">
+                          命中 {filteredHits.length} 符号
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {fileFilter ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-6 px-1.5 text-[10px]"
+                              onClick={() => setFileFilter(null)}
+                            >
+                              清除文件过滤
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant={groupByFile ? "secondary" : "outline"}
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() => setGroupByFile((v) => !v)}
+                          >
+                            {groupByFile ? "已按文件分组" : "按文件分组"}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {groupByFile ? (
+                        <div className="space-y-2.5">
+                          {groupedHits.map(([fileLabel, items]) => (
+                            <div
+                              key={fileLabel}
+                              className="space-y-1 rounded-md border border-border/70 p-2"
+                            >
+                              <div className="truncate font-mono text-[10px] font-semibold text-muted-foreground">
+                                {fileLabel} ({items.length})
+                              </div>
+                              {items.map((hit) => {
+                                const active = currentSymbol?.symbol.id === hit.id;
+                                const override =
+                                  hit.sourceProjectKey && hit.sourceWorktreeKey
+                                    ? {
+                                        projectKey: hit.sourceProjectKey,
+                                        worktreeKey: hit.sourceWorktreeKey,
+                                      }
+                                    : undefined;
+                                return (
+                                  <Button
+                                    key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
+                                    variant={active ? "secondary" : "ghost"}
+                                    onClick={() =>
+                                      void handleInspect(
+                                        hit.id,
+                                        currentSymbol?.direction ?? "callees",
+                                        override,
+                                        "replace",
+                                      )
+                                    }
+                                    className="h-7 w-full justify-between px-2 text-xs font-normal"
+                                  >
+                                    <span className="truncate font-mono font-medium">
+                                      {hit.name}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                      {hit.kind} · L{hit.startLine}
+                                    </span>
+                                  </Button>
+                                );
+                              })}
                             </div>
-                          </div>
-                          <div className="w-full min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                            {hit.filePath}:{hit.startLine}
-                          </div>
-                        </Button>
-                      );
-                    })
+                          ))}
+                        </div>
+                      ) : (
+                        filteredHits.map((hit) => {
+                          const active = currentSymbol?.symbol.id === hit.id;
+                          const override =
+                            hit.sourceProjectKey && hit.sourceWorktreeKey
+                              ? {
+                                  projectKey: hit.sourceProjectKey,
+                                  worktreeKey: hit.sourceWorktreeKey,
+                                }
+                              : undefined;
+                          return (
+                            <Button
+                              key={`${hit.sourceProjectKey ?? project.projectKey}:${hit.id}`}
+                              variant={active ? "secondary" : "outline"}
+                              onClick={() =>
+                                void handleInspect(
+                                  hit.id,
+                                  currentSymbol?.direction ?? "callees",
+                                  override,
+                                  "replace",
+                                )
+                              }
+                              className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 overflow-hidden p-2.5 text-left font-normal"
+                            >
+                              <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                                <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-foreground">
+                                  {hit.name}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {hit.sourceRepo ? (
+                                    <Badge
+                                      variant="secondary"
+                                      className="px-1.5 py-0 text-[10px]"
+                                    >
+                                      {hit.sourceRepo}
+                                    </Badge>
+                                  ) : null}
+                                  <Pill variant="outline" size="sm">
+                                    {hit.kind}
+                                  </Pill>
+                                  <Icon
+                                    name="ChevronRight"
+                                    className="size-3.5 text-muted-foreground lg:hidden"
+                                  />
+                                </div>
+                              </div>
+                              <div className="w-full min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                                {hit.filePath}:{hit.startLine}
+                              </div>
+                            </Button>
+                          );
+                        })
+                      )}
+                    </div>
                   )}
                 </div>
               </ScrollArea>
@@ -865,6 +1018,31 @@ export function CodegraphView({
                           {copiedPath ? "已复制" : "位置"}
                         </Button>
                         <div className="flex items-center rounded-md border border-border p-0.5">
+                          {([1, 2, 3] as const).map((d) => (
+                            <Button
+                              key={d}
+                              size="sm"
+                              variant={hopDepth === d ? "secondary" : "ghost"}
+                              className="h-6 px-1.5 text-[10px]"
+                              onClick={() => {
+                                setHopDepth(d);
+                                void handleInspect(
+                                  currentSymbol.symbol.id,
+                                  currentSymbol.direction,
+                                  {
+                                    projectKey: currentSymbol.projectKey,
+                                    worktreeKey: currentSymbol.worktreeKey,
+                                  },
+                                  "swap-dir",
+                                  d,
+                                );
+                              }}
+                            >
+                              {d}H
+                            </Button>
+                          ))}
+                        </div>
+                        <div className="flex items-center rounded-md border border-border p-0.5">
                           <Button
                             size="sm"
                             variant={
@@ -915,6 +1093,32 @@ export function CodegraphView({
                   </CardHeader>
 
                   <CardContent className="space-y-3 p-0 lg:p-6 lg:pt-0">
+                    <CodeCallGraphSvg
+                      centerSymbol={currentSymbol.symbol}
+                      callers={
+                        currentSymbol.direction === "callers"
+                          ? currentSymbol.neighbors
+                          : currentSymbol.oppositeNeighbors
+                      }
+                      callees={
+                        currentSymbol.direction === "callees"
+                          ? currentSymbol.neighbors
+                          : currentSymbol.oppositeNeighbors
+                      }
+                      depth={currentSymbol.depth}
+                      onSelectSymbol={(symId, prefDir) =>
+                        void handleInspect(
+                          symId,
+                          prefDir,
+                          {
+                            projectKey: currentSymbol.projectKey,
+                            worktreeKey: currentSymbol.worktreeKey,
+                          },
+                          "push",
+                        )
+                      }
+                    />
+
                     <div className="max-h-72 overflow-auto rounded border border-border">
                       <SourceCode
                         content={dedentCodeSnippet(currentSymbol.symbol.content)}

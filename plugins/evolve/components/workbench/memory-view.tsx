@@ -47,11 +47,13 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Slider } from "@bb-ui/slider";
+import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
 import { resolveEffectiveMemoryTier } from "../../lib/domain/memory-helpers.ts";
 import type {
   CandidateItemDto,
+  ContextGatePreviewDto,
   MemoryItemDto,
   MemoryTier,
 } from "../../lib/schemas/evolve.ts";
@@ -65,12 +67,17 @@ import {
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import type { GovernanceLaunchContext } from "./governance-launch-dialog.tsx";
 import { MemoryConsolidateDialog } from "./memory-consolidate-dialog.tsx";
 import { MemoryDetailSheet } from "./memory-detail-sheet.tsx";
 
 interface MemoryViewProps {
   readonly detail: ProjectDetailData;
   readonly initialHighlightId?: string | null;
+  readonly initialContextGate?: boolean;
+  readonly consolidateSignal?: number;
+  readonly onNavigateWiki?: (pageId: string) => void;
+  readonly onOpenGovernance?: (ctx: GovernanceLaunchContext) => void;
   readonly onRefresh: () => void;
 }
 
@@ -100,6 +107,10 @@ const TIER_TABS: ReadonlyArray<{
 export function MemoryView({
   detail,
   initialHighlightId,
+  initialContextGate,
+  consolidateSignal,
+  onNavigateWiki,
+  onOpenGovernance,
   onRefresh,
 }: MemoryViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
@@ -125,6 +136,12 @@ export function MemoryView({
   const [kindFilter, setKindFilter] = useState<string>("all");
   const [tierFilter, setTierFilter] = useState<TierFilterValue>("top");
   const [topicFilter, setTopicFilter] = useState<string>("all");
+  const [expandFuzzy, setExpandFuzzy] = useState(true);
+  const [searchMode, setSearchMode] = useState<"merged" | "context-gate">(
+    initialContextGate ? "context-gate" : "merged",
+  );
+  const [contextGateResult, setContextGateResult] =
+    useState<ContextGatePreviewDto | null>(null);
   const [withinFuzzyFilter, setWithinFuzzyFilter] = useState<{
     id: string;
     label: string;
@@ -181,18 +198,63 @@ export function MemoryView({
     return () => cancelAnimationFrame(raf);
   }, [initialHighlightId, memories]);
 
-  // Debounced live search when typing or drilling into a fuzzy cluster
+  // Switch into Context Gate preview when requested from Cmd+K
+  useEffect(() => {
+    if (initialContextGate) {
+      setSearchMode("context-gate");
+    }
+  }, [initialContextGate]);
+
+  // Open Consolidate modal when triggered from Cmd+K
+  useEffect(() => {
+    if (consolidateSignal && consolidateSignal > 0) {
+      setConsolidateOpen(true);
+    }
+  }, [consolidateSignal]);
+
+  // Debounced live search / Context Gate simulation when typing or drilling into a fuzzy cluster
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed && !withinFuzzyFilter) {
       setSearchResults(null);
       setSearchStrategy(null);
+      setContextGateResult(null);
       setSearching(false);
       return;
     }
     const timer = setTimeout(() => {
       const seq = ++searchSeqRef.current;
       setSearching(true);
+
+      if (searchMode === "context-gate" && trimmed) {
+        void rpc
+          .call("simulateContextGate", {
+            projectKey: project.projectKey,
+            query: trimmed,
+            ...(tierFilter !== "all" ? { tier: tierFilter } : {}),
+            ...(topicFilter !== "all" ? { topic: topicFilter } : {}),
+            expandFuzzy: !withinFuzzyFilter && expandFuzzy,
+          })
+          .then((res) => {
+            if (seq !== searchSeqRef.current) return;
+            setContextGateResult(res);
+            setSearchResults(null);
+            setSearchStrategy("Context Gate 模拟");
+          })
+          .catch((err) => {
+            if (seq !== searchSeqRef.current) return;
+            setFeedback({
+              tone: "error",
+              text: err instanceof Error ? err.message : String(err),
+            });
+          })
+          .finally(() => {
+            if (seq === searchSeqRef.current) setSearching(false);
+          });
+        return;
+      }
+
+      setContextGateResult(null);
       void rpc
         .call("searchMemory", {
           projectKey: project.projectKey,
@@ -203,7 +265,7 @@ export function MemoryView({
           ...(withinFuzzyFilter
             ? { withinFuzzyId: withinFuzzyFilter.id, tier: "all" as const }
             : { tier: tierFilter }),
-          expandFuzzy: !withinFuzzyFilter,
+          expandFuzzy: !withinFuzzyFilter && expandFuzzy,
         })
         .then((res) => {
           if (seq !== searchSeqRef.current) return;
@@ -223,10 +285,12 @@ export function MemoryView({
     }, 240);
     return () => clearTimeout(timer);
   }, [
+    expandFuzzy,
     kindFilter,
     project.projectKey,
     query,
     rpc,
+    searchMode,
     tierFilter,
     topicFilter,
     withinFuzzyFilter,
@@ -1122,6 +1186,22 @@ export function MemoryView({
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenGovernance ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() =>
+                    onOpenGovernance({
+                      scopes: ["pending", "consolidate"],
+                      title: `记忆治理与分诊 · ${project.displayName}`,
+                    })
+                  }
+                >
+                  <Icon name="Play" className="mr-1 size-3.5" />
+                  AI 协同治理
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="outline"
@@ -1347,10 +1427,206 @@ export function MemoryView({
               })}
             </div>
           </div>
+
+          {/* Explicit Fuzzy Expansion Switch & Context Gate Simulation Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <Switch
+                  id="evolve-mem-expand-fuzzy"
+                  checked={expandFuzzy}
+                  onCheckedChange={setExpandFuzzy}
+                />
+                <Label
+                  htmlFor="evolve-mem-expand-fuzzy"
+                  className="cursor-pointer text-[11px] font-normal text-muted-foreground"
+                >
+                  展开 Fuzzy 成员
+                </Label>
+              </div>
+              <span className="text-muted-foreground/60">|</span>
+              <span className="text-muted-foreground">检索模式:</span>
+              <div className="flex items-center rounded-md border border-border p-0.5">
+                <Button
+                  size="sm"
+                  variant={searchMode === "merged" ? "secondary" : "ghost"}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => setSearchMode("merged")}
+                >
+                  合并排序
+                </Button>
+                <Button
+                  size="sm"
+                  variant={searchMode === "context-gate" ? "secondary" : "ghost"}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => setSearchMode("context-gate")}
+                >
+                  Context Gate 模拟
+                </Button>
+              </div>
+            </div>
+            {searchMode === "context-gate" ? (
+              <span className="text-muted-foreground">
+                输入关键词模拟单回合 Constraints + Wiki 参考 + Episodic 分层注入结果
+              </span>
+            ) : null}
+          </div>
         </CardHeader>
 
         <CardContent className="space-y-2">
-          {shownMemories.length === 0 ? (
+          {searchMode === "context-gate" ? (
+            !query.trim() ? (
+              <EmptyState
+                icon="Search"
+                message="在上方检索框输入问题或概念，模拟 Agent Context Gate 三级上下文注入分组视图。"
+              />
+            ) : searching && !contextGateResult ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                正在模拟 Context Gate 分层检索...
+              </div>
+            ) : contextGateResult ? (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 px-3 py-2">
+                  <span className="font-medium">
+                    模拟注入命中 ({contextGateResult.totalHits} 条) · 查询：
+                    <code className="ml-1 font-mono">{contextGateResult.query}</code>
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    约束 {contextGateResult.constraints.length} · Wiki{" "}
+                    {contextGateResult.references.length} · 情景{" "}
+                    {contextGateResult.episodic.length}
+                  </span>
+                </div>
+
+                {/* Group 1: Constraints */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    1. 置顶强约束 Constraints ({contextGateResult.constraints.length})
+                  </div>
+                  {contextGateResult.constraints.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground">
+                      暂无匹配强约束。
+                    </div>
+                  ) : (
+                    contextGateResult.constraints.map((m) => (
+                      <div
+                        key={`cg-c:${m.id}`}
+                        className="flex items-start justify-between gap-2 rounded border border-border/80 p-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant="outline" className="evolve-badge-danger border-0 px-1 py-0 text-[10px]">
+                              P{m.priority}
+                            </Badge>
+                            {m.topic ? <Pill variant="outline" size="sm">#{m.topic}</Pill> : null}
+                          </div>
+                          <div className="text-foreground/90">
+                            {cleanDuplicateMemoryPrefix(m.content)}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-2 text-[10px]"
+                          onClick={() => setDetailMemoryId(m.id)}
+                        >
+                          详情
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Group 2: Wiki References */}
+                <div className="space-y-1.5 border-t border-border/60 pt-2">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    2. 外置 Wiki 参考与规范 ({contextGateResult.references.length})
+                  </div>
+                  {contextGateResult.references.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground">
+                      未命中相关 Wiki 条目。
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {contextGateResult.references.map((w) => (
+                        <div
+                          key={`cg-w:${w.id}`}
+                          className="flex items-start justify-between gap-2 rounded border border-border/80 p-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-foreground">
+                                {w.title}
+                              </span>
+                              <Pill variant="outline" size="sm">
+                                {w.type}
+                              </Pill>
+                            </div>
+                            <div className="line-clamp-2 text-[11px] text-muted-foreground">
+                              {w.snippet}
+                            </div>
+                          </div>
+                          {onNavigateWiki ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 shrink-0 px-2 text-[10px]"
+                              onClick={() => onNavigateWiki(w.id)}
+                            >
+                              查看 Wiki
+                            </Button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Group 3: Episodic Hits */}
+                <div className="space-y-1.5 border-t border-border/60 pt-2">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    3. 情景工作记忆命中 Episodic ({contextGateResult.episodic.length})
+                  </div>
+                  {contextGateResult.episodic.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground">
+                      未命中额外情景工作记忆。
+                    </div>
+                  ) : (
+                    contextGateResult.episodic.map((m) => (
+                      <div
+                        key={`cg-e:${m.id}`}
+                        className="flex items-start justify-between gap-2 rounded border border-border/80 p-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant="outline" className={`px-1 py-0 text-[10px] ${getTierMeta(m).badgeClass}`}>
+                              {getTierMeta(m).shortLabel}
+                            </Badge>
+                            {typeof m.score === "number" ? (
+                              <span className="evolve-text-info evolve-tabular font-mono text-[10px]">
+                                匹配 {m.score.toFixed(2)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-foreground/90">
+                            {cleanDuplicateMemoryPrefix(m.content)}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-2 text-[10px]"
+                          onClick={() => setDetailMemoryId(m.id)}
+                        >
+                          详情
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : null
+          ) : shownMemories.length === 0 ? (
             <EmptyState
               icon="Layers"
               message={

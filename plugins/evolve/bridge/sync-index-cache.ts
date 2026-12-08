@@ -32,6 +32,10 @@ import type {
   StoredProjectRow,
   StoredWorkspaceMemberRow,
 } from "../server/db.ts";
+import {
+  inspectProjectExternalStorage,
+  resolveExternalProjectRoot,
+} from "./external-root.ts";
 import { readRuleOverlays } from "./overlay-manager.ts";
 import type { UpstreamCoreBundle } from "./upstream-loader.ts";
 
@@ -45,6 +49,7 @@ export interface SyncProjectSnapshot {
   readonly normalizedRemote: string | null;
   readonly commonDir: string | null;
   readonly evolveRoot: string;
+  readonly customEvolveRoot?: string | null;
   readonly overlays: readonly RuleOverlayDto[];
   readonly topConstraints: readonly MemoryItemDto[];
   readonly wikiConstraints: readonly {
@@ -68,6 +73,12 @@ export interface SyncProjectSnapshot {
 }
 
 export class ProjectSyncIndexCache {
+  private readonly defaultStorageRoot: string | undefined;
+
+  constructor(defaultStorageRoot?: string) {
+    this.defaultStorageRoot = defaultStorageRoot;
+  }
+
   private readonly byProjectKey = new Map<string, SyncProjectSnapshot>();
   private readonly projectKeyByEnvPath = new Map<string, string>();
   private readonly projectKeyByBbProject = new Map<string, string>();
@@ -375,6 +386,7 @@ export class ProjectSyncIndexCache {
   listProjectSummaries(
     store: ReturnType<typeof createEvolveRepoStore>,
     activationSettings?: ProjectActivationSettings,
+    storageRoot?: string,
   ): ProjectSummary[] {
     const projects = store.listProjects();
     const projectByKey = new Map(projects.map((p) => [p.project_key, p]));
@@ -421,6 +433,17 @@ export class ProjectSyncIndexCache {
         m.isImplicitMember ? { ...m, enabled: activation.enabled } : m,
       );
 
+      const customEvolveRoot = proj.custom_evolve_root ?? null;
+      const effectiveStorageRoot = storageRoot ?? this.defaultStorageRoot;
+      const defaultEvolveRoot = effectiveStorageRoot
+        ? resolveExternalProjectRoot(effectiveStorageRoot, proj.project_key)
+        : proj.evolve_root;
+      const storageStatus = inspectProjectExternalStorage({
+        evolveRoot: proj.evolve_root,
+        defaultEvolveRoot,
+        customEvolveRoot,
+      });
+
       return {
         projectKey: proj.project_key,
         displayName,
@@ -431,6 +454,9 @@ export class ProjectSyncIndexCache {
         normalizedRemote: proj.normalized_remote,
         commonDir: proj.common_dir,
         evolveRoot: proj.evolve_root,
+        customEvolveRoot,
+        defaultEvolveRoot,
+        storageStatus,
         memoryCount: cached?.memoryCount ?? 0,
         topicsCount: cached?.topicsCount ?? 0,
         ...(cached?.episodicByTier
@@ -552,6 +578,7 @@ export class ProjectSyncIndexCache {
       normalizedRemote: proj.normalized_remote,
       commonDir: proj.common_dir,
       evolveRoot: proj.evolve_root,
+      customEvolveRoot: proj.custom_evolve_root ?? null,
       overlays,
       topConstraints,
       wikiConstraints,

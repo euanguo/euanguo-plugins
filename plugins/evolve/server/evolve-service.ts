@@ -25,8 +25,10 @@ import {
 import {
   commitExternalRootChanges,
   ensureExternalEvolveRoot,
+  migrateExternalRootContents,
   resolveExternalProjectRoot,
   resolveExternalStorageRoot,
+  validateCustomExternalRoot,
 } from "../bridge/external-root.ts";
 import {
   listSkillsFromDirectories,
@@ -88,13 +90,17 @@ import type {
   CandidateItemDto,
   CaptureRecordDto,
   CodeGraphOverviewDto,
+  CodeNeighborDto,
   CodeSymbolHitDto,
   ConsolidateReportDto,
   ConsolidationMode,
+  ContextGatePreviewDto,
   EffectiveInjectionPreviewDto,
   EpisodicByTierDto,
   EvolveRuntimeDiagnosticsDto,
   EvolveSettingsDto,
+  ExtractorProbeResultDto,
+  GovernanceThreadSpawnResultDto,
   KnowledgeConflictDto,
   KnowledgeHealthSnapshotDto,
   KnowledgeLineageEdgeDto,
@@ -104,11 +110,15 @@ import type {
   MemoryTier,
   MemoryTierPromotionEventDto,
   MemoryTopicSummaryDto,
+  ProjectStorageUpdateResultDto,
   ProjectSummary,
+  SkillHealthSummaryDto,
   ThreadContextSnapshotDto,
   WikiChangeItemDto,
   WikiPageDetailDto,
   WikiPageSummaryDto,
+  WorkflowArtifactContentDto,
+  WorkflowSessionDetailDto,
   WorkflowSessionDto,
   WorkspaceMemberRecord,
   WorktreeRecord,
@@ -203,6 +213,53 @@ export interface EvolveServiceContext {
     projectKey: string;
     customDisplayName: string | null;
   }): Promise<ProjectSummary>;
+  setProjectStorageRoot(args: {
+    projectKey: string;
+    customEvolveRoot: string | null;
+    migrateExisting?: boolean;
+  }): Promise<ProjectStorageUpdateResultDto>;
+  spawnGovernanceThread(args: {
+    projectKey: string;
+    title: string;
+    prompt: string;
+    providerId?: string | null;
+    model?: string | null;
+    reasoningLevel?: string | null;
+  }): Promise<GovernanceThreadSpawnResultDto>;
+  testExtractorModel(args: {
+    projectKey?: string;
+    providerId?: string | null;
+    model?: string | null;
+    reasoningLevel?: string | null;
+  }): Promise<ExtractorProbeResultDto>;
+  getWorkflowSessionDetail(args: {
+    projectKey: string;
+    sessionId: string;
+  }): Promise<WorkflowSessionDetailDto | null>;
+  readWorkflowArtifact(args: {
+    projectKey: string;
+    sessionId: string;
+    runId: string;
+    artifactId: string;
+    scope?: "project" | "global" | "local";
+  }): Promise<WorkflowArtifactContentDto>;
+  translateArtifactText(args: {
+    projectKey: string;
+    text: string;
+    targetLang: "zh-CN" | "en" | "ja";
+    title?: string;
+  }): Promise<{ translatedText: string; modelLabel: string | null }>;
+  inspectSkillLearnings(args: {
+    projectKey: string;
+    validateContracts?: boolean;
+  }): Promise<{ skills: SkillHealthSummaryDto[] }>;
+  simulateContextGate(args: {
+    projectKey: string;
+    query: string;
+    tier?: MemoryTier | "top" | "all";
+    topic?: string;
+    expandFuzzy?: boolean;
+  }): Promise<ContextGatePreviewDto>;
   getProjectDetail(projectKey: string): Promise<{
     project: ProjectSummary;
     worktrees: WorktreeRecord[];
@@ -447,6 +504,8 @@ export interface EvolveServiceContext {
     worktreeKey: string;
     symbolId: string;
     direction: "callers" | "callees";
+    depth?: number;
+    includeOpposite?: boolean;
   }): Promise<{
     symbol: {
       id: string;
@@ -460,14 +519,8 @@ export interface EvolveServiceContext {
       signature: string | null;
       content: string;
     };
-    neighbors: Array<{
-      id: string;
-      name: string;
-      kind: string;
-      filePath: string;
-      startLine: number;
-      edgeKind: string;
-    }>;
+    neighbors: CodeNeighborDto[];
+    oppositeNeighbors?: CodeNeighborDto[];
   }>;
   cleanCodegraph(args: {
     projectKey: string;
@@ -509,7 +562,7 @@ export function createEvolveService(args: {
     pluginId: bb.pluginId,
   });
   const store = createEvolveRepoStore(db);
-  const syncCache = new ProjectSyncIndexCache();
+  const syncCache = new ProjectSyncIndexCache(storageRoot);
   syncCache.primeFromStore(store);
 
   const hostClient = bb.hosts.experimental_client({
@@ -784,10 +837,9 @@ export function createEvolveService(args: {
         : null;
       const effectiveProjectKey =
         existingPersonalRow?.project_key ?? resolved.projectKey;
-      const evolveRoot = resolveExternalProjectRoot(
-        storageRoot,
-        effectiveProjectKey,
-      );
+      const evolveRoot =
+        existingPersonalRow?.custom_evolve_root ||
+        resolveExternalProjectRoot(storageRoot, effectiveProjectKey);
       if (args.bbProjectId) {
         syncCache.clearContainerBbProject(args.bbProjectId);
       }
@@ -855,8 +907,11 @@ export function createEvolveService(args: {
 
     const effectiveProjectKey =
       offlineFallbackMatch?.project_key ?? resolved.projectKey;
-    const evolveRoot = resolveExternalProjectRoot(storageRoot, effectiveProjectKey);
     const existingSameKey = store.getProject(effectiveProjectKey);
+    const evolveRoot =
+      existingSameKey?.custom_evolve_root ||
+      offlineFallbackMatch?.custom_evolve_root ||
+      resolveExternalProjectRoot(storageRoot, effectiveProjectKey);
     const repoBase = resolved.normalizedRemote
       ? (resolved.normalizedRemote.split("/").pop() ?? "").toLowerCase()
       : "";
@@ -999,7 +1054,8 @@ export function createEvolveService(args: {
           });
           const existingMember = store.getProject(childId.projectKey);
           const childEvolveRoot =
-            existingMember?.evolve_root ??
+            existingMember?.custom_evolve_root ||
+            existingMember?.evolve_root ||
             resolveExternalProjectRoot(storageRoot, childId.projectKey);
           store.upsertProject({
             projectKey: childId.projectKey,
@@ -1551,6 +1607,589 @@ export function createEvolveService(args: {
         throw new Error(`Project summary missing after rename: ${projectKey}`);
       }
       return summary;
+    },
+
+    async setProjectStorageRoot({
+      projectKey,
+      customEvolveRoot,
+      migrateExisting = true,
+    }) {
+      const proj = getMustProject(projectKey);
+      const defaultRoot = resolveExternalProjectRoot(storageRoot, projectKey);
+      const worktrees = store.listWorktrees(projectKey);
+      const members = store.listWorkspaceMembers(projectKey);
+
+      const forbiddenRepoPaths = [
+        proj.common_dir,
+        ...worktrees.map((w) => w.path),
+        ...members.map((m) => m.member_path),
+      ];
+
+      let normalizedCustom: string | null = null;
+      let targetRoot = defaultRoot;
+      if (customEvolveRoot !== null && customEvolveRoot.trim().length > 0) {
+        normalizedCustom = validateCustomExternalRoot({
+          targetPath: customEvolveRoot,
+          forbiddenRepoPaths,
+        });
+        if (path.resolve(normalizedCustom) === path.resolve(defaultRoot)) {
+          normalizedCustom = null;
+          targetRoot = defaultRoot;
+        } else {
+          targetRoot = normalizedCustom;
+        }
+      }
+
+      // If resetting back to default when custom === null, expand custom path only if non-null
+      const migrationResult =
+        migrateExisting && path.resolve(proj.evolve_root) !== path.resolve(targetRoot)
+          ? migrateExternalRootContents({
+              fromRoot: proj.evolve_root,
+              toRoot: targetRoot,
+            })
+          : {
+              migratedItems: [] as string[],
+              skippedExisting: [] as string[],
+              attachedExistingStore: existsSync(
+                path.join(targetRoot, ".evolve", "memory.db"),
+              ),
+            };
+
+      const upstream = await getUpstream();
+      if (upstream) {
+        ensureExternalEvolveRoot({
+          evolveRoot: targetRoot,
+          pluginRoot,
+          upstream,
+        });
+      } else {
+        mkdirSync(path.join(targetRoot, ".evolve"), { recursive: true });
+      }
+
+      store.setProjectStorageRoot(projectKey, normalizedCustom, targetRoot);
+      syncCache.refreshProject({ projectKey, store, upstream });
+      publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+        storageRootChanged: true,
+      });
+      const summary = syncCache
+        .listProjectSummaries(store, cachedSettings)
+        .find((p) => p.projectKey === projectKey);
+      if (!summary) {
+        throw new Error(`Project summary missing after storage update: ${projectKey}`);
+      }
+      return {
+        project: summary,
+        migratedItems: migrationResult.migratedItems,
+        skippedExisting: migrationResult.skippedExisting,
+        attachedExistingStore: migrationResult.attachedExistingStore,
+      };
+    },
+
+    async spawnGovernanceThread({
+      projectKey,
+      title,
+      prompt,
+      providerId,
+      model,
+      reasoningLevel,
+    }) {
+      const proj = getMustProject(projectKey);
+      let bbProjectId = proj.bb_project_id;
+      if (!bbProjectId) {
+        const bbProjects = await bb.sdk.projects.list().catch(() => []);
+        bbProjectId =
+          bbProjects.find((p) => p.kind === "personal")?.id ??
+          bbProjects[0]?.id ??
+          null;
+      }
+      if (!bbProjectId) {
+        throw new Error(
+          "当前 BB 环境暂无可用于派发线程的项目上下文，请先复制指令到任意对话中执行。",
+        );
+      }
+
+      const worktrees = store.listWorktrees(projectKey);
+      const envId =
+        worktrees.find((w) => w.isMainWorktree && w.environmentId)?.environmentId ??
+        worktrees.find((w) => w.environmentId)?.environmentId ??
+        null;
+
+      const resolvedProviderId =
+        providerId !== undefined ? providerId : cachedSettings.extractorProviderId;
+      const resolvedModel =
+        model !== undefined ? model : cachedSettings.extractorModel;
+      const resolvedReasoning =
+        reasoningLevel !== undefined
+          ? reasoningLevel
+          : cachedSettings.extractorReasoningLevel;
+
+      const wrappedPrompt = [
+        "[BB Evolve 零侵入治理约束]",
+        `- 目标项目：${proj.custom_display_name || proj.display_name} (${projectKey})`,
+        `- 唯一合法 Evolve 外置目录：${proj.evolve_root}`,
+        "- 严禁在业务仓库或 Worktree 根目录创建 .evolve/、wiki/、.tmp-* 等临时文件；优先通过已注入的 evolve_* MCP 工具或外置目录完成读取、Wiki 草案提议、冲突裁决与知识整理。",
+        "",
+        prompt.trim(),
+      ].join("\n");
+
+      const spawnWithMode = (permissionMode: "full" | "accept-edits") =>
+        bb.sdk.threads.spawn({
+          projectId: bbProjectId,
+          environment: envId
+            ? { type: "reuse", environmentId: envId }
+            : { type: "project-default" },
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(resolvedModel ? { model: resolvedModel } : {}),
+          ...(resolvedReasoning ? { reasoningLevel: resolvedReasoning } : {}),
+          title: title.trim().slice(0, 140),
+          visibility: "visible",
+          parentNotifications: "off",
+          permissionMode,
+          prompt: wrappedPrompt,
+        });
+
+      const preferredMode =
+        resolvedProviderId === "pi" ? "full" : "accept-edits";
+      let spawned: Awaited<ReturnType<typeof bb.sdk.threads.spawn>>;
+      try {
+        spawned = await spawnWithMode(preferredMode);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (
+          preferredMode !== "full" &&
+          /only supports full permission mode/i.test(message)
+        ) {
+          spawned = await spawnWithMode("full");
+        } else {
+          throw err;
+        }
+      }
+
+      return {
+        threadId: spawned.id,
+        projectId: bbProjectId,
+        title: title.trim().slice(0, 140),
+      };
+    },
+
+    async testExtractorModel({
+      projectKey,
+      providerId,
+      model,
+      reasoningLevel,
+    }) {
+      const targetProj = projectKey
+        ? store.getProject(projectKey)
+        : store.listProjects().find((p) => p.bb_project_id) ??
+          store.listProjects()[0] ??
+          null;
+      let bbProjectId = targetProj?.bb_project_id ?? null;
+      if (!bbProjectId) {
+        const bbProjects = await bb.sdk.projects.list().catch(() => []);
+        bbProjectId =
+          bbProjects.find((p) => p.kind === "personal")?.id ??
+          bbProjects[0]?.id ??
+          null;
+      }
+      if (!bbProjectId) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          providerId: providerId ?? cachedSettings.extractorProviderId,
+          model: model ?? cachedSettings.extractorModel,
+          output: "",
+          error: "当前未找到可用 BB 项目，无法拉起模型连通性探针。",
+        };
+      }
+
+      const worktrees = targetProj ? store.listWorktrees(targetProj.project_key) : [];
+      const envId =
+        worktrees.find((w) => w.environmentId)?.environmentId ?? null;
+      const effProvider =
+        providerId !== undefined ? providerId : cachedSettings.extractorProviderId;
+      const effModel =
+        model !== undefined ? model : cachedSettings.extractorModel;
+      const effReasoning =
+        reasoningLevel !== undefined
+          ? reasoningLevel
+          : cachedSettings.extractorReasoningLevel;
+
+      const started = Date.now();
+      try {
+        const client = createBbHiddenThreadLlmClient({
+          bb,
+          projectId: bbProjectId,
+          environmentId: envId,
+          providerId: effProvider,
+          model: effModel,
+          reasoningLevel: effReasoning,
+          timeoutMs: 45_000,
+        });
+        const response = await client.chat({
+          label: "connectivity-probe",
+          system:
+            "You are performing a lightweight health probe. Respond strictly with EVOLVE_PROBE_OK and nothing else.",
+          prompt: "Reply with EVOLVE_PROBE_OK",
+        });
+        const latencyMs = Date.now() - started;
+        const cleanOut = String(response ?? "").trim();
+        return {
+          ok: cleanOut.length > 0,
+          latencyMs,
+          providerId: effProvider,
+          model: effModel,
+          output: cleanOut.slice(0, 240),
+          error: cleanOut.length > 0 ? null : "模型返回空响应",
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          providerId: effProvider,
+          model: effModel,
+          output: "",
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+
+    async getWorkflowSessionDetail({ projectKey, sessionId }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.workflowRuntime) return null;
+      const wfDb = upstream.workflowRuntime.workflowDbPath(proj.evolve_root);
+      if (!existsSync(wfDb)) return null;
+      const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
+      try {
+        const s = wfStore.status(sessionId);
+        const base = mapWorkflowSessionDto(s);
+        const rawArtifacts = s.artifacts ?? {};
+        const artifacts = Object.values(rawArtifacts).map((a) => ({
+          id: a.id,
+          path: a.path,
+          runId: a.run_id,
+          kind: a.kind,
+          role: a.role,
+          alias: a.alias ?? null,
+          sha256: a.sha256,
+          derivedFrom: [...(a.derived_from ?? [])],
+        }));
+
+        const runs = (s.runs ?? []).map((run) => {
+          const kr = run.knowledge_reads;
+          const runArts = artifacts.filter((a) => a.runId === run.id);
+          return {
+            id: run.id,
+            owner: run.owner,
+            stepId: run.step_id,
+            status: run.status,
+            startedAt: run.started_at ?? null,
+            finishedAt: run.finished_at ?? null,
+            verdict: run.verdict ?? null,
+            summary: run.summary ?? null,
+            command: run.task?.command ?? "",
+            goal: run.task?.goal ?? "",
+            queryCount: kr?.queries?.length ?? 0,
+            readIds: (kr?.reads ?? []).map((r) => r.id).filter(Boolean),
+            feedbackCount: kr?.feedback?.length ?? 0,
+            priorsReuseIds: (run.priors_reuse ?? [])
+              .map((p) => p.artifact_id)
+              .filter(Boolean),
+            artifacts: runArts,
+          };
+        });
+
+        return {
+          ...base,
+          orchestrationRevision: s.orchestration_revision,
+          goals: (s.goals ?? []).map((g) => ({
+            id: g.id,
+            goal: g.goal,
+            doneWhen: g.done_when ?? null,
+            status: g.status ?? null,
+          })),
+          boundaryContract: s.boundary_contract
+            ? {
+                inScope: [...(s.boundary_contract.in_scope ?? [])],
+                outOfScope: [...(s.boundary_contract.out_of_scope ?? [])],
+                constraints: [...(s.boundary_contract.constraints ?? [])],
+                definitionOfDone:
+                  s.boundary_contract.definition_of_done ?? null,
+              }
+            : null,
+          steps: (s.steps ?? []).map((st) => ({
+            id: st.id,
+            command: st.command,
+            status: st.status,
+            runId: st.run_id ?? null,
+            decision: st.decision ?? null,
+            confidence: typeof st.confidence === "number" ? st.confidence : null,
+            decisionRef: st.decision_ref ?? null,
+          })),
+          runs,
+          artifacts,
+        };
+      } catch {
+        return null;
+      } finally {
+        wfStore.close();
+      }
+    },
+
+    async readWorkflowArtifact({
+      projectKey,
+      sessionId,
+      runId,
+      artifactId,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.workflowRuntime) {
+        throw new Error("Upstream WorkflowStore module is unavailable");
+      }
+      const wfStore = new upstream.workflowRuntime.WorkflowStore(proj.evolve_root);
+      try {
+        const res = wfStore.readArtifact(sessionId, runId, artifactId);
+        const rawContent = String(res.content ?? "");
+        const maxLen = 60_000;
+        const truncated = rawContent.length > maxLen;
+        return {
+          id: res.id,
+          path: res.path,
+          runId: res.run_id,
+          kind: res.kind,
+          role: res.role,
+          alias: res.alias ?? null,
+          sha256: res.sha256,
+          content: truncated ? rawContent.slice(0, maxLen) : rawContent,
+          byteSize: Buffer.byteLength(rawContent, "utf8"),
+          truncated,
+        };
+      } finally {
+        wfStore.close();
+      }
+    },
+
+    async translateArtifactText({ projectKey, text, targetLang, title }) {
+      const proj = getMustProject(projectKey);
+      let bbProjectId = proj.bb_project_id;
+      if (!bbProjectId) {
+        const bbProjects = await bb.sdk.projects.list().catch(() => []);
+        bbProjectId =
+          bbProjects.find((p) => p.kind === "personal")?.id ??
+          bbProjects[0]?.id ??
+          null;
+      }
+      if (!bbProjectId) {
+        throw new Error("未关联 BB 项目上下文，无法调用模型进行只读翻译。");
+      }
+      const worktrees = store.listWorktrees(projectKey);
+      const envId =
+        worktrees.find((w) => w.environmentId)?.environmentId ?? null;
+      const langLabel =
+        targetLang === "zh-CN"
+          ? "Simplified Chinese (简体中文)"
+          : targetLang === "ja"
+            ? "Japanese (日本語)"
+            : "English";
+
+      const client = createBbHiddenThreadLlmClient({
+        bb,
+        projectId: bbProjectId,
+        environmentId: envId,
+        providerId: cachedSettings.extractorProviderId,
+        model: cachedSettings.extractorModel,
+        reasoningLevel: cachedSettings.extractorReasoningLevel,
+        timeoutMs: 90_000,
+      });
+      const translated = await client.chat({
+        label: "artifact-translate",
+        system: [
+          `You are a precise technical translator. Translate the user's Markdown/technical document into ${langLabel}.`,
+          "Preserve Markdown structure, code blocks, inline code identifiers, symbol names, file paths, and tables faithfully without adding commentary.",
+        ].join("\n"),
+        prompt: [
+          title ? `Document title: ${title}` : "",
+          "---",
+          text.slice(0, 18_000),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      });
+      const effModel = cachedSettings.extractorModel ?? cachedSettings.extractorProviderId ?? null;
+      return {
+        translatedText: String(translated ?? "").trim(),
+        modelLabel: effModel,
+      };
+    },
+
+    async inspectSkillLearnings({ projectKey, validateContracts = false }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return { skills: [] };
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const skills = listSkillsFromDirectories({
+        pluginRoot,
+        evolveRoot: proj.evolve_root,
+        upstream,
+      });
+
+      const results: SkillHealthSummaryDto[] = [];
+      for (const sk of skills) {
+        const externalEntryRel = `skills/${sk.name}/SKILL.md`;
+        const externalEntryAbs = path.join(proj.evolve_root, externalEntryRel);
+        if (!existsSync(externalEntryAbs)) continue;
+
+        let total = 0;
+        let inline = 0;
+        let observedRuns = 0;
+        let consolidateRecommended = false;
+        let reasons: string[] = [];
+        let learnings: SkillHealthSummaryDto["learnings"] = [];
+
+        if (upstream.skillLearnings) {
+          try {
+            const report = upstream.skillLearnings.skillLearningUsage(
+              proj.evolve_root,
+              externalEntryRel,
+            );
+            total = report.total;
+            inline = report.inline;
+            observedRuns = report.observed_runs;
+            consolidateRecommended = report.consolidate_recommended;
+            reasons = [...report.reasons];
+            learnings = report.learnings.map((lr) => ({
+              id: lr.id,
+              title:
+                (lr as { summary?: string; title?: string }).summary ??
+                (lr as { title?: string }).title ??
+                lr.id,
+              exposures: lr.exposures,
+              clean: lr.clean,
+              nonClean: lr.non_clean,
+              recommendation: lr.recommendation,
+            }));
+          } catch {
+            // Fall back cleanly if skill does not follow package conventions
+          }
+        }
+
+        let validated: boolean | null = null;
+        let validationWarnings: string[] = [];
+        let workingTreeDirty = false;
+        if (validateContracts && upstream.workflowSkills) {
+          try {
+            const v = upstream.workflowSkills.validateWorkflowSkill(
+              proj.evolve_root,
+              sk.name,
+              undefined,
+              { workingTree: true },
+            );
+            validated = v.validated;
+            validationWarnings = [...(v.warnings ?? [])];
+            workingTreeDirty = v.working_tree_dirty;
+          } catch (err) {
+            validated = false;
+            validationWarnings = [
+              err instanceof Error ? err.message : String(err),
+            ];
+          }
+        }
+
+        results.push({
+          skillName: sk.name,
+          entryPath: externalEntryRel,
+          total,
+          inline,
+          observedRuns,
+          consolidateRecommended,
+          reasons,
+          validated,
+          validationWarnings,
+          workingTreeDirty,
+          learnings,
+        });
+      }
+      return { skills: results };
+    },
+
+    async simulateContextGate({
+      projectKey,
+      query,
+      tier,
+      topic,
+      expandFuzzy = true,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        return {
+          query,
+          constraints: [],
+          references: [],
+          episodic: [],
+          totalHits: 0,
+        };
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const wiki = new upstream.wiki.Wiki(proj.evolve_root);
+      const memPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      const mem = existsSync(memPath)
+        ? new upstream.memory.MemoryStore(memPath, { readOnly: true })
+        : undefined;
+      try {
+        let constraints: MemoryItemDto[] = [];
+        let episodic: MemoryItemDto[] = [];
+        if (mem) {
+          const allMatches = await mem.search(query, {
+            status: "active",
+            limit: 18,
+            ...(tier ? { tier } : {}),
+            ...(topic?.trim() ? { topic: topic.trim() } : {}),
+            expandFuzzy,
+          });
+          const mapped = allMatches.results.map((r) =>
+            mapMemoryRecordToDto(r, { score: r.score }),
+          );
+          constraints = mapped.filter((m) => m.type === "constraint").slice(0, 6);
+          episodic = mapped.filter((m) => m.type !== "constraint").slice(0, 8);
+        }
+
+        let references: WikiPageSummaryDto[] = [];
+        if (wiki.hasWiki()) {
+          const found = wiki.search(query, { limit: 8 });
+          const pageMap = new Map(
+            upstream.wiki
+              .readWikiPages(proj.evolve_root, false)
+              .map((p) => [p.id, p]),
+          );
+          references = found.results.map((r) => {
+            const full = pageMap.get(r.id);
+            return {
+              id: r.id,
+              title: r.title,
+              type: full?.type ?? "reference",
+              path: full?.path ?? `wiki/${r.id}.md`,
+              snippet: r.snippet,
+              updatedAt: full?.updatedAt ?? "",
+              tags: full?.tags ?? [],
+              links: full?.links ?? [],
+              sources: full?.sources ?? [],
+              score: r.score,
+            };
+          });
+        }
+
+        return {
+          query,
+          constraints,
+          references,
+          episodic,
+          totalHits: constraints.length + references.length + episodic.length,
+        };
+      } finally {
+        mem?.close();
+      }
     },
     getUpstream,
     getDiagnostics,
@@ -3023,6 +3662,35 @@ export function createEvolveService(args: {
             readCount: item.read_count,
             freshness: item.freshness,
           })),
+          promotionCandidates: (analytics?.items.promotion_candidates ?? [])
+            .slice(0, 12)
+            .map((p) => ({
+              id: p.id,
+              scope: p.scope,
+              type: p.type,
+              scene: p.scene,
+              snippet: p.snippet,
+              searchHits: p.search_hits,
+              readCount: p.read_count,
+              helpfulCount: p.helpful_count,
+              adoptedCount: p.adopted_count,
+            })),
+          lineageEdges: upstream.knowledgeTelemetry
+            ? upstream.knowledgeTelemetry
+                .listLineageEdges(proj.evolve_root)
+                .slice(0, 80)
+                .map((edge) => ({
+                  id: edge.id,
+                  fromId: edge.from_id,
+                  fromKind: edge.from_kind,
+                  toId: edge.to_id,
+                  toKind: edge.to_kind,
+                  relation: edge.relation,
+                  scope: edge.scope,
+                  rationale: edge.rationale ?? null,
+                  createdAt: edge.created_at,
+                }))
+            : [],
           lintFindings: (lint?.findings ?? []).slice(0, 60).map((f) => ({
             id: f.id,
             severity: f.severity,
@@ -3703,25 +4371,54 @@ export function createEvolveService(args: {
       return res.hits;
     },
 
-    async inspectCodeSymbol({ projectKey, worktreeKey, symbolId, direction }) {
+    async inspectCodeSymbol({
+      projectKey,
+      worktreeKey,
+      symbolId,
+      direction,
+      depth = 1,
+      includeOpposite = false,
+    }) {
       const wt = store
         .listWorktrees(projectKey)
         .find((item) => item.worktreeKey === worktreeKey);
       if (!wt) {
         throw new Error(`Worktree not found: ${worktreeKey}`);
       }
-      return hostClient.call(
+      const primary = await hostClient.call(
         "codegraphNeighbors",
         {
           projectKey,
           worktreeKey,
           symbolId,
           direction,
-          depth: 1,
+          depth,
           pluginRootHint: pluginRoot,
         },
         { hostId: wt.hostId, timeoutMs: 20_000 },
       );
+      if (!includeOpposite) {
+        return primary;
+      }
+      const oppositeDirection = direction === "callers" ? "callees" : "callers";
+      const opposite = await hostClient
+        .call(
+          "codegraphNeighbors",
+          {
+            projectKey,
+            worktreeKey,
+            symbolId,
+            direction: oppositeDirection,
+            depth,
+            pluginRootHint: pluginRoot,
+          },
+          { hostId: wt.hostId, timeoutMs: 20_000 },
+        )
+        .catch(() => ({ neighbors: [] as CodeNeighborDto[] }));
+      return {
+        ...primary,
+        oppositeNeighbors: opposite.neighbors,
+      };
     },
 
     async getCodegraphOverview({

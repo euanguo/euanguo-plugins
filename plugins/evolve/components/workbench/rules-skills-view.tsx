@@ -33,26 +33,43 @@ import { Slider } from "@bb-ui/slider";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
-import type { RuleOverlayDto } from "../../lib/schemas/evolve.ts";
+import { useEvolveTasks } from "../../hooks/use-evolve-tasks.tsx";
+import type {
+  RuleOverlayDto,
+  SkillHealthSummaryDto,
+} from "../../lib/schemas/evolve.ts";
 import {
   copyToClipboard,
   splitBilingualDescription,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import type { GovernanceLaunchContext } from "./governance-launch-dialog.tsx";
 
 interface RulesSkillsViewProps {
   readonly detail: ProjectDetailData;
+  readonly onOpenGovernance?: (ctx: GovernanceLaunchContext) => void;
   readonly onRefresh: () => void;
 }
 
-export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
+export function RulesSkillsView({
+  detail,
+  onOpenGovernance,
+  onRefresh,
+}: RulesSkillsViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
+  const { runTrackedTask } = useEvolveTasks();
   const { project, overlays, skills, effectivePreview } = detail;
 
   const [overlayFilter, setOverlayFilter] = useState("");
   const [skillFilter, setSkillFilter] = useState("");
   const [skillSourceFilter, setSkillSourceFilter] = useState<string>("all");
+  const [skillHealthByName, setSkillHealthByName] = useState<
+    Record<string, SkillHealthSummaryDto>
+  >({});
+  const [validateContracts, setValidateContracts] = useState(false);
+  const [checkingSkills, setCheckingSkills] = useState(false);
+  const [expandedSkill, setExpandedSkill] = useState<string | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -105,6 +122,43 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
     if (ok) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
+    }
+  };
+
+  const handleInspectSkills = async (runContracts: boolean) => {
+    setCheckingSkills(true);
+    setActionError(null);
+    try {
+      const res = await runTrackedTask({
+        kind: "lint-sync",
+        title: runContracts
+          ? "Skill 经验膨胀检测 + 合约校验"
+          : "Skill 经验膨胀扫描",
+        projectKey: project.projectKey,
+        projectName: project.displayName,
+        cancellable: false,
+        initialLog: `validateContracts=${String(runContracts)}`,
+        task: async () => {
+          const out = await rpc.call("inspectSkillLearnings", {
+            projectKey: project.projectKey,
+            validateContracts: runContracts,
+          });
+          const bloated = out.skills.filter((s) => s.consolidateRecommended).length;
+          return {
+            result: out,
+            summary: `扫描 ${out.skills.length} 个 Skill · 建议去膨胀 ${bloated} 个`,
+          };
+        },
+      });
+      const nextMap: Record<string, SkillHealthSummaryDto> = {};
+      for (const s of res.skills) {
+        nextMap[s.skillName] = s;
+      }
+      setSkillHealthByName(nextMap);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingSkills(false);
     }
   };
 
@@ -411,7 +465,7 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
         </Card>
       </div>
 
-      {/* Bundled Evolve Skills Directory (Structured Bilingual Cards + Copy Command) */}
+      {/* Bundled Evolve Skills Directory (Structured Bilingual Cards + Copy Command + Bloat Inspection) */}
       <Card className="min-w-0 overflow-hidden">
         <CardHeader className="space-y-2 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -420,10 +474,62 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                 内置 Evolve Skills ({filteredSkills.length}/{skills.length})
               </CardTitle>
               <CardDescription className="text-xs">
-                随上游 v0.10.0 同步并钉扎于外置私有 Git 仓，点击即可复制斜杠触发指令
+                随上游 v0.10.0 同步并钉扎于外置私有 Git 仓，支持检查经验膨胀（inline/total learnings）与合约校验
               </CardDescription>
             </div>
             <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+              <div className="flex items-center gap-1 rounded border border-border px-2 py-1">
+                <Switch
+                  id="evolve-skills-validate-contracts"
+                  checked={validateContracts}
+                  onCheckedChange={setValidateContracts}
+                />
+                <Label
+                  htmlFor="evolve-skills-validate-contracts"
+                  className="cursor-pointer text-[11px] font-normal text-muted-foreground"
+                >
+                  含合约校验
+                </Label>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                disabled={checkingSkills}
+                onClick={() => void handleInspectSkills(validateContracts)}
+              >
+                <Icon
+                  name={checkingSkills ? "Loading" : "Target"}
+                  className={
+                    checkingSkills
+                      ? "mr-1 size-3.5 animate-spin"
+                      : "mr-1 size-3.5"
+                  }
+                />
+                {checkingSkills ? "检测中..." : "Skill 膨胀体检"}
+              </Button>
+              {onOpenGovernance ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => {
+                    const issues = Object.values(skillHealthByName).filter(
+                      (s) =>
+                        s.consolidateRecommended ||
+                        s.validated === false ||
+                        s.validationWarnings.length > 0,
+                    );
+                    onOpenGovernance({
+                      scopes: ["skills"],
+                      title: `Skill 膨胀整治 · ${project.displayName}`,
+                      skillIssues: issues,
+                    });
+                  }}
+                >
+                  AI 协同自进化
+                </Button>
+              ) : null}
               <Input
                 value={skillFilter}
                 onChange={(e) => setSkillFilter(e.target.value)}
@@ -447,6 +553,35 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
               ))}
             </div>
           </div>
+          {Object.keys(skillHealthByName).length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-muted/20 px-2.5 py-1.5 text-[11px]">
+              {(() => {
+                const list = Object.values(skillHealthByName);
+                const bloatCnt = list.filter((s) => s.consolidateRecommended).length;
+                const failCnt = list.filter((s) => s.validated === false).length;
+                const totalLearnings = list.reduce((a, b) => a + b.total, 0);
+                return (
+                  <>
+                    <span>体检覆盖 {list.length} 个 Skill · 累计经验 {totalLearnings} 条</span>
+                    {bloatCnt > 0 ? (
+                      <Badge variant="outline" className="evolve-badge-warning border-0 px-1.5 py-0 text-[10px]">
+                        {bloatCnt} 个存在膨胀建议整理
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="evolve-badge-success border-0 px-1.5 py-0 text-[10px]">
+                        无内联经验膨胀
+                      </Badge>
+                    )}
+                    {failCnt > 0 ? (
+                      <Badge variant="outline" className="evolve-badge-danger border-0 px-1.5 py-0 text-[10px]">
+                        {failCnt} 个合约校验未通过
+                      </Badge>
+                    ) : null}
+                  </>
+                );
+              })()}
+            </div>
+          ) : null}
         </CardHeader>
 
         <CardContent>
@@ -457,6 +592,8 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
               {filteredSkills.map((sk) => {
                 const parsed = splitBilingualDescription(sk.description);
                 const triggerCmd = `/${sk.name}`;
+                const sHealth = skillHealthByName[sk.name];
+                const isExpanded = expandedSkill === sk.name;
                 return (
                   <div
                     key={sk.name}
@@ -475,6 +612,33 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                                 className="shrink-0 px-1.5 py-0 text-[10px]"
                               >
                                 {parsed.tag}
+                              </Badge>
+                            ) : null}
+                            {sHealth?.consolidateRecommended ? (
+                              <Badge
+                                variant="outline"
+                                className="evolve-badge-warning shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                              >
+                                经验膨胀 {sHealth.inline}/{sHealth.total}
+                              </Badge>
+                            ) : sHealth && sHealth.total > 0 ? (
+                              <Pill variant="outline" size="sm">
+                                经验 {sHealth.inline}/{sHealth.total}
+                              </Pill>
+                            ) : null}
+                            {sHealth?.validated === false ? (
+                              <Badge
+                                variant="outline"
+                                className="evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                              >
+                                合约告警
+                              </Badge>
+                            ) : sHealth?.validated === true ? (
+                              <Badge
+                                variant="outline"
+                                className="evolve-badge-success shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                              >
+                                合约通过
                               </Badge>
                             ) : null}
                           </div>
@@ -501,6 +665,55 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                           className="text-[11px] text-muted-foreground"
                         />
                       ) : null}
+
+                      {sHealth &&
+                      (sHealth.reasons.length > 0 ||
+                        sHealth.validationWarnings.length > 0 ||
+                        sHealth.learnings.length > 0) ? (
+                        <div className="space-y-1 rounded border border-border/70 bg-muted/20 p-2 text-[11px]">
+                          {sHealth.reasons.length > 0 ? (
+                            <div className="evolve-text-warning font-medium">
+                              {sHealth.reasons.join(" · ")}
+                            </div>
+                          ) : null}
+                          {sHealth.validationWarnings.length > 0 ? (
+                            <div className="evolve-text-danger">
+                              {sHealth.validationWarnings.join(" · ")}
+                            </div>
+                          ) : null}
+                          {sHealth.learnings.length > 0 ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1 text-[10px]"
+                              onClick={() =>
+                                setExpandedSkill(isExpanded ? null : sk.name)
+                              }
+                            >
+                              {isExpanded
+                                ? "收起内联经验"
+                                : `查看 ${sHealth.learnings.length} 条记录`}
+                            </Button>
+                          ) : null}
+                          {isExpanded ? (
+                            <div className="space-y-1 border-t border-border/50 pt-1">
+                              {sHealth.learnings.map((lr) => (
+                                <div
+                                  key={lr.id}
+                                  className="flex items-center justify-between gap-1 text-[10px]"
+                                >
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {lr.title}
+                                  </span>
+                                  <Pill variant="outline" size="sm">
+                                    {lr.recommendation} · {lr.exposures}
+                                  </Pill>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-1.5 text-[10px] text-muted-foreground">
@@ -515,11 +728,31 @@ export function RulesSkillsView({ detail, onRefresh }: RulesSkillsViewProps) {
                           </Pill>
                         )}
                       </div>
-                      {sk.boundCommit ? (
-                        <span className="font-mono">
-                          pin {sk.boundCommit.slice(0, 7)}
-                        </span>
-                      ) : null}
+                      <div className="flex items-center gap-1">
+                        {sHealth &&
+                        (sHealth.consolidateRecommended || sHealth.validated === false) &&
+                        onOpenGovernance ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-5 px-1.5 text-[10px] text-foreground"
+                            onClick={() =>
+                              onOpenGovernance({
+                                scopes: ["skills"],
+                                title: `整改 Skill ${sk.name}`,
+                                skillIssues: [sHealth],
+                              })
+                            }
+                          >
+                            AI 整改
+                          </Button>
+                        ) : null}
+                        {sk.boundCommit ? (
+                          <span className="font-mono">
+                            pin {sk.boundCommit.slice(0, 7)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 );

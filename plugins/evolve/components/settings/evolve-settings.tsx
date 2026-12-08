@@ -32,7 +32,14 @@ import { useEvolveDashboard } from "../../hooks/use-evolve-data.ts";
 import type {
   CloseoutMode,
   CloseoutTriggerPolicy,
+  ExtractorProbeResultDto,
 } from "../../lib/schemas/evolve.ts";
+import {
+  formatReasoningOptionLabel,
+  resolveReasoningOptions,
+  type ExecutionOptionsResponse,
+  type ProviderModelEntry,
+} from "../../lib/ui/provider-options.ts";
 import { EVOLVE_PANEL_PATH } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ProjectActivationManager } from "./project-activation-manager.tsx";
@@ -40,34 +47,6 @@ import { ProjectActivationManager } from "./project-activation-manager.tsx";
 const DEFAULT_OPTION = "__default__";
 
 type ProviderDirectoryEntry = ReturnType<typeof useProviders>["providers"][number];
-type ExecutionOptionsResponse = Awaited<
-  ReturnType<ReturnType<typeof useSdk>["providers"]["models"]>
->;
-type ProviderModelEntry = ExecutionOptionsResponse["models"][number];
-
-interface ReasoningOption {
-  readonly id: string;
-  readonly label: string;
-  readonly description?: string;
-}
-
-const REASONING_ZH_HINT: Record<string, string> = {
-  none: "关闭思考",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-  max: "极限",
-  ultra: "极高",
-  ultracode: "深度编程",
-};
-
-function formatReasoningOptionLabel(id: string, rawLabel?: string | null): string {
-  const base = rawLabel?.trim() || id;
-  const zh = REASONING_ZH_HINT[id.toLowerCase()];
-  if (!zh || base.includes(zh)) return base;
-  return `${base} (${zh})`;
-}
 
 export function EvolveSettingsSection() {
   const rpc = useRpc<EvolveRpcContract>();
@@ -79,6 +58,10 @@ export function EvolveSettingsSection() {
   const [saving, setSaving] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupResult, setSetupResult] = useState<string | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeResult, setProbeResult] = useState<ExtractorProbeResultDto | null>(
+    null,
+  );
   const [catalogByProvider, setCatalogByProvider] = useState<
     Record<string, ExecutionOptionsResponse>
   >({});
@@ -191,34 +174,14 @@ export function EvolveSettingsSection() {
 
   const effectiveModelForReasoning = selectedModel ?? defaultProviderModel;
 
-  const reasoningOptions: ReasoningOption[] = useMemo(() => {
+  const reasoningOptions = useMemo(() => {
     if (!selectedProviderId) return [];
-    if (
-      effectiveModelForReasoning &&
-      effectiveModelForReasoning.supportedReasoningEfforts.length > 0
-    ) {
-      return effectiveModelForReasoning.supportedReasoningEfforts.map((eff) => ({
-        id: eff.reasoningEffort,
-        label: formatReasoningOptionLabel(eff.reasoningEffort, eff.label),
-        description: eff.description,
-      }));
-    }
-    if (
-      selectedModel &&
-      selectedModel.reasoningDiscovery === "known" &&
-      selectedModel.supportedReasoningEfforts.length === 0
-    ) {
-      return [];
-    }
-    if (selectedProvider?.reasoningLevels?.length) {
-      return selectedProvider.reasoningLevels.map((lvl) => ({
-        id: lvl.id,
-        label: formatReasoningOptionLabel(lvl.id, lvl.label),
-        description: lvl.description,
-      }));
-    }
-    return [];
-  }, [effectiveModelForReasoning, selectedModel, selectedProvider, selectedProviderId]);
+    return resolveReasoningOptions({
+      provider: selectedProvider,
+      selectedModel,
+      defaultModel: defaultProviderModel,
+    });
+  }, [selectedModel, defaultProviderModel, selectedProvider, selectedProviderId]);
 
   const defaultReasoningLabel = useMemo(() => {
     const defId = effectiveModelForReasoning?.defaultReasoningEffort;
@@ -293,11 +256,30 @@ export function EvolveSettingsSection() {
   };
 
   const handleResetExtractor = async () => {
+    setProbeResult(null);
     await patchSettings({
       extractorProviderId: null,
       extractorModel: null,
       extractorReasoningLevel: null,
     });
+  };
+
+  const handleProbeModel = async () => {
+    setProbeBusy(true);
+    setProbeResult(null);
+    setSettingsError(null);
+    try {
+      const res = await rpc.call("testExtractorModel", {
+        providerId: settings.extractorProviderId ?? null,
+        model: settings.extractorModel ?? null,
+        reasoningLevel: settings.extractorReasoningLevel ?? null,
+      });
+      setProbeResult(res);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbeBusy(false);
+    }
   };
 
   const handleSetupRuntime = async () => {
@@ -359,6 +341,7 @@ export function EvolveSettingsSection() {
           key: "WikiDiff",
           ok: diagnostics.upstreamCapabilities.wikiChange,
         },
+        { key: "SkillLearnings", ok: diagnostics.upstreamCapabilities.skillLearnings },
         {
           key: "CodeGraph",
           ok: diagnostics.codegraphAvailable,
@@ -578,6 +561,21 @@ export function EvolveSettingsSection() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  disabled={saving || probeBusy}
+                  onClick={() => void handleProbeModel()}
+                >
+                  <Icon
+                    name={probeBusy ? "Loading" : "Play"}
+                    className={
+                      probeBusy ? "mr-1 size-3 animate-spin" : "mr-1 size-3"
+                    }
+                  />
+                  {probeBusy ? "探测连通性中..." : "探测模型连通性"}
+                </Button>
                 {selectedProviderId ? (
                   <Button
                     size="sm"
@@ -799,6 +797,35 @@ export function EvolveSettingsSection() {
                 <span>正在读取实时模型目录...</span>
               ) : null}
             </div>
+
+            {probeResult ? (
+              <Alert variant={probeResult.ok ? "default" : "destructive"}>
+                <Icon
+                  name={probeResult.ok ? "Check" : "AlertCircle"}
+                  className="size-4"
+                />
+                <AlertTitle className="text-xs">
+                  {probeResult.ok
+                    ? `模型连通性正常 · ${probeResult.latencyMs}ms`
+                    : `模型连通性失败 · ${probeResult.latencyMs}ms`}
+                </AlertTitle>
+                <AlertDescription className="space-y-1 text-xs">
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    provider={probeResult.providerId ?? "project-default"} · model=
+                    {probeResult.model ?? "provider-default"}
+                  </div>
+                  {probeResult.ok ? (
+                    <div className="break-all font-mono text-[11px]">
+                      返回：{probeResult.output || "OK"}
+                    </div>
+                  ) : (
+                    <div className="break-all text-xs">
+                      {probeResult.error ?? "未收到模型有效响应"}
+                    </div>
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             {modelCatalogError ? (
               <Alert>

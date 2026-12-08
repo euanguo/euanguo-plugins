@@ -101,6 +101,7 @@ export const EVOLVE_MIGRATIONS = [
   `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_message_id TEXT`,
   `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_message_count INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_at INTEGER`,
+  `ALTER TABLE evolve_projects ADD COLUMN custom_evolve_root TEXT`,
 ];
 
 export interface StoredProjectRow {
@@ -114,6 +115,7 @@ export interface StoredProjectRow {
   readonly normalized_remote: string | null;
   readonly common_dir: string | null;
   readonly evolve_root: string;
+  readonly custom_evolve_root?: string | null;
   readonly updated_at: number;
 }
 
@@ -177,7 +179,7 @@ export function createEvolveRepoStore(db: SqlDatabase) {
            END,
            normalized_remote = COALESCE(excluded.normalized_remote, evolve_projects.normalized_remote),
            common_dir = COALESCE(excluded.common_dir, evolve_projects.common_dir),
-           evolve_root = excluded.evolve_root,
+           evolve_root = COALESCE(evolve_projects.custom_evolve_root, excluded.evolve_root),
            updated_at = excluded.updated_at`,
       ).run(
         input.projectKey,
@@ -200,6 +202,16 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       db.prepare(
         "UPDATE evolve_projects SET custom_display_name = ?, updated_at = ? WHERE project_key = ?",
       ).run(customDisplayName, Date.now(), projectKey);
+    },
+
+    setProjectStorageRoot(
+      projectKey: string,
+      customEvolveRoot: string | null,
+      effectiveEvolveRoot: string,
+    ): void {
+      db.prepare(
+        "UPDATE evolve_projects SET custom_evolve_root = ?, evolve_root = ?, updated_at = ? WHERE project_key = ?",
+      ).run(customEvolveRoot, effectiveEvolveRoot, Date.now(), projectKey);
     },
 
     listProjects(): StoredProjectRow[] {

@@ -336,6 +336,30 @@ export default function register(bb: BbPluginApi): void {
     async setupNativeRuntime(input) {
       return service.setupNativeRuntime(input.hostId);
     },
+    async setProjectStorageRoot(input) {
+      return service.setProjectStorageRoot(input);
+    },
+    async spawnGovernanceThread(input) {
+      return service.spawnGovernanceThread(input);
+    },
+    async testExtractorModel(input) {
+      return service.testExtractorModel(input);
+    },
+    async getWorkflowSessionDetail(input) {
+      return service.getWorkflowSessionDetail(input);
+    },
+    async readWorkflowArtifact(input) {
+      return service.readWorkflowArtifact(input);
+    },
+    async translateArtifactText(input) {
+      return service.translateArtifactText(input);
+    },
+    async inspectSkillLearnings(input) {
+      return service.inspectSkillLearnings(input);
+    },
+    async simulateContextGate(input) {
+      return service.simulateContextGate(input);
+    },
   });
 
   const handleThreadStart = async ({

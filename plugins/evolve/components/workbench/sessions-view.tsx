@@ -32,13 +32,21 @@ import {
 } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
-import type { WorkflowSessionDto } from "../../lib/schemas/evolve.ts";
+import type {
+  WorkflowSessionDetailDto,
+  WorkflowSessionDto,
+} from "../../lib/schemas/evolve.ts";
 import { copyToClipboard, formatRelativeTime } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import { ArtifactPreviewDialog } from "./artifact-preview-dialog.tsx";
+import type { GovernanceLaunchContext } from "./governance-launch-dialog.tsx";
 
 interface SessionsViewProps {
   readonly detail: ProjectDetailData;
+  readonly onNavigateWiki?: (pageId: string) => void;
+  readonly onNavigateMemory?: (memoryId: string) => void;
+  readonly onOpenGovernance?: (ctx: GovernanceLaunchContext) => void;
   readonly onRefresh: () => void;
 }
 
@@ -51,7 +59,13 @@ const SESSION_COMMANDS = [
   { value: "ew-knowledge-curate", label: "ew-knowledge-curate (知识整理导出)" },
 ] as const;
 
-export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
+export function SessionsView({
+  detail,
+  onNavigateWiki,
+  onNavigateMemory,
+  onOpenGovernance,
+  onRefresh,
+}: SessionsViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const { project, sessions } = detail;
 
@@ -62,10 +76,53 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
   const [command, setCommand] = useState("ew-orchestrate");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [detailById, setDetailById] = useState<
+    Record<string, WorkflowSessionDetailDto>
+  >({});
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<{
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly artifactId: string;
+    readonly label: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{
     tone: "ok" | "error";
     text: string;
   } | null>(null);
+
+  const toggleExpandSession = async (sessionId: string) => {
+    const nextOpen = !expandedIds[sessionId];
+    setExpandedIds((prev) => ({ ...prev, [sessionId]: nextOpen }));
+    if (!nextOpen || detailById[sessionId]) return;
+    setLoadingDetailId(sessionId);
+    try {
+      const res = await rpc.call("getWorkflowSessionDetail", {
+        projectKey: project.projectKey,
+        sessionId,
+      });
+      if (res) {
+        setDetailById((prev) => ({ ...prev, [sessionId]: res }));
+      }
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setLoadingDetailId((curr) => (curr === sessionId ? null : curr));
+    }
+  };
+
+  const jumpToKnowledgeId = (rawId: string) => {
+    const clean = rawId.replace(/^(wiki:|mem:)/u, "");
+    if (rawId.startsWith("wiki:") || clean.includes("/")) {
+      onNavigateWiki?.(clean);
+    } else {
+      onNavigateMemory?.(clean);
+    }
+  };
 
   const openCount = sessions.filter((s) => s.status === "open").length;
   const completedCount = sessions.length - openCount;
@@ -240,12 +297,47 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <Button
                         size="sm"
+                        variant={expandedIds[sess.id] ? "secondary" : "outline"}
+                        className="h-7 text-xs"
+                        onClick={() => void toggleExpandSession(sess.id)}
+                      >
+                        <Icon
+                          name={
+                            expandedIds[sess.id] ? "ChevronUp" : "ChevronDown"
+                          }
+                          className="mr-1 size-3"
+                        />
+                        {expandedIds[sess.id] ? "收起轨迹" : "步骤 & 溯源"}
+                      </Button>
+                      {onOpenGovernance ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() =>
+                            onOpenGovernance({
+                              scopes: ["workflow"],
+                              title: `续跑会话 · ${sess.objective.slice(0, 48)}`,
+                              focusSession: {
+                                id: sess.id,
+                                objective: sess.objective,
+                                continuationAction: sess.continuationAction,
+                              },
+                            })
+                          }
+                        >
+                          <Icon name="Play" className="mr-1 size-3" />
+                          AI 续跑
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
                         variant="outline"
                         className="h-7 text-xs"
                         onClick={() => void handleCopyResumePrompt(sess)}
                       >
                         <Icon name="Copy" className="mr-1 size-3" />
-                        {copiedId === sess.id ? "已复制接力指令" : "复制接力指令"}
+                        {copiedId === sess.id ? "已复制接力指令" : "复制指令"}
                       </Button>
                       {sess.status === "open" ? (
                         <Button
@@ -271,39 +363,297 @@ export function SessionsView({ detail, onRefresh }: SessionsViewProps) {
                   </div>
                 </CardHeader>
 
-                <CardContent className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0">
-                  <div className="flex min-w-0 flex-wrap gap-1.5">
-                    {sess.steps.map((st) => (
-                      <div
-                        key={st.id}
-                        className="flex max-w-full items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs"
-                      >
-                        <span className="truncate font-mono text-[11px]">
-                          {st.command}
-                        </span>
-                        <Badge
-                          variant="outline"
-                          className="shrink-0 px-1 py-0 text-[10px]"
+                <CardContent className="space-y-3 pt-0">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap gap-1.5">
+                      {sess.steps.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex max-w-full items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs"
                         >
-                          {st.status}
-                        </Badge>
-                      </div>
-                    ))}
+                          <span className="truncate font-mono text-[11px]">
+                            {st.command}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 px-1 py-0 text-[10px]"
+                          >
+                            {st.status}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                      {sess.continuationAction ? (
+                        <Pill variant="outline" size="sm" className="max-w-full truncate">
+                          next: {sess.continuationAction}
+                        </Pill>
+                      ) : null}
+                      <code className="break-all font-mono">{sess.id}</code>
+                    </div>
                   </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
-                    {sess.continuationAction ? (
-                      <Pill variant="outline" size="sm" className="max-w-full truncate">
-                        next: {sess.continuationAction}
-                      </Pill>
-                    ) : null}
-                    <code className="break-all font-mono">{sess.id}</code>
-                  </div>
+
+                  {expandedIds[sess.id] ? (
+                    <div className="space-y-3 border-t border-border/70 pt-3 text-xs">
+                      {(() => {
+                        const sDetail = detailById[sess.id];
+                        if (loadingDetailId === sess.id && !sDetail) {
+                          return (
+                            <div className="flex items-center gap-2 py-2 text-muted-foreground">
+                              <Icon name="Loading" className="size-3.5 animate-spin" />
+                              <span>正在读取步骤 Run、知识命中与封闭产物...</span>
+                            </div>
+                          );
+                        }
+                        if (!sDetail) {
+                          return (
+                            <div className="text-muted-foreground">
+                              未找到此 Session 的详细轨迹记录。
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="space-y-3">
+                              {/* Boundary Contract & Subgoals */}
+                              {sDetail.boundaryContract || sDetail.goals.length > 0 ? (
+                                <div className="grid gap-2 rounded-md border border-border/80 bg-muted/20 p-2.5 sm:grid-cols-2">
+                                  {sDetail.goals.length > 0 ? (
+                                    <div className="space-y-1">
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        子目标清单 ({sDetail.goals.length})
+                                      </div>
+                                      {sDetail.goals.map((g) => (
+                                        <div
+                                          key={g.id}
+                                          className="flex items-start gap-1.5 text-[11px]"
+                                        >
+                                          <Badge
+                                            variant="outline"
+                                            className="px-1 py-0 text-[10px]"
+                                          >
+                                            {g.status ?? "open"}
+                                          </Badge>
+                                          <span className="min-w-0 flex-1 break-words">
+                                            {g.goal}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : null}
+
+                                  {sDetail.boundaryContract ? (
+                                    <div className="space-y-1">
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        范围边界合约 (Scope Boundary)
+                                      </div>
+                                      {sDetail.boundaryContract.inScope.length > 0 ? (
+                                        <div className="text-[11px]">
+                                          <span className="font-medium">范围内：</span>
+                                          {sDetail.boundaryContract.inScope.join(" · ")}
+                                        </div>
+                                      ) : null}
+                                      {sDetail.boundaryContract.outOfScope.length > 0 ? (
+                                        <div className="text-[11px] text-muted-foreground">
+                                          <span className="font-medium">范围外：</span>
+                                          {sDetail.boundaryContract.outOfScope.join(" · ")}
+                                        </div>
+                                      ) : null}
+                                      {sDetail.boundaryContract.constraints.length > 0 ? (
+                                        <div className="text-[11px] text-muted-foreground">
+                                          <span className="font-medium">约束：</span>
+                                          {sDetail.boundaryContract.constraints.join(" · ")}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              ) : null}
+
+                              {/* Detailed Steps Decisions */}
+                              {sDetail.steps.some(
+                                (st) => st.decision || st.confidence !== null,
+                              ) ? (
+                                <div className="space-y-1">
+                                  <div className="text-[11px] font-medium text-muted-foreground">
+                                    步骤路由与裁决
+                                  </div>
+                                  <div className="grid gap-1.5 sm:grid-cols-2">
+                                    {sDetail.steps.map((st) => (
+                                      <div
+                                        key={st.id}
+                                        className="rounded border border-border/70 px-2.5 py-1.5 text-[11px]"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono font-medium">
+                                            {st.command}
+                                          </span>
+                                          <span className="text-[10px] text-muted-foreground">
+                                            {st.status}
+                                            {st.confidence !== null
+                                              ? ` · conf ${Math.round(st.confidence * 100)}%`
+                                              : ""}
+                                          </span>
+                                        </div>
+                                        {st.decision ? (
+                                          <div className="mt-0.5 text-muted-foreground">
+                                            decision: {st.decision}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ) : null}
+
+                              {/* Run Executions & Knowledge Read Provenance */}
+                              <div className="space-y-2">
+                                <div className="text-[11px] font-medium text-muted-foreground">
+                                  Run 执行轨迹与知识命中溯源 ({sDetail.runs.length})
+                                </div>
+                                {sDetail.runs.length === 0 ? (
+                                  <div className="rounded border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
+                                    尚未记录结构化 Step Run，将在下一步执行工作流命令后自动写入。
+                                  </div>
+                                ) : (
+                                  sDetail.runs.map((run) => (
+                                    <div
+                                      key={run.id}
+                                      className="space-y-1.5 rounded-md border border-border/80 bg-card/50 p-2.5"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <Badge
+                                            variant="secondary"
+                                            className="px-1.5 py-0 text-[10px]"
+                                          >
+                                            {run.command}
+                                          </Badge>
+                                          <span className="font-mono text-[11px] font-medium">
+                                            {run.owner}
+                                          </span>
+                                          <Badge
+                                            variant="outline"
+                                            className="px-1.5 py-0 text-[10px]"
+                                          >
+                                            {run.verdict ?? run.status}
+                                          </Badge>
+                                        </div>
+                                        <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
+                                          检索 {run.queryCount} 次 · 命中 {run.readIds.length} 条 · 反馈 {run.feedbackCount}
+                                        </span>
+                                      </div>
+
+                                      {run.summary ? (
+                                        <div className="text-[11px] leading-relaxed text-foreground/90">
+                                          {run.summary}
+                                        </div>
+                                      ) : null}
+
+                                      {/* Read IDs & Priors Reuse */}
+                                      {run.readIds.length > 0 || run.priorsReuseIds.length > 0 ? (
+                                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                          {run.readIds.map((rid) => (
+                                            <Button
+                                              key={rid}
+                                              size="sm"
+                                              variant="outline"
+                                              className="h-6 px-1.5 font-mono text-[10px]"
+                                              onClick={() => jumpToKnowledgeId(rid)}
+                                            >
+                                              <Icon name="Target" className="mr-1 size-2.5" />
+                                              {rid}
+                                            </Button>
+                                          ))}
+                                          {run.priorsReuseIds.map((pid) => (
+                                            <Pill key={pid} variant="secondary" size="sm">
+                                              先验复用: {pid}
+                                            </Pill>
+                                          ))}
+                                        </div>
+                                      ) : null}
+
+                                      {/* Sealed Run Artifacts */}
+                                      {run.artifacts.length > 0 ? (
+                                        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-1.5">
+                                          <span className="text-[10px] text-muted-foreground">
+                                            封闭产物:
+                                          </span>
+                                          {run.artifacts.map((art) => (
+                                            <Button
+                                              key={art.id}
+                                              size="sm"
+                                              variant="secondary"
+                                              className="h-6 px-2 text-[11px]"
+                                              onClick={() =>
+                                                setPreviewArtifact({
+                                                  sessionId: sess.id,
+                                                  runId: run.id,
+                                                  artifactId: art.id,
+                                                  label: art.alias ?? art.path,
+                                                })
+                                              }
+                                            >
+                                              <Icon name="FileText" className="mr-1 size-3" />
+                                              {art.alias ?? art.path} ({art.kind})
+                                            </Button>
+                                          ))}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+
+                              {/* Session-level sealed artifacts fallback */}
+                              {sDetail.artifacts.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+                                  <span className="text-[11px] font-medium text-muted-foreground">
+                                    全部封闭产物 ({sDetail.artifacts.length}):
+                                  </span>
+                                  {sDetail.artifacts.map((art) => (
+                                    <Button
+                                      key={art.id}
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-6 px-2 text-[11px]"
+                                      onClick={() =>
+                                        setPreviewArtifact({
+                                          sessionId: sess.id,
+                                          runId: art.runId,
+                                          artifactId: art.id,
+                                          label: art.alias ?? art.path,
+                                        })
+                                      }
+                                    >
+                                      <Icon name="FileText" className="mr-1 size-3" />
+                                      {art.alias ?? art.path}
+                                    </Button>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                        );
+                      })()}
+                    </div>
+                  ) : null}
                 </CardContent>
               </Card>
             );
           })}
         </div>
       )}
+
+      <ArtifactPreviewDialog
+        open={previewArtifact !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewArtifact(null);
+        }}
+        projectKey={project.projectKey}
+        sessionId={previewArtifact?.sessionId ?? ""}
+        runId={previewArtifact?.runId ?? ""}
+        artifactId={previewArtifact?.artifactId ?? ""}
+        label={previewArtifact?.label}
+      />
 
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
         <DialogContent data-bb-plugin="evolve">

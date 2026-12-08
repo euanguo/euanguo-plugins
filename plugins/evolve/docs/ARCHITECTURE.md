@@ -48,7 +48,7 @@
 1. **`Export-First & Capability-Probed Upstream Loader`（`bridge/upstream-loader.ts` + `scripts/sync-upstream.mjs`）**：
    - 优先通过上游 `package.json` 的 `"exports"`（`.`、`./memory`、`./wiki`、`./code`）解析入口并再按能力签名探测可选子模块（`memoryConsolidate`、`kb`、`closeout`、`workflowRuntime`、`workflowSkills`、`knowledgeLint`、`knowledgeTelemetry`、`knowledgeExport`、`wikiChange`）；自动过滤上游独立 MCP Server 专属依赖（`@modelcontextprotocol/*`、`zod`）并将能力可用状态透出至 `diagnostics.upstreamCapabilities`，提升上游版本升级兼容度。
 2. **`Project & Worktree Identity Resolver`**：基于 BB `Project` / `Environment` + Host Git probe 统一解析 `(projectKey, worktreeKey)`。
-3. **`External Evolve Root Manager`**：管理 `<pluginDataDir>/projects/<projectKey>/` 目录初始化、外置 `skills-repo` Git 提交与工作树索引清理。
+3. **`External Evolve Root Manager`**：管理默认 `<pluginDataDir>/projects/<projectKey>/` 与**按项目自定义外置存储目录（`custom_evolve_root`）**：提供零侵入路径边界校验（`validateCustomExternalRoot` 拦截业务仓/Worktree/未受管 Git 仓/根目录/家目录）、安全拷贝迁移或原地挂载已有外部库（`migrateExternalRootContents`），以及 6 槽位占用全景巡检（`inspectProjectExternalStorage`）。
 4. **`BB Lifecycle & Agent Bridge`**：用 `bb.agents.configure`、`bb.agents.registerTool`、`bb.cli.register`、`bb.events.on` 替代上游侵入式的 `installSkills` / `configureMemory` / `AGENTS.md` / IDE hooks 注入。
 5. **`Visual Workbench UI`**：使用 `@bb-ui/*` 与 Harbor 基础设施构建左侧 `navPanel`、`experimental_sidebar`、线程右侧 `experimental_tab` 与 `settingsSection`。
 
@@ -81,7 +81,7 @@ flowchart TB
   end
 
   subgraph Storage["BB External Storage (业务仓 0 文件写入)"]
-    EvolveRoot["<pluginDataDir>/projects/<projectKey>/<br/>├── .evolve/ (memory.db · workflow.db · closeout.db · sessions/ · runs/)<br/>├── wiki/ (purpose.md · schema.md · entries/*.md)<br/>├── overlays/rules.md & custom-skills/<br/>└── .git/ (插件私有 Git，专供 Skill commit 钉扎)"]
+    EvolveRoot["<pluginDataDir>/projects/<projectKey>/ (或按项目自定义外置目录 customEvolveRoot)<br/>├── .evolve/ (memory.db · telemetry · workflow.db · closeout.db · sessions/ · runs/)<br/>├── wiki/ (purpose.md · schema.md · entries/*.md)<br/>├── overlays/rules.md & custom-skills/<br/>├── exports/ (安全增量导出)<br/>└── .git/ (插件私有 Git，专供 Skill commit 钉扎)"]
     PluginMeta["<pluginDataDir>/data.db (全局 projectKey 索引 · 偏好设置 · 捕获队列)"]
     CgData["<hostDataDir>/evolve-codegraph/<projectKey>/<worktreeKey>/<br/>└── .codegraph/ (外部代码图谱库，随 worktree 销毁清理)"]
   end
@@ -216,15 +216,15 @@ flowchart LR
    - 顶部集成 **全局待审收件箱直达条**（`待审收件箱 · N 条跨 M 项目`）与「全部 / 仅看有待审」快速过滤；
    - 每个项目以紧凑信息行展示名称、拓扑图标、待审角标（点击直达 `memory` 分诊）、Worktree/成员仓数与知识密度摘要；仅当前选中项目在下方展开成员仓快捷下钻芯片（可点击直接进入子仓）、分支标签与本项目启停开关。
 3. **主工作区（紧凑单行 Command Bar + `⌘K` 全局快搜 + 7 个高内聚视图）**：
-   - **单行 Sticky Command Bar**：移除冗余宣传副标题与重复静态徽章，仅保留项目名、多仓联邦标、项目切换器、`⌘K` 跨源快搜（一次检索 Memory + Wiki + CodeGraph 并点击直达对应视图聚焦）、`项目 (X/Y)` 范围配置与 `@bb-ui/dropdown-menu` 更多管理菜单（扫描、刷新、重命名、启停、运行时修复）；前端数据 Hooks 采用 Stale-While-Revalidate 按项目缓存 + 请求序列号竞态保护，切换项目零串台、刷新零闪烁。
-   - **Overview（演化总览）**：顶部紧凑 6 格态势指标条（可点击直达各视图）+ **四层记忆分层与 Topic 概览条**（`Hot / Fuzzy / Warm / Deep` + 高频 Topic 直达）+ 治理待办提醒条 + 行动优先的「待审候选快处（支持直达原线程 `toThread`）」与「最近 Closeout 动态」+ Worktree 共享矩阵 / 多仓联邦控制台 + 可折叠复制的外置存储路径元信息。
-   - **Memory & Candidates（待审分诊 & 分层工作记忆）**：支持全选/多选复选框批量审批（批量入记忆 / 批量升格规则 / 批量忽略）、**一键「智能去重」**（`cleanupPendingBacklog` / `bb evolve cleanup`）、卡片内联编辑（`⌘+Enter` 快捷落盘）、原线程直达、多仓目标回流以及可折叠「已处理历史」回溯；下方工作记忆区提供 **Tier 分层分段**（顶层活跃 / Hot / Fuzzy / Warm / Deep / 全部）、**动态 Topic 主题标签快筛**、Fuzzy 聚簇一键钻取与 **整理与聚类对话框**（`Dry-Run` 预览 + `auto`/`extractive`/`llm` 整理执行），以及右侧滑动抽屉 **`MemoryDetailSheet`**（编辑分类 Topic/Tags、调整层级 `setMemoryTier`、成效反馈 `recordMemoryFeedback` 触发晋升、查阅折叠成员/父簇、全生命周期血缘 `lineage` 与历史版本）。
+   - **单行 Sticky Command Bar + 任务活动中心 + 增强 `⌘K`**：顶栏常驻 `TaskActivityPillButton`（运行中显示实时秒数 `运行中 · Ns`，弹窗查看实时日志/模型上下文并支持 `AbortController` 中止等待）；`⌘K` 弹窗空查询时提供一键直达治理快捷动作（派发 AI 综合治理、Context Gate 模拟、Fuzzy 整理、健康/血缘图、导出、Skill 体检、外置存储目录）。
+   - **Overview（演化总览）**：顶部紧凑 6 格态势指标条（可点击直达各视图）+ **内联 SVG 四层记忆分布比例条（`MemoryTierDistributionBar`）** + 治理待办提醒条（支持**一键派发 BB Agent 协同治理线程** `GovernanceLaunchDialog`）+ 行动优先的「待审候选快处（支持直达原线程 `toThread`）」与「最近 Closeout 动态」+ Worktree 共享矩阵 / 多仓联邦控制台 + **外置存储 6 槽位矩阵卡（`ExternalStorageCard`：`memory.db` / `telemetry` / `workflow.db` / `wiki/` / `overlays/` / `exports/`，支持更换自定义外置路径与迁移）**。
+   - **Memory & Candidates（待审分诊 & 分层工作记忆）**：支持全选/多选复选框批量审批（批量入记忆 / 批量升格规则 / 批量忽略）、**一键「智能去重」**、卡片内联编辑（`⌘+Enter` 快捷落盘）、原线程直达、多仓目标回流以及可折叠「已处理历史」回溯；下方工作记忆区提供 **Tier 分层分段**、**动态 Topic 主题标签快筛**、**显式 `展开 Fuzzy 成员` 开关（`expandFuzzy`）**、**检索模式切换（合并排序 vs `Context Gate` 三级上下文注入模拟 `simulateContextGate`）**、Fuzzy 聚簇一键钻取与 **整理与聚类对话框**（接入全局任务追踪），以及右侧滑动抽屉 **`MemoryDetailSheet`**；并支持一键拉起 **AI 协同治理弹窗**。
    - **Closeout 防膨胀与分层沉淀约束（`lib/domain/candidate-dedup.ts` + `evolve_thread_bindings` 增量水位线）**：默认 `closeoutTriggerPolicy: "terminal_only"` 严格对齐上游协议，仅在 `thread.archived` 或显式手动提炼时触发模型 Closeout（`thread.idle` 静默）；每次提炼按 `last_harvested_message_id` 仅分析新增消息并经 CJK/ASCII bigram 语义相似度 + 证据消息 ID 去重（单次上限默认 `5` 条），默认启用 L1 批量 Wiki 对比（`batchCompareOnCloseout`）；支持在设置页开启 **分层自动沉淀（`autoSettleLowRiskMemories`）** 与 **写入后轻量自动聚类（`autoConsolidateOnWrite`）**，并在批准入库与自动沉淀时自动执行 `classifyMemoryDynamic` 动态归类。
    - **Wiki（外置知识百科 & SHA-256 Diff 治理）**：内容驱动自适应双栏，支持类型/关键字快筛、原位 Markdown 编辑并通过上游 `proposeWikiChange` 生成变更草案、借助 BB 原生 `experimental_Diff` 核对 Before/After Diff 与基线 SHA-256 后一键 `applyWikiChange` 发布提交，底部支持正/反向链接点击漫游。
-   - **Rules & Skills（规则 Overlay & 内置技能）**：支持单行独立开关与快捷优先级步进调节；右侧预览直接读取后端 `buildEvolveDynamicInstructions` 组装出的真实上下文与字符预算进度条；底部以结构化双语卡片展示全部 10 个 Skills（含 `ew-knowledge-curate`），支持过滤与一键复制 `/skill` 触发指令。
-   - **Health & Export（洞察、冲突裁决与增量导出）**：展示检索热点与零命中盲区、Wiki/记忆新鲜度、P0/P1/P2 Lint 告警（含四层 `Hot/Warm/Fuzzy/Deep` 统计，点击目标直达 Wiki/Memory 修复）、待应用 Wiki Diff 提案审核、知识冲突台账一键裁决（`resolved_merged` / `resolved_superseded` / `dismissed`），以及基于上游 `evolve-kb-export/1.0` 的 `Dry-Run` 预演与安全外置导出（`<evolveRoot>/exports/`）。
-   - **Sessions & Runs（主题工作流会话）**：支持状态筛选、步骤进度条、一键复制 `/ew-orchestrate --resume` 接力指令与 `completeSession` 完结操作。
-   - **CodeGraph（外部代码图谱控制台）**：空查询态自动展示 **架构概览（`getCodegraphOverview`：文件/符号/边统计、类型分布、高频 Callers 核心 Hubs 点击直查源码与热点文件）**；支持整行点击即查源码、右侧内建 `Callers / Callees` 分段切换、下钻调用链面包屑栈（支持一键回退）与一键复制 `file:line`。
+   - **Rules & Skills（规则 Overlay & Skill 膨胀体检）**：支持单行独立开关与快捷优先级步进调节；右侧预览直接读取后端 `buildEvolveDynamicInstructions` 组装出的真实上下文与字符预算进度条；底部双语卡片新增 **Skill 经验膨胀体检（`inspectSkillLearnings`：`inline/total`、`consolidateRecommended`、可选 `validateWorkflowSkill` 合约校验）** 与一键派发 AI 自进化整改。
+   - **Health & Export（洞察、SVG 血缘冲突图、主动治理与增量导出）**：展示 **内联 SVG 新鲜度/活跃度/命中率仪表（`HealthFreshnessBars`）与 4 层分布条**、**遥测主动治理横幅（`promotionCandidates` 晋升推荐、结构失衡提示、全零命中警告）**、**可点击交互 SVG 知识血缘与冲突有向图（`KnowledgeLineageGraph`：全部/血缘/冲突切换 + 显示已裁决开关）**、P0/P1/P2 Lint 告警（**`consolidation_candidate` 内嵌「预演聚簇 / 立即聚簇」按钮**）、待应用 Wiki Diff 提案审核、知识冲突台账（支持**按目标分组 / 平铺** 与 **显示已裁决历史** `resolutionRationale`/`resolvedAt`），以及接入任务追踪的安全外置导出（`<evolveRoot>/exports/`）。
+   - **Sessions & Runs（步骤溯源与封闭产物预览）**：支持状态筛选、步骤进度条、展开 **步骤时间线与 Run 知识命中溯源（`getWorkflowSessionDetail`：`goals`、`boundaryContract`、`queryCount`、可点击 `readIds` 直达 Wiki/Memory、`priorsReuseIds`）**，点击封闭产物打开 **`ArtifactPreviewDialog`**（支持原生 `Markdown` 渲染/源码切换、复制及只读多语翻译 `translateArtifactText`），并支持一键派发 **AI 续跑线程**。
+   - **CodeGraph（双向调用链 SVG & 语义分组）**：空查询态展示 **SVG 符号类型配比（`SymbolKindDistributionBar`）与文件↔核心枢纽关系图（`FileDependencyGraphSvg`）**；搜索结果支持 **按文件分组 / 扁平列表**；选中符号后支持 **1-hop / 2-hop / 3-hop 双向 Callers ↔ Center ↔ Callees 沙漏调用图 SVG（`CodeCallGraphSvg`）** 并点击跳转源码与上下游。
 
 ### 6.3 入口 B：线程右侧 Tab 面板（`experimental_tab` — 三段式对话陪伴视窗）
 
@@ -240,10 +240,10 @@ flowchart LR
 - **`commandPaletteAction`**：提供 `Evolve: Quick Recall`、`Evolve: Record Constraint`、`Evolve: Closeout Current Thread` 快捷命令；
 - **`settingsSection` & `sidebarFooterAction`**：全局配置：
   - Closeout 模式选择（仅轻量确定性捕获 / 达阈值自动后台提炼 / 每次 idle 自动提炼），确定性规则过滤纯疑问句且按项目去重（已忽略或已入库内容不再重复触发）；
-  - 通过 `experimental_useProviders()` + `useSdk().providers.models()` 级联下拉直接选择 BB 支持的 **供应商（Provider）/ 模型（Model）/ 思考强度（Reasoning Level）**，并在派发隐藏 Closeout 线程时透传 `reasoningLevel`；
+  - 通过 `experimental_useProviders()` + `useSdk().providers.models()` 级联下拉直接选择 BB 支持的 **供应商（Provider）/ 模型（Model）/ 思考强度（Reasoning Level）**，支持一键 **「探测模型连通性（`testExtractorModel`）」** 返回实时延时与回复验证；
   - `configure()` 注入字符上限设置（始终安全小于 SDK 32,768 字符上限）；
-  - 上游能力探测矩阵与宿主机 `CodeGraph` 运行时诊断（含一键安装与工作台快捷跳转）；
-  - 按项目启停配置（`ProjectActivationManager`：`all_except_excluded` / `allowlist`、单项目开关、批量全开/全闭）；
+  - 上游能力探测矩阵（含 `SkillLearnings`）与宿主机 `CodeGraph` 运行时诊断（含一键安装与工作台快捷跳转）；
+  - 按项目启停配置（`ProjectActivationManager`：`all_except_excluded` / `allowlist`、单项目开关、批量全开/全闭，以及**逐项目「外置目录」配置开关与迁移弹窗**）；
   - 左下角 `sidebarFooterAction` 使用专属 `experimental_icons` 注册图标 `"evolve-mark"`，避免与宿主或 Harbor 的齿轮图标碰撞。
 
 ### 6.5 桌面与移动端响应式渲染及原生 BB 组件规范
@@ -311,14 +311,18 @@ plugins/evolve/
 │   │   └── rpc-contract.ts
 │   └── ui/
 │       ├── format.ts             # 共享相对时间、分类语义标、双语描述拆分与剪贴板工具
+│       ├── provider-options.ts   # Provider/Model/Reasoning 解析与字节/路径脱敏格式化
 │       ├── realtime-coalesce.ts
 │       ├── subpath.ts
 │       └── unified-diff.ts       # 无依赖行级 unified diff 构造器（供 experimental_Diff 渲染）
 ├── hooks/
 │   ├── use-coalesced-realtime.ts
 │   ├── use-retrying-read.ts
+│   ├── use-evolve-tasks.tsx      # 后台重任务进度、耗时计数、实时日志与 AbortController 中止中心
 │   └── use-evolve-data.ts        # SWR 缓存 + 竞态保护 + 按需健康遥测 Hook
 ├── components/
+│   ├── charts/
+│   │   └── evolve-charts.tsx     # 主题自适应内联 SVG 图表（4层分布/健康仪表/血缘图/双向调用链图）
 │   ├── sidebar/evolve-sidebar.tsx
 │   ├── workbench/
 │   │   ├── evolve-workbench-page.tsx
@@ -326,11 +330,14 @@ plugins/evolve/
 │   │   ├── memory-view.tsx
 │   │   ├── memory-detail-sheet.tsx       # 记忆详情抽屉（Tier 调节、Topic/Tags 编辑、反馈晋升、成员钻取与血缘链）
 │   │   ├── memory-consolidate-dialog.tsx # Fuzzy 聚簇整理与 Dry-Run 预览弹窗
+│   │   ├── governance-launch-dialog.tsx  # 可选 scope + Provider/Model 的 BB Agent 协作治理启动器
+│   │   ├── storage-root-dialog.tsx       # 6 槽位外置存储矩阵与按项目自定义存储路径/迁移弹窗
+│   │   ├── artifact-preview-dialog.tsx   # Workflow 封闭产物 Markdown/源码预览与只读多语翻译弹窗
 │   │   ├── wiki-view.tsx
 │   │   ├── rules-skills-view.tsx
-│   │   ├── health-view.tsx       # 遥测热点、Lint 四层统计、冲突裁决、Wiki 草案与外置导出
-│   │   ├── sessions-view.tsx
-│   │   └── codegraph-view.tsx    # CodeGraph 架构概览 Hubs + Callers/Callees 链漫游
+│   │   ├── health-view.tsx       # 遥测热点、SVG 仪表与血缘图、Lint 四层统计、分组冲突与外置导出
+│   │   ├── sessions-view.tsx     # 步骤轨迹、Run 知识命中溯源、边界合约与封闭产物弹窗
+│   │   └── codegraph-view.tsx    # CodeGraph 架构概览 Hubs + 1-3 hop 双向调用图 SVG + 按文件分组
 │   ├── thread-tab/
 │   │   ├── tab-ref.ts
 │   │   └── evolve-thread-tab.tsx
@@ -349,18 +356,20 @@ plugins/evolve/
     ├── external-bridge.test.ts
     ├── codegraph-sandbox.test.ts
     ├── tiered-memory-and-pr6.test.ts
+    ├── orca-absorptions.test.ts
     └── ui-subpath-coalesce.test.ts
 ```
 
 ---
 
-## 8. 分阶段落地路线图（M1–M6，已全部完成并自循环验收）
+## 8. 分阶段落地路线图（M1–M7，已全部完成并自循环验收）
 
 - **M1（已完成）**：内置 `self-evolving-workflow@0.8.3`、`bb-ui.json` 70 项组件全量同步、`project-identity`（Git remote / commonDir 归一、纯 CJK ASCII Slug 回退与跨宿主 Worktree 折叠）、`data.db` 与 `<evolveRoot>` 私有 Git 外置库搭建。
 - **M2（已完成）**：`ProjectSyncIndexCache` + `bb.agents.configure` 零侵入上下文注入（含真实分支解析）、6 个 `evolve_*` 工具与 `bb evolve` CLI、两阶段 Closeout 捕获与提炼管线、Rule Overlays + 私有 Git Skill 钉扎、Host Symlink-Forest CodeGraph 沙盒（含 `pluginRootHint` 隔离工件定位与 `--omit=optional` 运行时恢复）。
 - **M3（已完成）**：左栏 `navPanel` + `experimental_sidebar` + 待审徽章、6 大桌面/移动端自适应工作台视图、线程右侧 `experimental_tab`、上下文卡片行、Command Palette 与 Settings 面板全部交付并实测截图验收。
 - **M5（已完成，v0.2.0）**：上游内核升级至 `self-evolving-workflow@0.10.0`（commit `7145023f`），同步新增 `ew-knowledge-curate` 与 v0.2.0 双轨 `ew-prototype` 技能；桥接 `knowledgeTelemetry`、`knowledgeExport`、`wikiChange` 能力并全面重构全套交互与展示架构。
 - **M6（已完成，v0.3.0）**：上游内核升级至 `self-evolving-workflow@0.12.0 + PR #6`（commit `4b6a56d2`），完整打通四层分层工作记忆（`hot` / `warm` / `fuzzy` / `deep`）、全量分页与 `selectTopInjectionMemories`（隔离 `deep` 噪音并注入 `[FUZZY]` 钻取提示）、动态分类（`classifyMemoryDynamic`）与事务性 Fuzzy 聚类整理（`consolidateMemories`）、阅读与成效反馈触发层级晋升及血缘边（`promotes_tier`）、Closeout L1 批量对比（`batchCompare`）、`CodeGraph.getOverview()` 架构枢纽总览，以及全面重构的 `MemoryView`（分层切换、Topic 快筛、整理弹窗、`MemoryDetailSheet` 血缘抽屉）、`OverviewView`、`HealthView`、`CodegraphView`、`EvolveThreadTab` 与 `Settings` 配置项。
+- **M7（已完成，v0.4.0）**：参考 `zhao-wuyan/evolve-orca` 交互精华并严格落实 BB 零侵入适配：交付 **Agent 协作治理线程启动器**（`spawnGovernanceThread`）、**工作台全局后台任务活动中心**（`TaskActivityDialog` + 实时计时）、**`MemoryView` 显式 Fuzzy 展开与 `Context Gate` 注入模拟**、**`HealthView` 冲突按目标分组 + 已裁决历史回溯**、**主题自适应内联 SVG 图表体系**（4 层配比、`HealthFreshnessBars`、可点击知识血缘/冲突有向图、CodeGraph 1–3 hop 双向 `Callers↔Center↔Callees` 调用链与文件依赖图 + 按文件分组）、**遥测主动治理横幅与 Lint 内联一键聚簇**、**`SessionsView` Step Run 知识命中溯源 + `ArtifactPreviewDialog` 原位渲染与只读多语翻译**、**`⌘K` 快捷治理命令**、**`Skill` 经验膨胀检测（`skillLearnings`）与模型一键探活（`testExtractorModel`）**，以及 **按项目维度配置自定义外置存储目录（`customEvolveRoot` + 零侵入路径防呆校验 + 迁移 + 6 槽位占用矩阵）**。
 
 ---
 

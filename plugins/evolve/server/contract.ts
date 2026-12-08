@@ -9,9 +9,12 @@ import {
   codegraphOverviewSchema,
   consolidateReportSchema,
   consolidationModeSchema,
+  contextGatePreviewSchema,
   effectiveInjectionPreviewSchema,
   episodicByTierSchema,
   evolveSettingsSchema,
+  extractorProbeResultSchema,
+  governanceThreadSpawnResultSchema,
   knowledgeConflictSchema,
   knowledgeHealthSnapshotSchema,
   memoryDetailSchema,
@@ -21,14 +24,18 @@ import {
   memoryTierSchema,
   memoryTopicSummarySchema,
   projectActivationModeSchema,
+  projectStorageUpdateResultSchema,
   projectSummarySchema,
   ruleOverlaySchema,
   runtimeDiagnosticsSchema,
+  skillHealthSummarySchema,
   skillItemSchema,
   threadContextSnapshotSchema,
   wikiChangeItemSchema,
   wikiPageDetailSchema,
   wikiPageSummarySchema,
+  workflowArtifactContentSchema,
+  workflowSessionDetailSchema,
   workflowSessionSchema,
   workspaceMemberRecordSchema,
   workspaceMemberRoleSchema,
@@ -518,11 +525,102 @@ export const evolveRpcContract = defineRpcContract({
       worktreeKey: z.string(),
       symbolId: z.string(),
       direction: z.enum(["callers", "callees"]).default("callees"),
+      depth: z.number().int().min(1).max(3).default(1),
+      includeOpposite: z.boolean().default(false),
     }),
     output: z.object({
       symbol: codeSymbolHitSchema.extend({ content: z.string() }),
       neighbors: z.array(codeNeighborSchema),
+      oppositeNeighbors: z.array(codeNeighborSchema).optional(),
     }),
+    experimental_retryable: true,
+  },
+
+  setProjectStorageRoot: {
+    input: z.object({
+      projectKey: z.string(),
+      customEvolveRoot: z.string().nullable(),
+      migrateExisting: z.boolean().default(true),
+    }),
+    output: projectStorageUpdateResultSchema,
+  },
+
+  spawnGovernanceThread: {
+    input: z.object({
+      projectKey: z.string(),
+      title: z.string().min(1).max(160),
+      prompt: z.string().min(1),
+      providerId: z.string().nullable().optional(),
+      model: z.string().nullable().optional(),
+      reasoningLevel: z.string().nullable().optional(),
+    }),
+    output: governanceThreadSpawnResultSchema,
+  },
+
+  testExtractorModel: {
+    input: z.object({
+      projectKey: z.string().optional(),
+      providerId: z.string().nullable().optional(),
+      model: z.string().nullable().optional(),
+      reasoningLevel: z.string().nullable().optional(),
+    }),
+    output: extractorProbeResultSchema,
+  },
+
+  getWorkflowSessionDetail: {
+    input: z.object({
+      projectKey: z.string(),
+      sessionId: z.string().min(1),
+    }),
+    output: workflowSessionDetailSchema.nullable(),
+    experimental_retryable: true,
+  },
+
+  readWorkflowArtifact: {
+    input: z.object({
+      projectKey: z.string(),
+      sessionId: z.string().min(1),
+      runId: z.string().min(1),
+      artifactId: z.string().min(1),
+      scope: z.enum(["project", "global", "local"]).optional(),
+    }),
+    output: workflowArtifactContentSchema,
+    experimental_retryable: true,
+  },
+
+  translateArtifactText: {
+    input: z.object({
+      projectKey: z.string(),
+      text: z.string().min(1),
+      targetLang: z.enum(["zh-CN", "en", "ja"]),
+      title: z.string().optional(),
+    }),
+    output: z.object({
+      translatedText: z.string(),
+      modelLabel: z.string().nullable(),
+    }),
+  },
+
+  inspectSkillLearnings: {
+    input: z.object({
+      projectKey: z.string(),
+      validateContracts: z.boolean().default(false),
+    }),
+    output: z.object({
+      skills: z.array(skillHealthSummarySchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  simulateContextGate: {
+    input: z.object({
+      projectKey: z.string(),
+      query: z.string().min(1),
+      tier: memoryTierSchema.or(z.enum(["top", "all"])).optional(),
+      topic: z.string().optional(),
+      expandFuzzy: z.boolean().default(true),
+    }),
+    output: contextGatePreviewSchema,
     experimental_retryable: true,
   },
 

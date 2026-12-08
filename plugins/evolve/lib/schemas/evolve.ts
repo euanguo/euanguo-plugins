@@ -108,6 +108,27 @@ export const memoryTopicSummarySchema = z.object({
 });
 export type MemoryTopicSummaryDto = z.infer<typeof memoryTopicSummarySchema>;
 
+export const storageSlotSummarySchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  exists: z.boolean(),
+  bytes: z.number().int().nonnegative(),
+  path: z.string(),
+});
+export type StorageSlotSummaryDto = z.infer<typeof storageSlotSummarySchema>;
+
+export const projectExternalStorageStatusSchema = z.object({
+  evolveRoot: z.string(),
+  defaultEvolveRoot: z.string(),
+  customEvolveRoot: z.string().nullable(),
+  isCustomRoot: z.boolean(),
+  totalBytes: z.number().int().nonnegative(),
+  slots: z.array(storageSlotSummarySchema),
+});
+export type ProjectExternalStorageStatusDto = z.infer<
+  typeof projectExternalStorageStatusSchema
+>;
+
 export const projectSummarySchema = z.object({
   projectKey: z.string(),
   displayName: z.string(),
@@ -118,6 +139,9 @@ export const projectSummarySchema = z.object({
   normalizedRemote: z.string().nullable(),
   commonDir: z.string().nullable(),
   evolveRoot: z.string(),
+  customEvolveRoot: z.string().nullable().default(null),
+  defaultEvolveRoot: z.string().optional(),
+  storageStatus: projectExternalStorageStatusSchema.optional(),
   memoryCount: z.number().int().nonnegative(),
   topicsCount: z.number().int().nonnegative().default(0),
   episodicByTier: episodicByTierSchema.optional(),
@@ -464,6 +488,22 @@ export const knowledgeHealthSnapshotSchema = z.object({
       freshness: z.number(),
     }),
   ),
+  promotionCandidates: z
+    .array(
+      z.object({
+        id: z.string(),
+        scope: z.string(),
+        type: z.string(),
+        scene: z.string(),
+        snippet: z.string(),
+        searchHits: z.number().int().nonnegative(),
+        readCount: z.number().int().nonnegative(),
+        helpfulCount: z.number().int().nonnegative(),
+        adoptedCount: z.number().int().nonnegative(),
+      }),
+    )
+    .default([]),
+  lineageEdges: z.array(knowledgeLineageEdgeSchema).default([]),
   lintFindings: z.array(knowledgeLintFindingSchema),
   conflicts: z.array(knowledgeConflictSchema),
   pendingWikiChanges: z.array(wikiChangeItemSchema),
@@ -534,6 +574,158 @@ export const workflowSessionSchema = z.object({
   runCount: z.number().int().nonnegative(),
 });
 export type WorkflowSessionDto = z.infer<typeof workflowSessionSchema>;
+
+export const workflowArtifactSummarySchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  runId: z.string(),
+  kind: z.string(),
+  role: z.string(),
+  alias: z.string().nullable(),
+  sha256: z.string(),
+  derivedFrom: z.array(z.string()).default([]),
+});
+export type WorkflowArtifactSummaryDto = z.infer<
+  typeof workflowArtifactSummarySchema
+>;
+
+export const workflowRunDetailSchema = z.object({
+  id: z.string(),
+  owner: z.string(),
+  stepId: z.string(),
+  status: z.string(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  verdict: z.string().nullable(),
+  summary: z.string().nullable(),
+  command: z.string(),
+  goal: z.string(),
+  queryCount: z.number().int().nonnegative(),
+  readIds: z.array(z.string()).default([]),
+  feedbackCount: z.number().int().nonnegative(),
+  priorsReuseIds: z.array(z.string()).default([]),
+  artifacts: z.array(workflowArtifactSummarySchema).default([]),
+});
+export type WorkflowRunDetailDto = z.infer<typeof workflowRunDetailSchema>;
+
+export const workflowSessionDetailSchema = workflowSessionSchema.extend({
+  orchestrationRevision: z.number().int(),
+  goals: z
+    .array(
+      z.object({
+        id: z.string(),
+        goal: z.string(),
+        doneWhen: z.string().nullable(),
+        status: z.string().nullable(),
+      }),
+    )
+    .default([]),
+  boundaryContract: z
+    .object({
+      inScope: z.array(z.string()).default([]),
+      outOfScope: z.array(z.string()).default([]),
+      constraints: z.array(z.string()).default([]),
+      definitionOfDone: z.string().nullable(),
+    })
+    .nullable()
+    .default(null),
+  steps: z.array(
+    z.object({
+      id: z.string(),
+      command: z.string(),
+      status: z.string(),
+      runId: z.string().nullable(),
+      decision: z.string().nullable(),
+      confidence: z.number().nullable(),
+      decisionRef: z.string().nullable(),
+    }),
+  ),
+  runs: z.array(workflowRunDetailSchema).default([]),
+  artifacts: z.array(workflowArtifactSummarySchema).default([]),
+});
+export type WorkflowSessionDetailDto = z.infer<
+  typeof workflowSessionDetailSchema
+>;
+
+export const workflowArtifactContentSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  runId: z.string(),
+  kind: z.string(),
+  role: z.string(),
+  alias: z.string().nullable(),
+  sha256: z.string(),
+  content: z.string(),
+  byteSize: z.number().int().nonnegative(),
+  truncated: z.boolean().default(false),
+});
+export type WorkflowArtifactContentDto = z.infer<
+  typeof workflowArtifactContentSchema
+>;
+
+export const skillLearningEntrySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  exposures: z.number().int().nonnegative().default(0),
+  clean: z.number().int().nonnegative().default(0),
+  nonClean: z.number().int().nonnegative().default(0),
+  recommendation: z.string().default("keep"),
+});
+
+export const skillHealthSummarySchema = z.object({
+  skillName: z.string(),
+  entryPath: z.string(),
+  total: z.number().int().nonnegative(),
+  inline: z.number().int().nonnegative(),
+  observedRuns: z.number().int().nonnegative(),
+  consolidateRecommended: z.boolean(),
+  reasons: z.array(z.string()).default([]),
+  validated: z.boolean().nullable().default(null),
+  validationWarnings: z.array(z.string()).default([]),
+  workingTreeDirty: z.boolean().default(false),
+  learnings: z.array(skillLearningEntrySchema).default([]),
+});
+export type SkillHealthSummaryDto = z.infer<typeof skillHealthSummarySchema>;
+
+export const governanceThreadSpawnResultSchema = z.object({
+  threadId: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+});
+export type GovernanceThreadSpawnResultDto = z.infer<
+  typeof governanceThreadSpawnResultSchema
+>;
+
+export const extractorProbeResultSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number().int().nonnegative(),
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  output: z.string(),
+  error: z.string().nullable(),
+});
+export type ExtractorProbeResultDto = z.infer<
+  typeof extractorProbeResultSchema
+>;
+
+export const contextGatePreviewSchema = z.object({
+  query: z.string(),
+  constraints: z.array(memoryItemSchema),
+  references: z.array(wikiPageSummarySchema),
+  episodic: z.array(memoryItemSchema),
+  totalHits: z.number().int().nonnegative(),
+});
+export type ContextGatePreviewDto = z.infer<typeof contextGatePreviewSchema>;
+
+export const projectStorageUpdateResultSchema = z.object({
+  project: projectSummarySchema,
+  migratedItems: z.array(z.string()),
+  skippedExisting: z.array(z.string()),
+  attachedExistingStore: z.boolean(),
+});
+export type ProjectStorageUpdateResultDto = z.infer<
+  typeof projectStorageUpdateResultSchema
+>;
 
 export const codeSymbolHitSchema = z.object({
   id: z.string(),
@@ -633,6 +825,7 @@ export const upstreamCapabilitiesSchema = z.object({
   knowledgeTelemetry: z.boolean().default(false),
   knowledgeExport: z.boolean().default(false),
   wikiChange: z.boolean().default(false),
+  skillLearnings: z.boolean().default(false),
   codegraphEntrypointPresent: z.boolean(),
 });
 export type UpstreamCapabilitiesDto = z.infer<typeof upstreamCapabilitiesSchema>;

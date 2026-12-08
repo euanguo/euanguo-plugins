@@ -25,7 +25,9 @@ import type {
   ProjectActivationMode,
   ProjectSummary,
 } from "../../lib/schemas/evolve.ts";
+import { shortenHomePath } from "../../lib/ui/provider-options.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { StorageRootDialog } from "../workbench/storage-root-dialog.tsx";
 
 interface ProjectActivationManagerProps {
   readonly settings: EvolveSettingsDto;
@@ -45,6 +47,7 @@ export function ProjectActivationManager({
   const rpc = useRpc<EvolveRpcContract>();
   const [filter, setFilter] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [storageProject, setStorageProject] = useState<ProjectSummary | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const visibleProjects = useMemo(
@@ -233,21 +236,50 @@ export function ProjectActivationManager({
                       (proj.topology === "composite-workspace"
                         ? `${proj.members.map((m) => m.dirName).join(", ") || proj.projectKey}`
                         : proj.projectKey)}
+                    {proj.customEvolveRoot ? (
+                      <span className="ml-1.5 text-primary">
+                        · 自定义外置：{shortenHomePath(proj.customEvolveRoot)}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
-                <Switch
-                  checked={proj.enabled}
-                  disabled={busyKey !== null}
-                  aria-label={`切换 ${proj.displayName} 的 Evolve 开启状态`}
-                  onCheckedChange={(checked) =>
-                    void handleToggleProject(proj.projectKey, checked)
-                  }
-                />
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant={proj.customEvolveRoot ? "secondary" : "ghost"}
+                    className="h-7 px-2 text-[11px]"
+                    disabled={busyKey !== null}
+                    onClick={() => setStorageProject(proj)}
+                  >
+                    <Icon name="FolderSync" className="mr-1 size-3" />
+                    外置目录
+                  </Button>
+                  <Switch
+                    checked={proj.enabled}
+                    disabled={busyKey !== null}
+                    aria-label={`切换 ${proj.displayName} 的 Evolve 开启状态`}
+                    onCheckedChange={(checked) =>
+                      void handleToggleProject(proj.projectKey, checked)
+                    }
+                  />
+                </div>
               </div>
             ))}
           </div>
         </ScrollArea>
       )}
+
+      <StorageRootDialog
+        open={storageProject !== null}
+        onOpenChange={(open) => {
+          if (!open) setStorageProject(null);
+        }}
+        project={storageProject}
+        trackTask={false}
+        onUpdated={() => {
+          onUpdated();
+        }}
+      />
     </div>
   );
 }

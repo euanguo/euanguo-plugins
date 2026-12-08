@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   experimental_Diff as DiffView,
   experimental_SourceCode as SourceCode,
@@ -16,6 +16,7 @@ import {
 } from "@bb-ui/card";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
+import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
 import {
   Select,
@@ -25,6 +26,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Skeleton } from "@bb-ui/skeleton";
+import { Switch } from "@bb-ui/switch";
 import {
   Table,
   TableBody,
@@ -38,19 +40,30 @@ import {
   type ProjectDetailData,
   useEvolveKnowledgeHealth,
 } from "../../hooks/use-evolve-data.ts";
-import type { WikiChangeItemDto } from "../../lib/schemas/evolve.ts";
+import { useEvolveTasks } from "../../hooks/use-evolve-tasks.tsx";
+import type {
+  KnowledgeConflictDto,
+  WikiChangeItemDto,
+} from "../../lib/schemas/evolve.ts";
 import {
   copyToClipboard,
   formatCompactTargetId,
   formatRelativeTime,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import {
+  HealthFreshnessBars,
+  KnowledgeLineageGraph,
+  MemoryTierDistributionBar,
+} from "../charts/evolve-charts.tsx";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import type { GovernanceLaunchContext } from "./governance-launch-dialog.tsx";
 
 interface HealthViewProps {
   readonly detail: ProjectDetailData;
   readonly onNavigateWiki: (pageId: string) => void;
   readonly onNavigateMemory: (memoryId: string) => void;
+  readonly onOpenGovernance?: (ctx: GovernanceLaunchContext) => void;
   readonly onRefresh: () => void;
 }
 
@@ -58,15 +71,19 @@ export function HealthView({
   detail,
   onNavigateWiki,
   onNavigateMemory,
+  onOpenGovernance,
   onRefresh,
 }: HealthViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
+  const { runTrackedTask } = useEvolveTasks();
   const { project } = detail;
   const health = useEvolveKnowledgeHealth(project.projectKey, true);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
   const [showAllLint, setShowAllLint] = useState(false);
+  const [groupConflictsByTarget, setGroupConflictsByTarget] = useState(false);
+  const [showResolvedConflicts, setShowResolvedConflicts] = useState(false);
   const [exportTarget, setExportTarget] = useState("json");
   const [exportResult, setExportResult] = useState<{
     dryRun: boolean;
@@ -85,9 +102,68 @@ export function HealthView({
     setBusyKey("lint");
     setFeedback(null);
     try {
-      await health.syncLintAndRefresh();
+      await runTrackedTask({
+        kind: "lint-sync",
+        title: `全量知识巡检与冲突同步 (${project.displayName})`,
+        projectKey: project.projectKey,
+        projectName: project.displayName,
+        cancellable: false,
+        task: async () => {
+          await health.syncLintAndRefresh();
+          return {
+            result: true,
+            summary: "已完成巡检并同步冲突与血缘台账",
+          };
+        },
+      });
       onRefresh();
       setFeedback({ tone: "ok", text: "已完成全量知识巡检并同步冲突台账" });
+    } catch (err) {
+      setFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleInlineConsolidate = async (dryRun: boolean) => {
+    setBusyKey(dryRun ? "lint-consolidate-dry" : "lint-consolidate-run");
+    setFeedback(null);
+    try {
+      const report = await runTrackedTask({
+        kind: "consolidate",
+        title: dryRun
+          ? `Lint 内联预演聚簇 (${project.displayName})`
+          : `Lint 内联执行聚簇 (${project.displayName})`,
+        projectKey: project.projectKey,
+        projectName: project.displayName,
+        cancellable: false,
+        task: async () => {
+          const out = await rpc.call("consolidateMemories", {
+            projectKey: project.projectKey,
+            mode: "auto",
+            dryRun,
+            forceFold: false,
+            upgradeExtractiveWithLlm: false,
+          });
+          return {
+            result: out,
+            summary: `${dryRun ? "[预演] " : ""}扫描 ${out.summary.scannedAtomic} 条 · 生成 Fuzzy ${out.summary.fuzzyCreated} 个 · 折叠 ${out.summary.membersFolded} 条`,
+          };
+        },
+      });
+      if (!dryRun) {
+        health.refresh();
+        onRefresh();
+      }
+      setFeedback({
+        tone: "ok",
+        text: dryRun
+          ? `聚簇预演完成：预计生成 ${report.summary.fuzzyCreated} 个 Fuzzy 节点并折叠 ${report.summary.membersFolded} 条低活跃记忆。`
+          : `聚簇整理已执行：生成 ${report.summary.fuzzyCreated} 个 Fuzzy 节点，折叠 ${report.summary.membersFolded} 条记忆。`,
+      });
     } catch (err) {
       setFeedback({
         tone: "error",
@@ -151,11 +227,25 @@ export function HealthView({
     setBusyKey(dryRun ? "export-dry" : "export-run");
     setFeedback(null);
     try {
-      const res = await rpc.call("exportKnowledge", {
+      const res = await runTrackedTask({
+        kind: "export",
+        title: `${dryRun ? "预演" : "正式"}导出至 ${exportTarget} (${project.displayName})`,
         projectKey: project.projectKey,
-        target: exportTarget,
-        dryRun,
-        includeDeprecated: false,
+        projectName: project.displayName,
+        cancellable: false,
+        initialLog: `target=${exportTarget}, dryRun=${String(dryRun)}`,
+        task: async () => {
+          const out = await rpc.call("exportKnowledge", {
+            projectKey: project.projectKey,
+            target: exportTarget,
+            dryRun,
+            includeDeprecated: false,
+          });
+          return {
+            result: out,
+            summary: out.summary,
+          };
+        },
       });
       setExportResult({
         dryRun: res.dryRun,
@@ -173,6 +263,35 @@ export function HealthView({
       setBusyKey(null);
     }
   };
+
+  const openConflicts = useMemo(
+    () =>
+      data?.conflicts.filter(
+        (c) => c.status === "open" || c.status === "contested",
+      ) ?? [],
+    [data?.conflicts],
+  );
+  const resolvedConflicts = useMemo(
+    () =>
+      data?.conflicts.filter(
+        (c) => c.status !== "open" && c.status !== "contested",
+      ) ?? [],
+    [data?.conflicts],
+  );
+  const displayedConflicts = showResolvedConflicts
+    ? [...openConflicts, ...resolvedConflicts]
+    : openConflicts;
+
+  const groupedConflicts = useMemo(() => {
+    const groups = new Map<string, KnowledgeConflictDto[]>();
+    for (const cf of displayedConflicts) {
+      const key = cf.rightId || cf.leftId;
+      const list = groups.get(key) ?? [];
+      list.push(cf);
+      groups.set(key, list);
+    }
+    return Array.from(groups.entries());
+  }, [displayedConflicts]);
 
   const jumpToTarget = (targetId: string) => {
     if (targetId.startsWith("entries/") || targetId.includes("/")) {
@@ -203,13 +322,22 @@ export function HealthView({
 
   if (!data) return null;
 
-  const openConflicts = data.conflicts.filter(
-    (c) => c.status === "open" || c.status === "contested",
-  );
   const zeroHitRate =
     data.totalQueries > 0
       ? ((data.zeroHitQueriesCount / data.totalQueries) * 100).toFixed(1)
       : "0.0";
+  const staleWikiCount = data.lintFindings.filter((f) =>
+    f.category.includes("stale"),
+  ).length;
+  const hitRate =
+    data.totalQueries > 0
+      ? Math.max(0, 1 - data.zeroHitQueriesCount / data.totalQueries)
+      : 0;
+  const imbalancedStructure =
+    (data.lintSummary.episodicTotal || project.memoryCount) >= 20 &&
+    project.wikiCount === 0;
+  const allZeroHit =
+    data.totalQueries >= 3 && data.zeroHitQueriesCount === data.totalQueries;
 
   return (
     <div className="space-y-4">
@@ -290,24 +418,175 @@ export function HealthView({
           </div>
         </div>
 
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-9 w-full shrink-0 text-xs sm:w-auto"
-          disabled={busyKey === "lint" || health.loading}
-          onClick={() => void handleSyncLint()}
-        >
-          <Icon
-            name={busyKey === "lint" ? "Loading" : "FolderSync"}
-            className={
-              busyKey === "lint"
-                ? "mr-1.5 size-3.5 animate-spin"
-                : "mr-1.5 size-3.5"
-            }
-          />
-          运行巡检并同步冲突
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {onOpenGovernance ? (
+            <Button
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() =>
+                onOpenGovernance({
+                  scopes: ["health"],
+                  title: `知识健康与冲突协同治理 · ${project.displayName}`,
+                  health: data,
+                })
+              }
+            >
+              <Icon name="Play" className="mr-1.5 size-3.5" />
+              AI 健康治理
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-9 w-full shrink-0 text-xs sm:w-auto"
+            disabled={busyKey === "lint" || health.loading}
+            onClick={() => void handleSyncLint()}
+          >
+            <Icon
+              name={busyKey === "lint" ? "Loading" : "FolderSync"}
+              className={
+                busyKey === "lint"
+                  ? "mr-1.5 size-3.5 animate-spin"
+                  : "mr-1.5 size-3.5"
+              }
+            />
+            运行巡检并同步冲突
+          </Button>
+        </div>
       </div>
+
+      {/* Inline SVG Visual Meters: Wiki Freshness / Memory Active / Hit Rate + 4-Tier Distribution */}
+      <div className="space-y-2.5 rounded-lg border border-border bg-card/60 p-3">
+        <HealthFreshnessBars
+          wikiTotal={Math.max(project.wikiCount, data.lintSummary.wikiActive)}
+          wikiStale={staleWikiCount}
+          memoryActive={
+            (data.lintSummary.episodicHot ?? 0) +
+            (data.lintSummary.episodicWarm ?? 0)
+          }
+          memoryCold={
+            (data.lintSummary.episodicFuzzy ?? 0) +
+            (data.lintSummary.episodicDeep ?? 0)
+          }
+          hitRate={hitRate}
+          searchCount={data.totalQueries}
+        />
+        <MemoryTierDistributionBar
+          compact
+          tiers={{
+            total: data.lintSummary.episodicTotal,
+            hot: data.lintSummary.episodicHot,
+            warm: data.lintSummary.episodicWarm,
+            fuzzy: data.lintSummary.episodicFuzzy,
+            deep: data.lintSummary.episodicDeep,
+            stale: 0,
+            superseded: 0,
+            bloated: 0,
+          }}
+        />
+      </div>
+
+      {/* Telemetry-Driven Proactive Alerts (Promotion Candidates, Imbalance, All-Zero-Hit) */}
+      {data.promotionCandidates.length > 0 || imbalancedStructure || allZeroHit ? (
+        <div className="space-y-2">
+          {data.promotionCandidates.length > 0 ? (
+            <div className="evolve-surface-info flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                  <Icon name="Target" className="evolve-text-info size-4 shrink-0" />
+                  <span>
+                    遥测发现 {data.promotionCandidates.length} 条高频工作记忆适合晋升为稳定 Wiki 指南：
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {data.promotionCandidates.slice(0, 4).map((p) => (
+                    <Button
+                      key={p.id}
+                      size="sm"
+                      variant="outline"
+                      className="h-6 max-w-xs px-2 text-[11px]"
+                      onClick={() => onNavigateMemory(p.id)}
+                    >
+                      <span className="truncate">{p.snippet}</span>
+                      <span className="ml-1 shrink-0 font-mono text-[10px] text-muted-foreground">
+                        · {p.readCount}次读取
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              {onOpenGovernance ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 shrink-0 text-xs"
+                  onClick={() =>
+                    onOpenGovernance({
+                      scopes: ["health"],
+                      title: `高频记忆晋升 Wiki · ${project.displayName}`,
+                      health: data,
+                    })
+                  }
+                >
+                  派发 AI 晋升 Wiki
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {imbalancedStructure ? (
+            <Alert>
+              <Icon name="AlertTriangle" className="size-4" />
+              <AlertTitle className="text-xs">
+                知识结构失衡提醒：工作记忆已达 {project.memoryCount} 条，外置 Wiki 仍为空
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                建议运行 Agent 协同治理或触发 Fuzzy 聚簇整理，将跨会话重复工程约束提纯为结构化 Wiki。
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {allZeroHit ? (
+            <Alert>
+              <Icon name="AlertTriangle" className="size-4" />
+              <AlertTitle className="text-xs">
+                近期 {data.totalQueries} 次检索均为零命中
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                请核对下方「高频零命中盲区」，补充核心领域术语标签或同步建立 Wiki 指南。
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Interactive Knowledge Lineage & Conflict Directed SVG Graph */}
+      {data.lineageEdges.length > 0 || data.conflicts.length > 0 ? (
+        <Card className="min-w-0 overflow-hidden">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold">
+              知识血缘与冲突关系图 ({data.lineageEdges.length} 条血缘边 ·{" "}
+              {data.conflicts.length} 条冲突)
+            </CardTitle>
+            <CardDescription className="text-xs">
+              实时追踪 replaces / supersedes / consolidates 血缘演进与跨源冲突，点击节点直接定位正文
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <KnowledgeLineageGraph
+              edges={data.lineageEdges}
+              conflicts={data.conflicts}
+              onSelectNode={(target) => {
+                if (target.kind === "wiki") {
+                  onNavigateWiki(target.id.replace(/^wiki:/u, ""));
+                } else {
+                  onNavigateMemory(target.id.replace(/^(mem:|cand:|candidate:)/u, ""));
+                }
+              }}
+            />
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Pending Governed Wiki Diff Proposals */}
       {data.pendingWikiChanges.length > 0 ? (
@@ -387,106 +666,263 @@ export function HealthView({
         </Card>
       ) : null}
 
-      {/* Unresolved Conflicts Ledger */}
+      {/* Unresolved + Resolved Conflicts Ledger with Grouping Toggle */}
       <Card className="min-w-0 overflow-hidden">
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-semibold">
-            知识冲突裁决台账 ({openConflicts.length} 待处理 / {data.conflicts.length} 总计)
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-sm font-semibold">
+              知识冲突裁决台账 ({openConflicts.length} 待处理 / {data.conflicts.length} 总计)
+            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {resolvedConflicts.length > 0 ? (
+                <div className="flex items-center gap-1.5">
+                  <Switch
+                    id="evolve-health-show-resolved"
+                    checked={showResolvedConflicts}
+                    onCheckedChange={setShowResolvedConflicts}
+                  />
+                  <Label
+                    htmlFor="evolve-health-show-resolved"
+                    className="cursor-pointer text-[11px] font-normal text-muted-foreground"
+                  >
+                    显示已裁决历史 ({resolvedConflicts.length})
+                  </Label>
+                </div>
+              ) : null}
+              <Button
+                size="sm"
+                variant={groupConflictsByTarget ? "secondary" : "outline"}
+                className="h-7 px-2 text-[11px]"
+                onClick={() => setGroupConflictsByTarget((v) => !v)}
+              >
+                {groupConflictsByTarget ? "按目标分组" : "平铺列表"}
+              </Button>
+            </div>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-2">
-          {openConflicts.length === 0 ? (
+        <CardContent className="space-y-2.5">
+          {displayedConflicts.length === 0 ? (
             <EmptyState
               icon="Check"
               message="当前没有未裁决的知识冲突。"
             />
-          ) : (
-            openConflicts.map((cf) => (
+          ) : groupConflictsByTarget ? (
+            groupedConflicts.map(([targetKey, items]) => (
               <div
-                key={cf.conflictId}
-                className="flex min-w-0 flex-col gap-2 overflow-hidden rounded-md border border-border p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                key={targetKey}
+                className="space-y-2 rounded-md border border-border/80 bg-muted/15 p-2.5"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant="outline"
-                      className="evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
-                    >
-                      {cf.relation}
-                    </Badge>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-6 max-w-full px-1.5 font-mono text-[10px]"
-                      onClick={() => jumpToTarget(cf.leftId)}
-                    >
-                      <span className="truncate" title={cf.leftId}>
-                        {formatCompactTargetId(cf.leftId, 26)}
-                      </span>
-                    </Button>
-                    <span className="shrink-0 text-muted-foreground">vs</span>
-                    {cf.rightId ? (
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-1.5 font-mono font-semibold"
+                    onClick={() => jumpToTarget(targetKey)}
+                  >
+                    目标：{formatCompactTargetId(targetKey, 36)} ({items.length})
+                  </Button>
+                </div>
+                <div className="space-y-2">
+                  {items.map((cf) => {
+                    const isOpen =
+                      cf.status === "open" || cf.status === "contested";
+                    return (
+                      <div
+                        key={cf.conflictId}
+                        className="flex min-w-0 flex-col gap-2 rounded border border-border bg-card p-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={
+                                isOpen
+                                  ? "evolve-badge-danger border-0 px-1.5 py-0 text-[10px]"
+                                  : "evolve-badge-success border-0 px-1.5 py-0 text-[10px]"
+                              }
+                            >
+                              {isOpen ? cf.relation : cf.status}
+                            </Badge>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 max-w-full px-1.5 font-mono text-[10px]"
+                              onClick={() => jumpToTarget(cf.leftId)}
+                            >
+                              {formatCompactTargetId(cf.leftId, 26)}
+                            </Button>
+                          </div>
+                          <ExpandableText
+                            text={cf.reason}
+                            lines={2}
+                            className="text-xs text-muted-foreground"
+                          />
+                          {!isOpen && cf.resolutionRationale ? (
+                            <div className="text-[11px] text-foreground/80">
+                              裁决依据：{cf.resolutionRationale}
+                              {cf.resolvedAt
+                                ? ` · ${formatRelativeTime(cf.resolvedAt)}`
+                                : ""}
+                            </div>
+                          ) : null}
+                        </div>
+                        {isOpen ? (
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-7 text-xs"
+                              disabled={busyKey === cf.conflictId}
+                              onClick={() =>
+                                void handleResolveConflict(
+                                  cf.conflictId,
+                                  "resolved_merged",
+                                )
+                              }
+                            >
+                              标为已合并
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              disabled={busyKey === cf.conflictId}
+                              onClick={() =>
+                                void handleResolveConflict(
+                                  cf.conflictId,
+                                  "resolved_superseded",
+                                )
+                              }
+                            >
+                              标为已取代
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs text-muted-foreground"
+                              disabled={busyKey === cf.conflictId}
+                              onClick={() =>
+                                void handleResolveConflict(
+                                  cf.conflictId,
+                                  "dismissed",
+                                )
+                              }
+                            >
+                              忽略误报
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          ) : (
+            displayedConflicts.map((cf) => {
+              const isOpen =
+                cf.status === "open" || cf.status === "contested";
+              return (
+                <div
+                  key={cf.conflictId}
+                  className="flex min-w-0 flex-col gap-2 overflow-hidden rounded-md border border-border p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={
+                          isOpen
+                            ? "evolve-badge-danger shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                            : "evolve-badge-success shrink-0 border-0 px-1.5 py-0 text-[10px]"
+                        }
+                      >
+                        {isOpen ? cf.relation : `${cf.relation} · ${cf.status}`}
+                      </Badge>
                       <Button
                         size="sm"
                         variant="outline"
                         className="h-6 max-w-full px-1.5 font-mono text-[10px]"
-                        onClick={() => jumpToTarget(cf.rightId)}
+                        onClick={() => jumpToTarget(cf.leftId)}
                       >
-                        <span className="truncate" title={cf.rightId}>
-                          {formatCompactTargetId(cf.rightId, 26)}
+                        <span className="truncate" title={cf.leftId}>
+                          {formatCompactTargetId(cf.leftId, 26)}
                         </span>
                       </Button>
+                      <span className="shrink-0 text-muted-foreground">vs</span>
+                      {cf.rightId ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 max-w-full px-1.5 font-mono text-[10px]"
+                          onClick={() => jumpToTarget(cf.rightId)}
+                        >
+                          <span className="truncate" title={cf.rightId}>
+                            {formatCompactTargetId(cf.rightId, 26)}
+                          </span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <ExpandableText
+                      text={cf.reason}
+                      lines={3}
+                      className="text-xs text-muted-foreground"
+                    />
+                    {!isOpen && cf.resolutionRationale ? (
+                      <div className="text-[11px] text-foreground/80">
+                        裁决依据：{cf.resolutionRationale}
+                        {cf.resolvedAt
+                          ? ` · ${formatRelativeTime(cf.resolvedAt)}`
+                          : ""}
+                      </div>
                     ) : null}
                   </div>
-                  <ExpandableText
-                    text={cf.reason}
-                    lines={3}
-                    className="text-xs text-muted-foreground"
-                  />
+                  {isOpen ? (
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 text-xs"
+                        disabled={busyKey === cf.conflictId}
+                        onClick={() =>
+                          void handleResolveConflict(
+                            cf.conflictId,
+                            "resolved_merged",
+                          )
+                        }
+                      >
+                        标为已合并
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        disabled={busyKey === cf.conflictId}
+                        onClick={() =>
+                          void handleResolveConflict(
+                            cf.conflictId,
+                            "resolved_superseded",
+                          )
+                        }
+                      >
+                        标为已取代
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs text-muted-foreground"
+                        disabled={busyKey === cf.conflictId}
+                        onClick={() =>
+                          void handleResolveConflict(cf.conflictId, "dismissed")
+                        }
+                      >
+                        忽略误报
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-7 text-xs"
-                    disabled={busyKey === cf.conflictId}
-                    onClick={() =>
-                      void handleResolveConflict(
-                        cf.conflictId,
-                        "resolved_merged",
-                      )
-                    }
-                  >
-                    标为已合并
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    disabled={busyKey === cf.conflictId}
-                    onClick={() =>
-                      void handleResolveConflict(
-                        cf.conflictId,
-                        "resolved_superseded",
-                      )
-                    }
-                  >
-                    标为已取代
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 text-xs text-muted-foreground"
-                    disabled={busyKey === cf.conflictId}
-                    onClick={() =>
-                      void handleResolveConflict(cf.conflictId, "dismissed")
-                    }
-                  >
-                    忽略误报
-                  </Button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>
@@ -624,6 +1060,28 @@ export function HealthView({
                       lines={3}
                       className="text-[11px] text-muted-foreground"
                     />
+                    {f.category.includes("consolidation") ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleInlineConsolidate(true)}
+                        >
+                          预演 Fuzzy 聚簇
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleInlineConsolidate(false)}
+                        >
+                          立即聚簇整理
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 ))}
                 {data.lintFindings.length > 10 ? (

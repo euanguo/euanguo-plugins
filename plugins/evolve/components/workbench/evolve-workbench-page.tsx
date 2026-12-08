@@ -41,6 +41,10 @@ import {
   useEvolveDashboard,
   useEvolveProjectDetail,
 } from "../../hooks/use-evolve-data.ts";
+import {
+  EvolveTaskActivityProvider,
+  TaskActivityPillButton,
+} from "../../hooks/use-evolve-tasks.tsx";
 import type {
   CodeSymbolHitDto,
   MemoryItemDto,
@@ -56,14 +60,27 @@ import {
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ProjectActivationManager } from "../settings/project-activation-manager.tsx";
 import { CodegraphView } from "./codegraph-view.tsx";
+import {
+  type GovernanceLaunchContext,
+  GovernanceLaunchDialog,
+} from "./governance-launch-dialog.tsx";
 import { HealthView } from "./health-view.tsx";
 import { MemoryView } from "./memory-view.tsx";
 import { OverviewView } from "./overview-view.tsx";
 import { RulesSkillsView } from "./rules-skills-view.tsx";
 import { SessionsView } from "./sessions-view.tsx";
+import { StorageRootDialog } from "./storage-root-dialog.tsx";
 import { WikiView } from "./wiki-view.tsx";
 
 export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
+  return (
+    <EvolveTaskActivityProvider>
+      <EvolveWorkbenchInner subPath={subPath} />
+    </EvolveTaskActivityProvider>
+  );
+}
+
+function EvolveWorkbenchInner({ subPath }: PluginNavPanelProps) {
   const route = parseEvolveSubPath(subPath);
   const navigate = useBbNavigate();
   const rpc = useRpc<EvolveRpcContract>();
@@ -152,10 +169,20 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
     };
   }, []);
 
-  // Cross-tab focus handoff (e.g. HealthView lint target -> WikiView / MemoryView)
+  // Cross-tab focus & governance/storage modal state
   const [focusedWikiId, setFocusedWikiId] = useState<string | null>(null);
   const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(null);
   const [focusedCodeQuery, setFocusedCodeQuery] = useState<string | null>(null);
+  const [contextGateModeActive, setContextGateModeActive] = useState(false);
+  const [consolidateSignal, setConsolidateSignal] = useState(0);
+  const [governanceDialog, setGovernanceDialog] = useState<{
+    open: boolean;
+    context: GovernanceLaunchContext;
+  }>({
+    open: false,
+    context: { scopes: ["pending", "health"] },
+  });
+  const [storageDialogOpen, setStorageDialogOpen] = useState(false);
 
   // Unified Command Search (Cmd/Ctrl+K)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -247,6 +274,10 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const navigateToCodeSymbol = (symbolName: string) => {
     setFocusedCodeQuery(symbolName);
     setSection("codegraph");
+  };
+
+  const openGovernanceLauncher = (context: GovernanceLaunchContext) => {
+    setGovernanceDialog({ open: true, context });
   };
 
   const handleToggleCurrentProject = async (enabled: boolean) => {
@@ -416,19 +447,22 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
             ) : null}
 
             {activeProjectKey ? (
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="全局检索"
-                className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
-                onClick={() => setSearchOpen(true)}
-              >
-                <Icon name="Search" className="size-3.5" />
-                <span className="hidden sm:inline">全局检索</span>
-                <kbd className="hidden rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground md:inline">
-                  ⌘K
-                </kbd>
-              </Button>
+              <>
+                <TaskActivityPillButton />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label="全局检索与治理动作"
+                  className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <Icon name="Search" className="size-3.5" />
+                  <span className="hidden sm:inline">全局检索</span>
+                  <kbd className="hidden rounded border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground md:inline">
+                    ⌘K
+                  </kbd>
+                </Button>
+              </>
             ) : null}
 
             <Button
@@ -486,6 +520,29 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 </DropdownMenuItem>
                 {currentProject ? (
                   <>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setTimeout(
+                          () =>
+                            openGovernanceLauncher({
+                              scopes: ["pending", "health", "consolidate"],
+                              title: `Agent 全面治理 · ${currentProject.displayName}`,
+                            }),
+                          0,
+                        );
+                      }}
+                    >
+                      <Icon name="Play" className="mr-2 size-3.5" />
+                      派发 Agent 协同治理线程
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setTimeout(() => setStorageDialogOpen(true), 0);
+                      }}
+                    >
+                      <Icon name="FolderSync" className="mr-2 size-3.5" />
+                      配置本项目外置存储目录
+                    </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {
                         setTimeout(() => handleOpenRename(), 0);
@@ -742,6 +799,8 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 detail={detailState.data}
                 onNavigateSection={setSection}
                 onSelectProject={setProject}
+                onOpenGovernance={openGovernanceLauncher}
+                onOpenStorageDialog={() => setStorageDialogOpen(true)}
                 onRefresh={detailState.refresh}
               />
             </TabsContent>
@@ -751,6 +810,10 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 key={detailState.data.project.projectKey}
                 detail={detailState.data}
                 initialHighlightId={focusedMemoryId}
+                initialContextGate={contextGateModeActive}
+                consolidateSignal={consolidateSignal}
+                onNavigateWiki={navigateToWikiPage}
+                onOpenGovernance={openGovernanceLauncher}
                 onRefresh={detailState.refresh}
               />
             </TabsContent>
@@ -768,6 +831,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               <RulesSkillsView
                 key={detailState.data.project.projectKey}
                 detail={detailState.data}
+                onOpenGovernance={openGovernanceLauncher}
                 onRefresh={detailState.refresh}
               />
             </TabsContent>
@@ -778,6 +842,7 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 detail={detailState.data}
                 onNavigateWiki={navigateToWikiPage}
                 onNavigateMemory={navigateToMemoryItem}
+                onOpenGovernance={openGovernanceLauncher}
                 onRefresh={detailState.refresh}
               />
             </TabsContent>
@@ -786,6 +851,9 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               <SessionsView
                 key={detailState.data.project.projectKey}
                 detail={detailState.data}
+                onNavigateWiki={navigateToWikiPage}
+                onNavigateMemory={navigateToMemoryItem}
+                onOpenGovernance={openGovernanceLauncher}
                 onRefresh={detailState.refresh}
               />
             </TabsContent>
@@ -838,10 +906,95 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
               }}
             >
               {!searchQuery.trim() ? (
-                <EmptyState
-                  icon="Search"
-                  message="输入关键词开始实时跨源检索。"
-                />
+                <div className="space-y-1.5 pr-3">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    快捷治理动作与工作台导航
+                  </div>
+                  {[
+                    {
+                      id: "triage",
+                      label: "派发 AI 待审与健康综合治理线程",
+                      badge: "Agent 协同",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        openGovernanceLauncher({
+                          scopes: ["pending", "health", "consolidate"],
+                          title: `Evolve 综合治理 · ${currentProject?.displayName ?? ""}`,
+                        });
+                      },
+                    },
+                    {
+                      id: "context-gate",
+                      label: "进入 Context Gate 三级上下文注入模拟检索",
+                      badge: "检索模拟",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setContextGateModeActive(true);
+                        setSection("memory");
+                      },
+                    },
+                    {
+                      id: "consolidate",
+                      label: "执行记忆分层与 Fuzzy 主题聚簇整理",
+                      badge: "聚簇整理",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setSection("memory");
+                        setConsolidateSignal((n) => n + 1);
+                      },
+                    },
+                    {
+                      id: "lint",
+                      label: "前往知识健康巡检、血缘关系图与冲突裁决",
+                      badge: "Lint / 血缘",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setSection("health");
+                      },
+                    },
+                    {
+                      id: "export",
+                      label: "增量知识导出 (JSON / Markdown / Notion)",
+                      badge: "导出",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setSection("health");
+                      },
+                    },
+                    {
+                      id: "skills",
+                      label: "检查 Skill 经验膨胀与规则合约",
+                      badge: "Skills",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setSection("rules");
+                      },
+                    },
+                    {
+                      id: "storage",
+                      label: "配置当前项目外置存储目录（含零侵入迁移）",
+                      badge: "外置存储",
+                      onRun: () => {
+                        setSearchOpen(false);
+                        setStorageDialogOpen(true);
+                      },
+                    },
+                  ].map((act) => (
+                    <Button
+                      key={act.id}
+                      variant="ghost"
+                      className="h-auto w-full justify-between gap-2 rounded-md border border-border/70 px-2.5 py-2 text-left text-xs font-normal"
+                      onClick={act.onRun}
+                    >
+                      <span className="truncate font-medium text-foreground">
+                        {act.label}
+                      </span>
+                      <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
+                        {act.badge}
+                      </Badge>
+                    </Button>
+                  ))}
+                </div>
               ) : searchHits && totalSearchHits === 0 && !searching ? (
                 <EmptyState
                   icon="Search"
@@ -1058,6 +1211,34 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
           </div>
         )}
       </RenameDialog>
+
+      {/* Agent Collaborative Governance Thread Launcher */}
+      {detailState.data ? (
+        <GovernanceLaunchDialog
+          open={governanceDialog.open}
+          onOpenChange={(open) =>
+            setGovernanceDialog((prev) => ({ ...prev, open }))
+          }
+          detail={detailState.data}
+          settings={settings}
+          launchContext={governanceDialog.context}
+          onSpawned={() => {
+            dashboard.refresh();
+            detailState.refresh();
+          }}
+        />
+      ) : null}
+
+      {/* Per-Project External Storage Directory Configuration */}
+      <StorageRootDialog
+        open={storageDialogOpen}
+        onOpenChange={setStorageDialogOpen}
+        project={currentProject}
+        onUpdated={() => {
+          dashboard.refresh();
+          detailState.refresh();
+        }}
+      />
     </div>
   );
 }

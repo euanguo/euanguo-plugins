@@ -35,6 +35,7 @@ import {
 } from "@bb-ui/table";
 import { TruncateStart } from "@bb-ui/truncate-start";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
+import { useEvolveTasks } from "../../hooks/use-evolve-tasks.tsx";
 import type { WorkspaceMemberRole } from "../../lib/schemas/evolve.ts";
 import {
   codegraphStatusBadgeClass,
@@ -42,17 +43,21 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
-  getTierMeta,
   parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import type { EvolveSection } from "../../lib/ui/subpath.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
+import { MemoryTierDistributionBar } from "../charts/evolve-charts.tsx";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import type { GovernanceLaunchContext } from "./governance-launch-dialog.tsx";
+import { ExternalStorageCard } from "./storage-root-dialog.tsx";
 
 interface OverviewViewProps {
   readonly detail: ProjectDetailData;
   readonly onNavigateSection: (section: EvolveSection) => void;
   readonly onSelectProject?: (projectKey: string) => void;
+  readonly onOpenGovernance?: (ctx: GovernanceLaunchContext) => void;
+  readonly onOpenStorageDialog?: () => void;
   readonly onRefresh: () => void;
 }
 
@@ -60,9 +65,12 @@ export function OverviewView({
   detail,
   onNavigateSection,
   onSelectProject,
+  onOpenGovernance,
+  onOpenStorageDialog,
   onRefresh,
 }: OverviewViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
+  const { runTrackedTask } = useEvolveTasks();
   const navigate = useBbNavigate();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -101,10 +109,23 @@ export function OverviewView({
     setBusyKey(worktreeKey);
     setActionError(null);
     try {
-      const res = await rpc.call("indexCodegraph", {
+      const res = await runTrackedTask({
+        kind: "codegraph",
+        title: `增量建图 (${project.displayName})`,
         projectKey: targetProjectKey,
-        worktreeKey,
-        mode,
+        projectName: project.displayName,
+        cancellable: false,
+        task: async () => {
+          const out = await rpc.call("indexCodegraph", {
+            projectKey: targetProjectKey,
+            worktreeKey,
+            mode,
+          });
+          return {
+            result: out,
+            summary: out.ok ? "Worktree CodeGraph 同步完成" : out.error ?? "同步异常",
+          };
+        },
       });
       if (!res.ok && res.error) setActionError(res.error);
       onRefresh();
@@ -260,44 +281,38 @@ export function OverviewView({
         ))}
       </div>
 
-      {/* Tiered Memory & Topic Cluster Summary Strip */}
+      {/* Tiered Memory Visualization & Topic Cluster Summary Strip */}
       {(detail.episodicByTier && detail.episodicByTier.total > 0) ||
       detail.topics.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              记忆分层:
-            </span>
-            {detail.episodicByTier
-              ? (["hot", "fuzzy", "warm", "deep"] as const).map((tierKey) => {
-                  const count = detail.episodicByTier?.[tierKey] ?? 0;
-                  const meta = getTierMeta({ tier: tierKey });
-                  return (
-                    <Badge
-                      key={tierKey}
-                      variant="outline"
-                      className={`evolve-tabular px-1.5 py-0 text-[10px] ${meta.badgeClass}`}
-                    >
-                      {meta.shortLabel} {count}
-                    </Badge>
-                  );
-                })
-              : null}
-            {detail.topics.slice(0, 4).map((t) => (
-              <Pill key={t.topic} variant="outline" size="sm">
-                #{t.topic} ({t.total})
-              </Pill>
-            ))}
+        <div className="space-y-2 rounded-lg border border-border bg-card/60 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                记忆分层与主题聚类:
+              </span>
+              {detail.topics.slice(0, 5).map((t) => (
+                <Pill key={t.topic} variant="outline" size="sm">
+                  #{t.topic} ({t.total})
+                </Pill>
+              ))}
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => onNavigateSection("memory")}
+            >
+              管理分层与聚类
+              <Icon name="ArrowRight" className="ml-1 size-3" />
+            </Button>
           </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-6 px-2 text-[11px]"
-            onClick={() => onNavigateSection("memory")}
-          >
-            管理分层与聚类
-            <Icon name="ArrowRight" className="ml-1 size-3" />
-          </Button>
+          {detail.episodicByTier ? (
+            <MemoryTierDistributionBar
+              compact
+              tiers={detail.episodicByTier}
+              onSelectTier={() => onNavigateSection("memory")}
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -320,15 +335,32 @@ export function OverviewView({
               </Badge>
             ) : null}
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            className="h-7 text-xs"
-            onClick={() => onNavigateSection("health")}
-          >
-            前往洞察与治理
-            <Icon name="ArrowRight" className="ml-1 size-3" />
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenGovernance ? (
+              <Button
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() =>
+                  onOpenGovernance({
+                    scopes: ["pending", "health"],
+                    title: `Evolve 综合治理 · ${project.displayName}`,
+                  })
+                }
+              >
+                <Icon name="Play" className="mr-1 size-3" />
+                派发 Agent 协同治理
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 text-xs"
+              onClick={() => onNavigateSection("health")}
+            >
+              前往洞察与治理
+              <Icon name="ArrowRight" className="ml-1 size-3" />
+            </Button>
+          </div>
         </div>
       ) : null}
 
@@ -336,7 +368,7 @@ export function OverviewView({
       <div className="grid gap-4 lg:grid-cols-12">
         <Card className="min-w-0 lg:col-span-7">
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="text-sm font-semibold">
                 待审候选快处
                 {pendingCandidates.length > 0 ? (
@@ -345,15 +377,33 @@ export function OverviewView({
                   </span>
                 ) : null}
               </CardTitle>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 text-xs"
-                onClick={() => onNavigateSection("memory")}
-              >
-                进入批量分诊
-                <Icon name="ArrowRight" className="ml-1 size-3" />
-              </Button>
+              <div className="flex items-center gap-1">
+                {onOpenGovernance ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() =>
+                      onOpenGovernance({
+                        scopes: ["pending", "consolidate"],
+                        title: `Agent 协同分诊 · ${project.displayName}`,
+                      })
+                    }
+                  >
+                    <Icon name="Play" className="mr-1 size-3" />
+                    Agent 分诊
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => onNavigateSection("memory")}
+                >
+                  进入批量分诊
+                  <Icon name="ArrowRight" className="ml-1 size-3" />
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-2">
@@ -965,7 +1015,13 @@ export function OverviewView({
         </Card>
       )}
 
-      {/* Collapsible External Storage Metadata (keeps low-frequency technical paths out of primary scan) */}
+      {/* 6-Slot External Storage Matrix */}
+      <ExternalStorageCard
+        project={project}
+        onConfigure={() => onOpenStorageDialog?.()}
+      />
+
+      {/* Collapsible External Storage Metadata (keeps low-frequency technical identifiers compact) */}
       <Collapsible open={metaOpen} onOpenChange={setMetaOpen}>
         <div className="rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs">
           <CollapsibleTrigger asChild>
