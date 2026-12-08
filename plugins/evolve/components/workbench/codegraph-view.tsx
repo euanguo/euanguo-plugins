@@ -27,6 +27,7 @@ import {
 } from "@bb-ui/select";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
 import type {
+  CodeGraphOverviewDto,
   CodeNeighborDto,
   CodeSymbolHitDto,
 } from "../../lib/schemas/evolve.ts";
@@ -74,6 +75,7 @@ export function CodegraphView({
   const [selectedMemberTarget, setSelectedMemberTarget] = useState<string>("all");
   const [query, setQuery] = useState(initialQuery ?? "");
   const [hits, setHits] = useState<CodeSymbolHitDto[]>([]);
+  const [overview, setOverview] = useState<CodeGraphOverviewDto | null>(null);
   const [trail, setTrail] = useState<InspectedSymbolState[]>([]);
   const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -88,6 +90,53 @@ export function CodegraphView({
       setSelectedWorktreeKey(worktrees[0].worktreeKey);
     }
   }, [selectedWorktreeKey, worktrees]);
+
+  useEffect(() => {
+    const targetReady = isComposite
+      ? activeMembers.some((m) => m.codegraphStatus === "ready")
+      : worktrees.find((w) => w.worktreeKey === selectedWorktreeKey)
+          ?.codegraphStatus === "ready";
+    if (!targetReady || !codegraphAvailable) {
+      setOverview(null);
+      return;
+    }
+    const targetMember =
+      isComposite && selectedMemberTarget !== "all"
+        ? activeMembers.find(
+            (m) => `${m.memberProjectKey}::${m.memberWorktreeKey}` === selectedMemberTarget,
+          )
+        : undefined;
+    let cancelled = false;
+    void rpc
+      .call("getCodegraphOverview", {
+        projectKey: targetMember?.memberProjectKey ?? project.projectKey,
+        ...(targetMember
+          ? { worktreeKey: targetMember.memberWorktreeKey }
+          : !isComposite && selectedWorktreeKey
+            ? { worktreeKey: selectedWorktreeKey }
+            : {}),
+        hubLimit: 10,
+        fileLimit: 10,
+      })
+      .then((res) => {
+        if (!cancelled) setOverview(res.indexed ? res : null);
+      })
+      .catch(() => {
+        if (!cancelled) setOverview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeMembers,
+    codegraphAvailable,
+    isComposite,
+    project.projectKey,
+    rpc,
+    selectedMemberTarget,
+    selectedWorktreeKey,
+    worktrees,
+  ]);
 
   useEffect(() => {
     if (!isComposite || selectedMemberTarget === "all") return;
@@ -565,10 +614,115 @@ export function CodegraphView({
               >
                 <div className="space-y-1.5 lg:pr-3">
                   {hits.length === 0 ? (
-                    <EmptyState
-                      icon="Code"
-                      message="构建索引后搜索符号，点击任意结果直接查看源码与调用链。"
-                    />
+                    overview?.indexed ? (
+                      <div className="space-y-3">
+                        <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+                          <div className="mb-2 flex items-center justify-between">
+                            <span className="font-semibold text-foreground">
+                              架构概览与高频枢纽 (Hubs)
+                            </span>
+                            <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
+                              {overview.stats.files} 文件 · {overview.stats.symbols} 符号 · {overview.stats.edges} 边
+                            </span>
+                          </div>
+                          {overview.kindCounts.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {overview.kindCounts.slice(0, 8).map((kc) => (
+                                <Pill key={kc.kind} variant="outline" size="sm">
+                                  {kc.kind} · {kc.count}
+                                </Pill>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        {overview.hubs.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-muted-foreground">
+                              核心调用枢纽 (点击查看源码与调用链)
+                            </div>
+                            {overview.hubs.map((hub) => {
+                              const matchedMember = hub.sourceRepo
+                                ? activeMembers.find((m) => m.dirName === hub.sourceRepo)
+                                : undefined;
+                              const override = matchedMember
+                                ? {
+                                    projectKey: matchedMember.memberProjectKey,
+                                    worktreeKey: matchedMember.memberWorktreeKey,
+                                  }
+                                : undefined;
+                              return (
+                                <Button
+                                  key={`${hub.sourceRepo ?? "local"}:${hub.id}`}
+                                  variant="outline"
+                                  onClick={() =>
+                                    void handleInspect(
+                                      hub.id,
+                                      "callers",
+                                      override,
+                                      "replace",
+                                    )
+                                  }
+                                  className="h-auto w-full min-w-0 flex-col items-stretch gap-0.5 overflow-hidden p-2.5 text-left font-normal"
+                                >
+                                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                                    <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-foreground">
+                                      {hub.name}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      {hub.sourceRepo ? (
+                                        <Badge
+                                          variant="secondary"
+                                          className="px-1.5 py-0 text-[10px]"
+                                        >
+                                          {hub.sourceRepo}
+                                        </Badge>
+                                      ) : null}
+                                      <Badge
+                                        variant="outline"
+                                        className="evolve-badge-info evolve-tabular border-0 px-1.5 py-0 text-[10px]"
+                                      >
+                                        {hub.callers} callers
+                                      </Badge>
+                                    </div>
+                                  </div>
+                                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                                    {hub.filePath}:{hub.startLine} · {hub.kind}
+                                  </div>
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+
+                        {overview.files.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-muted-foreground">
+                              符号密集文件 (Top Files)
+                            </div>
+                            {overview.files.slice(0, 6).map((f) => (
+                              <div
+                                key={`${f.sourceRepo ?? "local"}:${f.path}`}
+                                className="flex items-center justify-between gap-2 rounded border border-border/70 px-2.5 py-1.5 text-[11px]"
+                              >
+                                <span className="min-w-0 flex-1 truncate font-mono text-foreground/90">
+                                  {f.sourceRepo ? `[${f.sourceRepo}] ` : ""}
+                                  {f.path}
+                                </span>
+                                <span className="evolve-tabular shrink-0 text-[10px] text-muted-foreground">
+                                  {f.symbols} 符号
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <EmptyState
+                        icon="Code"
+                        message="构建索引后展示核心调用枢纽或搜索符号，点击任意结果直接查看源码与调用链。"
+                      />
+                    )
                   ) : (
                     hits.map((hit) => {
                       const active = currentSymbol?.symbol.id === hit.id;

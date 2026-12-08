@@ -4,6 +4,60 @@
  */
 
 import { experimental_copyToClipboard } from "@get-bb/plugin-sdk/app";
+import type { MemoryRecordKind, MemoryTier } from "../schemas/evolve.ts";
+
+export const MEMORY_TIER_META: Record<
+  MemoryTier,
+  {
+    readonly label: string;
+    readonly shortLabel: string;
+    readonly badgeClass: string;
+    readonly hint: string;
+  }
+> = {
+  hot: {
+    label: "核心 Hot",
+    shortLabel: "Hot",
+    badgeClass: "evolve-badge-warning border-0",
+    hint: "高活跃约束或常用决策，每回合优先直注",
+  },
+  fuzzy: {
+    label: "聚簇 Fuzzy",
+    shortLabel: "Fuzzy",
+    badgeClass: "evolve-badge-info border-0",
+    hint: "多条低频记忆折叠而成的主题概要节点，可按需钻取成员",
+  },
+  warm: {
+    label: "温层 Warm",
+    shortLabel: "Warm",
+    badgeClass: "border-border/80 bg-accent/40 text-foreground",
+    hint: "中等热度记忆，命中检索或得到正反馈后会晋升为 Hot",
+  },
+  deep: {
+    label: "深层 Deep",
+    shortLabel: "Deep",
+    badgeClass: "border-border/70 text-muted-foreground",
+    hint: "已折叠归属于 Fuzzy 聚簇的细节记忆；默认不占上下文预算",
+  },
+};
+
+export function getTierMeta(input?: {
+  readonly tier?: MemoryTier;
+  readonly recordKind?: MemoryRecordKind;
+}): {
+  readonly tier: MemoryTier;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly badgeClass: string;
+  readonly hint: string;
+} {
+  const tier: MemoryTier =
+    input?.tier ?? (input?.recordKind === "fuzzy" ? "fuzzy" : "hot");
+  return {
+    tier,
+    ...MEMORY_TIER_META[tier],
+  };
+}
 
 export const MEMORY_KIND_META: Record<
   string,

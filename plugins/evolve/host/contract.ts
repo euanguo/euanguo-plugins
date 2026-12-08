@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { codeNeighborSchema, codeSymbolHitSchema } from "../lib/schemas/evolve.ts";
+import {
+  codeNeighborSchema,
+  codeSymbolHitSchema,
+  codegraphOverviewSchema,
+} from "../lib/schemas/evolve.ts";
 import { defineRpcContract } from "../lib/schemas/rpc-contract.ts";
 
 export const hostWorktreeFactSchema = z.object({
@@ -164,6 +168,18 @@ export const evolveHostContract = defineRpcContract({
       }),
       neighbors: z.array(codeNeighborSchema),
     }),
+    experimental_retryable: true,
+  },
+  codegraphOverview: {
+    input: z.object({
+      projectKey: z.string(),
+      worktreeKey: z.string(),
+      hubLimit: z.number().int().min(1).max(30).optional(),
+      fileLimit: z.number().int().min(1).max(40).optional(),
+      edgeLimit: z.number().int().min(1).max(50).optional(),
+      pluginRootHint: z.string().optional(),
+    }),
+    output: codegraphOverviewSchema,
     experimental_retryable: true,
   },
   codegraphClean: {

@@ -336,6 +336,10 @@ export function EvolveSettingsSection() {
     ? [
         { key: "Wiki", ok: diagnostics.upstreamCapabilities.wiki },
         { key: "Memory", ok: diagnostics.upstreamCapabilities.memory },
+        {
+          key: "Consolidate",
+          ok: diagnostics.upstreamCapabilities.memoryConsolidate,
+        },
         { key: "KB", ok: diagnostics.upstreamCapabilities.kb },
         { key: "Closeout", ok: diagnostics.upstreamCapabilities.closeout },
         {
@@ -448,6 +452,42 @@ export function EvolveSettingsSection() {
               disabled={saving}
               onCheckedChange={(checked) =>
                 void patchSettings({ autoSettleLowRiskMemories: checked })
+              }
+            />
+          </SettingsRow>
+
+          <SettingsRow className="justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                Closeout 批量 Wiki 对齐（L1 降本提速）
+              </div>
+              <div className="text-xs text-muted-foreground">
+                提取候选后以批量模式（batchCompare）一次性对比外置 Wiki 相关/冲突条目，显著减少长对话收尾耗时与 Token 消耗
+              </div>
+            </div>
+            <Switch
+              checked={settings.batchCompareOnCloseout}
+              disabled={saving}
+              onCheckedChange={(checked) =>
+                void patchSettings({ batchCompareOnCloseout: checked })
+              }
+            />
+          </SettingsRow>
+
+          <SettingsRow className="justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                写入后自动轻量主题聚簇（零 LLM 成本）
+              </div>
+              <div className="text-xs text-muted-foreground">
+                写入或批准新记忆后按本地关键词与衰减热度自动归类 Topic，并在达到阈值时折叠旧记忆为 Fuzzy 聚簇（不调用额外模型）
+              </div>
+            </div>
+            <Switch
+              checked={settings.autoConsolidateOnWrite}
+              disabled={saving}
+              onCheckedChange={(checked) =>
+                void patchSettings({ autoConsolidateOnWrite: checked })
               }
             />
           </SettingsRow>

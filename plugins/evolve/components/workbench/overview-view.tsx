@@ -42,6 +42,7 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  getTierMeta,
   parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import type { EvolveSection } from "../../lib/ui/subpath.ts";
@@ -258,6 +259,47 @@ export function OverviewView({
           </Button>
         ))}
       </div>
+
+      {/* Tiered Memory & Topic Cluster Summary Strip */}
+      {(detail.episodicByTier && detail.episodicByTier.total > 0) ||
+      detail.topics.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              记忆分层:
+            </span>
+            {detail.episodicByTier
+              ? (["hot", "fuzzy", "warm", "deep"] as const).map((tierKey) => {
+                  const count = detail.episodicByTier?.[tierKey] ?? 0;
+                  const meta = getTierMeta({ tier: tierKey });
+                  return (
+                    <Badge
+                      key={tierKey}
+                      variant="outline"
+                      className={`evolve-tabular px-1.5 py-0 text-[10px] ${meta.badgeClass}`}
+                    >
+                      {meta.shortLabel} {count}
+                    </Badge>
+                  );
+                })
+              : null}
+            {detail.topics.slice(0, 4).map((t) => (
+              <Pill key={t.topic} variant="outline" size="sm">
+                #{t.topic} ({t.total})
+              </Pill>
+            ))}
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[11px]"
+            onClick={() => onNavigateSection("memory")}
+          >
+            管理分层与聚类
+            <Icon name="ArrowRight" className="ml-1 size-3" />
+          </Button>
+        </div>
+      ) : null}
 
       {/* Action-First Governance Attention Strip */}
       {governanceAlertsCount > 0 ? (

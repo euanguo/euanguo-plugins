@@ -11,9 +11,9 @@ Never create `.evolve/`, `wiki/`, `.codegraph/`, `AGENTS.md`, `skills/`, or `.gi
 
 ## Tools Available in Every Thread
 
-- `evolve_recall`: Search external project Memory (`MemoryStore`), `Wiki`, and sandboxed `CodeGraph`.
-- `evolve_record`: Record a decision, constraint, pitfall, preference, or fact into the external project store or Pending Candidates queue.
+- `evolve_recall`: Search external project Memory (supports `tier`, `topic`, `tag`, `withinFuzzyId` drill-down, `expandFuzzy`), list dynamic topic clusters (`action: "topics"`), or read full details with usage promotion (`action: "read"`), plus `Wiki` and `CodeGraph`.
+- `evolve_record`: Record a decision/constraint/pitfall/preference/fact (with auto/explicit `topic`, `tags`, `tier`), submit execution feedback (`action: "feedback"` to promote helpful warm/deep memories to `hot`), reclassify (`action: "reclassify"`), adjust tier (`action: "set_tier"`), or trigger tiered consolidation (`action: "consolidate"`).
 - `evolve_wiki`: Read, update, rebuild index, or lint the project's external Markdown Wiki.
 - `evolve_session`: Inspect or advance external `WorkflowStore` Topic Sessions and Runs pinned against the external private skills repository.
-- `evolve_code`: Inspect symbols, callers/callees, trace paths, or trigger sandboxed CodeGraph indexing/sync for the current worktree without modifying repository files.
-- `evolve_closeout`: Run closeout harvest on a thread to extract candidate learnings or retrospective signals into the external review queue.
+- `evolve_code`: Inspect symbols, callers/callees, architectural hub/hotspot overview (`action: "overview"`), or trigger sandboxed CodeGraph indexing/sync without modifying repository files.
+- `evolve_closeout`: Run closeout harvest (with optional batched Wiki compare) on a thread to extract candidate learnings or retrospective signals into the external review queue.

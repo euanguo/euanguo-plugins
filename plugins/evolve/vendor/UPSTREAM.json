@@ -1,7 +1,7 @@
 {
   "name": "self-evolving-workflow",
   "repository": "https://github.com/catlog22/self-evolving-workflow",
-  "version": "0.10.0",
-  "commit": "7145023f4e2b9d3b9ac409574fe4e29429c7a954",
+  "version": "0.12.0",
+  "commit": "4b6a56d20d1d892c3201321554a989bae83d47dc",
   "license": "MIT"
 }

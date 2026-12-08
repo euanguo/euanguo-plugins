@@ -6,11 +6,20 @@ import {
   captureRecordSchema,
   codeNeighborSchema,
   codeSymbolHitSchema,
+  codegraphOverviewSchema,
+  consolidateReportSchema,
+  consolidationModeSchema,
   effectiveInjectionPreviewSchema,
+  episodicByTierSchema,
   evolveSettingsSchema,
   knowledgeConflictSchema,
   knowledgeHealthSnapshotSchema,
+  memoryDetailSchema,
   memoryItemSchema,
+  memoryRecordKindSchema,
+  memoryTierPromotionEventSchema,
+  memoryTierSchema,
+  memoryTopicSummarySchema,
   projectActivationModeSchema,
   projectSummarySchema,
   ruleOverlaySchema,
@@ -55,6 +64,8 @@ export const evolveRpcContract = defineRpcContract({
       project: projectSummarySchema,
       worktrees: z.array(worktreeRecordSchema),
       memories: z.array(memoryItemSchema),
+      topics: z.array(memoryTopicSummarySchema).default([]),
+      episodicByTier: episodicByTierSchema.optional(),
       pendingCandidates: z.array(candidateItemSchema),
       resolvedCandidates: z.array(candidateItemSchema),
       wikiPages: z.array(wikiPageSummarySchema),
@@ -75,12 +86,53 @@ export const evolveRpcContract = defineRpcContract({
       query: z.string(),
       limit: z.number().int().min(1).max(100).optional(),
       type: z.string().optional(),
+      status: z
+        .enum(["active", "superseded", "archived", "all", "non_active"])
+        .optional(),
+      tier: memoryTierSchema.or(z.enum(["top", "all"])).optional(),
+      recordKind: memoryRecordKindSchema.or(z.literal("all")).optional(),
+      topic: z.string().optional(),
+      tag: z.string().optional(),
+      withinFuzzyId: z.string().optional(),
+      expandFuzzy: z.boolean().optional(),
     }),
     output: z.object({
       strategy: z.string(),
       results: z.array(memoryItemSchema),
     }),
     experimental_retryable: true,
+  },
+
+  getMemoryDetail: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string().min(1),
+      trackUsage: z.boolean().optional(),
+    }),
+    output: memoryDetailSchema.nullable(),
+    experimental_retryable: true,
+  },
+
+  listMemoryTopics: {
+    input: z.object({
+      projectKey: z.string(),
+    }),
+    output: z.object({
+      topics: z.array(memoryTopicSummarySchema),
+    }),
+    experimental_retryable: true,
+  },
+
+  consolidateMemories: {
+    input: z.object({
+      projectKey: z.string(),
+      mode: consolidationModeSchema.default("auto"),
+      dryRun: z.boolean().default(false),
+      forceFold: z.boolean().optional(),
+      upgradeExtractiveWithLlm: z.boolean().optional(),
+      minClusterSize: z.number().int().min(2).max(20).optional(),
+    }),
+    output: consolidateReportSchema,
   },
 
   addMemory: {
@@ -91,6 +143,9 @@ export const evolveRpcContract = defineRpcContract({
       priority: z.number().int().min(1).max(10).default(7),
       scene: z.string().default("manual"),
       session: z.string().optional(),
+      topic: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+      tier: memoryTierSchema.optional(),
     }),
     output: z.object({
       record: memoryItemSchema,
@@ -116,8 +171,55 @@ export const evolveRpcContract = defineRpcContract({
       type: z.string().min(1).optional(),
       priority: z.number().int().min(1).max(10).optional(),
       status: z.enum(["active", "archived"]).optional(),
+      topic: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+      tier: memoryTierSchema.optional(),
     }),
     output: z.object({
+      record: memoryItemSchema.nullable(),
+    }),
+  },
+
+  updateMemoryClassification: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string().min(1),
+      topic: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+    }),
+    output: z.object({
+      record: memoryItemSchema.nullable(),
+    }),
+  },
+
+  setMemoryTier: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string().min(1),
+      tier: memoryTierSchema,
+      cooldownDays: z.number().int().min(0).max(365).optional(),
+    }),
+    output: z.object({
+      record: memoryItemSchema.nullable(),
+    }),
+  },
+
+  recordMemoryFeedback: {
+    input: z.object({
+      projectKey: z.string(),
+      id: z.string().min(1),
+      outcome: z.enum([
+        "adopted",
+        "helpful",
+        "ineffective",
+        "not_applicable",
+        "conflict",
+      ]),
+      evidence: z.array(z.string()).optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      promotion: memoryTierPromotionEventSchema.nullable(),
       record: memoryItemSchema.nullable(),
     }),
   },
@@ -368,6 +470,11 @@ export const evolveRpcContract = defineRpcContract({
       query: z.string().min(1),
       worktreeKey: z.string().nullable().optional(),
       limit: z.number().int().min(1).max(20).default(8),
+      tier: memoryTierSchema.or(z.enum(["top", "all"])).optional(),
+      topic: z.string().optional(),
+      tag: z.string().optional(),
+      withinFuzzyId: z.string().optional(),
+      expandFuzzy: z.boolean().default(true),
     }),
     output: z.object({
       memories: z.array(memoryItemSchema),
@@ -416,6 +523,18 @@ export const evolveRpcContract = defineRpcContract({
       symbol: codeSymbolHitSchema.extend({ content: z.string() }),
       neighbors: z.array(codeNeighborSchema),
     }),
+    experimental_retryable: true,
+  },
+
+  getCodegraphOverview: {
+    input: z.object({
+      projectKey: z.string(),
+      worktreeKey: z.string().optional(),
+      hubLimit: z.number().int().min(1).max(30).optional(),
+      fileLimit: z.number().int().min(1).max(40).optional(),
+      edgeLimit: z.number().int().min(1).max(50).optional(),
+    }),
+    output: codegraphOverviewSchema,
     experimental_retryable: true,
   },
 

@@ -895,13 +895,25 @@ export function EvolveWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           }}
                           className="h-auto w-full min-w-0 flex-col items-start gap-0.5 overflow-hidden rounded-md border border-border/70 px-2.5 py-2 text-left font-normal"
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <Badge
                               variant="outline"
                               className={`px-1.5 py-0 text-[10px] ${getKindMeta(m.type).badgeClass}`}
                             >
                               {getKindMeta(m.type).shortLabel}
                             </Badge>
+                            {m.tier ? (
+                              <Pill variant="outline" size="sm">
+                                {m.recordKind === "fuzzy"
+                                  ? `Fuzzy · ${m.fuzzyMemberCount ?? 0}`
+                                  : m.tier}
+                              </Pill>
+                            ) : null}
+                            {m.topic ? (
+                              <Pill variant="outline" size="sm">
+                                #{m.topic}
+                              </Pill>
+                            ) : null}
                             <Pill variant="secondary" size="sm">
                               P{m.priority}
                             </Pill>

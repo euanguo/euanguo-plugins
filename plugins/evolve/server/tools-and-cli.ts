@@ -231,10 +231,27 @@ export function registerEvolveToolsAndCli(
   bb.agents.registerTool({
     name: "evolve_recall",
     description:
-      "Search Evolve's zero-intrusion external project knowledge: MemoryStore, Markdown Wiki, Rule Overlays, and optionally sandboxed CodeGraph symbols. In multi-repo workspaces, defaults to federated search across the workspace and active member repos; pass `repo` to scope.",
+      "Search Evolve's zero-intrusion external project knowledge: tiered MemoryStore (hot/warm/fuzzy/deep), Markdown Wiki, Rule Overlays, and sandboxed CodeGraph symbols. Supports reading a specific memory (tracking usage & promoting tiers), listing active topic clusters, and drilling into a fuzzy cluster via withinFuzzyId.",
     parameters: z.object({
-      query: z.string().describe("Search query text or concept"),
+      action: z.enum(["search", "read", "topics"]).default("search"),
+      query: z.string().default("").describe("Search query text or concept (optional when listing topics or filtering by tier/topic/tag/withinFuzzyId)"),
+      memoryId: z.string().optional().describe("Memory ID to inspect when action='read'"),
       scope: z.enum(["all", "memory", "wiki", "code"]).default("all"),
+      tier: z
+        .enum(["hot", "warm", "fuzzy", "deep", "top", "all"])
+        .optional()
+        .describe("Optional MemoryStore tier filter ('top' omits deep folded details)"),
+      recordKind: z.enum(["atomic", "fuzzy", "all"]).optional(),
+      topic: z.string().optional().describe("Filter memories by topic cluster name"),
+      tag: z.string().optional().describe("Filter memories by tag"),
+      withinFuzzyId: z
+        .string()
+        .optional()
+        .describe("Drill down into atomic members folded under this fuzzy cluster ID"),
+      expandFuzzy: z
+        .boolean()
+        .default(true)
+        .describe("Attach matching atomic members under returned fuzzy clusters"),
       limit: z.number().int().min(1).max(30).default(10),
       repo: z
         .string()
@@ -251,6 +268,89 @@ export function registerEvolveToolsAndCli(
         const upstream = await service.getUpstream();
         const selection = resolveRepoSelection(resolved, params.repo, "all");
 
+        if (params.action === "topics") {
+          if (selection.mode === "member") {
+            const topics = await service.listMemoryTopics(
+              selection.member.memberProjectKey,
+            );
+            return textResult({
+              projectKey: selection.member.memberProjectKey,
+              sourceRepo: selection.member.dirName,
+              topics,
+            });
+          }
+          if (selection.mode === "workspace") {
+            const topics = await service.listMemoryTopics(resolved.projectKey);
+            return textResult({
+              projectKey: resolved.projectKey,
+              sourceRepo: "workspace",
+              topics,
+            });
+          }
+          const activeMembers = resolved.members.filter(
+            (m) => m.enabled && m.effectiveRole !== "muted",
+          );
+          const allTopics = await Promise.all([
+            service.listMemoryTopics(resolved.projectKey).then((topics) =>
+              topics.map((t) => ({ ...t, sourceRepo: "workspace" })),
+            ),
+            ...activeMembers.map((m) =>
+              service.listMemoryTopics(m.memberProjectKey).then((topics) =>
+                topics.map((t) => ({ ...t, sourceRepo: m.dirName })),
+              ),
+            ),
+          ]);
+          return textResult({
+            projectKey: resolved.projectKey,
+            topics: allTopics.flat(),
+          });
+        }
+
+        if (params.action === "read") {
+          const targetId = params.memoryId?.trim() || params.query.trim();
+          if (!targetId) {
+            return textResult("memoryId or query is required when action='read'", true);
+          }
+          const candidateKeys =
+            selection.mode === "member"
+              ? [selection.member.memberProjectKey]
+              : selection.mode === "workspace"
+                ? [resolved.projectKey]
+                : [
+                    resolved.projectKey,
+                    ...resolved.members
+                      .filter((m) => m.enabled && m.effectiveRole !== "muted")
+                      .map((m) => m.memberProjectKey),
+                  ];
+          for (const key of candidateKeys) {
+            const detail = await service.getMemoryDetail({
+              projectKey: key,
+              id: targetId,
+              trackUsage: true,
+            });
+            if (detail) {
+              return textResult({ projectKey: key, detail });
+            }
+          }
+          return textResult(`Memory "${targetId}" not found`, true);
+        }
+
+        const hasMemoryScopeFilter = Boolean(
+          params.tier ||
+            params.recordKind ||
+            params.topic?.trim() ||
+            params.tag?.trim() ||
+            params.withinFuzzyId?.trim(),
+        );
+        const includeWiki =
+          (params.scope === "all" || params.scope === "wiki") &&
+          !hasMemoryScopeFilter &&
+          params.query.trim().length > 0;
+        const includeCode =
+          (params.scope === "code" ||
+            (params.scope === "all" && !hasMemoryScopeFilter)) &&
+          params.query.trim().length > 0;
+
         const queryOneTarget = async (target: {
           readonly projectKey: string;
           readonly evolveRoot: string;
@@ -266,6 +366,14 @@ export function registerEvolveToolsAndCli(
                     projectKey: target.projectKey,
                     query: params.query,
                     limit: params.limit,
+                    ...(params.tier ? { tier: params.tier } : {}),
+                    ...(params.recordKind ? { recordKind: params.recordKind } : {}),
+                    ...(params.topic ? { topic: params.topic } : {}),
+                    ...(params.tag ? { tag: params.tag } : {}),
+                    ...(params.withinFuzzyId
+                      ? { withinFuzzyId: params.withinFuzzyId }
+                      : {}),
+                    expandFuzzy: params.expandFuzzy,
                     skipTelemetry: true,
                   })
                 ).results.map((m) => ({
@@ -284,7 +392,7 @@ export function registerEvolveToolsAndCli(
             sourceRepo: string;
             sourceProjectKey: string;
           }> = [];
-          if ((params.scope === "all" || params.scope === "wiki") && upstream) {
+          if (includeWiki && upstream) {
             const wiki = new upstream.wiki.Wiki(target.evolveRoot);
             if (wiki.hasWiki()) {
               const res = wiki.search(params.query, { limit: params.limit });
@@ -356,7 +464,7 @@ export function registerEvolveToolsAndCli(
             role: "primary",
           });
           const codeHits =
-            (params.scope === "all" || params.scope === "code") &&
+            includeCode &&
             resolved.topology !== "composite-workspace" &&
             resolved.worktreeKey
               ? await service.searchCodegraph({
@@ -392,7 +500,7 @@ export function registerEvolveToolsAndCli(
             role: member.effectiveRole,
           });
           const codeHits =
-            params.scope === "all" || params.scope === "code"
+            includeCode
               ? await service.searchCodegraph({
                   projectKey: member.memberProjectKey,
                   worktreeKey: member.memberWorktreeKey,
@@ -438,7 +546,7 @@ export function registerEvolveToolsAndCli(
 
         const [perTargetResults, federatedCodeHits] = await Promise.all([
           Promise.all(targets.map((t) => queryOneTarget(t))),
-          params.scope === "all" || params.scope === "code"
+          includeCode
             ? service.searchCodegraph({
                 projectKey: resolved.projectKey,
                 query: params.query,
@@ -482,15 +590,32 @@ export function registerEvolveToolsAndCli(
   bb.agents.registerTool({
     name: "evolve_record",
     description:
-      "Record a decision, constraint, pitfall, preference, or fact into BB Evolve's external project store without touching business repository files.",
+      "Record a decision/constraint/pitfall/preference/fact, submit outcome feedback on an existing memory (promoting warm/deep -> hot on adoption/helpfulness), reclassify topic/tags, adjust tier, or run tiered memory consolidation.",
     parameters: z.object({
-      content: z.string().min(1),
+      action: z
+        .enum(["record", "feedback", "consolidate", "reclassify", "set_tier"])
+        .default("record"),
+      content: z.string().optional(),
       kind: z
         .enum(["constraint", "decision", "pitfall", "preference", "fact"])
         .default("decision"),
       title: z.string().optional(),
       priority: z.number().int().min(1).max(10).default(7),
       mode: z.enum(["direct", "candidate"]).default("direct"),
+      topic: z.string().optional(),
+      tags: z.array(z.string()).optional(),
+      tier: z.enum(["hot", "warm", "fuzzy", "deep"]).optional(),
+      memoryId: z
+        .string()
+        .optional()
+        .describe("Target memory ID for feedback, reclassify, or set_tier"),
+      outcome: z
+        .enum(["adopted", "helpful", "ineffective", "not_applicable", "conflict"])
+        .optional()
+        .describe("Outcome when action='feedback'"),
+      evidence: z.array(z.string()).optional(),
+      consolidateMode: z.enum(["auto", "extractive", "llm"]).default("auto"),
+      dryRun: z.boolean().default(false),
       repo: z
         .string()
         .optional()
@@ -505,6 +630,75 @@ export function registerEvolveToolsAndCli(
         );
         const selection = resolveRepoSelection(resolved, params.repo, "workspace");
         const target = assertWritableTarget(selection);
+
+        if (params.action === "feedback") {
+          if (!params.memoryId || !params.outcome) {
+            return textResult(
+              "memoryId and outcome are required when action='feedback'",
+              true,
+            );
+          }
+          const res = await service.recordMemoryFeedback({
+            projectKey: target.projectKey,
+            id: params.memoryId,
+            outcome: params.outcome,
+            evidence: params.evidence,
+          });
+          return textResult({
+            targetRepo: target.targetName,
+            ...res,
+          });
+        }
+
+        if (params.action === "consolidate") {
+          const report = await service.consolidateMemories({
+            projectKey: target.projectKey,
+            mode: params.consolidateMode,
+            dryRun: params.dryRun,
+          });
+          return textResult({
+            targetRepo: target.targetName,
+            report,
+          });
+        }
+
+        if (params.action === "reclassify") {
+          if (!params.memoryId) {
+            return textResult("memoryId is required when action='reclassify'", true);
+          }
+          const updated = await service.updateMemoryClassification({
+            projectKey: target.projectKey,
+            id: params.memoryId,
+            topic: params.topic,
+            tags: params.tags,
+          });
+          return textResult({
+            targetRepo: target.targetName,
+            record: updated,
+          });
+        }
+
+        if (params.action === "set_tier") {
+          if (!params.memoryId || !params.tier) {
+            return textResult(
+              "memoryId and tier are required when action='set_tier'",
+              true,
+            );
+          }
+          const updated = await service.setMemoryTier({
+            projectKey: target.projectKey,
+            id: params.memoryId,
+            tier: params.tier,
+          });
+          return textResult({
+            targetRepo: target.targetName,
+            record: updated,
+          });
+        }
+
+        if (!params.content?.trim()) {
+          return textResult("content is required when action='record'", true);
+        }
 
         if (params.mode === "candidate") {
           const cand = {
@@ -543,6 +737,9 @@ export function registerEvolveToolsAndCli(
           priority: params.priority,
           scene: "agent-tool",
           session: ctx.threadId,
+          ...(params.topic ? { topic: params.topic } : {}),
+          ...(params.tags?.length ? { tags: params.tags } : {}),
+          ...(params.tier ? { tier: params.tier } : {}),
         });
         return textResult({
           recordedAs: "external_memory",
@@ -779,9 +976,9 @@ export function registerEvolveToolsAndCli(
   bb.agents.registerTool({
     name: "evolve_code",
     description:
-      "Inspect CodeGraph symbols, callers/callees, or trigger external symlink-sandbox CodeGraph indexing without writing inside the business repo. In multi-repo workspaces, defaults to federated search/indexing across active member repos; pass `repo` to scope.",
+      "Inspect CodeGraph symbols, callers/callees, architecture overview hubs, or trigger external symlink-sandbox CodeGraph indexing without writing inside the business repo. In multi-repo workspaces, defaults to federated search/indexing across active member repos; pass `repo` to scope.",
     parameters: z.object({
-      action: z.enum(["search", "neighbors", "index"]),
+      action: z.enum(["search", "neighbors", "overview", "index"]),
       query: z.string().optional(),
       symbolId: z.string().optional(),
       direction: z.enum(["callers", "callees"]).default("callees"),
@@ -838,6 +1035,20 @@ export function registerEvolveToolsAndCli(
               mode: params.mode,
             });
             return textResult(res);
+          }
+
+          if (params.action === "overview") {
+            if (explicitMember) {
+              const ov = await service.getCodegraphOverview({
+                projectKey: explicitMember.memberProjectKey,
+                worktreeKey: explicitMember.memberWorktreeKey,
+              });
+              return textResult({ ...ov, sourceRepo: explicitMember.dirName });
+            }
+            const ov = await service.getCodegraphOverview({
+              projectKey: resolved.projectKey,
+            });
+            return textResult(ov);
           }
 
           if (params.action === "neighbors") {
@@ -915,6 +1126,13 @@ export function registerEvolveToolsAndCli(
           });
           return textResult(res);
         }
+        if (params.action === "overview") {
+          const ov = await service.getCodegraphOverview({
+            projectKey: resolved.projectKey,
+            worktreeKey: resolved.worktreeKey,
+          });
+          return textResult(ov);
+        }
         if (params.action === "neighbors") {
           if (!params.symbolId) {
             return textResult("symbolId is required for neighbors", true);
@@ -991,8 +1209,18 @@ export function registerEvolveToolsAndCli(
       },
       {
         name: "recall",
-        summary: "Search external project memory (`bb evolve recall <projectKey> <query>`)",
-        usage: "bb evolve recall <projectKey> <query>",
+        summary: "Search external project memory (`bb evolve recall <projectKey> <query> [--tier <tier>] [--topic <topic>] [--fuzzy <id>]`)",
+        usage: "bb evolve recall <projectKey> [query] [--tier hot|warm|fuzzy|deep|top|all] [--topic <name>] [--fuzzy <id>] [--json]",
+      },
+      {
+        name: "topics",
+        summary: "List dynamic memory topic clusters (`bb evolve topics <projectKey>`)",
+        usage: "bb evolve topics <projectKey> [--json]",
+      },
+      {
+        name: "consolidate",
+        summary: "Consolidate episodic memories into fuzzy topic clusters (`bb evolve consolidate <projectKey> [--mode auto|extractive|llm] [--dry-run] [--force-fold]`)",
+        usage: "bb evolve consolidate <projectKey> [--mode auto|extractive|llm] [--dry-run] [--force-fold] [--json]",
       },
       {
         name: "enable",
@@ -1094,19 +1322,108 @@ export function registerEvolveToolsAndCli(
       }
 
       if (sub === "recall") {
-        const projectKey = argv[1];
-        const query = argv.slice(2).filter((t) => t !== "--json").join(" ");
-        if (!projectKey || !query) {
+        const rest = argv.slice(1);
+        const takeFlag = (flag: string): string | undefined => {
+          const idx = rest.indexOf(flag);
+          if (idx >= 0 && rest[idx + 1]) {
+            const val = rest[idx + 1];
+            rest.splice(idx, 2);
+            return val;
+          }
+          return undefined;
+        };
+        const tierRaw = takeFlag("--tier") as
+          | "hot"
+          | "warm"
+          | "fuzzy"
+          | "deep"
+          | "top"
+          | "all"
+          | undefined;
+        const topic = takeFlag("--topic");
+        const withinFuzzyId = takeFlag("--fuzzy");
+        const cleanArgs = rest.filter((t) => t !== "--json");
+        const projectKey = cleanArgs[0];
+        const query = cleanArgs.slice(1).join(" ");
+        if (!projectKey || (!query && !tierRaw && !topic && !withinFuzzyId)) {
           return {
             exitCode: 1,
             stdout: "",
-            stderr: "Usage: bb evolve recall <projectKey> <query>",
+            stderr:
+              "Usage: bb evolve recall <projectKey> [query] [--tier hot|warm|fuzzy|deep|top|all] [--topic <topic>] [--fuzzy <id>]",
           };
         }
-        const res = await service.searchMemory({ projectKey, query, limit: 10 });
+        const res = await service.searchMemory({
+          projectKey,
+          query,
+          limit: 20,
+          ...(tierRaw ? { tier: tierRaw } : {}),
+          ...(topic ? { topic } : {}),
+          ...(withinFuzzyId ? { withinFuzzyId } : {}),
+          expandFuzzy: true,
+        });
         return {
           exitCode: 0,
           stdout: JSON.stringify(res, null, 2),
+          stderr: "",
+        };
+      }
+
+      if (sub === "topics") {
+        const projectKey = argv.slice(1).find((t) => t !== "--json");
+        if (!projectKey) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "Usage: bb evolve topics <projectKey>",
+          };
+        }
+        const topics = await service.listMemoryTopics(projectKey);
+        return {
+          exitCode: 0,
+          stdout: asJson
+            ? JSON.stringify(topics, null, 2)
+            : topics
+                .map(
+                  (t) =>
+                    `${t.topic} (total=${t.total}, hot=${t.hot}, warm=${t.warm}, fuzzy=${t.fuzzy}, deep=${t.deep})`,
+                )
+                .join("\n") || "(no topics yet)",
+          stderr: "",
+        };
+      }
+
+      if (sub === "consolidate") {
+        const rest = argv.slice(1);
+        const modeIdx = rest.indexOf("--mode");
+        const rawMode =
+          modeIdx >= 0 && rest[modeIdx + 1] ? rest[modeIdx + 1] : "auto";
+        const mode =
+          rawMode === "extractive" || rawMode === "llm" ? rawMode : "auto";
+        const dryRun = rest.includes("--dry-run");
+        const forceFold = rest.includes("--force-fold");
+        const projectKey = rest.find(
+          (t, idx) =>
+            !t.startsWith("--") &&
+            (modeIdx < 0 || idx !== modeIdx + 1),
+        );
+        if (!projectKey) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr:
+              "Usage: bb evolve consolidate <projectKey> [--mode auto|extractive|llm] [--dry-run] [--force-fold]",
+          };
+        }
+        const report = await service.consolidateMemories({
+          projectKey,
+          mode,
+          dryRun,
+          forceFold,
+        });
+        return {
+          exitCode: 0,
+          stdout: asJson ? JSON.stringify(report, null, 2) : report.compactSummary,
           stderr: "",
         };
       }

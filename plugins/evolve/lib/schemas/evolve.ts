@@ -68,6 +68,46 @@ export const workspaceMemberRecordSchema = z.object({
 });
 export type WorkspaceMemberRecord = z.infer<typeof workspaceMemberRecordSchema>;
 
+export const memoryTierSchema = z.enum(["hot", "warm", "fuzzy", "deep"]);
+export type MemoryTier = z.infer<typeof memoryTierSchema>;
+
+export const memoryRecordKindSchema = z.enum(["atomic", "fuzzy"]);
+export type MemoryRecordKind = z.infer<typeof memoryRecordKindSchema>;
+
+export const memorySynthesisModeSchema = z.enum(["extractive", "llm"]);
+export type MemorySynthesisMode = z.infer<typeof memorySynthesisModeSchema>;
+
+export const memoryFuzzyMemberStateSchema = z.enum([
+  "folded",
+  "promoted",
+  "detached",
+]);
+export type MemoryFuzzyMemberState = z.infer<typeof memoryFuzzyMemberStateSchema>;
+
+export const episodicByTierSchema = z.object({
+  total: z.number().int().nonnegative().default(0),
+  hot: z.number().int().nonnegative().default(0),
+  warm: z.number().int().nonnegative().default(0),
+  fuzzy: z.number().int().nonnegative().default(0),
+  deep: z.number().int().nonnegative().default(0),
+  stale: z.number().int().nonnegative().default(0),
+  superseded: z.number().int().nonnegative().default(0),
+  bloated: z.number().int().nonnegative().default(0),
+});
+export type EpisodicByTierDto = z.infer<typeof episodicByTierSchema>;
+
+export const memoryTopicSummarySchema = z.object({
+  topic: z.string(),
+  total: z.number().int().nonnegative(),
+  hot: z.number().int().nonnegative(),
+  warm: z.number().int().nonnegative(),
+  fuzzy: z.number().int().nonnegative(),
+  deep: z.number().int().nonnegative(),
+  keywords: z.array(z.string()),
+  fuzzyIds: z.array(z.string()),
+});
+export type MemoryTopicSummaryDto = z.infer<typeof memoryTopicSummarySchema>;
+
 export const projectSummarySchema = z.object({
   projectKey: z.string(),
   displayName: z.string(),
@@ -79,6 +119,8 @@ export const projectSummarySchema = z.object({
   commonDir: z.string().nullable(),
   evolveRoot: z.string(),
   memoryCount: z.number().int().nonnegative(),
+  topicsCount: z.number().int().nonnegative().default(0),
+  episodicByTier: episodicByTierSchema.optional(),
   wikiCount: z.number().int().nonnegative(),
   overlayCount: z.number().int().nonnegative(),
   activeOverlayCount: z.number().int().nonnegative(),
@@ -93,7 +135,7 @@ export const projectSummarySchema = z.object({
 });
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 
-export const memoryItemSchema = z.object({
+const memoryItemCoreFields = {
   id: z.string(),
   content: z.string(),
   type: z.string(),
@@ -101,13 +143,166 @@ export const memoryItemSchema = z.object({
   session: z.string(),
   priority: z.number(),
   status: z.enum(["active", "superseded", "archived"]),
+  tier: memoryTierSchema.optional(),
+  recordKind: memoryRecordKindSchema.optional(),
+  topic: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  synthesisMode: memorySynthesisModeSchema.optional(),
+  tierUpdatedAt: z.string().optional(),
+  cooldownUntil: z.string().optional(),
+  fuzzyMemberCount: z.number().int().nonnegative().optional(),
+  fuzzyTotalMemberCount: z.number().int().nonnegative().optional(),
+  parentFuzzyIds: z.array(z.string()).optional(),
+  exactValues: z.array(z.string()).optional(),
+  supersededBy: z.string().optional(),
   sourceMessageIds: z.array(z.string()),
   createdAt: z.string(),
   updatedAt: z.string(),
   version: z.number(),
   score: z.number().optional(),
+};
+
+export const memoryItemCompactSchema = z.object(memoryItemCoreFields);
+
+export const memoryFuzzyMemberSchema = z.object({
+  fuzzyId: z.string(),
+  memberId: z.string(),
+  state: memoryFuzzyMemberStateSchema,
+  addedAt: z.string(),
+  promotedAt: z.string().optional(),
+  member: memoryItemCompactSchema.optional(),
+});
+export type MemoryFuzzyMemberDto = z.infer<typeof memoryFuzzyMemberSchema>;
+
+export const memoryItemSchema = memoryItemCompactSchema.extend({
+  expandedMembers: z
+    .array(memoryItemCompactSchema.extend({ score: z.number() }))
+    .optional(),
 });
 export type MemoryItemDto = z.infer<typeof memoryItemSchema>;
+
+export const memoryTierPromotionEventSchema = z.object({
+  id: z.string(),
+  fromTier: memoryTierSchema,
+  toTier: memoryTierSchema,
+  reason: z.enum(["read", "feedback"]),
+  parentFuzzyIds: z.array(z.string()),
+  archivedFuzzyIds: z.array(z.string()),
+  releasedMemberIds: z.array(z.string()),
+});
+export type MemoryTierPromotionEventDto = z.infer<
+  typeof memoryTierPromotionEventSchema
+>;
+
+export const memoryUsageSummarySchema = z.object({
+  searchHits: z.number().int().nonnegative().default(0),
+  readCount: z.number().int().nonnegative(),
+  helpfulCount: z.number().int().nonnegative(),
+  ineffectiveCount: z.number().int().nonnegative(),
+  conflictCount: z.number().int().nonnegative(),
+  lastReadAt: z.string().nullable().default(null),
+  lastFeedbackAt: z.string().nullable().default(null),
+});
+export type MemoryUsageSummaryDto = z.infer<typeof memoryUsageSummarySchema>;
+
+export const memorySourceItemSchema = z.object({
+  id: z.string(),
+  content: z.string(),
+  role: z.string().optional(),
+  timestamp: z.union([z.string(), z.number()]).optional(),
+  session: z.string().optional(),
+});
+export type MemorySourceItemDto = z.infer<typeof memorySourceItemSchema>;
+
+export const memoryHistoryItemSchema = z.object({
+  id: z.string(),
+  version: z.number(),
+  content: z.string(),
+  type: z.string(),
+  scene: z.string(),
+  session: z.string(),
+  priority: z.number(),
+  updatedAt: z.string(),
+  archivedAt: z.string(),
+  reason: z.enum(["update", "delete"]),
+});
+export type MemoryHistoryItemDto = z.infer<typeof memoryHistoryItemSchema>;
+
+export const knowledgeLineageEdgeSchema = z.object({
+  id: z.string(),
+  fromId: z.string(),
+  fromKind: z.enum(["memory", "wiki"]),
+  toId: z.string(),
+  toKind: z.enum(["memory", "wiki"]),
+  relation: z.string(),
+  scope: z.enum(["project", "global"]),
+  rationale: z.string().nullable().optional(),
+  createdAt: z.string(),
+});
+export type KnowledgeLineageEdgeDto = z.infer<typeof knowledgeLineageEdgeSchema>;
+
+export const memoryDetailSchema = z.object({
+  record: memoryItemSchema,
+  fuzzyMembers: z.array(memoryFuzzyMemberSchema).default([]),
+  parents: z.array(memoryItemCompactSchema).default([]),
+  usage: memoryUsageSummarySchema.nullable().default(null),
+  history: z.array(memoryHistoryItemSchema).default([]),
+  sources: z.array(memorySourceItemSchema).default([]),
+  lineage: z.object({
+    consolidates: z.array(knowledgeLineageEdgeSchema).default([]),
+    consolidatedInto: z.array(knowledgeLineageEdgeSchema).default([]),
+    tierPromotions: z.array(knowledgeLineageEdgeSchema).default([]),
+    supersedes: z.array(knowledgeLineageEdgeSchema).default([]),
+    supersededBy: z.array(knowledgeLineageEdgeSchema).default([]),
+  }),
+  promotion: memoryTierPromotionEventSchema.nullable().default(null),
+});
+export type MemoryDetailDto = z.infer<typeof memoryDetailSchema>;
+
+export const consolidationModeSchema = z.enum(["auto", "extractive", "llm"]);
+export type ConsolidationMode = z.infer<typeof consolidationModeSchema>;
+
+export const consolidateActionSchema = z.object({
+  action: z.enum(["create", "absorb", "upgrade_llm"]),
+  fuzzyId: z.string(),
+  topic: z.string(),
+  tags: z.array(z.string()),
+  synthesisMode: memorySynthesisModeSchema,
+  memberIds: z.array(z.string()),
+  addedMemberIds: z.array(z.string()),
+  summaryPreview: z.string(),
+  fallbackReason: z.string().optional(),
+});
+
+export const consolidateReportSchema = z.object({
+  mode: consolidationModeSchema,
+  effectiveMode: z.enum(["extractive", "llm", "mixed"]),
+  dryRun: z.boolean(),
+  generatedAt: z.string(),
+  compactSummary: z.string(),
+  summary: z.object({
+    scannedAtomic: z.number().int().nonnegative(),
+    classifiedUpdated: z.number().int().nonnegative(),
+    demotedToWarm: z.number().int().nonnegative(),
+    foldCandidates: z.number().int().nonnegative(),
+    skippedConflicts: z.number().int().nonnegative(),
+    fuzzyCreated: z.number().int().nonnegative(),
+    fuzzyUpdated: z.number().int().nonnegative(),
+    fuzzyUpgradedLlm: z.number().int().nonnegative(),
+    membersFolded: z.number().int().nonnegative(),
+    multiAssignedMembers: z.number().int().nonnegative(),
+  }),
+  actions: z.array(consolidateActionSchema),
+  demotedIds: z.array(z.string()),
+  skippedConflictIds: z.array(z.string()),
+  llmConflictsDetected: z.array(
+    z.object({
+      fuzzyTopic: z.string(),
+      memberIds: z.array(z.string()),
+    }),
+  ),
+});
+export type ConsolidateReportDto = z.infer<typeof consolidateReportSchema>;
 
 export const candidateKindSchema = z.enum([
   "constraint",
@@ -237,6 +432,11 @@ export const knowledgeHealthSnapshotSchema = z.object({
     p2: z.number().int().nonnegative(),
     wikiActive: z.number().int().nonnegative(),
     episodicActive: z.number().int().nonnegative(),
+    episodicTotal: z.number().int().nonnegative().default(0),
+    episodicHot: z.number().int().nonnegative().default(0),
+    episodicWarm: z.number().int().nonnegative().default(0),
+    episodicFuzzy: z.number().int().nonnegative().default(0),
+    episodicDeep: z.number().int().nonnegative().default(0),
   }),
   topQueries: z.array(
     z.object({
@@ -361,6 +561,51 @@ export const codeNeighborSchema = z.object({
 });
 export type CodeNeighborDto = z.infer<typeof codeNeighborSchema>;
 
+export const codegraphOverviewSchema = z.object({
+  indexed: z.boolean(),
+  stats: z.object({
+    files: z.number().int().nonnegative(),
+    symbols: z.number().int().nonnegative(),
+    edges: z.number().int().nonnegative(),
+  }),
+  kindCounts: z.array(
+    z.object({
+      kind: z.string(),
+      count: z.number().int().nonnegative(),
+    }),
+  ),
+  hubs: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      qualifiedName: z.string(),
+      kind: z.string(),
+      filePath: z.string(),
+      startLine: z.number().int(),
+      endLine: z.number().int(),
+      callers: z.number().int().nonnegative(),
+      sourceRepo: z.string().optional(),
+      sourceWorktreeKey: z.string().optional(),
+    }),
+  ),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      language: z.string(),
+      symbols: z.number().int().nonnegative(),
+      sourceRepo: z.string().optional(),
+    }),
+  ),
+  fileEdges: z.array(
+    z.object({
+      from: z.string(),
+      to: z.string(),
+      weight: z.number().int().nonnegative(),
+    }),
+  ),
+});
+export type CodeGraphOverviewDto = z.infer<typeof codegraphOverviewSchema>;
+
 export const captureRecordSchema = z.object({
   id: z.string(),
   projectKey: z.string(),
@@ -378,6 +623,7 @@ export type CaptureRecordDto = z.infer<typeof captureRecordSchema>;
 
 export const upstreamCapabilitiesSchema = z.object({
   memory: z.boolean(),
+  memoryConsolidate: z.boolean().default(false),
   wiki: z.boolean(),
   kb: z.boolean(),
   closeout: z.boolean(),
@@ -430,6 +676,8 @@ export const evolveSettingsSchema = z.object({
   closeoutTriggerPolicy: closeoutTriggerPolicySchema.default("terminal_only"),
   autoCaptureOnIdle: z.boolean().default(false),
   autoSettleLowRiskMemories: z.boolean().default(false),
+  batchCompareOnCloseout: z.boolean().default(true),
+  autoConsolidateOnWrite: z.boolean().default(true),
   maxCandidatesPerCloseout: z.number().int().min(1).max(15).default(5),
   contextBudgetChars: z.number().int().min(1000).max(28000),
   maxInjectedMemories: z.number().int().min(1).max(30),

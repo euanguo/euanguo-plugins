@@ -39,6 +39,7 @@ import {
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  getTierMeta,
   parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import { EVOLVE_PANEL_PATH, formatEvolveSubPath } from "../../lib/ui/subpath.ts";
@@ -74,8 +75,12 @@ export function EvolveThreadTab({
 
   const [quickTarget, setQuickTarget] = useState<"memory" | "overlay">("memory");
   const [quickKind, setQuickKind] = useState("constraint");
+  const [quickTopic, setQuickTopic] = useState("");
   const [quickTitle, setQuickTitle] = useState("");
   const [quickNote, setQuickNote] = useState("");
+  const [expandedFuzzyMembers, setExpandedFuzzyMembers] = useState<
+    Record<string, MemoryItemDto[]>
+  >({});
   const [showAllHighlights, setShowAllHighlights] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -193,12 +198,14 @@ export function EvolveThreadTab({
             quickKind === "constraint" || quickKind === "pitfall" ? 9 : 7,
           scene: "thread-tab",
           session: threadId,
+          ...(quickTopic.trim() ? { topic: quickTopic.trim() } : {}),
         });
         setStatusNote({
           tone: "ok",
           text: "已写入外置工作记忆（下轮生效）",
         });
       }
+      setQuickTopic("");
       setQuickTitle("");
       setQuickNote("");
       ctx.refresh();
@@ -224,6 +231,69 @@ export function EvolveThreadTab({
         projectKey: snap.projectKey,
         candidateId,
         action,
+      });
+      ctx.refresh();
+    } catch (err) {
+      setStatusNote({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDrillFuzzy = async (fuzzyId: string) => {
+    if (!snap?.projectKey) return;
+    if (expandedFuzzyMembers[fuzzyId]) {
+      setExpandedFuzzyMembers((prev) => {
+        const next = { ...prev };
+        delete next[fuzzyId];
+        return next;
+      });
+      return;
+    }
+    setBusyAction(`drill:${fuzzyId}`);
+    try {
+      const res = await rpc.call("searchMemory", {
+        projectKey: snap.projectKey,
+        query: "",
+        withinFuzzyId: fuzzyId,
+        limit: 12,
+      });
+      setExpandedFuzzyMembers((prev) => ({
+        ...prev,
+        [fuzzyId]: res.results,
+      }));
+    } catch (err) {
+      setStatusNote({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleMemoryFeedback = async (
+    memoryId: string,
+    outcome: "helpful" | "ineffective",
+  ) => {
+    if (!snap?.projectKey) return;
+    setBusyAction(`fb:${memoryId}`);
+    try {
+      const res = await rpc.call("recordMemoryFeedback", {
+        projectKey: snap.projectKey,
+        id: memoryId,
+        outcome,
+      });
+      setStatusNote({
+        tone: "ok",
+        text: res.promotion
+          ? `反馈已记录，触发层级晋升：${res.promotion.fromTier} → ${res.promotion.toTier}`
+          : outcome === "helpful"
+            ? "已记录正向使用反馈 (+热度)"
+            : "已记录负向反馈 (-降权)",
       });
       ctx.refresh();
     } catch (err) {
@@ -510,58 +580,130 @@ export function EvolveThreadTab({
                             </div>
                           ))}
 
-                          {unifiedHits.memories.map((m) => (
-                            <div
-                              key={`m:${m.id}`}
-                              className="space-y-1 rounded-md border border-border/80 p-2"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <Badge
-                                  variant="outline"
-                                  className={`px-1 py-0 text-[10px] ${getKindMeta(m.type).badgeClass}`}
-                                >
-                                  {getKindMeta(m.type).shortLabel}
-                                </Badge>
-                                <div className="flex items-center gap-0.5">
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    className="size-5 text-muted-foreground"
-                                    aria-label="复制全文"
-                                    onClick={() => {
-                                      void copyToClipboard(
-                                        cleanDuplicateMemoryPrefix(m.content),
-                                      ).then((ok) =>
-                                        setStatusNote({
-                                          tone: ok ? "ok" : "error",
-                                          text: ok ? "已复制完整记忆文本" : "复制失败",
-                                        }),
-                                      );
-                                    }}
-                                  >
-                                    <Icon name="Copy" className="size-3" />
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-5 px-1.5 text-[10px]"
-                                    onClick={() =>
-                                      insertIntoChat(
-                                        cleanDuplicateMemoryPrefix(m.content),
-                                      )
-                                    }
-                                  >
-                                    插入
-                                  </Button>
+                          {unifiedHits.memories.map((m) => {
+                            const tMeta = getTierMeta(m);
+                            const drilled = expandedFuzzyMembers[m.id];
+                            return (
+                              <div
+                                key={`m:${m.id}`}
+                                className="space-y-1 rounded-md border border-border/80 p-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Badge
+                                      variant="outline"
+                                      className={`px-1 py-0 text-[10px] ${getKindMeta(m.type).badgeClass}`}
+                                    >
+                                      {getKindMeta(m.type).shortLabel}
+                                    </Badge>
+                                    <Badge
+                                      variant="outline"
+                                      className={`px-1 py-0 text-[10px] ${tMeta.badgeClass}`}
+                                    >
+                                      {tMeta.shortLabel}
+                                      {m.recordKind === "fuzzy"
+                                        ? `·${m.fuzzyMemberCount ?? 0}`
+                                        : ""}
+                                    </Badge>
+                                    {m.topic ? (
+                                      <span className="font-mono text-[10px] text-muted-foreground">
+                                        #{m.topic}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex items-center gap-0.5">
+                                    {m.recordKind === "fuzzy" ? (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-5 px-1.5 text-[10px]"
+                                        disabled={busyAction === `drill:${m.id}`}
+                                        onClick={() => void handleDrillFuzzy(m.id)}
+                                      >
+                                        {drilled ? "收起" : "钻取"}
+                                      </Button>
+                                    ) : null}
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-5 px-1 text-[10px]"
+                                      disabled={busyAction !== null}
+                                      onClick={() =>
+                                        void handleMemoryFeedback(m.id, "helpful")
+                                      }
+                                    >
+                                      有用
+                                    </Button>
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="size-5 text-muted-foreground"
+                                      aria-label="复制全文"
+                                      onClick={() => {
+                                        void copyToClipboard(
+                                          cleanDuplicateMemoryPrefix(m.content),
+                                        ).then((ok) =>
+                                          setStatusNote({
+                                            tone: ok ? "ok" : "error",
+                                            text: ok
+                                              ? "已复制完整记忆文本"
+                                              : "复制失败",
+                                          }),
+                                        );
+                                      }}
+                                    >
+                                      <Icon name="Copy" className="size-3" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-5 px-1.5 text-[10px]"
+                                      onClick={() =>
+                                        insertIntoChat(
+                                          cleanDuplicateMemoryPrefix(m.content),
+                                        )
+                                      }
+                                    >
+                                      插入
+                                    </Button>
+                                  </div>
                                 </div>
+                                <ExpandableText
+                                  text={cleanDuplicateMemoryPrefix(m.content)}
+                                  lines={3}
+                                  className="text-[11px] leading-relaxed text-foreground/90"
+                                />
+                                {drilled?.length ? (
+                                  <div className="space-y-1 border-t border-border/60 pt-1">
+                                    {drilled.map((child) => (
+                                      <div
+                                        key={child.id}
+                                        className="flex items-start justify-between gap-1 text-[10px] text-muted-foreground"
+                                      >
+                                        <span className="line-clamp-2 flex-1">
+                                          · {cleanDuplicateMemoryPrefix(child.content)}
+                                        </span>
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-4 shrink-0 px-1 text-[10px]"
+                                          onClick={() =>
+                                            insertIntoChat(
+                                              cleanDuplicateMemoryPrefix(
+                                                child.content,
+                                              ),
+                                            )
+                                          }
+                                        >
+                                          插入
+                                        </Button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
                               </div>
-                              <ExpandableText
-                                text={cleanDuplicateMemoryPrefix(m.content)}
-                                lines={3}
-                                className="text-[11px] leading-relaxed text-foreground/90"
-                              />
-                            </div>
-                          ))}
+                            );
+                          })}
 
                           {unifiedHits.code.map((c) => (
                             <div
@@ -604,23 +746,39 @@ export function EvolveThreadTab({
                       {(showAllHighlights
                         ? snap.topConstraints
                         : snap.topConstraints.slice(0, 4)
-                      ).map((hit) => (
-                        <div
-                          key={hit.id}
-                          className="rounded-md border border-border/80 p-2"
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex items-center gap-1">
-                              <Badge
-                                variant="outline"
-                                className={`px-1 py-0 text-[10px] ${getKindMeta(hit.type).badgeClass}`}
-                              >
-                                {getKindMeta(hit.type).shortLabel}
-                              </Badge>
-                              <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
-                                P{hit.priority}
-                              </span>
-                            </div>
+                      ).map((hit) => {
+                        const hitTierMeta = getTierMeta(hit);
+                        return (
+                          <div
+                            key={hit.id}
+                            className="rounded-md border border-border/80 p-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge
+                                  variant="outline"
+                                  className={`px-1 py-0 text-[10px] ${getKindMeta(hit.type).badgeClass}`}
+                                >
+                                  {getKindMeta(hit.type).shortLabel}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className={`px-1 py-0 text-[10px] ${hitTierMeta.badgeClass}`}
+                                >
+                                  {hitTierMeta.shortLabel}
+                                  {hit.recordKind === "fuzzy"
+                                    ? `·${hit.fuzzyMemberCount ?? 0}`
+                                    : ""}
+                                </Badge>
+                                {hit.topic ? (
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    #{hit.topic}
+                                  </span>
+                                ) : null}
+                                <span className="evolve-tabular font-mono text-[10px] text-muted-foreground">
+                                  P{hit.priority}
+                                </span>
+                              </div>
                             <div className="flex items-center gap-0.5">
                               <Button
                                 size="icon"
@@ -660,7 +818,8 @@ export function EvolveThreadTab({
                             className="mt-1 text-[11px] leading-relaxed text-foreground/90"
                           />
                         </div>
-                      ))}
+                        );
+                      })}
                       {snap.topConstraints.length > 4 ? (
                         <Button
                           size="sm"
@@ -702,17 +861,25 @@ export function EvolveThreadTab({
                   </div>
 
                   {quickTarget === "memory" ? (
-                    <Select value={quickKind} onValueChange={setQuickKind}>
-                      <SelectTrigger className="h-7 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent data-bb-plugin="evolve">
-                        <SelectItem value="constraint">强约束 (constraint)</SelectItem>
-                        <SelectItem value="decision">架构决策 (decision)</SelectItem>
-                        <SelectItem value="pitfall">踩坑避险 (pitfall)</SelectItem>
-                        <SelectItem value="fact">项目事实 (fact)</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <Select value={quickKind} onValueChange={setQuickKind}>
+                        <SelectTrigger className="h-7 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent data-bb-plugin="evolve">
+                          <SelectItem value="constraint">强约束 (constraint)</SelectItem>
+                          <SelectItem value="decision">架构决策 (decision)</SelectItem>
+                          <SelectItem value="pitfall">踩坑避险 (pitfall)</SelectItem>
+                          <SelectItem value="fact">项目事实 (fact)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        value={quickTopic}
+                        onChange={(e) => setQuickTopic(e.target.value)}
+                        placeholder="主题 Topic（可选）"
+                        className="h-7 text-xs"
+                      />
+                    </div>
                   ) : (
                     <Input
                       value={quickTitle}

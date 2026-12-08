@@ -1,10 +1,12 @@
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
+import { resolveEffectiveMemoryTier } from "../lib/domain/memory-helpers.ts";
 import type {
   MemberMountKind,
   WorkspaceMemberRole,
 } from "../lib/domain/project-identity.ts";
 import type {
   FederatedMemberSummaryDto,
+  MemoryItemDto,
   RuleOverlayDto,
 } from "../lib/schemas/evolve.ts";
 import type { SyncProjectSnapshot } from "./sync-index-cache.ts";
@@ -52,6 +54,23 @@ function formatCompactMemoryHighlight(id: string, content: string): string {
   }
   const shortId = id.slice(0, 8);
   return `${normalized.slice(0, MAX_SINGLE_MEMORY_HIGHLIGHT_CHARS).trimEnd()}… [id:${shortId}, use evolve_recall for full text]`;
+}
+
+function formatMemoryInjectionLine(
+  mem: MemoryItemDto,
+  memberDirName?: string,
+): string {
+  const tier = resolveEffectiveMemoryTier(mem);
+  const dirPrefix = memberDirName ? `${memberDirName} | ` : "";
+  const topicTag = mem.topic ? ` | topic:${mem.topic}` : "";
+  if (mem.recordKind === "fuzzy" || tier === "fuzzy") {
+    const foldedCount = mem.fuzzyMemberCount ?? 0;
+    const summary = formatCompactMemoryHighlight(mem.id, mem.content);
+    return `- [${dirPrefix}FUZZY · ${foldedCount} folded${topicTag}] ${summary} (id=\`${mem.id}\`, expand via \`evolve_recall(withinFuzzyId: "${mem.id}")\`)`;
+  }
+  const tierFlag = tier === "warm" ? " | warm" : "";
+  const priorityFlag = mem.priority >= 8 ? " | high" : "";
+  return `- [${dirPrefix}${mem.type}${tierFlag}${priorityFlag}${topicTag}] ${formatCompactMemoryHighlight(mem.id, mem.content)}`;
 }
 
 function fitChunksToBudget(
@@ -169,7 +188,9 @@ export function buildEvolveDynamicInstructions(args: {
         return true;
       });
       const memberWiki = mSnap.wikiConstraints.slice(0, 3);
-      const memberMem = mSnap.topConstraints.slice(0, perMemberMemLimit);
+      const memberMem = mSnap.topConstraints
+        .filter((mem) => resolveEffectiveMemoryTier(mem) !== "deep")
+        .slice(0, perMemberMemLimit);
       perMemberSummaryMap.set(member.dirName, memberOverlays.length);
 
       if (
@@ -192,9 +213,7 @@ export function buildEvolveDynamicInstructions(args: {
         lines.push(`- **[${member.dirName}] Wiki · ${wc.title}** (\`${wc.id}\`): ${wc.snippet}`);
       }
       for (const mem of memberMem) {
-        lines.push(
-          `- [${member.dirName} | ${mem.type}${mem.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(mem.id, mem.content)}`,
-        );
+        lines.push(formatMemoryInjectionLine(mem, member.dirName));
       }
       primaryRenderedSections.push({
         dirName: member.dirName,
@@ -224,13 +243,13 @@ export function buildEvolveDynamicInstructions(args: {
       }
       wsChunks.push(lines.join("\n"));
     }
-    const wsMem = snap.topConstraints.slice(0, Math.max(1, args.maxMemories));
+    const wsMem = snap.topConstraints
+      .filter((m) => resolveEffectiveMemoryTier(m) !== "deep")
+      .slice(0, Math.max(1, args.maxMemories));
     if (wsMem.length > 0) {
       const lines = ["", "### Workspace Working Memory Highlights"];
       for (const m of wsMem) {
-        lines.push(
-          `- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(m.id, m.content)}`,
-        );
+        lines.push(formatMemoryInjectionLine(m));
       }
       wsChunks.push(lines.join("\n"));
     }
@@ -328,13 +347,13 @@ export function buildEvolveDynamicInstructions(args: {
     chunks.push(lines.join("\n"));
   }
 
-  const memories = snap.topConstraints.slice(0, Math.max(1, args.maxMemories));
+  const memories = snap.topConstraints
+    .filter((m) => resolveEffectiveMemoryTier(m) !== "deep")
+    .slice(0, Math.max(1, args.maxMemories));
   if (memories.length > 0) {
     const lines = ["", "### Project Working Memory Highlights"];
     for (const m of memories) {
-      lines.push(
-        `- [${m.type}${m.priority >= 8 ? " | high" : ""}] ${formatCompactMemoryHighlight(m.id, m.content)}`,
-      );
+      lines.push(formatMemoryInjectionLine(m));
     }
     chunks.push(lines.join("\n"));
   }

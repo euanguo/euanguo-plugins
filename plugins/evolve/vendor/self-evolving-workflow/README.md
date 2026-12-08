@@ -9,7 +9,7 @@
 [![npm version](https://img.shields.io/npm/v/self-evolving-workflow?color=cb3837&logo=npm)](https://www.npmjs.com/package/self-evolving-workflow)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.16.0-339933?logo=node.js&logoColor=white)](package.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Codex%20%C2%B7%20Claude%20%C2%B7%20Antigravity-111827)](docs/install.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.10.0-2563eb)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.12.0-2563eb)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [快速开始](#快速开始) · [核心能力](#核心能力) · [工作流 Skills](#工作流-skills) · [安装与升级](docs/install.md) · [更新日志](CHANGELOG.md)

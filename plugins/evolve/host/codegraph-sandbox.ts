@@ -21,6 +21,7 @@ import {
   probeNativePackages,
   tryResolvePluginRoot,
 } from "../bridge/upstream-loader.ts";
+import type { CodeGraphOverviewDto } from "../lib/schemas/evolve.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -704,6 +705,61 @@ export async function neighborsSandboxCodegraph(args: {
       startLine: item.node.startLine,
       edgeKind: item.edge.kind,
     })),
+  };
+}
+
+export async function overviewSandboxCodegraph(args: {
+  readonly hostDataDir: string;
+  readonly projectKey: string;
+  readonly worktreeKey: string;
+  readonly hubLimit?: number;
+  readonly fileLimit?: number;
+  readonly edgeLimit?: number;
+  readonly pluginRootHint?: string | null;
+}): Promise<CodeGraphOverviewDto> {
+  const empty: CodeGraphOverviewDto = {
+    indexed: false,
+    stats: { files: 0, symbols: 0, edges: 0 },
+    kindCounts: [],
+    hubs: [],
+    files: [],
+    fileEdges: [],
+  };
+  const probe = probeHostCodegraph(args.hostDataDir, args.pluginRootHint);
+  if (!probe.codegraphAvailable) return empty;
+  const sandboxRoot = sandboxDirFor(
+    args.hostDataDir,
+    args.projectKey,
+    args.worktreeKey,
+  );
+  if (!existsSync(path.join(sandboxRoot, ".codegraph"))) return empty;
+
+  const { code } = await loadUpstreamCodeModule({
+    pluginRoot: probe.pluginRoot,
+    storageRoot: args.hostDataDir,
+  });
+  const graph = new code.CodeGraph(sandboxRoot, { autoRefresh: false });
+  if (typeof graph.getOverview !== "function") {
+    return empty;
+  }
+  const ov = await Promise.resolve(
+    graph.getOverview({
+      hubLimit: args.hubLimit,
+      fileLimit: args.fileLimit,
+      edgeLimit: args.edgeLimit,
+    }),
+  );
+  return {
+    indexed: Boolean(ov.indexed),
+    stats: {
+      files: ov.stats?.files ?? 0,
+      symbols: ov.stats?.symbols ?? 0,
+      edges: ov.stats?.edges ?? 0,
+    },
+    kindCounts: [...(ov.kindCounts ?? [])],
+    hubs: [...(ov.hubs ?? [])],
+    files: [...(ov.files ?? [])],
+    fileEdges: [...(ov.fileEdges ?? [])],
   };
 }
 

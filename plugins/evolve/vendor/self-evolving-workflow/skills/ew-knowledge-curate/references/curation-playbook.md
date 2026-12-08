@@ -19,6 +19,7 @@ evolve kb conflicts --root <project> --status unresolved
 3. **负反馈与冲突高发（`high_negative_feedback` + `conflicts`）**：包含 `ineffective` / `conflict` 反馈以及 `open` / `contested` 冲突对，需核对最新代码锚点与实践结论后裁决。
 4. **待晋升 Episodic（`promotion_candidates`）**：高频被检索、读取或采纳（`helpful` / `adopted`）但尚未在 `knowledge_lineage` 建立 `promotes_to` 边的工作记忆，适合提炼为正式 Wiki。
 5. **高截断约束查询（`truncated_queries`）**：`--mode context` 下频繁触发约束字符/条数预算截断的场景，应考虑合并冗余约束或补充更精细的 `--task` / `--path` 作用域。
+6. **非冲突冷记忆聚合候选（`kb lint` 中的 `consolidation_candidate`）**：`episodic_hot/warm` 中长期未读且**无冲突**的原子记忆不应直接删除，应通过模糊聚合折叠至 `deep` 层并合成 `fuzzy` 摘要记忆；仅对存在 `potential_conflict` 或 `conflict` 负反馈的记忆执行裁决、替代（`--supersedes`）或删除。
 
 ## 2. 受治理的整理动作
 
@@ -52,7 +53,20 @@ evolve kb conflicts --root <project> --status unresolved
 evolve kb conflicts resolve <conflict-id> --status dismissed --reason "<rationale>"
 ```
 
+### E. 非冲突冷记忆动态分类与模糊聚合（Consolidate）
+
+1. 先执行只读预演与主题分布查看：
+   ```text
+   evolve kb topics --root <project> --format compact
+   evolve kb consolidate --root <project> --mode auto --dry-run --format compact
+   ```
+2. 确认无误后执行折叠（支持 `--mode extractive` 纯本地非 LLM 确定性摘要，或 `--mode llm` / `--mode auto` 语义精炼并升级既有 `extractive` 模糊记忆）：
+   ```text
+   evolve kb consolidate --root <project> --mode auto --format compact
+   ```
+3. 整理后通过 `evolve kb lineage <fuzzy-id>` 与 `evolve kb get <fuzzy-id> --members` 核验 `consolidates` / `promotes_tier` 血缘；后续检索命中模糊记忆时使用 `evolve kb search "<subquery>" --within <fuzzy-id>` 下钻，显式 `kb get` 读取将自动升温。
+
 ## 完成标准
 
-- 诊断输出涵盖热点查询、零命中缺口、待晋升记忆及未决冲突；
-- 所有正式 Wiki 修改均有 `kb propose` → 人类确认 → `kb apply` 闭环，且通过 `evolve kb lineage <id>` 回读验证血缘和冲突状态已更新。
+- 诊断输出涵盖热点查询、零命中缺口、待晋升记忆、冷记忆折叠候选及未决冲突；
+- 所有正式 Wiki 修改均有 `kb propose` → 人类确认 → `kb apply` 闭环，且通过 `evolve kb lineage <id>` 回读验证血缘（含 `consolidates` / `promotes_tier`）和冲突状态已更新。

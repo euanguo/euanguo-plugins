@@ -12,7 +12,14 @@ import {
   normalizeRemoteUrl,
   type WorkspaceTopology,
 } from "../lib/domain/project-identity.ts";
+import {
+  mapMemoryRecordToDto,
+  paginatedMemoryList,
+  selectTopInjectionMemories,
+  summarizeEpisodicTiers,
+} from "../lib/domain/memory-helpers.ts";
 import type {
+  EpisodicByTierDto,
   MemoryItemDto,
   ProjectSummary,
   RuleOverlayDto,
@@ -52,6 +59,8 @@ export interface SyncProjectSnapshot {
   }[];
   readonly pendingCandidatesCount: number;
   readonly memoryCount: number;
+  readonly topicsCount?: number;
+  readonly episodicByTier?: EpisodicByTierDto;
   readonly wikiCount: number;
   readonly worktrees: readonly WorktreeRecord[];
   readonly members: readonly WorkspaceMemberRecord[];
@@ -423,6 +432,10 @@ export class ProjectSyncIndexCache {
         commonDir: proj.common_dir,
         evolveRoot: proj.evolve_root,
         memoryCount: cached?.memoryCount ?? 0,
+        topicsCount: cached?.topicsCount ?? 0,
+        ...(cached?.episodicByTier
+          ? { episodicByTier: cached.episodicByTier }
+          : {}),
         wikiCount: cached?.wikiCount ?? 0,
         overlayCount: overlays.length,
         activeOverlayCount: overlays.filter((o) => o.enabled).length,
@@ -458,6 +471,8 @@ export class ProjectSyncIndexCache {
     const pendingCandidatesCount = args.store.countPendingCandidates(proj.project_key);
 
     let memoryCount = 0;
+    let topicsCount = 0;
+    let episodicByTier: EpisodicByTierDto | undefined;
     let topConstraints: MemoryItemDto[] = [];
     let wikiCount = 0;
     let wikiConstraints: Array<{ id: string; title: string; snippet: string }> = [];
@@ -474,21 +489,18 @@ export class ProjectSyncIndexCache {
           readOnly: true,
         });
         try {
-          const all = memStore.list({ status: "active", limit: 100 });
-          memoryCount = all.results.length;
-          topConstraints = all.results.slice(0, 15).map((rec) => ({
-            id: rec.id,
-            content: rec.content,
-            type: rec.type,
-            scene: rec.scene,
-            session: rec.session,
-            priority: rec.priority,
-            status: rec.status,
-            sourceMessageIds: rec.sourceMessageIds,
-            createdAt: rec.createdAt,
-            updatedAt: rec.updatedAt,
-            version: rec.version,
-          }));
+          const allActive = paginatedMemoryList(memStore, {
+            status: "active",
+            tier: "all",
+          });
+          memoryCount = allActive.length;
+          episodicByTier = summarizeEpisodicTiers(allActive);
+          topicsCount =
+            typeof memStore.listTopics === "function"
+              ? memStore.listTopics().length
+              : 0;
+          const mappedDtos = allActive.map((rec) => mapMemoryRecordToDto(rec));
+          topConstraints = selectTopInjectionMemories(mappedDtos, 15);
         } finally {
           memStore.close();
         }
@@ -546,6 +558,8 @@ export class ProjectSyncIndexCache {
       openSessions,
       pendingCandidatesCount,
       memoryCount,
+      topicsCount,
+      ...(episodicByTier ? { episodicByTier } : {}),
       wikiCount,
       worktrees,
       members,

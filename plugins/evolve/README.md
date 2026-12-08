@@ -1,8 +1,8 @@
 # BB Evolve (`bb-plugin-evolve`)
 
-**Zero-intrusion BB plugin edition of [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.10.0`).**
+**Zero-intrusion BB plugin edition of [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.12.0 + PR #6`).**
 
-BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (MemoryStore hybrid search, Markdown Wiki, KnowledgeStore, SHA-256 Wiki Diff governance, Knowledge Telemetry & Conflicts ledger, Knowledge Export, Topic Sessions, WorkflowStore skill commit pinning, Closeout extraction, CodeGraph AST graph, and bundled `ew-*` skills) directly inside [BB](https://getbb.app) **without ever writing a single file into your target business repositories or worktrees**.
+BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (Tiered `MemoryStore` with `hot`/`warm`/`fuzzy`/`deep` lifecycle & transactional Fuzzy consolidation, Markdown Wiki, KnowledgeStore, SHA-256 Wiki Diff governance, Knowledge Telemetry & Lineage/Conflicts ledger, Knowledge Export, Topic Sessions, WorkflowStore skill commit pinning, Closeout extraction with L1 `batchCompare`, CodeGraph AST graph + architectural overview, and bundled `ew-*` skills) directly inside [BB](https://getbb.app) **without ever writing a single file into your target business repositories or worktrees**.
 
 ## Zero-Intrusion Guarantees
 
@@ -17,7 +17,7 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
 
 - **Left Sidebar & Workbench (`navPanel` + `experimental_sidebar` + `experimental_useBadge`)**:
   - Compact single-click project list with global pending-inbox shortcut, "仅看有待审" filter, clickable pending badge jump, composite member drilldown chips, and selected-project activation switch.
-  - Compact Command Bar with `⌘K` unified cross-source search (`Memory` + `Wiki` + `CodeGraph`) and seven focused views powered by `@bb-ui/*`: **Overview**, **Memory & Candidates** (multi-select batch resolve, inline edit, promote to Overlay/Wiki, split-pane source thread jump), **Wiki** (Master-Detail with inline edit, SHA-256 `propose → experimental_Diff → apply` governance, and outlinks/backlinks navigation), **Rules & Skills** (authoritative backend injection preview & searchable bilingual skills), **Health & Export** (`v0.10.0` Telemetry query hotspots/zero-hit gaps, P0/P1/P2 Lint click-to-navigate, Wiki Diff & Conflict adjudication, and external `<evolveRoot>/exports/` export), **Sessions**, and **CodeGraph** (interactive Callers/Callees drilldown trail).
+  - Compact Command Bar with `⌘K` unified cross-source search (`Memory` + `Wiki` + `CodeGraph`) and seven focused views powered by `@bb-ui/*`: **Overview** (KPI strip + 4-tier memory & topic summary strip), **Memory & Candidates** (multi-select batch resolve, inline edit, promote to Overlay/Wiki, tier & topic filters, Fuzzy consolidation & Dry-Run modal, and right-side `MemoryDetailSheet` with lineage/usage/feedback promotion & member drilldown), **Wiki** (Master-Detail with inline edit, SHA-256 `propose → experimental_Diff → apply` governance, and outlinks/backlinks navigation), **Rules & Skills** (authoritative backend injection preview & searchable bilingual skills), **Health & Export** (Telemetry query hotspots/zero-hit gaps, P0/P1/P2 Lint with 4-tier summary, Wiki Diff & Conflict adjudication, and external `<evolveRoot>/exports/` export), **Sessions**, and **CodeGraph** (architectural hub overview & interactive Callers/Callees drilldown trail).
   - Responsive desktop & mobile layout with SWR client caching, in-page project switching (`<Select>`), wrapped tabs, and full-page scroll.
 - **Thread Right Panel (`experimental_tab`) & Context Row (`experimental_threadContextCardRow`)**:
   - Sticky compact header with real `contextBudgetChars` progress bar and 3-tab companion: **检索 & 快记** (unified Memory + Wiki + CodeGraph recall with one-click Composer insert, plus Memory/Overlay quick capture), **待审** (in-place candidate approval/rejection), and **注入透视** (*"What Agent Sees"*).
@@ -33,7 +33,9 @@ BB Evolve **embeds and bridges** the upstream `self-evolving-workflow` engine (M
   - `bb evolve sync`
   - `bb evolve enable <projectKey|displayName>`
   - `bb evolve disable <projectKey|displayName>`
-  - `bb evolve recall <projectKey> <query>`
+  - `bb evolve recall <projectKey> [query] [--tier hot|warm|fuzzy|deep|top|all] [--topic <name>] [--fuzzy <id>]`
+  - `bb evolve topics <projectKey>`
+  - `bb evolve consolidate <projectKey> [--mode auto|extractive|llm] [--dry-run] [--force-fold]`
 
 ## Development & Verification
 

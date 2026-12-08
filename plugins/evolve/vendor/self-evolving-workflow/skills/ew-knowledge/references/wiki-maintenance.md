@@ -15,7 +15,7 @@
 | 精确读取条目、代码符号或批量序号 | `evolve kb get <id\|q-N:idx>... [--pick <n,...>] [--resolved]` | 支持短前缀、`q-N:idx`、`--pick` 批量读取及 CodeGraph 符号源码片段，返回规范完整 ID 与修订历史 |
 | 查询热点、健康度与缺口分析 | `evolve kb analytics [--since 7d\|30d] [--format compact]` | 汇总检索热点、零命中查询、高命中低阅读、负反馈与待晋升 Episodic 候选 |
 | 查看或裁决冲突台账 | `evolve kb conflicts [resolve <id> --status <...> --reason <...>]` | 列出 `kb add`/`lint`/`harvest`/`feedback` 持久化的冲突并支持状态闭环 |
-| 查看知识替换与晋升血缘 | `evolve kb lineage <id>` | 展示 `supersedes` / `superseded_by` / `merges` / `promotes_to` 完整关系链 |
+| 查看知识替换、模糊聚合与升温血缘 | `evolve kb lineage <id>` | 展示 `supersedes` / `merges` / `promotes_to` / `consolidates` / `promotes_tier` 完整关系链 |
 | 导出标准 IR 或同步到 Notion / Markdown | `evolve kb export [--target json\|markdown\|notion\|<plugin>] [--dry-run]` | 增量导出含遥测与血缘的完整知识包，支持 `.evolve/exporters/*.mjs` 扩展 |
 
 ## 定期 Wiki Lint（矛盾、孤立页与过期条目巡检）
@@ -31,14 +31,17 @@ Wiki 维护遵循三大常规动作：**Ingest（摄入）**、**Query（检索�
 
 本地工作记忆保存在 `<root>/.evolve/memory.db`，可通过以下 CLI 直接读写或配置自动提取：
 
-首次确认用户纠正、持久决策、非显而易见根因或复现方法时记录。内容应含适用项目/版本/条件、事实或决策、方法、证据与验证状态；仅经验证的修复使用 `verified_fix`，未确认的结论标明待验证。先检索已有记录并优先更新；`kb update` 省略 `--evidence` 保留原来源，传入时替换完整来源列表，须重复传入所有应保留的真实引用。常规任务请求和进度不作为长期记忆。
+首次确认用户纠正、持久决策、非显而易见根因或复现方法时记录。内容应含适用项目/版本/条件、事实或决策、方法、证据与验证状态；仅经验证的修复使用 `verified_fix`，未确认的结论标明待验证。先检索已有记录并优先更新；`kb update` 省略 `--evidence` 保留原来源，传入时替换完整来源列表，须重复传入所有应保留的真实引用。常规任务请求和进度不作为长期记忆。**除冲突/已证伪记忆外尽量不要删除工作记忆**：非冲突冷记忆会自动或手动折叠至 `deep` 层并合成 `fuzzy` 模糊记忆（保留原正文、证据与聚合字面量，支持多归属）；当从模糊记忆下钻并显式 `kb get` 读取时自动触发 `deep → warm → hot` 升温。
 
 
 | 操作 | 命令 | 说明 |
 | --- | --- | --- |
-| 手工写入记忆 | `evolve kb add "<text>" --kind episodic --type <type> --scene <scene> --session <session> --evidence <source-ref>` | 用真实 Session 或对话 ID 和证据保存高价值经验；无可关联 ID 时不虚构，先确认实际上下文 |
-| 分页检索记忆 | `evolve kb search "<query>" --kind episodic [--type <t>] [--scene <s>] [--session <id>] [--page <n>] [--limit <n>] [--format compact\|--verbose]` | 默认返回短前缀 ID、`<= 300` 字符内联正文或 `snippet` + `truncated: true`（加 `--reads` 时返回 `q-N` 与 `idx`；加 `--verbose` 返回 `commands` 模板） |
-| 精确读取单条或批量记忆 | `evolve kb get <id\|q-N:idx>... [--pick <n,...>]` | 支持 8+ 位短前缀或 `q-N:idx` / `--pick` 批量展开全文并自动关联 `--reads` 溯源 |
+| 手工写入记忆（支持动态分类） | `evolve kb add "<text>" --kind episodic --type <type> --scene <scene> --session <session> [--topic <topic>] [--tag <tag>] --evidence <source-ref>` | 省略 `--topic`/`--tag` 时自动基于代码路径与关键词动态归类；达阈值时自动静默触发非 LLM 模糊折叠（`EVOLVE_AUTO_CONSOLIDATE=0` 可关闭） |
+| 分页与分层检索记忆 | `evolve kb search "<query>" --kind episodic [--tier hot\|warm\|fuzzy\|deep\|top\|all] [--topic <t>] [--tag <tag>] [--expand-fuzzy] [--format compact\|--verbose]` | 默认 `--tier top`（检索 `hot/warm/fuzzy`，隐藏 `deep` 噪音）；命中模糊记忆时附 `[FUZZY · N members]` 与下钻指引 |
+| 模糊记忆内继续下钻搜索 | `evolve kb search "<subquery>" --within <fuzzy-id> [--format compact]` | 仅在该模糊记忆关联的成员（含 `deep` 层）内执行精确/FTS/向量检索 |
+| 精确读取、展开成员与读后升温 | `evolve kb get <id\|q-N:idx>... [--members] [--pick <n,...>]` | 传 `--members` 查看模糊记忆成员列表；读取 `deep`/`warm` 原子记忆自动触发阶梯升温并写入 14 天冷却保护期 |
+| 动态分类与模糊聚合整理 | `evolve kb consolidate [--mode auto\|extractive\|llm] [--dry-run] [--min-cluster <n>] [--force-fold]` | 隔离冲突记忆后将非冲突冷记忆聚合为多归属模糊记忆；`extractive` 零 LLM 离线运行，`auto` 有模型时自动语义精炼并可升级已有 `extractive` 模糊记忆 |
+| 查看动态主题与分层分布 | `evolve kb topics [--scope project\|global\|local] [--format compact]` | 汇总项目/全局工作记忆的动态主题与 `hot/warm/fuzzy/deep` 分布 |
 | 查看记忆旧版本 | `evolve kb history <memory-id>` | `kb update` 覆盖或 `kb delete` 删除前的内容会归档到 `memory_history`，已删除记录也可查回 |
 | 追溯原始对话来源 | `evolve kb sources <memory-id>` / `evolve kb conversation <id> --host <host> [--page <n>]` | 分页查看原始对话上下文 |
 | 从消息文件抽取 L1 记忆 | `evolve kb extract <messages.json> --session <id> [--mode chat\|code]` | 需通过交互式 `evolve kb config`、编辑 `config.json` 或 `AGENT_MEMORY_LLM_*` 配置外部 OpenAI 兼容接口（`baseUrl`/`apiKey`/`model`/`reasoningEffort`/`temperature`/`maxTokens`/`topP`/`timeoutMs`） |

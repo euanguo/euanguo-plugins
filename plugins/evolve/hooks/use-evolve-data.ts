@@ -12,8 +12,10 @@ import type {
   EffectiveInjectionPreviewDto,
   EvolveRuntimeDiagnosticsDto,
   EvolveSettingsDto,
+  EpisodicByTierDto,
   KnowledgeHealthSnapshotDto,
   MemoryItemDto,
+  MemoryTopicSummaryDto,
   ProjectSummary,
   RuleOverlayDto,
   SkillItemDto,
@@ -37,6 +39,8 @@ export interface ProjectDetailData {
   project: ProjectSummary;
   worktrees: WorktreeRecord[];
   memories: MemoryItemDto[];
+  topics: MemoryTopicSummaryDto[];
+  episodicByTier?: EpisodicByTierDto;
   pendingCandidates: CandidateItemDto[];
   resolvedCandidates: CandidateItemDto[];
   wikiPages: WikiPageSummaryDto[];

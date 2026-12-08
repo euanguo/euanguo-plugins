@@ -294,6 +294,18 @@ async function probeVendorCompatibility(vendorRoot) {
       symbols: ["MemoryStore"],
     }),
     checkCapability({
+      name: "memoryConsolidate",
+      required: false,
+      exportKeys: [".", "./memory-consolidate"],
+      fallbackRelPaths: ["dist/index.js", "dist/memory-consolidate.js"],
+      symbols: [
+        "classifyMemoryDynamic",
+        "consolidateMemories",
+        "maybeAutoConsolidate",
+        "renderConsolidateCompact",
+      ],
+    }),
+    checkCapability({
       name: "wiki",
       required: true,
       exportKeys: ["./wiki", "."],

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-evolve",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Zero-intrusion BB plugin embedding and bridging self-evolving-workflow across every project and Git worktree.",
   "license": "MIT",
   "author": "euanguo",

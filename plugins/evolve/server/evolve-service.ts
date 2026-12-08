@@ -20,6 +20,7 @@ function isActiveEnvironment(env: BbEnvironmentItem): boolean {
 import {
   runCloseoutCapturePipeline,
   resolveCandidateAction,
+  createBbHiddenThreadLlmClient,
 } from "../bridge/closeout-pipeline.ts";
 import {
   commitExternalRootChanges,
@@ -55,6 +56,11 @@ import {
   planPendingBacklogCleanup,
 } from "../lib/domain/candidate-dedup.ts";
 import {
+  mapMemoryRecordToDto,
+  paginatedMemoryList,
+  summarizeEpisodicTiers,
+} from "../lib/domain/memory-helpers.ts";
+import {
   DEFAULT_PROJECT_ACTIVATION_SETTINGS,
   isProjectEnabled,
   resolveProjectActivation,
@@ -81,13 +87,23 @@ import type {
   BacklogCleanupResultDto,
   CandidateItemDto,
   CaptureRecordDto,
+  CodeGraphOverviewDto,
   CodeSymbolHitDto,
+  ConsolidateReportDto,
+  ConsolidationMode,
   EffectiveInjectionPreviewDto,
+  EpisodicByTierDto,
   EvolveRuntimeDiagnosticsDto,
   EvolveSettingsDto,
   KnowledgeConflictDto,
   KnowledgeHealthSnapshotDto,
+  KnowledgeLineageEdgeDto,
+  MemoryDetailDto,
   MemoryItemDto,
+  MemoryRecordKind,
+  MemoryTier,
+  MemoryTierPromotionEventDto,
+  MemoryTopicSummaryDto,
   ProjectSummary,
   ThreadContextSnapshotDto,
   WikiChangeItemDto,
@@ -111,6 +127,8 @@ export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
   closeoutTriggerPolicy: "terminal_only",
   autoCaptureOnIdle: false,
   autoSettleLowRiskMemories: false,
+  batchCompareOnCloseout: true,
+  autoConsolidateOnWrite: true,
   maxCandidatesPerCloseout: DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
   contextBudgetChars: 10_000,
   maxInjectedMemories: 12,
@@ -189,6 +207,8 @@ export interface EvolveServiceContext {
     project: ProjectSummary;
     worktrees: WorktreeRecord[];
     memories: MemoryItemDto[];
+    topics: MemoryTopicSummaryDto[];
+    episodicByTier?: EpisodicByTierDto;
     pendingCandidates: CandidateItemDto[];
     resolvedCandidates: CandidateItemDto[];
     wikiPages: WikiPageSummaryDto[];
@@ -205,8 +225,29 @@ export interface EvolveServiceContext {
     query: string;
     limit?: number;
     type?: string;
+    status?: "active" | "superseded" | "archived" | "all" | "non_active";
+    tier?: MemoryTier | "top" | "all";
+    recordKind?: MemoryRecordKind | "all";
+    topic?: string;
+    tag?: string;
+    withinFuzzyId?: string;
+    expandFuzzy?: boolean;
     skipTelemetry?: boolean;
   }): Promise<{ strategy: string; results: MemoryItemDto[] }>;
+  getMemoryDetail(args: {
+    projectKey: string;
+    id: string;
+    trackUsage?: boolean;
+  }): Promise<MemoryDetailDto | null>;
+  listMemoryTopics(projectKey: string): Promise<MemoryTopicSummaryDto[]>;
+  consolidateMemories(args: {
+    projectKey: string;
+    mode?: ConsolidationMode;
+    dryRun?: boolean;
+    forceFold?: boolean;
+    upgradeExtractiveWithLlm?: boolean;
+    minClusterSize?: number;
+  }): Promise<ConsolidateReportDto>;
   addMemory(args: {
     projectKey: string;
     content: string;
@@ -214,6 +255,9 @@ export interface EvolveServiceContext {
     priority: number;
     scene: string;
     session?: string;
+    topic?: string;
+    tags?: string[];
+    tier?: MemoryTier;
   }): Promise<MemoryItemDto>;
   updateMemoryStatus(args: {
     projectKey: string;
@@ -227,7 +271,32 @@ export interface EvolveServiceContext {
     type?: string;
     priority?: number;
     status?: "active" | "archived";
+    topic?: string;
+    tags?: string[];
+    tier?: MemoryTier;
   }): Promise<MemoryItemDto | null>;
+  updateMemoryClassification(args: {
+    projectKey: string;
+    id: string;
+    topic?: string;
+    tags?: string[];
+  }): Promise<MemoryItemDto | null>;
+  setMemoryTier(args: {
+    projectKey: string;
+    id: string;
+    tier: MemoryTier;
+    cooldownDays?: number;
+  }): Promise<MemoryItemDto | null>;
+  recordMemoryFeedback(args: {
+    projectKey: string;
+    id: string;
+    outcome: "adopted" | "helpful" | "ineffective" | "not_applicable" | "conflict";
+    evidence?: string[];
+  }): Promise<{
+    ok: boolean;
+    promotion: MemoryTierPromotionEventDto | null;
+    record: MemoryItemDto | null;
+  }>;
   promoteMemory(args: {
     projectKey: string;
     id: string;
@@ -339,11 +408,23 @@ export interface EvolveServiceContext {
     query: string;
     worktreeKey?: string | null;
     limit?: number;
+    tier?: MemoryTier | "top" | "all";
+    topic?: string;
+    tag?: string;
+    withinFuzzyId?: string;
+    expandFuzzy?: boolean;
   }): Promise<{
     memories: MemoryItemDto[];
     wiki: WikiPageSummaryDto[];
     code: CodeSymbolHitDto[];
   }>;
+  getCodegraphOverview(args: {
+    projectKey: string;
+    worktreeKey?: string;
+    hubLimit?: number;
+    fileLimit?: number;
+    edgeLimit?: number;
+  }): Promise<CodeGraphOverviewDto>;
   indexCodegraph(args: {
     projectKey: string;
     worktreeKey?: string;
@@ -481,6 +562,12 @@ export function createEvolveService(args: {
         autoSettleLowRiskMemories:
           raw?.autoSettleLowRiskMemories ??
           DEFAULT_EVOLVE_SETTINGS.autoSettleLowRiskMemories,
+        batchCompareOnCloseout:
+          raw?.batchCompareOnCloseout ??
+          DEFAULT_EVOLVE_SETTINGS.batchCompareOnCloseout,
+        autoConsolidateOnWrite:
+          raw?.autoConsolidateOnWrite ??
+          DEFAULT_EVOLVE_SETTINGS.autoConsolidateOnWrite,
         maxCandidatesPerCloseout:
           raw?.maxCandidatesPerCloseout ??
           DEFAULT_EVOLVE_SETTINGS.maxCandidatesPerCloseout,
@@ -1503,6 +1590,8 @@ export function createEvolveService(args: {
       const overlays = readRuleOverlays(proj.evolve_root);
 
       let memories: MemoryItemDto[] = [];
+      let topics: MemoryTopicSummaryDto[] = [];
+      let episodicByTier: EpisodicByTierDto | undefined;
       let wikiPages: WikiPageSummaryDto[] = [];
       let skills: ReturnType<typeof listSkillsFromDirectories> = [];
       let sessions: WorkflowSessionDto[] = [];
@@ -1514,19 +1603,25 @@ export function createEvolveService(args: {
         if (existsSync(dbPath)) {
           const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
           try {
-            memories = mem.list({ status: "active", limit: 100 }).results.map((r) => ({
-              id: r.id,
-              content: r.content,
-              type: r.type,
-              scene: r.scene,
-              session: r.session,
-              priority: r.priority,
-              status: r.status,
-              sourceMessageIds: r.sourceMessageIds,
-              createdAt: r.createdAt,
-              updatedAt: r.updatedAt,
-              version: r.version,
-            }));
+            const allActive = paginatedMemoryList(mem, {
+              status: "active",
+              tier: "all",
+            });
+            memories = allActive.map((r) => mapMemoryRecordToDto(r));
+            topics =
+              typeof mem.listTopics === "function"
+                ? mem.listTopics().map((t) => ({
+                    topic: t.topic,
+                    total: t.total,
+                    hot: t.hot,
+                    warm: t.warm,
+                    fuzzy: t.fuzzy,
+                    deep: t.deep,
+                    keywords: [...t.keywords],
+                    fuzzyIds: [...t.fuzzyIds],
+                  }))
+                : [];
+            episodicByTier = summarizeEpisodicTiers(allActive);
           } finally {
             mem.close();
           }
@@ -1618,6 +1713,8 @@ export function createEvolveService(args: {
         project: summary,
         worktrees,
         memories,
+        topics,
+        ...(episodicByTier ? { episodicByTier } : {}),
         pendingCandidates,
         resolvedCandidates,
         wikiPages,
@@ -1631,7 +1728,20 @@ export function createEvolveService(args: {
       };
     },
 
-    async searchMemory({ projectKey, query, limit, type, skipTelemetry }) {
+    async searchMemory({
+      projectKey,
+      query,
+      limit,
+      type,
+      status,
+      tier,
+      recordKind,
+      topic,
+      tag,
+      withinFuzzyId,
+      expandFuzzy,
+      skipTelemetry,
+    }) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
       if (!upstream) {
@@ -1643,49 +1753,36 @@ export function createEvolveService(args: {
       }
       const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
       try {
+        const resolvedStatus = status ?? "active";
+        const filterOpts = {
+          ...(type ? { type } : {}),
+          status: resolvedStatus,
+          ...(tier ? { tier } : {}),
+          ...(recordKind ? { recordKind } : {}),
+          ...(topic?.trim() ? { topic: topic.trim() } : {}),
+          ...(tag?.trim() ? { tag: tag.trim() } : {}),
+          ...(withinFuzzyId?.trim() ? { withinFuzzyId: withinFuzzyId.trim() } : {}),
+        };
         if (!query.trim()) {
-          const safeLimit = Math.min(Math.max(1, Math.trunc(limit ?? 50)), 100);
-          const listed = mem.list({
-            limit: safeLimit,
-            ...(type ? { type } : {}),
-            status: "active",
-          });
+          const safeLimit = limit !== undefined
+            ? Math.min(Math.max(1, Math.trunc(limit)), 100)
+            : null;
+          const items = safeLimit
+            ? mem.list({ ...filterOpts, limit: safeLimit }).results
+            : paginatedMemoryList(mem, filterOpts);
           return {
             strategy: "list",
-            results: listed.results.map((r) => ({
-              id: r.id,
-              content: r.content,
-              type: r.type,
-              scene: r.scene,
-              session: r.session,
-              priority: r.priority,
-              status: r.status,
-              sourceMessageIds: r.sourceMessageIds,
-              createdAt: r.createdAt,
-              updatedAt: r.updatedAt,
-              version: r.version,
-            })),
+            results: items.map((r) => mapMemoryRecordToDto(r)),
           };
         }
         const searched = await mem.search(query, {
           limit: limit ?? 30,
-          ...(type ? { type } : {}),
-          status: "active",
+          ...filterOpts,
+          ...(expandFuzzy !== undefined ? { expandFuzzy } : {}),
         });
-        const mapped = searched.results.map((r) => ({
-          id: r.id,
-          content: r.content,
-          type: r.type,
-          scene: r.scene,
-          session: r.session,
-          priority: r.priority,
-          status: r.status,
-          sourceMessageIds: r.sourceMessageIds,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          version: r.version,
-          score: r.score,
-        }));
+        const mapped = searched.results.map((r) =>
+          mapMemoryRecordToDto(r, { score: r.score }),
+        );
         if (!skipTelemetry && upstream.knowledgeTelemetry) {
           try {
             upstream.knowledgeTelemetry.recordQueryAndHits(proj.evolve_root, {
@@ -1715,7 +1812,291 @@ export function createEvolveService(args: {
       }
     },
 
-    async addMemory({ projectKey, content, type, priority, scene, session }) {
+    async getMemoryDetail({ projectKey, id, trackUsage }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return null;
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return null;
+      const mem = new upstream.memory.MemoryStore(dbPath, {
+        readOnly: !trackUsage,
+      });
+      try {
+        let promotionEvent: MemoryTierPromotionEventDto | null = null;
+        const found = mem.get(id, {
+          trackUsage: Boolean(trackUsage),
+          onPromote: (ev) => {
+            promotionEvent = {
+              id: ev.id,
+              fromTier: ev.fromTier,
+              toTier: ev.toTier,
+              reason: ev.reason,
+              parentFuzzyIds: [...ev.parentFuzzyIds],
+              archivedFuzzyIds: [...ev.archivedFuzzyIds],
+              releasedMemberIds: [...ev.releasedMemberIds],
+            };
+          },
+        });
+        if (!found) return null;
+        const promotedEvent = promotionEvent as MemoryTierPromotionEventDto | null;
+        if (trackUsage && upstream.knowledgeTelemetry?.recordUsageEvent) {
+          try {
+            upstream.knowledgeTelemetry.recordUsageEvent(proj.evolve_root, {
+              eventType: "read",
+              knowledgeId: found.id,
+              storageKind: "memory",
+              storageScope: "project",
+              knowledgeKind: "episodic",
+            });
+          } catch {
+            // Usage telemetry is best-effort.
+          }
+        }
+        if (promotedEvent && upstream.knowledgeTelemetry?.recordLineageEdge) {
+          for (const parentId of promotedEvent.parentFuzzyIds) {
+            if (parentId === promotedEvent.id) continue;
+            try {
+              upstream.knowledgeTelemetry.recordLineageEdge(proj.evolve_root, {
+                fromId: parentId,
+                fromKind: "memory",
+                toId: promotedEvent.id,
+                toKind: "memory",
+                relation: "promotes_tier",
+                scope: "project",
+                rationale: `Promoted ${promotedEvent.fromTier} -> ${promotedEvent.toTier} on ${promotedEvent.reason}`,
+              });
+            } catch {
+              // Lineage telemetry is best-effort.
+            }
+          }
+        }
+        const fuzzyMembers =
+          found.recordKind === "fuzzy"
+            ? mem
+                .getFuzzyMembers(found.id, { state: "all", includeRecords: true })
+                .map((m) => ({
+                  fuzzyId: m.fuzzyId,
+                  memberId: m.memberId,
+                  state: m.state,
+                  addedAt: m.addedAt,
+                  ...(m.promotedAt ? { promotedAt: m.promotedAt } : {}),
+                  ...(m.member ? { member: mapMemoryRecordToDto(m.member) } : {}),
+                }))
+            : [];
+        const parentIds = mem.getParentFuzzyIds(found.id, "all");
+        const parents = parentIds
+          .map((pid) => mem.getExact(pid))
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .map((item) => mapMemoryRecordToDto(item));
+        const rawUsage = mem.getUsage(found.id);
+        const usage = rawUsage
+          ? {
+              searchHits: rawUsage.searchHits ?? 0,
+              readCount: rawUsage.readCount ?? 0,
+              helpfulCount: rawUsage.helpfulCount ?? 0,
+              ineffectiveCount: rawUsage.ineffectiveCount ?? 0,
+              conflictCount: rawUsage.conflictCount ?? 0,
+              lastReadAt: rawUsage.lastReadAt ?? null,
+              lastFeedbackAt: rawUsage.lastFeedbackAt ?? null,
+            }
+          : null;
+        const history = mem.history(found.id).map((h) => ({
+          id: h.id,
+          version: h.version,
+          content: h.content,
+          type: h.type,
+          scene: h.scene,
+          session: h.session,
+          priority: h.priority,
+          updatedAt: h.updatedAt,
+          archivedAt: h.archivedAt,
+          reason: h.reason,
+        }));
+        const sources = mem.sources(found.id).map((s) => ({
+          id: s.id,
+          content: s.content,
+          role: s.role,
+          timestamp: s.timestamp,
+          session: s.session,
+        }));
+        const mapEdge = (edge: {
+          id: string;
+          from_id: string;
+          from_kind: "memory" | "wiki";
+          to_id: string;
+          to_kind: "memory" | "wiki";
+          relation: string;
+          scope: "project" | "global";
+          rationale?: string;
+          created_at: string;
+        }): KnowledgeLineageEdgeDto => ({
+          id: edge.id,
+          fromId: edge.from_id,
+          fromKind: edge.from_kind,
+          toId: edge.to_id,
+          toKind: edge.to_kind,
+          relation: edge.relation,
+          scope: edge.scope,
+          rationale: edge.rationale ?? null,
+          createdAt: edge.created_at,
+        });
+        const rawLineage = upstream.knowledgeTelemetry
+          ? upstream.knowledgeTelemetry.getKnowledgeLineage(proj.evolve_root, found.id)
+          : null;
+        if (promotedEvent) {
+          syncCache.refreshProject({ projectKey, store, upstream });
+          publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+            promotedMemoryId: promotedEvent.id,
+          });
+        }
+        return {
+          record: mapMemoryRecordToDto(found),
+          fuzzyMembers,
+          parents,
+          usage,
+          history,
+          sources,
+          lineage: {
+            consolidates: (rawLineage?.consolidates ?? []).map(mapEdge),
+            consolidatedInto: (rawLineage?.consolidated_into ?? []).map(mapEdge),
+            tierPromotions: (rawLineage?.tier_promotions ?? []).map(mapEdge),
+            supersedes: (rawLineage?.supersedes ?? []).map(mapEdge),
+            supersededBy: (rawLineage?.superseded_by ?? []).map(mapEdge),
+          },
+          promotion: promotedEvent,
+        };
+      } finally {
+        mem.close();
+      }
+    },
+
+    async listMemoryTopics(projectKey) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return [];
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return [];
+      const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
+      try {
+        if (typeof mem.listTopics !== "function") return [];
+        return mem.listTopics().map((t) => ({
+          topic: t.topic,
+          total: t.total,
+          hot: t.hot,
+          warm: t.warm,
+          fuzzy: t.fuzzy,
+          deep: t.deep,
+          keywords: [...t.keywords],
+          fuzzyIds: [...t.fuzzyIds],
+        }));
+      } finally {
+        mem.close();
+      }
+    },
+
+    async consolidateMemories({
+      projectKey,
+      mode = "auto",
+      dryRun = false,
+      forceFold,
+      upgradeExtractiveWithLlm,
+      minClusterSize,
+    }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream?.memoryConsolidate) {
+        throw new Error(
+          upstreamErrorMsg ??
+            "Upstream memory-consolidate module is unavailable in this build.",
+        );
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const worktrees = store.listWorktrees(projectKey);
+        const primaryEnvId = worktrees[0]?.environmentId ?? null;
+        const canBuildLlm =
+          !dryRun &&
+          (mode === "llm" || (mode === "auto" && Boolean(upgradeExtractiveWithLlm))) &&
+          Boolean(proj.bb_project_id) &&
+          Boolean(cachedSettings.extractorProviderId) &&
+          Boolean(cachedSettings.extractorModel);
+        const llm = canBuildLlm && proj.bb_project_id
+          ? createBbHiddenThreadLlmClient({
+              bb,
+              projectId: proj.bb_project_id,
+              environmentId: primaryEnvId,
+              providerId: cachedSettings.extractorProviderId,
+              model: cachedSettings.extractorModel,
+              reasoningLevel: cachedSettings.extractorReasoningLevel,
+            })
+          : undefined;
+        const rawReport = await upstream.memoryConsolidate.consolidateMemories(
+          mem,
+          {
+            mode,
+            dryRun,
+            ...(forceFold !== undefined ? { forceFold } : {}),
+            ...(upgradeExtractiveWithLlm !== undefined
+              ? { upgradeExtractiveWithLlm }
+              : {}),
+            ...(minClusterSize !== undefined ? { minClusterSize } : {}),
+            ...(llm ? { llm } : {}),
+            telemetryRoot: proj.evolve_root,
+            scope: "project",
+          },
+        );
+        const compactSummary =
+          upstream.memoryConsolidate.renderConsolidateCompact(rawReport);
+        if (!dryRun) {
+          syncCache.refreshProject({ projectKey, store, upstream });
+          publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+            consolidated: true,
+          });
+        }
+        return {
+          mode: rawReport.mode,
+          effectiveMode: rawReport.effective_mode,
+          dryRun: rawReport.dry_run,
+          generatedAt: rawReport.generated_at,
+          compactSummary,
+          summary: {
+            scannedAtomic: rawReport.summary.scanned_atomic,
+            classifiedUpdated: rawReport.summary.classified_updated,
+            demotedToWarm: rawReport.summary.demoted_to_warm,
+            foldCandidates: rawReport.summary.fold_candidates,
+            skippedConflicts: rawReport.summary.skipped_conflicts,
+            fuzzyCreated: rawReport.summary.fuzzy_created,
+            fuzzyUpdated: rawReport.summary.fuzzy_updated,
+            fuzzyUpgradedLlm: rawReport.summary.fuzzy_upgraded_llm,
+            membersFolded: rawReport.summary.members_folded,
+            multiAssignedMembers: rawReport.summary.multi_assigned_members,
+          },
+          actions: rawReport.actions.map((a) => ({
+            action: a.action,
+            fuzzyId: a.fuzzyId,
+            topic: a.topic,
+            tags: [...a.tags],
+            synthesisMode: a.synthesisMode,
+            memberIds: [...a.memberIds],
+            addedMemberIds: [...a.addedMemberIds],
+            summaryPreview: a.summaryPreview,
+            ...(a.fallbackReason ? { fallbackReason: a.fallbackReason } : {}),
+          })),
+          demotedIds: [...rawReport.demoted_ids],
+          skippedConflictIds: [...rawReport.skipped_conflict_ids],
+          llmConflictsDetected: rawReport.llm_conflicts_detected.map((c) => ({
+            fuzzyTopic: c.fuzzy_topic,
+            memberIds: [...c.member_ids],
+          })),
+        };
+      } finally {
+        mem.close();
+      }
+    },
+
+    async addMemory({ projectKey, content, type, priority, scene, session, topic, tags, tier }) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
       if (!upstream) {
@@ -1725,28 +2106,41 @@ export function createEvolveService(args: {
       const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
       const mem = new upstream.memory.MemoryStore(dbPath);
       try {
+        const existingClusters =
+          typeof mem.listClusters === "function" ? mem.listClusters("active") : [];
+        const dynamicClass =
+          (!topic || !tags?.length) && upstream.memoryConsolidate
+            ? upstream.memoryConsolidate.classifyMemoryDynamic(
+                { content, scene, type },
+                existingClusters,
+              )
+            : null;
+        const resolvedTopic = topic?.trim() || dynamicClass?.topic;
+        const resolvedTags = tags?.length ? tags : dynamicClass?.tags;
         const rec = await mem.put({
           content,
           type,
           priority,
           scene,
           session: session ?? projectKey,
+          ...(resolvedTopic ? { topic: resolvedTopic } : {}),
+          ...(resolvedTags?.length ? { tags: resolvedTags } : {}),
+          ...(tier ? { tier } : {}),
         });
+        if (cachedSettings.autoConsolidateOnWrite && upstream.memoryConsolidate) {
+          try {
+            await upstream.memoryConsolidate.maybeAutoConsolidate(mem, {
+              telemetryRoot: proj.evolve_root,
+              scope: "project",
+              throttleKey: `${proj.evolve_root}:project`,
+            });
+          } catch {
+            // Non-fatal online auto-consolidation.
+          }
+        }
         syncCache.refreshProject({ projectKey, store, upstream });
         publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
-        return {
-          id: rec.id,
-          content: rec.content,
-          type: rec.type,
-          scene: rec.scene,
-          session: rec.session,
-          priority: rec.priority,
-          status: rec.status,
-          sourceMessageIds: rec.sourceMessageIds,
-          createdAt: rec.createdAt,
-          updatedAt: rec.updatedAt,
-          version: rec.version,
-        };
+        return mapMemoryRecordToDto(mem.getExact(rec.id) ?? rec);
       } finally {
         mem.close();
       }
@@ -1772,7 +2166,17 @@ export function createEvolveService(args: {
       }
     },
 
-    async updateMemory({ projectKey, id, content, type, priority, status }) {
+    async updateMemory({
+      projectKey,
+      id,
+      content,
+      type,
+      priority,
+      status,
+      topic,
+      tags,
+      tier,
+    }) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
       if (!upstream) {
@@ -1787,22 +2191,155 @@ export function createEvolveService(args: {
         if (type !== undefined) patch.type = type;
         if (priority !== undefined) patch.priority = priority;
         if (status !== undefined) patch.status = status;
-        const updated = await mem.update(id, patch);
+        let current =
+          Object.keys(patch).length > 0 ? await mem.update(id, patch) : mem.getExact(id);
+        if (!current) return null;
+        if (topic !== undefined || tags !== undefined) {
+          current = mem.updateClassification(current.id, {
+            ...(topic !== undefined ? { topic } : {}),
+            ...(tags !== undefined ? { tags } : {}),
+          }) ?? current;
+        }
+        if (tier !== undefined && tier !== current.tier) {
+          current = mem.setTier(current.id, tier) ?? current;
+        }
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return mapMemoryRecordToDto(current);
+      } finally {
+        mem.close();
+      }
+    },
+
+    async updateMemoryClassification({ projectKey, id, topic, tags }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return null;
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return null;
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const updated = mem.updateClassification(id, { topic, tags });
         if (!updated) return null;
         syncCache.refreshProject({ projectKey, store, upstream });
         publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return mapMemoryRecordToDto(updated);
+      } finally {
+        mem.close();
+      }
+    },
+
+    async setMemoryTier({ projectKey, id, tier, cooldownDays }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) return null;
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) return null;
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const before = mem.getExact(id);
+        const updated = mem.setTier(
+          id,
+          tier,
+          cooldownDays !== undefined ? { cooldownDays } : undefined,
+        );
+        if (!updated) return null;
+        if (
+          before &&
+          before.tier !== updated.tier &&
+          upstream.knowledgeTelemetry?.recordLineageEdge
+        ) {
+          try {
+            upstream.knowledgeTelemetry.recordLineageEdge(proj.evolve_root, {
+              fromId: before.id,
+              fromKind: "memory",
+              toId: updated.id,
+              toKind: "memory",
+              relation: "promotes_tier",
+              scope: "project",
+              rationale: `Manual tier adjustment ${before.tier} -> ${updated.tier}`,
+            });
+          } catch {
+            // Non-fatal telemetry failure.
+          }
+        }
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey);
+        return mapMemoryRecordToDto(updated);
+      } finally {
+        mem.close();
+      }
+    },
+
+    async recordMemoryFeedback({ projectKey, id, outcome, evidence }) {
+      const proj = getMustProject(projectKey);
+      const upstream = await getUpstream();
+      if (!upstream) {
+        return { ok: false, promotion: null, record: null };
+      }
+      ensureExternalEvolveRoot({ evolveRoot: proj.evolve_root, pluginRoot, upstream });
+      const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
+      if (!existsSync(dbPath)) {
+        return { ok: false, promotion: null, record: null };
+      }
+      const mem = new upstream.memory.MemoryStore(dbPath);
+      try {
+        const existing = mem.getExact(id) ?? mem.get(id, { trackUsage: false });
+        if (!existing) {
+          return { ok: false, promotion: null, record: null };
+        }
+        const promotionRaw = mem.recordFeedback(existing.id, outcome);
+        const promotion: MemoryTierPromotionEventDto | null = promotionRaw
+          ? {
+              id: promotionRaw.id,
+              fromTier: promotionRaw.fromTier,
+              toTier: promotionRaw.toTier,
+              reason: promotionRaw.reason,
+              parentFuzzyIds: [...promotionRaw.parentFuzzyIds],
+              archivedFuzzyIds: [...promotionRaw.archivedFuzzyIds],
+              releasedMemberIds: [...promotionRaw.releasedMemberIds],
+            }
+          : null;
+        if (upstream.knowledgeTelemetry) {
+          try {
+            if (upstream.knowledgeTelemetry.recordUsageEvent) {
+              upstream.knowledgeTelemetry.recordUsageEvent(proj.evolve_root, {
+                eventType: "feedback",
+                knowledgeId: existing.id,
+                storageKind: "memory",
+                storageScope: "project",
+                knowledgeKind: "episodic",
+                outcome,
+                ...(evidence?.length ? { evidence } : {}),
+              });
+            }
+            if (promotion && upstream.knowledgeTelemetry.recordLineageEdge) {
+              for (const parentId of promotion.parentFuzzyIds) {
+                if (parentId === existing.id) continue;
+                upstream.knowledgeTelemetry.recordLineageEdge(proj.evolve_root, {
+                  fromId: parentId,
+                  fromKind: "memory",
+                  toId: existing.id,
+                  toKind: "memory",
+                  relation: "promotes_tier",
+                  scope: "project",
+                  rationale: `Promoted ${promotion.fromTier} -> ${promotion.toTier} on feedback:${outcome}`,
+                });
+              }
+            }
+          } catch {
+            // Best-effort lineage edge recording.
+          }
+        }
+        const refreshedRecord = mem.getExact(existing.id);
+        syncCache.refreshProject({ projectKey, store, upstream });
+        publishProjectChange(EVOLVE_STATE_CHANNEL, projectKey, {
+          feedbackMemoryId: existing.id,
+        });
         return {
-          id: updated.id,
-          content: updated.content,
-          type: updated.type,
-          scene: updated.scene,
-          session: updated.session,
-          priority: updated.priority,
-          status: updated.status,
-          sourceMessageIds: updated.sourceMessageIds,
-          createdAt: updated.createdAt,
-          updatedAt: updated.updatedAt,
-          version: updated.version,
+          ok: true,
+          promotion,
+          record: refreshedRecord ? mapMemoryRecordToDto(refreshedRecord) : null,
         };
       } finally {
         mem.close();
@@ -1939,6 +2476,7 @@ export function createEvolveService(args: {
         action,
         overrideTitle,
         overrideContent,
+        autoConsolidateOnWrite: cachedSettings.autoConsolidateOnWrite,
       });
       syncCache.refreshProject({ projectKey, store, upstream });
       if (effectiveTargetKey !== projectKey) {
@@ -1994,6 +2532,7 @@ export function createEvolveService(args: {
             evolveRoot: targetProj.evolve_root,
             projectKey: targetProj.project_key,
             action,
+            autoConsolidateOnWrite: cachedSettings.autoConsolidateOnWrite,
           });
           resolvedCount += 1;
         } catch {
@@ -2456,6 +2995,11 @@ export function createEvolveService(args: {
             p2: lint?.summary.p2 ?? 0,
             wikiActive: lint?.summary.wiki_active ?? 0,
             episodicActive: lint?.summary.episodic_total ?? 0,
+            episodicTotal: lint?.summary.episodic_total ?? 0,
+            episodicHot: lint?.summary.episodic_hot ?? 0,
+            episodicWarm: lint?.summary.episodic_warm ?? 0,
+            episodicFuzzy: lint?.summary.episodic_fuzzy ?? 0,
+            episodicDeep: lint?.summary.episodic_deep ?? 0,
           },
           topQueries: (analytics?.queries.top_queries ?? []).slice(0, 12).map((q) => ({
             query: q.query,
@@ -2741,11 +3285,24 @@ export function createEvolveService(args: {
       }
     },
 
-    async quickRecallUnified({ projectKey, query, worktreeKey, limit = 8 }) {
+    async quickRecallUnified({
+      projectKey,
+      query,
+      worktreeKey,
+      limit = 8,
+      tier,
+      topic,
+      tag,
+      withinFuzzyId,
+      expandFuzzy = true,
+    }) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
       const trimmed = query.trim();
-      if (!trimmed) {
+      const hasMemoryScopeFilter = Boolean(
+        tier || topic?.trim() || tag?.trim() || withinFuzzyId?.trim(),
+      );
+      if (!trimmed && !hasMemoryScopeFilter) {
         return { memories: [], wiki: [], code: [] };
       }
 
@@ -2756,29 +3313,32 @@ export function createEvolveService(args: {
           if (!existsSync(dbPath)) return [] as MemoryItemDto[];
           const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
           try {
-            const searched = await mem.search(trimmed, {
+            const memFilters = {
               limit,
-              status: "active",
-            });
-            return searched.results.map((r) => ({
-              id: r.id,
-              content: r.content,
-              type: r.type,
-              scene: r.scene,
-              session: r.session,
-              priority: r.priority,
-              status: r.status,
-              sourceMessageIds: r.sourceMessageIds,
-              createdAt: r.createdAt,
-              updatedAt: r.updatedAt,
-              version: r.version,
-              score: r.score,
-            }));
+              status: "active" as const,
+              ...(tier ? { tier } : {}),
+              ...(topic?.trim() ? { topic: topic.trim() } : {}),
+              ...(tag?.trim() ? { tag: tag.trim() } : {}),
+              ...(withinFuzzyId?.trim()
+                ? { withinFuzzyId: withinFuzzyId.trim() }
+                : {}),
+              expandFuzzy,
+            };
+            if (!trimmed) {
+              return mem.list(memFilters).results.map((r) => mapMemoryRecordToDto(r));
+            }
+            const searched = await mem.search(trimmed, memFilters);
+            return searched.results.map((r) =>
+              mapMemoryRecordToDto(r, { score: r.score }),
+            );
           } finally {
             mem.close();
           }
         })(),
         (async () => {
+          if (hasMemoryScopeFilter || !trimmed) {
+            return [] as CodeSymbolHitDto[];
+          }
           try {
             const worktrees = store.listWorktrees(projectKey);
             const wt = worktreeKey
@@ -3164,6 +3724,139 @@ export function createEvolveService(args: {
       );
     },
 
+    async getCodegraphOverview({
+      projectKey,
+      worktreeKey,
+      hubLimit = 10,
+      fileLimit = 12,
+      edgeLimit = 20,
+    }) {
+      const empty: CodeGraphOverviewDto = {
+        indexed: false,
+        stats: { files: 0, symbols: 0, edges: 0 },
+        kindCounts: [],
+        hubs: [],
+        files: [],
+        fileEdges: [],
+      };
+      const proj = getMustProject(projectKey);
+      const worktrees = store.listWorktrees(projectKey);
+      const isComposite =
+        proj.workspace_topology === "composite-workspace" &&
+        (!worktreeKey || worktrees.some((item) => item.worktreeKey === worktreeKey));
+
+      if (isComposite) {
+        const members = store.listWorkspaceMembers(projectKey).filter((m) => {
+          const role = effectiveMemberRole(m.mount_kind, m.role_override);
+          const memberProj = store.getProject(m.member_project_key);
+          const memberActive =
+            memberProj?.is_implicit_member === 1 ||
+            isProjectEnabled(m.member_project_key, cachedSettings);
+          return role !== "muted" && memberActive;
+        });
+        const readyMembers = members
+          .map((m) => ({
+            member: m,
+            wt: store.findWorktreeByKey(m.member_worktree_key),
+          }))
+          .filter(
+            (item): item is { member: typeof item.member; wt: WorktreeRecord } =>
+              Boolean(item.wt && item.wt.codegraphStatus === "ready"),
+          );
+        if (readyMembers.length === 0) return empty;
+        const perOverviews = await Promise.all(
+          readyMembers.map(async ({ member, wt }) => {
+            try {
+              const ov = await hostClient.call(
+                "codegraphOverview",
+                {
+                  projectKey: member.member_project_key,
+                  worktreeKey: wt.worktreeKey,
+                  hubLimit: Math.min(8, hubLimit),
+                  fileLimit: Math.min(8, fileLimit),
+                  edgeLimit: Math.min(10, edgeLimit),
+                  pluginRootHint: pluginRoot,
+                },
+                { hostId: wt.hostId, timeoutMs: 20_000 },
+              );
+              return { member, wt, ov };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const valid = perOverviews.filter(
+          (item): item is NonNullable<typeof item> => Boolean(item?.ov.indexed),
+        );
+        if (valid.length === 0) return empty;
+        const kindMap = new Map<string, number>();
+        const hubs: CodeGraphOverviewDto["hubs"] = [];
+        const files: CodeGraphOverviewDto["files"] = [];
+        const fileEdges: CodeGraphOverviewDto["fileEdges"] = [];
+        let statsFiles = 0;
+        let statsSymbols = 0;
+        let statsEdges = 0;
+        for (const { member, wt, ov } of valid) {
+          statsFiles += ov.stats.files;
+          statsSymbols += ov.stats.symbols;
+          statsEdges += ov.stats.edges;
+          for (const kc of ov.kindCounts) {
+            kindMap.set(kc.kind, (kindMap.get(kc.kind) ?? 0) + kc.count);
+          }
+          for (const hub of ov.hubs) {
+            hubs.push({
+              ...hub,
+              sourceRepo: member.dir_name,
+              sourceWorktreeKey: wt.worktreeKey,
+            });
+          }
+          for (const f of ov.files) {
+            files.push({
+              ...f,
+              sourceRepo: member.dir_name,
+            });
+          }
+          for (const fe of ov.fileEdges) {
+            fileEdges.push({
+              from: `${member.dir_name}/${fe.from}`,
+              to: `${member.dir_name}/${fe.to}`,
+              weight: fe.weight,
+            });
+          }
+        }
+        return {
+          indexed: true,
+          stats: { files: statsFiles, symbols: statsSymbols, edges: statsEdges },
+          kindCounts: [...kindMap.entries()]
+            .map(([kind, count]) => ({ kind, count }))
+            .sort((a, b) => b.count - a.count),
+          hubs: hubs.sort((a, b) => b.callers - a.callers).slice(0, hubLimit),
+          files: files.sort((a, b) => b.symbols - a.symbols).slice(0, fileLimit),
+          fileEdges: fileEdges.sort((a, b) => b.weight - a.weight).slice(0, edgeLimit),
+        };
+      }
+
+      const targetKey = worktreeKey ?? worktrees[0]?.worktreeKey;
+      const wt = targetKey
+        ? worktrees.find((item) => item.worktreeKey === targetKey)
+        : undefined;
+      if (wt?.codegraphStatus !== "ready") return empty;
+      return hostClient
+        .call(
+          "codegraphOverview",
+          {
+            projectKey,
+            worktreeKey: wt.worktreeKey,
+            hubLimit,
+            fileLimit,
+            edgeLimit,
+            pluginRootHint: pluginRoot,
+          },
+          { hostId: wt.hostId, timeoutMs: 20_000 },
+        )
+        .catch(() => empty);
+    },
+
     async cleanCodegraph({ projectKey, worktreeKey }) {
       const worktrees = store.listWorktrees(projectKey);
       const targets = worktreeKey
@@ -3351,6 +4044,8 @@ export function createEvolveService(args: {
         closeoutTriggerPolicy: cachedSettings.closeoutTriggerPolicy,
         autoCaptureOnIdle: cachedSettings.autoCaptureOnIdle,
         autoSettleLowRiskMemories: cachedSettings.autoSettleLowRiskMemories,
+        batchCompareOnCloseout: cachedSettings.batchCompareOnCloseout,
+        autoConsolidateOnWrite: cachedSettings.autoConsolidateOnWrite,
         maxCandidatesPerCloseout: cachedSettings.maxCandidatesPerCloseout,
         extractorProviderId: cachedSettings.extractorProviderId,
         extractorModel: cachedSettings.extractorModel,

@@ -190,6 +190,16 @@ export default function register(bb: BbPluginApi): void {
     async searchMemory(input) {
       return service.searchMemory(input);
     },
+    async getMemoryDetail(input) {
+      return service.getMemoryDetail(input);
+    },
+    async listMemoryTopics(input) {
+      const topics = await service.listMemoryTopics(input.projectKey);
+      return { topics };
+    },
+    async consolidateMemories(input) {
+      return service.consolidateMemories(input);
+    },
     async addMemory(input) {
       const record = await service.addMemory(input);
       return { record };
@@ -201,6 +211,17 @@ export default function register(bb: BbPluginApi): void {
     async updateMemory(input) {
       const record = await service.updateMemory(input);
       return { record };
+    },
+    async updateMemoryClassification(input) {
+      const record = await service.updateMemoryClassification(input);
+      return { record };
+    },
+    async setMemoryTier(input) {
+      const record = await service.setMemoryTier(input);
+      return { record };
+    },
+    async recordMemoryFeedback(input) {
+      return service.recordMemoryFeedback(input);
     },
     async promoteMemory(input) {
       return service.promoteMemory(input);
@@ -281,6 +302,9 @@ export default function register(bb: BbPluginApi): void {
     },
     async inspectCodeSymbol(input) {
       return service.inspectCodeSymbol(input);
+    },
+    async getCodegraphOverview(input) {
+      return service.getCodegraphOverview(input);
     },
     async cleanCodegraph(input) {
       const removedCount = await service.cleanCodegraph(input);

@@ -49,19 +49,24 @@ import {
 import { Slider } from "@bb-ui/slider";
 import { Textarea } from "@bb-ui/textarea";
 import type { ProjectDetailData } from "../../hooks/use-evolve-data.ts";
+import { resolveEffectiveMemoryTier } from "../../lib/domain/memory-helpers.ts";
 import type {
   CandidateItemDto,
   MemoryItemDto,
+  MemoryTier,
 } from "../../lib/schemas/evolve.ts";
 import {
   cleanDuplicateMemoryPrefix,
   copyToClipboard,
   formatRelativeTime,
   getKindMeta,
+  getTierMeta,
   parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import { ExpandableText } from "../ui/expandable-text.tsx";
+import { MemoryConsolidateDialog } from "./memory-consolidate-dialog.tsx";
+import { MemoryDetailSheet } from "./memory-detail-sheet.tsx";
 
 interface MemoryViewProps {
   readonly detail: ProjectDetailData;
@@ -78,6 +83,20 @@ const MEMORY_KINDS = [
   "fact",
 ] as const;
 
+type TierFilterValue = "top" | "hot" | "warm" | "fuzzy" | "deep" | "all";
+
+const TIER_TABS: ReadonlyArray<{
+  readonly value: TierFilterValue;
+  readonly label: string;
+}> = [
+  { value: "top", label: "顶层活跃" },
+  { value: "hot", label: "核心 Hot" },
+  { value: "fuzzy", label: "聚簇 Fuzzy" },
+  { value: "warm", label: "温层 Warm" },
+  { value: "deep", label: "深层 Deep" },
+  { value: "all", label: "全部" },
+];
+
 export function MemoryView({
   detail,
   initialHighlightId,
@@ -85,7 +104,8 @@ export function MemoryView({
 }: MemoryViewProps) {
   const rpc = useRpc<EvolveRpcContract>();
   const navigate = useBbNavigate();
-  const { project, memories, pendingCandidates, resolvedCandidates } = detail;
+  const { project, memories, topics, episodicByTier, pendingCandidates, resolvedCandidates } =
+    detail;
 
   // Triage selection & inline editing
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -103,6 +123,12 @@ export function MemoryView({
   // Memory search & quick add
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<string>("all");
+  const [tierFilter, setTierFilter] = useState<TierFilterValue>("top");
+  const [topicFilter, setTopicFilter] = useState<string>("all");
+  const [withinFuzzyFilter, setWithinFuzzyFilter] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
   const [searchResults, setSearchResults] = useState<MemoryItemDto[] | null>(null);
   const [searchStrategy, setSearchStrategy] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -112,12 +138,19 @@ export function MemoryView({
   const [newContent, setNewContent] = useState("");
   const [newType, setNewType] = useState("constraint");
   const [newPriority, setNewPriority] = useState(8);
+  const [newTopic, setNewTopic] = useState("");
+  const [newTags, setNewTags] = useState("");
 
-  // Memory editing & actions
+  // Memory editing, detail drawer & consolidation modal
+  const [detailMemoryId, setDetailMemoryId] = useState<string | null>(null);
+  const [consolidateOpen, setConsolidateOpen] = useState(false);
   const [editingMemory, setEditingMemory] = useState<MemoryItemDto | null>(null);
   const [editMemContent, setEditMemContent] = useState("");
   const [editMemType, setEditMemType] = useState("fact");
   const [editMemPriority, setEditMemPriority] = useState(7);
+  const [editMemTier, setEditMemTier] = useState<MemoryTier>("hot");
+  const [editMemTopic, setEditMemTopic] = useState("");
+  const [editMemTags, setEditMemTags] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<MemoryItemDto | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -135,6 +168,10 @@ export function MemoryView({
   // Auto-scroll highlighted memory into view when jumping from ⌘K search or HealthView
   useEffect(() => {
     if (!initialHighlightId) return;
+    const match = memories.find((m) => m.id === initialHighlightId);
+    if (match && resolveEffectiveMemoryTier(match) === "deep") {
+      setTierFilter("all");
+    }
     const raf = requestAnimationFrame(() => {
       highlightedMemoryRef.current?.scrollIntoView({
         behavior: "smooth",
@@ -142,12 +179,12 @@ export function MemoryView({
       });
     });
     return () => cancelAnimationFrame(raf);
-  }, [initialHighlightId]);
+  }, [initialHighlightId, memories]);
 
-  // Debounced live search when typing; auto-reset when cleared
+  // Debounced live search when typing or drilling into a fuzzy cluster
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (!trimmed && !withinFuzzyFilter) {
       setSearchResults(null);
       setSearchStrategy(null);
       setSearching(false);
@@ -160,8 +197,13 @@ export function MemoryView({
         .call("searchMemory", {
           projectKey: project.projectKey,
           query: trimmed,
-          limit: 50,
+          limit: 60,
           ...(kindFilter !== "all" ? { type: kindFilter } : {}),
+          ...(topicFilter !== "all" ? { topic: topicFilter } : {}),
+          ...(withinFuzzyFilter
+            ? { withinFuzzyId: withinFuzzyFilter.id, tier: "all" as const }
+            : { tier: tierFilter }),
+          expandFuzzy: !withinFuzzyFilter,
         })
         .then((res) => {
           if (seq !== searchSeqRef.current) return;
@@ -178,9 +220,17 @@ export function MemoryView({
         .finally(() => {
           if (seq === searchSeqRef.current) setSearching(false);
         });
-    }, 260);
+    }, 240);
     return () => clearTimeout(timer);
-  }, [kindFilter, project.projectKey, query, rpc]);
+  }, [
+    kindFilter,
+    project.projectKey,
+    query,
+    rpc,
+    tierFilter,
+    topicFilter,
+    withinFuzzyFilter,
+  ]);
 
   const promotionTargets = useMemo(
     () =>
@@ -217,6 +267,38 @@ export function MemoryView({
     return project.projectKey;
   };
 
+  const countByTier = useMemo(() => {
+    if (episodicByTier) {
+      return {
+        top: episodicByTier.hot + episodicByTier.fuzzy + episodicByTier.warm,
+        hot: episodicByTier.hot,
+        warm: episodicByTier.warm,
+        fuzzy: episodicByTier.fuzzy,
+        deep: episodicByTier.deep,
+        all: episodicByTier.total,
+      };
+    }
+    let hot = 0;
+    let warm = 0;
+    let fuzzy = 0;
+    let deep = 0;
+    for (const m of memories) {
+      const t = resolveEffectiveMemoryTier(m);
+      if (t === "hot") hot += 1;
+      else if (t === "warm") warm += 1;
+      else if (t === "fuzzy") fuzzy += 1;
+      else deep += 1;
+    }
+    return {
+      top: hot + fuzzy + warm,
+      hot,
+      warm,
+      fuzzy,
+      deep,
+      all: memories.length,
+    };
+  }, [episodicByTier, memories]);
+
   const countByKind = useMemo(() => {
     const counts: Record<string, number> = { all: memories.length };
     for (const m of memories) {
@@ -227,10 +309,22 @@ export function MemoryView({
 
   const shownMemories = useMemo(() => {
     if (searchResults !== null) return searchResults;
-    return kindFilter === "all"
-      ? memories
-      : memories.filter((m) => m.type === kindFilter);
-  }, [kindFilter, memories, searchResults]);
+    return memories.filter((m) => {
+      if (kindFilter !== "all" && m.type !== kindFilter) return false;
+      const tier = resolveEffectiveMemoryTier(m);
+      if (tierFilter === "top" && tier === "deep") return false;
+      if (tierFilter !== "top" && tierFilter !== "all" && tier !== tierFilter) {
+        return false;
+      }
+      if (
+        topicFilter !== "all" &&
+        (m.topic ?? "").trim().toLowerCase() !== topicFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [kindFilter, memories, searchResults, tierFilter, topicFilter]);
 
   const totalPendingCount = Math.max(
     project.pendingCandidateCount,
@@ -371,14 +465,22 @@ export function MemoryView({
     setBusyId("create");
     setFeedback(null);
     try {
+      const tags = newTags
+        .split(/[,，]/u)
+        .map((t) => t.trim())
+        .filter(Boolean);
       await rpc.call("addMemory", {
         projectKey: project.projectKey,
         content: newContent.trim(),
         type: newType,
         priority: newPriority,
         scene: "workbench-manual",
+        ...(newTopic.trim() ? { topic: newTopic.trim() } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
       });
       setNewContent("");
+      setNewTopic("");
+      setNewTags("");
       setQuickAddOpen(false);
       setSearchResults(null);
       setFeedback({ tone: "ok", text: "已写入外置工作记忆，下一回合自动注入" });
@@ -398,6 +500,9 @@ export function MemoryView({
     setEditMemContent(mem.content);
     setEditMemType(mem.type);
     setEditMemPriority(mem.priority);
+    setEditMemTier(resolveEffectiveMemoryTier(mem));
+    setEditMemTopic(mem.topic ?? "");
+    setEditMemTags((mem.tags ?? []).join(", "));
   };
 
   const handleSaveMemoryEdit = async () => {
@@ -405,12 +510,19 @@ export function MemoryView({
     setBusyId(editingMemory.id);
     setFeedback(null);
     try {
+      const tags = editMemTags
+        .split(/[,，]/u)
+        .map((t) => t.trim())
+        .filter(Boolean);
       await rpc.call("updateMemory", {
         projectKey: project.projectKey,
         id: editingMemory.id,
         content: editMemContent.trim(),
         type: editMemType,
         priority: editMemPriority,
+        topic: editMemTopic.trim(),
+        tags,
+        ...(editingMemory.recordKind !== "fuzzy" ? { tier: editMemTier } : {}),
       });
       setEditingMemory(null);
       setFeedback({ tone: "ok", text: "已更新工作记忆" });
@@ -1009,19 +1121,114 @@ export function MemoryView({
                 </Pill>
               ) : null}
             </div>
-            <Button
-              size="sm"
-              variant={quickAddOpen ? "secondary" : "default"}
-              className="h-7 text-xs"
-              onClick={() => setQuickAddOpen((v) => !v)}
-            >
-              <Icon
-                name={quickAddOpen ? "X" : "Plus"}
-                className="mr-1 size-3.5"
-              />
-              {quickAddOpen ? "收起录入" : "快速记一条"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => setConsolidateOpen(true)}
+              >
+                <Icon name="Layers" className="mr-1 size-3.5" />
+                整理与聚类
+              </Button>
+              <Button
+                size="sm"
+                variant={quickAddOpen ? "secondary" : "default"}
+                className="h-7 text-xs"
+                onClick={() => setQuickAddOpen((v) => !v)}
+              >
+                <Icon
+                  name={quickAddOpen ? "X" : "Plus"}
+                  className="mr-1 size-3.5"
+                />
+                {quickAddOpen ? "收起录入" : "快速记一条"}
+              </Button>
+            </div>
           </div>
+
+          {/* Tier Filter Strip */}
+          <div className="flex flex-wrap items-center gap-1">
+            {TIER_TABS.map((tab) => {
+              const active = !withinFuzzyFilter && tierFilter === tab.value;
+              const cnt = countByTier[tab.value];
+              return (
+                <Button
+                  key={tab.value}
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  onClick={() => {
+                    setWithinFuzzyFilter(null);
+                    setTierFilter(tab.value);
+                  }}
+                  className="h-7 px-2 text-xs font-normal"
+                >
+                  {tab.label}
+                  <span className="evolve-tabular ml-1 text-[10px] opacity-80">
+                    {cnt}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+
+          {/* Dynamic Topic Cluster Chips */}
+          {topics.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="mr-0.5 text-[11px] text-muted-foreground">
+                主题:
+              </span>
+              <Button
+                size="sm"
+                variant={topicFilter === "all" ? "default" : "outline"}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setTopicFilter("all")}
+              >
+                全部主题
+              </Button>
+              {topics.map((t) => {
+                const active =
+                  topicFilter.toLowerCase() === t.topic.toLowerCase();
+                return (
+                  <Button
+                    key={t.topic}
+                    size="sm"
+                    variant={active ? "default" : "outline"}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() =>
+                      setTopicFilter((prev) =>
+                        prev.toLowerCase() === t.topic.toLowerCase()
+                          ? "all"
+                          : t.topic,
+                      )
+                    }
+                  >
+                    #{t.topic}
+                    <span className="evolve-tabular ml-1 text-[10px] opacity-80">
+                      {t.total}
+                    </span>
+                  </Button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {withinFuzzyFilter ? (
+            <div className="evolve-surface-info flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+              <span>
+                正在钻取聚簇成员：
+                <strong className="ml-1">{withinFuzzyFilter.label}</strong>
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setWithinFuzzyFilter(null)}
+              >
+                <Icon name="X" className="mr-1 size-3" />
+                退出钻取
+              </Button>
+            </div>
+          ) : null}
 
           {/* Inline Quick Add Bar (Zero-Modal Fast Capture) */}
           {quickAddOpen ? (
@@ -1064,6 +1271,18 @@ export function MemoryView({
                       />
                     </div>
                   </div>
+                  <Input
+                    value={newTopic}
+                    onChange={(e) => setNewTopic(e.target.value)}
+                    placeholder="Topic 主题（留空自动归类）"
+                    className="h-7 w-40 text-xs"
+                  />
+                  <Input
+                    value={newTags}
+                    onChange={(e) => setNewTags(e.target.value)}
+                    placeholder="标签（逗号分隔）"
+                    className="h-7 w-40 text-xs"
+                  />
                 </div>
                 <Button
                   size="sm"
@@ -1143,6 +1362,7 @@ export function MemoryView({
           ) : (
             shownMemories.map((mem) => {
               const kindMeta = getKindMeta(mem.type);
+              const tierMeta = getTierMeta(mem);
               const isHighlighted = initialHighlightId === mem.id;
               return (
                 <div
@@ -1154,7 +1374,7 @@ export function MemoryView({
                       : "group flex items-start justify-between gap-3 rounded-md border border-border/80 p-3 text-xs transition-colors hover:border-border"
                   }
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge
                         variant="outline"
@@ -1162,9 +1382,32 @@ export function MemoryView({
                       >
                         {kindMeta.shortLabel}
                       </Badge>
+                      <Badge
+                        variant="outline"
+                        className={`px-1.5 py-0 text-[10px] ${tierMeta.badgeClass}`}
+                        title={tierMeta.hint}
+                      >
+                        {tierMeta.shortLabel}
+                        {mem.recordKind === "fuzzy"
+                          ? ` · ${mem.fuzzyMemberCount ?? 0}成员`
+                          : ""}
+                      </Badge>
                       <Pill variant="secondary" size="sm">
                         P{mem.priority}
                       </Pill>
+                      {mem.topic ? (
+                        <Pill variant="outline" size="sm">
+                          #{mem.topic}
+                        </Pill>
+                      ) : null}
+                      {mem.tags?.slice(0, 3).map((tg) => (
+                        <span
+                          key={tg}
+                          className="rounded bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground"
+                        >
+                          {tg}
+                        </span>
+                      ))}
                       {typeof mem.score === "number" ? (
                         <span className="evolve-text-info evolve-tabular font-mono text-[10px]">
                           匹配 {mem.score.toFixed(2)}
@@ -1183,9 +1426,58 @@ export function MemoryView({
                       defaultExpanded={isHighlighted}
                       className="text-sm leading-relaxed text-foreground"
                     />
+                    {mem.expandedMembers?.length ? (
+                      <div className="space-y-1 rounded border border-border/60 bg-muted/20 p-2">
+                        <div className="text-[10px] font-medium text-muted-foreground">
+                          命中的底层折叠记忆 ({mem.expandedMembers.length})
+                        </div>
+                        {mem.expandedMembers.map((child) => (
+                          <div
+                            key={child.id}
+                            className="flex items-center justify-between gap-2 text-[11px] text-foreground/90"
+                          >
+                            <span className="line-clamp-1 flex-1">
+                              {cleanDuplicateMemoryPrefix(child.content)}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 text-[10px]"
+                              onClick={() => setDetailMemoryId(child.id)}
+                            >
+                              详情
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5">
+                    {mem.recordKind === "fuzzy" ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-[11px] text-muted-foreground"
+                        onClick={() =>
+                          setWithinFuzzyFilter({
+                            id: mem.id,
+                            label: mem.topic ?? mem.id.slice(0, 12),
+                          })
+                        }
+                      >
+                        钻取
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-7 text-muted-foreground"
+                      onClick={() => setDetailMemoryId(mem.id)}
+                      aria-label="详情与血缘"
+                    >
+                      <Icon name="Info" className="size-3.5" />
+                    </Button>
                     <Button
                       size="icon"
                       variant="ghost"
@@ -1305,6 +1597,44 @@ export function MemoryView({
                 />
               </div>
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {editingMemory?.recordKind !== "fuzzy" ? (
+                <div className="space-y-1.5">
+                  <Label>层级 (Tier)</Label>
+                  <Select
+                    value={editMemTier}
+                    onValueChange={(v) => setEditMemTier(v as MemoryTier)}
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="evolve">
+                      <SelectItem value="hot">Hot (优先直注)</SelectItem>
+                      <SelectItem value="warm">Warm (按需检索)</SelectItem>
+                      <SelectItem value="deep">Deep (深层折叠)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              <div className="space-y-1.5">
+                <Label>主题 (Topic)</Label>
+                <Input
+                  value={editMemTopic}
+                  onChange={(e) => setEditMemTopic(e.target.value)}
+                  placeholder="Topic..."
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>标签 (逗号分隔)</Label>
+                <Input
+                  value={editMemTags}
+                  onChange={(e) => setEditMemTags(e.target.value)}
+                  placeholder="tag1, tag2..."
+                  className="h-8 text-xs"
+                />
+              </div>
+            </div>
             <div className="space-y-1.5">
               <Label>正文内容</Label>
               <Textarea
@@ -1354,6 +1684,24 @@ export function MemoryView({
           onCancel={() => setClearAllOpen(false)}
         />
       </ConfirmDeleteDialog>
+
+      <MemoryDetailSheet
+        projectKey={project.projectKey}
+        memoryId={detailMemoryId}
+        open={detailMemoryId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailMemoryId(null);
+        }}
+        onSelectMemoryId={(nextId) => setDetailMemoryId(nextId)}
+        onMutated={onRefresh}
+      />
+
+      <MemoryConsolidateDialog
+        projectKey={project.projectKey}
+        open={consolidateOpen}
+        onOpenChange={setConsolidateOpen}
+        onConsolidated={onRefresh}
+      />
     </div>
   );
 }

@@ -10,6 +10,7 @@ import type * as CodeMod from "../vendor/self-evolving-workflow/dist/code.js";
 import type * as IndexMod from "../vendor/self-evolving-workflow/dist/index.js";
 import type * as KbMod from "../vendor/self-evolving-workflow/dist/kb.js";
 import type * as MemoryMod from "../vendor/self-evolving-workflow/dist/memory.js";
+import type * as MemoryConsolidateMod from "../vendor/self-evolving-workflow/dist/memory-consolidate.js";
 import type * as WikiMod from "../vendor/self-evolving-workflow/dist/wiki.js";
 import type * as WikiChangeMod from "../vendor/self-evolving-workflow/dist/wiki-change.js";
 import type * as WorkflowRuntimeMod from "../vendor/self-evolving-workflow/dist/workflow-runtime.js";
@@ -27,6 +28,7 @@ export interface UpstreamMetadata {
 
 export interface UpstreamCapabilities {
   readonly memory: boolean;
+  readonly memoryConsolidate: boolean;
   readonly wiki: boolean;
   readonly kb: boolean;
   readonly closeout: boolean;
@@ -39,6 +41,14 @@ export interface UpstreamCapabilities {
   readonly codegraphEntrypointPresent: boolean;
 }
 
+export type MemoryConsolidateAdapter = Pick<
+  typeof MemoryConsolidateMod,
+  | "classifyMemoryDynamic"
+  | "consolidateMemories"
+  | "maybeAutoConsolidate"
+  | "renderConsolidateCompact"
+>;
+
 export interface KnowledgeLintAdapter {
   readonly lintKnowledge: typeof IndexMod.lintKnowledge;
   readonly renderKbLintCompact: typeof IndexMod.renderKbLintCompact;
@@ -50,6 +60,8 @@ export interface KnowledgeTelemetryAdapter {
   readonly resolveConflictById: typeof IndexMod.resolveConflictById;
   readonly getKnowledgeLineage: typeof IndexMod.getKnowledgeLineage;
   readonly listLineageEdges: typeof IndexMod.listLineageEdges;
+  readonly recordLineageEdge?: typeof IndexMod.recordLineageEdge;
+  readonly recordUsageEvent?: typeof IndexMod.recordUsageEvent;
   readonly syncLintConflicts: typeof IndexMod.syncLintConflicts;
   readonly recordQueryAndHits: typeof IndexMod.recordQueryAndHits;
 }
@@ -72,6 +84,7 @@ export interface UpstreamCoreBundle {
   readonly version: string;
   readonly capabilities: UpstreamCapabilities;
   readonly memory: Pick<typeof MemoryMod, "MemoryStore" | "defaultMemoryDbPath">;
+  readonly memoryConsolidate: MemoryConsolidateAdapter | null;
   readonly wiki: Pick<typeof WikiMod, "Wiki" | "initWiki" | "readWikiPages">;
   readonly kb: typeof KbMod | null;
   readonly closeout: typeof CloseoutMod | null;
@@ -420,6 +433,7 @@ export function loadUpstreamCore(args: {
     const [
       indexMod,
       memoryRaw,
+      memoryConsolidateRaw,
       wikiRaw,
       kb,
       closeout,
@@ -442,6 +456,19 @@ export function loadUpstreamCore(args: {
           fallbackRelPaths: ["dist/memory.js", "dist/index.js"],
         }),
         (m) => hasObjectAndFunctions(m, ["MemoryStore"]),
+      ),
+      importFirstCandidate<MemoryConsolidateAdapter>(
+        resolveEntryCandidates(activeVendorRoot, vendorPkg, {
+          exportKeys: [".", "./memory-consolidate"],
+          fallbackRelPaths: ["dist/index.js", "dist/memory-consolidate.js"],
+        }),
+        (m) =>
+          hasFunctions(m, [
+            "classifyMemoryDynamic",
+            "consolidateMemories",
+            "maybeAutoConsolidate",
+            "renderConsolidateCompact",
+          ]),
       ),
       importFirstCandidate<UpstreamCoreBundle["wiki"]>(
         resolveEntryCandidates(activeVendorRoot, vendorPkg, {
@@ -574,7 +601,7 @@ export function loadUpstreamCore(args: {
           }
         : null);
 
-    const knowledgeTelemetry: KnowledgeTelemetryAdapter | null =
+    const telemetryRaw =
       knowledgeTelemetryRaw ??
       (indexMod &&
       hasFunctions(indexMod as unknown as Record<string, unknown>, [
@@ -592,8 +619,47 @@ export function loadUpstreamCore(args: {
             resolveConflictById: indexMod.resolveConflictById,
             getKnowledgeLineage: indexMod.getKnowledgeLineage,
             listLineageEdges: indexMod.listLineageEdges,
+            ...(typeof indexMod.recordLineageEdge === "function"
+              ? { recordLineageEdge: indexMod.recordLineageEdge }
+              : {}),
+            ...(typeof indexMod.recordUsageEvent === "function"
+              ? { recordUsageEvent: indexMod.recordUsageEvent }
+              : {}),
             syncLintConflicts: indexMod.syncLintConflicts,
             recordQueryAndHits: indexMod.recordQueryAndHits,
+          }
+        : null);
+
+    const knowledgeTelemetry: KnowledgeTelemetryAdapter | null = telemetryRaw
+      ? {
+          ...telemetryRaw,
+          ...(typeof telemetryRaw.recordLineageEdge === "function"
+            ? { recordLineageEdge: telemetryRaw.recordLineageEdge }
+            : typeof indexMod?.recordLineageEdge === "function"
+              ? { recordLineageEdge: indexMod.recordLineageEdge }
+              : {}),
+          ...(typeof telemetryRaw.recordUsageEvent === "function"
+            ? { recordUsageEvent: telemetryRaw.recordUsageEvent }
+            : typeof indexMod?.recordUsageEvent === "function"
+              ? { recordUsageEvent: indexMod.recordUsageEvent }
+              : {}),
+        }
+      : null;
+
+    const memoryConsolidate: MemoryConsolidateAdapter | null =
+      memoryConsolidateRaw ??
+      (indexMod &&
+      hasFunctions(indexMod as unknown as Record<string, unknown>, [
+        "classifyMemoryDynamic",
+        "consolidateMemories",
+        "maybeAutoConsolidate",
+        "renderConsolidateCompact",
+      ])
+        ? {
+            classifyMemoryDynamic: indexMod.classifyMemoryDynamic,
+            consolidateMemories: indexMod.consolidateMemories,
+            maybeAutoConsolidate: indexMod.maybeAutoConsolidate,
+            renderConsolidateCompact: indexMod.renderConsolidateCompact,
           }
         : null);
 
@@ -619,6 +685,7 @@ export function loadUpstreamCore(args: {
 
     const capabilities: UpstreamCapabilities = {
       memory: Boolean(memoryAdapter.MemoryStore),
+      memoryConsolidate: memoryConsolidate !== null,
       wiki: Boolean(wikiAdapter.Wiki),
       kb: kb !== null,
       closeout: closeout !== null,
@@ -637,6 +704,7 @@ export function loadUpstreamCore(args: {
       version: vendorPkg?.version ?? readUpstreamMetadata(args.pluginRoot, activeVendorRoot).version,
       capabilities,
       memory: memoryAdapter,
+      memoryConsolidate,
       wiki: wikiAdapter,
       kb,
       closeout,

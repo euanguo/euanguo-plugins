@@ -266,6 +266,11 @@ export function HealthView({
               {" / "}
               <span>{data.lintSummary.p2}</span>
             </div>
+            {(data.lintSummary.episodicTotal ?? 0) > 0 ? (
+              <div className="evolve-tabular truncate text-[10px] text-muted-foreground">
+                H:{data.lintSummary.episodicHot} · W:{data.lintSummary.episodicWarm} · F:{data.lintSummary.episodicFuzzy} · D:{data.lintSummary.episodicDeep}
+              </div>
+            ) : null}
           </div>
           <div className="px-3 py-2">
             <div className="text-[11px] text-muted-foreground">待审草案 / 冲突</div>

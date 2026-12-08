@@ -11,6 +11,7 @@ import {
   sliceIncrementalMessages,
   type ThreadHarvestWatermark,
 } from "../lib/domain/candidate-dedup.ts";
+import { paginatedMemoryList } from "../lib/domain/memory-helpers.ts";
 import type {
   CandidateItemDto,
   CandidateKind,
@@ -328,6 +329,8 @@ export async function runCloseoutCapturePipeline(args: {
   readonly closeoutTriggerPolicy?: CloseoutTriggerPolicy;
   readonly autoCaptureOnIdle?: boolean;
   readonly autoSettleLowRiskMemories?: boolean;
+  readonly batchCompareOnCloseout?: boolean;
+  readonly autoConsolidateOnWrite?: boolean;
   readonly maxCandidatesPerCloseout?: number;
   readonly extractorProviderId: string | null;
   readonly extractorModel: string | null;
@@ -391,7 +394,10 @@ export async function runCloseoutCapturePipeline(args: {
     if (existsSync(memDbPath)) {
       const mem = new args.upstream.memory.MemoryStore(memDbPath, { readOnly: true });
       try {
-        for (const r of mem.list({ status: "active", limit: 100 }).results) {
+        for (const r of paginatedMemoryList(mem, {
+          status: "active",
+          tier: "all",
+        })) {
           dedupCorpus.push({
             id: r.id,
             threadId: null,
@@ -469,6 +475,9 @@ export async function runCloseoutCapturePipeline(args: {
           messages: messagesToAnalyze,
         },
         () => llm,
+        {
+          batchCompare: args.batchCompareOnCloseout ?? true,
+        },
       );
       extractedWithModel = true;
 
@@ -566,12 +575,32 @@ export async function runCloseoutCapturePipeline(args: {
           const dbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
           autoMemStore = new args.upstream.memory.MemoryStore(dbPath);
         }
+        const formatted = formatMemoryContentFromCandidate(
+          item.title,
+          item.content,
+        );
+        const existingClusters =
+          typeof autoMemStore.listClusters === "function"
+            ? autoMemStore.listClusters("active")
+            : [];
+        const classified =
+          args.upstream.memoryConsolidate?.classifyMemoryDynamic(
+            {
+              content: formatted,
+              scene: "bb-closeout-auto",
+              type: item.kind,
+            },
+            existingClusters,
+          );
         await autoMemStore.put({
-          content: formatMemoryContentFromCandidate(item.title, item.content),
+          content: formatted,
           type: item.kind,
           scene: "bb-closeout-auto",
           session: args.threadId,
           priority: 5,
+          ...(classified
+            ? { topic: classified.topic, tags: classified.tags }
+            : {}),
         });
         const settled: CandidateItemDto = {
           id: item.id,
@@ -612,7 +641,27 @@ export async function runCloseoutCapturePipeline(args: {
       createdCandidates.push(cand);
     }
   } finally {
-    autoMemStore?.close();
+    if (autoMemStore) {
+      if (
+        autoSettledCount > 0 &&
+        (args.autoConsolidateOnWrite ?? true) &&
+        args.upstream?.memoryConsolidate
+      ) {
+        try {
+          await args.upstream.memoryConsolidate.maybeAutoConsolidate(
+            autoMemStore,
+            {
+              telemetryRoot: args.evolveRoot,
+              scope: "project",
+              throttleKey: `${args.evolveRoot}:project`,
+            },
+          );
+        } catch {
+          // Best-effort online consolidation; ignore throttle/non-fatal warnings.
+        }
+      }
+      autoMemStore.close();
+    }
   }
 
   // Advance per-thread harvest watermark so processed messages are never re-harvested.
@@ -664,6 +713,7 @@ export async function resolveCandidateAction(args: {
     | "reject";
   readonly overrideTitle?: string;
   readonly overrideContent?: string;
+  readonly autoConsolidateOnWrite?: boolean;
 }): Promise<CandidateItemDto> {
   const existing = args.store.getCandidate(args.candidateId);
   if (!existing) {
@@ -677,13 +727,44 @@ export async function resolveCandidateAction(args: {
     const dbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
     const mem = new args.upstream.memory.MemoryStore(dbPath);
     try {
+      const formatted = formatMemoryContentFromCandidate(title, content);
+      const existingClusters =
+        typeof mem.listClusters === "function"
+          ? mem.listClusters("active")
+          : [];
+      const classified =
+        args.upstream.memoryConsolidate?.classifyMemoryDynamic(
+          {
+            content: formatted,
+            scene: "bb-closeout",
+            type: existing.kind,
+          },
+          existingClusters,
+        );
       await mem.put({
-        content: formatMemoryContentFromCandidate(title, content),
+        content: formatted,
         type: existing.kind,
         scene: "bb-closeout",
         session: existing.threadId ?? args.projectKey,
         priority: existing.kind === "constraint" || existing.kind === "pitfall" ? 9 : 6,
+        ...(classified
+          ? { topic: classified.topic, tags: classified.tags }
+          : {}),
       });
+      if (
+        (args.autoConsolidateOnWrite ?? true) &&
+        args.upstream.memoryConsolidate
+      ) {
+        try {
+          await args.upstream.memoryConsolidate.maybeAutoConsolidate(mem, {
+            telemetryRoot: args.evolveRoot,
+            scope: "project",
+            throttleKey: `${args.evolveRoot}:project`,
+          });
+        } catch {
+          // Best-effort online consolidation.
+        }
+      }
     } finally {
       mem.close();
     }

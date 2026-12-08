@@ -1,9 +1,9 @@
 ---
 name: ew-knowledge-curate
 description: "【知识整理导出】热点分析、冲突裁决、血缘替换与 Notion/Markdown/JSON 增量导出 — Curate knowledge from query hotspots, conflicts, and replacement lineage, and export incremental bundles to Notion, Markdown, JSON IR, or custom adapter plugins."
-argument-hint: "[intent — e.g. 'curate' | 'analytics' | 'export notion' | 'export markdown' | 'scaffold-exporter <name>']"
+argument-hint: "[intent — e.g. 'curate' | 'consolidate' | 'analytics' | 'export notion' | 'export markdown' | 'scaffold-exporter <name>']"
 session-mode: none
-version: 0.1.0
+version: 0.2.0
 ---
 
 # Evolve 知识整理与可扩展导出
@@ -21,6 +21,7 @@ version: 0.1.0
 | --- | --- | --- | --- |
 | 统计热点、零命中词或健康度 | `analytics` | 只读查询遥测账本 | `evolve kb analytics [--since 7d\|30d] [--format compact]` |
 | 诊断并整理冲突、冗余、待晋升知识 | `curate` | 只读诊断 → `kb propose` 预览 → 人工确认后 `kb apply` | `evolve kb analytics` + `kb lint` + `kb conflicts` + `kb lineage` |
+| 动态分类与冷记忆模糊聚合 | `consolidate` | 先 `--dry-run` 预演，非冲突冷记忆折叠不删 | `evolve kb consolidate --mode auto\|extractive\|llm [--dry-run]` + `kb topics` |
 | 导出到 Notion（方式 B 无头同步） | `export-notion` | 先 `--dry-run` 预演，确认后增量推送 | `evolve kb export --target notion [--database-id <id>] [--dry-run]` |
 | 导出本地 Markdown 包或标准 JSON IR | `export-local` | 生成只读快照与同步状态 | `evolve kb export --target markdown\|json [--out <path>]` |
 | 扩展自定义导出目标（飞书 / Confluence 等） | `extend` | 列出适配器或基于模板脚手架创建插件 | `evolve kb export --list-targets` / `--exporter <file.mjs>` |

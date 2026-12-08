@@ -1,9 +1,9 @@
 ---
 name: ew-knowledge
 description: "【知识治理】检索项目记忆/Wiki、同步工作记忆、Closeout 收尾与候选审查 — Unified project knowledge governance — Knowledge Gate retrieval, working memory sync, Session closeout status and recovery, candidate governance, feedback, diagnostics, and migration."
-argument-hint: "[intent — e.g. 'read <query>' | 'closeout <session-id>' | 'review' | 'publish' | 'migrate' | 'sync']"
+argument-hint: "[intent — e.g. 'read <query>' | 'closeout <session-id>' | 'review' | 'publish' | 'consolidate' | 'migrate' | 'sync']"
 session-mode: none
-version: 0.3.0
+version: 0.4.0
 ---
 
 # Evolve 知识治理
@@ -18,8 +18,9 @@ version: 0.3.0
 
 | 用户意图 | 路由 | 默认权限 | 主要入口 |
 | --- | --- | --- | --- |
-| 查询约束、参考、记忆 | `read` | 只读 | `evolve search "<query>" --mode context` / `evolve kb get <id>` |
-| 记录、更新或同步工作记忆 | `memory` | 证据绑定的工作记忆写入 | `evolve kb add --kind episodic` / `kb update` / `kb sync` |
+| 查询约束、参考、记忆与模糊下钻 | `read` | 只读（读取底层记忆自动升温） | `evolve search "<query>" --mode context` / `evolve kb search "<subquery>" --within <fuzzy-id>` / `evolve kb get <id> [--members]` |
+| 记录、更新或同步工作记忆 | `memory` | 证据绑定的工作记忆写入 | `evolve kb add --kind episodic [--topic <t>] [--tag <tag>]` / `kb update` / `kb sync` |
+| 分层整理、动态主题与模糊聚合 | `consolidate` | 非冲突冷记忆折叠（不删除原文） | `evolve kb consolidate [--mode auto\|extractive\|llm] [--dry-run]` / `evolve kb topics` |
 | Session 完成后的状态检查 | `closeout` | 只读 | `evolve kb closeouts <session-id>` → 已完成则 `kb candidates show` |
 | 收尾失败恢复 / 独立任务最终收尾 | `recover` | 按已完成任务及授权范围提取候选 | 见收尾协议；指定 Session 优先，`kb harvest pending` 仅用于项目批量维护 |
 | 候选审查与归因 | `review` | 只读 / 暂存 | `evolve kb candidates show` / `kb candidates route` / `kb propose` → `kb changes` |

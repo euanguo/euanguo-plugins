@@ -6,6 +6,7 @@ import {
   indexSandboxCodegraph,
   installHostCodegraphRuntime,
   neighborsSandboxCodegraph,
+  overviewSandboxCodegraph,
   probeHostCodegraph,
   searchSandboxCodegraph,
 } from "./host/codegraph-sandbox.ts";
@@ -90,6 +91,17 @@ export default experimental_defineHostEntry({
         symbolId: input.symbolId,
         direction: input.direction,
         depth: input.depth,
+        pluginRootHint: input.pluginRootHint,
+      });
+    },
+    async codegraphOverview(input, context) {
+      return overviewSandboxCodegraph({
+        hostDataDir: context.experimental_paths.dataDir,
+        projectKey: input.projectKey,
+        worktreeKey: input.worktreeKey,
+        hubLimit: input.hubLimit,
+        fileLimit: input.fileLimit,
+        edgeLimit: input.edgeLimit,
         pluginRootHint: input.pluginRootHint,
       });
     },

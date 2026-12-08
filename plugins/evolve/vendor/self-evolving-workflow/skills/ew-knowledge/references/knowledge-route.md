@@ -41,8 +41,14 @@ evolve search "<query>" --root <project> --mode context --task <kind> --session 
 evolve search "<query>" --root <project> --mode context --session <current-session-id> --memory-session <historical-session-id>
 evolve search "<query>" --root <project> --mode context --context-file <context.json>
 evolve kb search "<query>" --root <project> --kind episodic --scene <scene> --type <type> --reads <knowledge-reads.json>
+evolve kb search "<subquery>" --root <project> --within <fuzzy-id> [--format compact]
+evolve kb get <fuzzy-id> --root <project> --members
 ```
 
+- **分层记忆与模糊下钻协议**：工作记忆按 `hot`（热原子）→ `warm`（温原子）→ `fuzzy`（模糊摘要，90 天长半衰期）/ `deep`（已折叠底层原子，默认隐藏不删除）分层管理，支持一条底层记忆**多归属**多个模糊主题：
+  - 顶层 `search` 默认只检索 `hot / warm / fuzzy`；命中模糊记忆时输出 `[FUZZY · N members]` 与 `drilldownHint`（如需一步附带子记忆可加 `--expand-fuzzy`）。
+  - 进一步检索优先使用 `evolve kb search "<subquery>" --within <fuzzy-id>` 在该模糊记忆成员集合内下钻（或 `evolve kb get <fuzzy-id> --members` 浏览成员）；用 `evolve kb get <member-id>` 显式读取或给予 `helpful` / `adopted` 反馈会自动触发 `deep → warm → hot` 阶梯升温（附 14 天防震荡冷却保护）。
+  - **非冲突不删原则**：仅冲突/已证伪记忆走 `--supersedes` 或 `delete` 淘汰；非冲突冷记忆通过 `evolve kb consolidate` 折叠为模糊记忆（支持无模型 `extractive` 与 `llm` / `auto` 双模式）。
 - 标准顺序为 `search → get`：
   - 默认输出精简单行 JSON（加 `--format compact` 输出纯文本 Agent 视图，加 `--verbose` 查看 `rawId`/`score`/`commands` 等全量字段）：正文 `<= 300` 字符直接内联 `content`，超过时仅返回 `snippet` 与 `truncated: true`。
   - 返回的 `id` 为无状态防碰撞短前缀（64 位记忆 Hex / UUID 至少 8 位；legacy Wiki 为 `entries/legacy-<8hex>`；代码符号为 `<kind>:<8hex>` 并附带 `loc: "path:start-end"`；语义化 `entries/<slug>` 原样保留）。携带 `--reads` 时顶层返回单一 `search_id`（`q-N`）与条目序号 `idx`。
