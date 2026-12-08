@@ -1,0 +1,20 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "empty-state",
+    "icon",
+    "ime-keyboard",
+    "input",
+    "pill",
+    "scroll-area",
+    "select",
+    "separator",
+    "settings-section",
+    "shortcut-pill",
+    "switch",
+    "tooltip"
+  ]
+}

@@ -8,6 +8,7 @@
     { "name": "concierge", "source": "./plugins/concierge" },
     { "name": "default-full-access", "source": "./plugins/default-full-access" },
     { "name": "evolve", "source": "./plugins/evolve" },
-    { "name": "harbor", "source": "./plugins/harbor" }
+    { "name": "harbor", "source": "./plugins/harbor" },
+    { "name": "spawn-target", "source": "./plugins/spawn-target" }
   ]
 }
