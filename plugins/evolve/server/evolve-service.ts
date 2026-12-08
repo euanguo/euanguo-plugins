@@ -17,6 +17,11 @@ function isActiveEnvironment(env: BbEnvironmentItem): boolean {
   }
   return true;
 }
+
+export function normalizeWorktreeAlias(name?: string | null): string | null {
+  const trimmed = name?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
 import {
   runCloseoutCapturePipeline,
   resolveCandidateAction,
@@ -176,6 +181,10 @@ export interface EvolveServiceContext {
     projects: ProjectSummary[];
     syncedEnvironments: number;
   }>;
+  syncWorktreeAliasesFromBb(args?: {
+    readonly projectKey?: string;
+    readonly maxAgeMs?: number;
+  }): Promise<number>;
   ensureProjectRegistered(input: {
     readonly bbProjectId?: string | null;
     readonly bbProjectName?: string | null;
@@ -190,6 +199,7 @@ export interface EvolveServiceContext {
     readonly environmentId?: string | null;
     readonly environmentPath?: string | null;
     readonly branchName?: string | null;
+    readonly worktreeAlias?: string | null;
     readonly hostId?: string | null;
   }): Promise<{
     readonly projectKey: string;
@@ -572,6 +582,8 @@ export function createEvolveService(args: {
 
   let cachedSettings: EvolveSettingsDto = { ...DEFAULT_EVOLVE_SETTINGS };
   let upstreamErrorMsg: string | null = null;
+  let lastGlobalAliasSyncAt = 0;
+  const lastProjectAliasSyncAt = new Map<string, number>();
 
   const getUpstream = async (): Promise<UpstreamCoreBundle | null> => {
     try {
@@ -812,6 +824,7 @@ export function createEvolveService(args: {
     readonly environmentId: string | null;
     readonly environmentPath: string | null;
     readonly branchName: string | null;
+    readonly worktreeAlias?: string | null;
     readonly hostId: string | null;
     readonly hostFact: ObservedWorktreeFact | null;
     readonly upstream: UpstreamCoreBundle | null;
@@ -972,6 +985,7 @@ export function createEvolveService(args: {
         projectKey: effectiveProjectKey,
         hostId: args.hostId ?? "local",
         environmentId: args.environmentId,
+        alias: args.worktreeAlias,
         path: resolved.worktreePath,
         branch: resolved.worktreeBranch ?? args.branchName,
         isMainWorktree: resolved.isMainWorktree,
@@ -1005,6 +1019,11 @@ export function createEvolveService(args: {
             wtId.worktreePath === resolved.worktreePath
               ? args.environmentId
               : null,
+          alias:
+            args.environmentPath &&
+            wtId.worktreePath === resolved.worktreePath
+              ? args.worktreeAlias
+              : undefined,
           path: wtId.worktreePath,
           branch: wt.branch,
           isMainWorktree: mainPath === wt.path,
@@ -1148,10 +1167,92 @@ export function createEvolveService(args: {
       environmentId: input.environmentId ?? null,
       environmentPath: input.environmentPath ?? null,
       branchName: input.branchName ?? null,
+      worktreeAlias: input.worktreeAlias,
       hostId: input.hostId ?? null,
       hostFact: fact,
       upstream,
     });
+  };
+
+  const syncWorktreeAliasesFromBb: EvolveServiceContext["syncWorktreeAliasesFromBb"] = async (
+    syncArgs = {},
+  ) => {
+    const maxAgeMs = syncArgs.maxAgeMs ?? 5_000;
+    const now = Date.now();
+    const scopedProject = syncArgs.projectKey
+      ? store.getProject(syncArgs.projectKey)
+      : null;
+    if (syncArgs.projectKey) {
+      if (!scopedProject) return 0;
+      const prevAt = lastProjectAliasSyncAt.get(syncArgs.projectKey) ?? 0;
+      if (maxAgeMs > 0 && now - prevAt < maxAgeMs) return 0;
+    } else if (maxAgeMs > 0 && now - lastGlobalAliasSyncAt < maxAgeMs) {
+      return 0;
+    }
+
+    const envs = await bb.sdk.environments
+      .list(
+        scopedProject?.bb_project_id
+          ? { projectId: scopedProject.bb_project_id, limit: 200 }
+          : { limit: 1_000 },
+      )
+      .catch(() => null);
+    if (!envs) return 0;
+
+    const envById = new Map<string, BbEnvironmentItem>();
+    const envByHostPath = new Map<string, BbEnvironmentItem>();
+    for (const env of envs) {
+      if (!isActiveEnvironment(env)) continue;
+      envById.set(env.id, env);
+      if (env.path) {
+        envByHostPath.set(`${env.hostId}::${normalizeFsPath(env.path)}`, env);
+      }
+    }
+
+    const targets = store.listWorktrees(syncArgs.projectKey);
+    let updatedCount = 0;
+    for (const wt of targets) {
+      const matchedEnv =
+        (wt.environmentId ? envById.get(wt.environmentId) : undefined) ??
+        envByHostPath.get(`${wt.hostId}::${normalizeFsPath(wt.path)}`);
+      if (!matchedEnv) continue;
+
+      const nextAlias = normalizeWorktreeAlias(matchedEnv.name);
+      const nextBranch = matchedEnv.branchName?.trim() || wt.branch;
+      const nextEnvId = wt.environmentId ?? matchedEnv.id;
+      if (
+        (wt.alias ?? null) !== nextAlias ||
+        (wt.branch ?? null) !== (nextBranch ?? null) ||
+        wt.environmentId !== nextEnvId
+      ) {
+        store.upsertWorktree({
+          worktreeKey: wt.worktreeKey,
+          projectKey: wt.projectKey,
+          hostId: wt.hostId,
+          environmentId: nextEnvId,
+          alias: nextAlias,
+          path: wt.path,
+          branch: nextBranch,
+          isMainWorktree: wt.isMainWorktree,
+          lastSeenAt: wt.lastSeenAt,
+        });
+        syncCache.patchWorktreeMetadata({
+          ...wt,
+          environmentId: nextEnvId,
+          alias: nextAlias,
+          branch: nextBranch,
+        });
+        updatedCount += 1;
+      }
+    }
+
+    const finishedAt = Date.now();
+    if (syncArgs.projectKey) {
+      lastProjectAliasSyncAt.set(syncArgs.projectKey, finishedAt);
+    } else {
+      lastGlobalAliasSyncAt = finishedAt;
+    }
+    return updatedCount;
   };
 
   const syncBbProjects: EvolveServiceContext["syncBbProjects"] = async () => {
@@ -1162,6 +1263,7 @@ export function createEvolveService(args: {
         .list({ limit: 1_000 })
         .catch(() => [] as BbEnvironmentItem[]),
     ]);
+    lastGlobalAliasSyncAt = Date.now();
 
     const projectById = new Map(bbProjects.map((p) => [p.id, p]));
     const missingProjectIds = Array.from(
@@ -1295,7 +1397,8 @@ export function createEvolveService(args: {
         bbProjectSourcePath,
         environmentId: env.id,
         environmentPath: env.path,
-        branchName: env.name ?? null,
+        branchName: env.branchName ?? null,
+        worktreeAlias: normalizeWorktreeAlias(env.name),
         hostId: env.hostId,
         hostFact: fact,
         upstream,
@@ -2194,11 +2297,15 @@ export function createEvolveService(args: {
     getUpstream,
     getDiagnostics,
     syncBbProjects,
+    syncWorktreeAliasesFromBb,
     ensureProjectRegistered,
 
     async getProjectDetail(projectKey) {
       const proj = getMustProject(projectKey);
       const upstream = await getUpstream();
+      await syncWorktreeAliasesFromBb({ projectKey, maxAgeMs: 3_000 }).catch(
+        () => 0,
+      );
       if (upstream) {
         ensureExternalEvolveRoot({
           evolveRoot: proj.evolve_root,
@@ -2330,6 +2437,7 @@ export function createEvolveService(args: {
         projectName: summary.displayName,
         environmentPath: worktrees[0]?.path ?? null,
         branchName: worktrees[0]?.branch ?? null,
+        worktreeAlias: worktrees[0]?.alias ?? null,
         budgetChars: cachedSettings.contextBudgetChars,
         maxMemories: cachedSettings.maxInjectedMemories,
         federatedMembers,
@@ -4654,7 +4762,10 @@ export function createEvolveService(args: {
         bbProjectSourcePath: sourceMatch?.path ?? null,
         environmentId: environment?.id ?? thread.environmentId ?? null,
         environmentPath: environment?.path ?? null,
-        branchName: environment?.name ?? null,
+        branchName: environment?.branchName ?? null,
+        worktreeAlias: environment
+          ? normalizeWorktreeAlias(environment.name)
+          : undefined,
         hostId: environment?.hostId ?? null,
       });
       await loadSettings();
@@ -4781,7 +4892,8 @@ export function createEvolveService(args: {
       let worktreeKey = binding?.worktreeKey ?? null;
       const worktreePath =
         env?.path ?? environmentPath ?? binding?.worktreePath ?? null;
-      const branch = env?.name ?? binding?.branch ?? null;
+      const explicitEnvAlias = env ? normalizeWorktreeAlias(env.name) : undefined;
+      const branch = env?.branchName ?? binding?.branch ?? null;
       const sourceMatch =
         proj?.sources?.find((s) => s.hostId === env?.hostId) ??
         proj?.sources?.find((s) => s.isDefault) ??
@@ -4798,6 +4910,7 @@ export function createEvolveService(args: {
           environmentId: env?.id ?? resolvedEnvId,
           environmentPath: worktreePath,
           branchName: branch,
+          worktreeAlias: explicitEnvAlias,
           hostId: env?.hostId ?? null,
         });
         projectKey = reg.projectKey;
@@ -4810,7 +4923,37 @@ export function createEvolveService(args: {
           (worktreeKey && w.worktreeKey === worktreeKey) ||
           (worktreePath && w.path === worktreePath),
       );
-      const resolvedBranch = worktreeRow?.branch ?? branch;
+      if (
+        worktreeRow &&
+        env &&
+        ((worktreeRow.alias ?? null) !== (explicitEnvAlias ?? null) ||
+          (env.branchName && env.branchName !== worktreeRow.branch) ||
+          (!worktreeRow.environmentId && env.id))
+      ) {
+        const nextBranch = env.branchName ?? worktreeRow.branch;
+        const nextEnvId = worktreeRow.environmentId ?? env.id;
+        store.upsertWorktree({
+          worktreeKey: worktreeRow.worktreeKey,
+          projectKey: worktreeRow.projectKey,
+          hostId: worktreeRow.hostId,
+          environmentId: nextEnvId,
+          alias: explicitEnvAlias,
+          path: worktreeRow.path,
+          branch: nextBranch,
+          isMainWorktree: worktreeRow.isMainWorktree,
+        });
+        syncCache.patchWorktreeMetadata({
+          ...worktreeRow,
+          environmentId: nextEnvId,
+          alias: explicitEnvAlias ?? null,
+          branch: nextBranch,
+        });
+      }
+      const resolvedBranch = env?.branchName ?? worktreeRow?.branch ?? branch;
+      const resolvedAlias =
+        explicitEnvAlias !== undefined
+          ? explicitEnvAlias
+          : (worktreeRow?.alias ?? null);
       const activation = projectKey
         ? resolveActivationForProject(projectKey, cachedSettings)
         : {
@@ -4829,6 +4972,7 @@ export function createEvolveService(args: {
           worktreeKey: worktreeRow?.worktreeKey ?? worktreeKey,
           worktreePath: worktreeRow?.path ?? worktreePath,
           worktreeBranch: resolvedBranch,
+          worktreeAlias: resolvedAlias,
           evolveRoot: snapshot?.evolveRoot ?? null,
           zeroIntrusionVerified: true,
           injectedInstructions:
@@ -4859,6 +5003,7 @@ export function createEvolveService(args: {
         projectName: proj?.name ?? snapshot?.displayName ?? null,
         environmentPath: worktreePath,
         branchName: resolvedBranch,
+        worktreeAlias: resolvedAlias,
         budgetChars: cachedSettings.contextBudgetChars,
         maxMemories: cachedSettings.maxInjectedMemories,
         federatedMembers,
@@ -4889,6 +5034,7 @@ export function createEvolveService(args: {
         worktreeKey: worktreeRow?.worktreeKey ?? worktreeKey,
         worktreePath: worktreeRow?.path ?? worktreePath,
         worktreeBranch: resolvedBranch,
+        worktreeAlias: resolvedAlias,
         evolveRoot: snapshot?.evolveRoot ?? null,
         zeroIntrusionVerified: true,
         injectedInstructions: built.instructions,

@@ -108,7 +108,8 @@ flowchart TB
    - **`composite-workspace`**：自身及祖先不含 `.git`，且 `depth = 1` 直接子目录/软链包含 `1..12` 个 Git 仓（超过 `MAX_COMPOSITE_CHILD_REPOS = 12` 自动降级为 `plain-directory`，防止打开大根目录上下文爆炸）。工作区本身按 `dir:<realPath>` 独立建库，同时把每个成员子仓注册为标准 `single-repo` 并写入 `evolve_workspace_members`（保留用户手动覆盖的 `role_override`：`primary | reference | muted`；默认实体子目录 `dir` 为 `primary`，软链 `symlink` 为 `reference`）。其中未正式注册为 BB Project 的纯磁盘子仓标记 **`is_implicit_member = 1`**：参与联邦 Recall / CodeGraph / 多仓总览下钻并直接跟随父工作区启停状态，但从顶层项目列表、统计计数与设置面板中隐藏；若用户后续将其加入 BB Project 则自动升级为 `0`。
    - **`plain-directory`**：已确认非 Git 且无有效组合子仓的目录，优先按 `dir:<realPath>` 隔离；仅当 Host 离线且非容器子路径时，才慎重使用唯一 `bb-project` 兜底（同时 `syncBbProjects` 自动清理已被独立子目录替代的空 `bb-project` 容器壳与失联孤立隐式子仓）。
 2. **外置根目录与继承式启停**：
-   - 将解析结果写入 `data.db` 的 `evolve_projects`、`evolve_worktrees` 与 `evolve_workspace_members` 表，并分配外置根目录 `<storageRoot>/projects/<projectKey>`。
+   - 将解析结果写入 `data.db` 的 `evolve_projects`、`evolve_worktrees`（含独立 `alias` 列严格承载 BB `environment.name`，与真实 `branch` 分离存储；调用 `upsertWorktree` 未显式传入 `alias` 时自动保留既有别名）与 `evolve_workspace_members` 表，并分配外置根目录 `<storageRoot>/projects/<projectKey>`。
+   - **BB 原生 Worktree 别名同步与并显（v0.4.1）**：在 `syncBbProjects`、`getProjectDetail`（3s 节流 `syncWorktreeAliasesFromBb`）、`getDashboard`（5s 节流）、`bb.agents.configure`（异步微任务与 `patchWorktreeMetadata` 缓存追平）、`handleThreadStart`、`handleThreadIdleOrArchived` 与 `getThreadContextSnapshot` 全链路分离读取 `env.name`（别名）与 `env.branchName`（真实 Git 分支），不再覆写 `branch`；前端侧栏胶囊与过滤检索（`matchesWorktreeFilter`）、总览 `Worktree / 分支` 表格、CodeGraph 选择器、线程右侧面板及动态运行时 `Active Worktree` 注入行统一通过 [`lib/ui/format.ts`](../lib/ui/format.ts) `formatWorktreeLabel` 格式化为 `别名 · 分支`（同名自动去重）。
    - **继承启停（`resolveProjectActivation`）**：优先级为 `explicit-disabled` > `explicit-enabled` > `inherited-member`（多仓工作区任一非 `muted` 且显式注册的成员仓开启即自动激活；`is_implicit_member` 不参与反向拉起，而是跟随父工作区开关） > `default-mode`。
    - 软链成员仓的 `member_worktree_key` 直接对齐其真实路径 `deterministicHex64(realPath)`，从而零重复复用源仓库已有的 worktree 与 CodeGraph 沙盒。
 
@@ -271,7 +272,8 @@ plugins/evolve/
 ├── AGENTS.md                     # 本插件工程规则与文档同步约束
 ├── README.md / PLUGIN_OVERVIEW.md
 ├── docs/
-│   └── ARCHITECTURE.md           # 本文档（唯一架构设计真相源）
+│   ├── ARCHITECTURE.md           # 本文档（唯一架构设计真相源）
+│   └── media/                    # ChatGPT 主题高亮截图集（00-overview-sheet + 01..06）
 ├── vendor/
 │   ├── UPSTREAM.json             # 锁定上游 commit 与版本号
 │   └── self-evolving-workflow/   # 内置上游仓库快照（dist/、skills/、agents/、rules/、workflows/）
@@ -357,12 +359,13 @@ plugins/evolve/
     ├── codegraph-sandbox.test.ts
     ├── tiered-memory-and-pr6.test.ts
     ├── orca-absorptions.test.ts
+    ├── worktree-alias.test.ts    # BB 原生 Worktree 别名同步、SQLite 保留策略与双显检索单测
     └── ui-subpath-coalesce.test.ts
 ```
 
 ---
 
-## 8. 分阶段落地路线图（M1–M7，已全部完成并自循环验收）
+## 8. 分阶段落地路线图（M1–M8，已全部完成并自循环验收）
 
 - **M1（已完成）**：内置 `self-evolving-workflow@0.8.3`、`bb-ui.json` 70 项组件全量同步、`project-identity`（Git remote / commonDir 归一、纯 CJK ASCII Slug 回退与跨宿主 Worktree 折叠）、`data.db` 与 `<evolveRoot>` 私有 Git 外置库搭建。
 - **M2（已完成）**：`ProjectSyncIndexCache` + `bb.agents.configure` 零侵入上下文注入（含真实分支解析）、6 个 `evolve_*` 工具与 `bb evolve` CLI、两阶段 Closeout 捕获与提炼管线、Rule Overlays + 私有 Git Skill 钉扎、Host Symlink-Forest CodeGraph 沙盒（含 `pluginRootHint` 隔离工件定位与 `--omit=optional` 运行时恢复）。
@@ -370,6 +373,7 @@ plugins/evolve/
 - **M5（已完成，v0.2.0）**：上游内核升级至 `self-evolving-workflow@0.10.0`（commit `7145023f`），同步新增 `ew-knowledge-curate` 与 v0.2.0 双轨 `ew-prototype` 技能；桥接 `knowledgeTelemetry`、`knowledgeExport`、`wikiChange` 能力并全面重构全套交互与展示架构。
 - **M6（已完成，v0.3.0）**：上游内核升级至 `self-evolving-workflow@0.12.0 + PR #6`（commit `4b6a56d2`），完整打通四层分层工作记忆（`hot` / `warm` / `fuzzy` / `deep`）、全量分页与 `selectTopInjectionMemories`（隔离 `deep` 噪音并注入 `[FUZZY]` 钻取提示）、动态分类（`classifyMemoryDynamic`）与事务性 Fuzzy 聚类整理（`consolidateMemories`）、阅读与成效反馈触发层级晋升及血缘边（`promotes_tier`）、Closeout L1 批量对比（`batchCompare`）、`CodeGraph.getOverview()` 架构枢纽总览，以及全面重构的 `MemoryView`（分层切换、Topic 快筛、整理弹窗、`MemoryDetailSheet` 血缘抽屉）、`OverviewView`、`HealthView`、`CodegraphView`、`EvolveThreadTab` 与 `Settings` 配置项。
 - **M7（已完成，v0.4.0）**：参考 `zhao-wuyan/evolve-orca` 交互精华并严格落实 BB 零侵入适配：交付 **Agent 协作治理线程启动器**（`spawnGovernanceThread`）、**工作台全局后台任务活动中心**（`TaskActivityDialog` + 实时计时）、**`MemoryView` 显式 Fuzzy 展开与 `Context Gate` 注入模拟**、**`HealthView` 冲突按目标分组 + 已裁决历史回溯**、**主题自适应内联 SVG 图表体系**（4 层配比、`HealthFreshnessBars`、可点击知识血缘/冲突有向图、CodeGraph 1–3 hop 双向 `Callers↔Center↔Callees` 调用链与文件依赖图 + 按文件分组）、**遥测主动治理横幅与 Lint 内联一键聚簇**、**`SessionsView` Step Run 知识命中溯源 + `ArtifactPreviewDialog` 原位渲染与只读多语翻译**、**`⌘K` 快捷治理命令**、**`Skill` 经验膨胀检测（`skillLearnings`）与模型一键探活（`testExtractorModel`）**，以及 **按项目维度配置自定义外置存储目录（`customEvolveRoot` + 零侵入路径防呆校验 + 迁移 + 6 槽位占用矩阵）**。
+- **M8（已完成，v0.4.1）**：补齐 BB 原生 Worktree 别名（`environment.name`）全链路分离存储与并显检索（`evolve_worktrees.alias`、`syncWorktreeAliasesFromBb`、`patchWorktreeMetadata`、`formatWorktreeLabel`、`matchesWorktreeFilter`、`buildEvolveDynamicInstructions`、`worktree-alias.test.ts`），完成 ChatGPT Dark/Light 实景截图验证（`docs/media/`），重写插件文档与 `PLUGIN_OVERVIEW.md` 市场发布清单并通过校验。
 
 ---
 

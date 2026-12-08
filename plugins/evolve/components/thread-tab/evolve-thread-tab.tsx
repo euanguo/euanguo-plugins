@@ -38,6 +38,7 @@ import {
   codegraphStatusLabel,
   copyToClipboard,
   formatRelativeTime,
+  formatWorktreeLabel,
   getKindMeta,
   getTierMeta,
   parseCandidateWikiRelations,
@@ -387,7 +388,11 @@ export function EvolveThreadTab({
                 <Pill variant="outline" size="sm">
                   {snap.topology === "composite-workspace"
                     ? `多仓 · ${snap.federatedMembers.length}仓`
-                    : snap.worktreeBranch ?? "HEAD"}
+                    : formatWorktreeLabel({
+                        alias: snap.worktreeAlias,
+                        branch: snap.worktreeBranch,
+                        path: snap.worktreePath,
+                      }).combined}
                 </Pill>
                 {snap.codegraphStatus ? (
                   <Pill variant="secondary" size="sm">

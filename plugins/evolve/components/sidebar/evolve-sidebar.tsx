@@ -27,6 +27,10 @@ import type {
   WorkspaceMemberRole,
 } from "../../lib/schemas/evolve.ts";
 import {
+  formatWorktreeLabel,
+  matchesWorktreeFilter,
+} from "../../lib/ui/format.ts";
+import {
   EVOLVE_PANEL_PATH,
   type EvolveSection,
   formatEvolveSubPath,
@@ -111,11 +115,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
         p.displayName.toLowerCase().includes(q) ||
         p.projectKey.toLowerCase().includes(q) ||
         (p.normalizedRemote ?? "").toLowerCase().includes(q) ||
-        p.worktrees.some(
-          (w) =>
-            w.path.toLowerCase().includes(q) ||
-            (w.branch ?? "").toLowerCase().includes(q),
-        ) ||
+        p.worktrees.some((w) => matchesWorktreeFilter(w, q)) ||
         p.members.some(
           (m) =>
             m.dirName.toLowerCase().includes(q) ||
@@ -293,17 +293,33 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
               </div>
             ) : !isComposite && proj.worktrees.length > 0 ? (
               <div className="flex flex-wrap gap-1">
-                {proj.worktrees.slice(0, 4).map((wt) => (
-                  <span key={wt.worktreeKey} title={wt.path}>
-                    <Pill
-                      variant={wt.isMainWorktree ? "secondary" : "outline"}
-                      size="sm"
-                      className="max-w-[140px] truncate font-mono text-[10px]"
+                {proj.worktrees.slice(0, 4).map((wt) => {
+                  const wtLabel = formatWorktreeLabel(wt);
+                  return (
+                    <span
+                      key={wt.worktreeKey}
+                      title={`${wtLabel.combined}\n${wt.path}`}
                     >
-                      {wt.branch ?? "HEAD"}
-                    </Pill>
-                  </span>
-                ))}
+                      <Pill
+                        variant={wt.isMainWorktree ? "secondary" : "outline"}
+                        size="sm"
+                        className="max-w-[210px] truncate text-[10px]"
+                      >
+                        {wtLabel.hasAlias ? (
+                          <>
+                            <span className="font-medium">{wtLabel.primary}</span>
+                            <span className="mx-1 opacity-55">·</span>
+                            <span className="font-mono opacity-80">
+                              {wtLabel.branch}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-mono">{wtLabel.primary}</span>
+                        )}
+                      </Pill>
+                    </span>
+                  );
+                })}
                 {proj.worktrees.length > 4 ? (
                   <Pill variant="outline" size="sm" className="text-[10px]">
                     +{proj.worktrees.length - 4}
@@ -398,7 +414,7 @@ export function EvolveSidebar({ subPath }: PluginNavPanelProps) {
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="过滤项目 / 分支 / 成员仓..."
+              placeholder="过滤项目 / Worktree 别名 · 分支..."
               className="h-7 pr-6 text-xs"
             />
             {filter ? (

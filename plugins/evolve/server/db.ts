@@ -102,6 +102,7 @@ export const EVOLVE_MIGRATIONS = [
   `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_message_count INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE evolve_thread_bindings ADD COLUMN last_harvested_at INTEGER`,
   `ALTER TABLE evolve_projects ADD COLUMN custom_evolve_root TEXT`,
+  `ALTER TABLE evolve_worktrees ADD COLUMN alias TEXT`,
 ];
 
 export interface StoredProjectRow {
@@ -136,6 +137,7 @@ export interface StoredWorktreeRow {
   readonly project_key: string;
   readonly host_id: string;
   readonly environment_id: string | null;
+  readonly alias?: string | null;
   readonly path: string;
   readonly branch: string | null;
   readonly is_main: number;
@@ -146,6 +148,27 @@ export interface StoredWorktreeRow {
   readonly codegraph_file_count: number;
   readonly codegraph_updated_at: number | null;
   readonly codegraph_error: string | null;
+}
+
+function mapWorktreeRow(row: StoredWorktreeRow): WorktreeRecord {
+  const cleanAlias = row.alias?.trim() || null;
+  return {
+    worktreeKey: row.worktree_key,
+    projectKey: row.project_key,
+    hostId: row.host_id,
+    environmentId: row.environment_id,
+    alias: cleanAlias,
+    path: row.path,
+    branch: row.branch,
+    isMainWorktree: row.is_main === 1,
+    lastSeenAt: row.last_seen_at,
+    codegraphStatus: row.codegraph_status,
+    codegraphNodeCount: row.codegraph_node_count,
+    codegraphEdgeCount: row.codegraph_edge_count,
+    codegraphFileCount: row.codegraph_file_count,
+    codegraphUpdatedAt: row.codegraph_updated_at,
+    codegraphError: row.codegraph_error,
+  };
 }
 
 export function createEvolveRepoStore(db: SqlDatabase) {
@@ -382,19 +405,25 @@ export function createEvolveRepoStore(db: SqlDatabase) {
       readonly projectKey: string;
       readonly hostId: string;
       readonly environmentId: string | null;
+      readonly alias?: string | null;
       readonly path: string;
       readonly branch: string | null;
       readonly isMainWorktree: boolean;
       readonly lastSeenAt?: number;
     }): void {
+      const hasExplicitAlias = input.alias !== undefined;
+      const normalizedAlias = hasExplicitAlias
+        ? (input.alias?.trim() || null)
+        : null;
       db.prepare(
         `INSERT INTO evolve_worktrees (
-           worktree_key, project_key, host_id, environment_id, path, branch, is_main, last_seen_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           worktree_key, project_key, host_id, environment_id, alias, path, branch, is_main, last_seen_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(worktree_key) DO UPDATE SET
            project_key = excluded.project_key,
            host_id = excluded.host_id,
            environment_id = COALESCE(excluded.environment_id, evolve_worktrees.environment_id),
+           alias = CASE WHEN ? = 1 THEN excluded.alias ELSE evolve_worktrees.alias END,
            path = excluded.path,
            branch = COALESCE(excluded.branch, evolve_worktrees.branch),
            is_main = excluded.is_main,
@@ -404,10 +433,12 @@ export function createEvolveRepoStore(db: SqlDatabase) {
         input.projectKey,
         input.hostId,
         input.environmentId,
+        normalizedAlias,
         input.path,
         input.branch,
         input.isMainWorktree ? 1 : 0,
         input.lastSeenAt ?? Date.now(),
+        hasExplicitAlias ? 1 : 0,
       );
     },
 
@@ -449,68 +480,21 @@ export function createEvolveRepoStore(db: SqlDatabase) {
               .all()
       ) as StoredWorktreeRow[];
 
-      return rows.map((row) => ({
-        worktreeKey: row.worktree_key,
-        projectKey: row.project_key,
-        hostId: row.host_id,
-        environmentId: row.environment_id,
-        path: row.path,
-        branch: row.branch,
-        isMainWorktree: row.is_main === 1,
-        lastSeenAt: row.last_seen_at,
-        codegraphStatus: row.codegraph_status,
-        codegraphNodeCount: row.codegraph_node_count,
-        codegraphEdgeCount: row.codegraph_edge_count,
-        codegraphFileCount: row.codegraph_file_count,
-        codegraphUpdatedAt: row.codegraph_updated_at,
-        codegraphError: row.codegraph_error,
-      }));
+      return rows.map(mapWorktreeRow);
     },
 
     findWorktreeByKey(worktreeKey: string): WorktreeRecord | null {
       const row = db
         .prepare("SELECT * FROM evolve_worktrees WHERE worktree_key = ? LIMIT 1")
         .get(worktreeKey) as StoredWorktreeRow | undefined;
-      if (!row) return null;
-      return {
-        worktreeKey: row.worktree_key,
-        projectKey: row.project_key,
-        hostId: row.host_id,
-        environmentId: row.environment_id,
-        path: row.path,
-        branch: row.branch,
-        isMainWorktree: row.is_main === 1,
-        lastSeenAt: row.last_seen_at,
-        codegraphStatus: row.codegraph_status,
-        codegraphNodeCount: row.codegraph_node_count,
-        codegraphEdgeCount: row.codegraph_edge_count,
-        codegraphFileCount: row.codegraph_file_count,
-        codegraphUpdatedAt: row.codegraph_updated_at,
-        codegraphError: row.codegraph_error,
-      };
+      return row ? mapWorktreeRow(row) : null;
     },
 
     findWorktreeByEnvironmentId(environmentId: string): WorktreeRecord | null {
       const row = db
         .prepare("SELECT * FROM evolve_worktrees WHERE environment_id = ? LIMIT 1")
         .get(environmentId) as StoredWorktreeRow | undefined;
-      if (!row) return null;
-      return {
-        worktreeKey: row.worktree_key,
-        projectKey: row.project_key,
-        hostId: row.host_id,
-        environmentId: row.environment_id,
-        path: row.path,
-        branch: row.branch,
-        isMainWorktree: row.is_main === 1,
-        lastSeenAt: row.last_seen_at,
-        codegraphStatus: row.codegraph_status,
-        codegraphNodeCount: row.codegraph_node_count,
-        codegraphEdgeCount: row.codegraph_edge_count,
-        codegraphFileCount: row.codegraph_file_count,
-        codegraphUpdatedAt: row.codegraph_updated_at,
-        codegraphError: row.codegraph_error,
-      };
+      return row ? mapWorktreeRow(row) : null;
     },
 
     deleteWorktree(worktreeKey: string): void {

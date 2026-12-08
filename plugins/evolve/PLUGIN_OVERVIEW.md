@@ -1,26 +1,19 @@
-## Zero-Intrusion Project Memory, Wiki & Self-Evolving Workflows
+## Overview
 
-**Evolve** brings the full [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow) (`v0.12.0 + PR #6`) engine (Tiered `MemoryStore` + Fuzzy consolidation, structured Markdown `Wiki`, `KnowledgeStore`, Telemetry/Lineage/Conflicts/Export, `Topic Sessions`, `Closeout`, and `CodeGraph` hubs) into BB **without writing a single file into your business repositories**.
+Evolve embeds the full [self-evolving-workflow](https://github.com/catlog22/self-evolving-workflow) knowledge, workflow, Wiki, and CodeGraph stack directly inside BB while keeping target project repositories clean. Every database, Wiki repository, Rule Overlay, export bundle, and CodeGraph symlink sandbox is stored externally outside user repos and Git worktrees.
 
-Instead of injecting `AGENTS.md`, `skills/`, `.evolve/`, `wiki/`, or `.codegraph/` into checkouts, Evolve maps each BB project and all of its Git worktrees (main checkouts, BB managed worktrees, Harbor Feature worktrees, and manual `git worktree add` folders) to a shared external workspace inside BB plugin storage, injecting live context purely in-memory via `bb.agents.configure`.
+## Core Capabilities
 
-## Unified Project & Multi-Worktree Sharing
+- **Zero-Intrusion External Storage**: Keeps business repositories untouched (`git status` clean, zero dot-folders or `.git/info/exclude` mutations). Supports per-project custom external storage directories (`customEvolveRoot`) with overlap validation, safe migration, and a 6-slot disk usage breakdown.
+- **Native Worktree Alias Sync**: Separates BB `environment.name` (worktree alias) from `environment.branchName` (Git branch), formats `alias · branch` across the sidebar, workbench tables, CodeGraph picker, thread companion tab, and agent runtime prompt header, and automatically syncs renames across BB surfaces.
+- **Four-Tier Memory & Context Gate**: Organizes memories into `hot`, `warm`, `fuzzy`, and `deep` tiers, isolates folded `deep` details via `[FUZZY]` outlines during prompt assembly, supports dynamic classification, fuzzy consolidation, and interactive Context Gate retrieval previews.
+- **External Wiki, Lineage Graph & Exports**: Edits Wiki pages in an isolated plugin-managed Git repo, reviews `proposeWikiChange` proposals via native diffs with SHA-256 baseline verification, inspects interactive SVG lineage/conflict graphs and telemetry promotion prompts, checks Skill bloat, and writes exports under `<evolveRoot>/exports/`.
+- **Sessions, Governance & Sandboxed CodeGraph**: Tracks topic workflow runs with per-step knowledge provenance (`readIds` and closed artifacts), spawns multi-provider BB governance threads with connectivity probes, and builds host-side symlink sandboxes with 1–3 hop bidirectional SVG call graphs.
 
-Every worktree of the same Git repository shares one external `projectKey` (`git-remote` / `git-common-dir` identity) while keeping per-worktree CodeGraph indexes:
+## Entry Points & CLI
 
-- **Shared across all worktrees**: Working memories (SQLite hybrid search + CJK segmentation), external Markdown Wiki (`purpose.md`, `schema.md`, `entries/`), Project Rule Overlays, pending Closeout candidates, and Topic Sessions.
-- **Sandboxed per-worktree CodeGraph**: Host workers index each checkout inside an external symlink-forest sandbox—zero `.codegraph/` or `.git/info/exclude` writes touch user repos.
-- **External private Git versioning**: Rule Overlays and bundled upstream skills live in an isolated external Git repo per project so `WorkflowStore` / `bindWorkflowSkill` commit pinning works offline.
+- **Left Sidebar & Workbench**: Multi-repo project switcher, global pending candidate inbox, 7-section workbench (`Overview`, `Memory`, `Wiki`, `Rules & Skills`, `Health & Export`, `Sessions`, `CodeGraph`), and `Cmd/Ctrl+K` quick governance palette.
+- **Thread Right Tab & Agent Tools**: Live token budget bar, cross-source recall (`evolve_recall`), constraint capture (`evolve_record`), Wiki queries (`evolve_wiki`), workflow sessions (`evolve_session`), symbol lookup (`evolve_code`), and manual closeout (`evolve_closeout`).
+- **CLI**: Run `bb evolve status`, `bb evolve sync`, `bb evolve enable`, `bb evolve disable`, or `bb evolve storage`.
 
-## Visual Workbench & Thread Companion
-
-Open **Evolve** from the left rail (with live pending badges) or use the **Evolve** tab in any thread's right panel:
-
-- **Visual Workbench (`navPanel` + `experimental_sidebar`)**: Single-click project sidebar with global pending inbox and composite member drilldown; compact Command Bar with Task Activity tracking pill (`AbortController` cancellation + live timer) and enhanced `⌘K` quick-action & unified search (`Memory` + `Wiki` + `CodeGraph`); and seven focused views — **Overview** (KPI strip, SVG 4-tier distribution bar, 6-slot external storage matrix with per-project custom storage relocation, and one-click Agent Governance thread launcher), **Memory & Candidates** (batch resolve, tier/topic filters, explicit `expandFuzzy` toggle, **Context Gate** simulated injection mode, Fuzzy clustering & Dry-Run preview, `MemoryDetailSheet` drawer), **Wiki** (Master-Detail with inline edit, SHA-256 `propose → experimental_Diff → apply`, and outlinks/backlinks), **Rules & Skills** (real injection preview, searchable bilingual skills, and **Skill Learnings bloat & contract diagnostics**), **Health & Export** (proactive telemetry promotion banners, inline SVG freshness meters & interactive lineage/conflict directed graph, conflict grouping & resolved history, inline Lint consolidation triggers, and external export), **Sessions** (expandable step/run knowledge provenance timeline & **ArtifactPreviewDialog** with read-only multi-language translation), and **CodeGraph** (SVG kind/file-hub overview, group-by-file list, & interactive 1–3 hop hourglass Callers↔Center↔Callees SVG).
-- **Thread Right Panel (`experimental_tab`) & Context Row**: Sticky turn-budget bar (`contextBudgetChars`), 3-tab companion (**检索 & 快记** with `[FUZZY]` inline drilldown & helpful feedback, **待审** in-place candidate triage, **注入透视** *"What Agent Sees"*), one-click composer insert, and on-demand Closeout extraction.
-- **Activation, Storage & Model Picker**: Enable/disable or customize external storage directories per project from Settings, Overview, or the Workbench scope dialog (zero-intrusion boundary guardrails block writing inside repos); toggle `batchCompareOnCloseout` and `autoConsolidateOnWrite`; choose any installed BB provider, model, and reasoning level for Closeout extraction and run live **connectivity probes**.
-- **CLI & Agent Tools**: Exposes `evolve_recall`, `evolve_record`, `evolve_wiki`, `evolve_session`, `evolve_code`, `evolve_closeout`, the upstream `ew-*` skill suite (including `ew-knowledge-curate`), and `bb evolve status|sync|recall|topics|consolidate|enable|disable`.
-
-## Requirements
-
-BB 0.51+ and Plugin SDK 0.6.216+. Works offline by default with one-click host runtime recovery under `--omit=optional`.
+More architecture notes and documentation live in the [Evolve repository directory](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/evolve).

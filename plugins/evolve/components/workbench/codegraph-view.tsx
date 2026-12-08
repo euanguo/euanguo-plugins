@@ -37,6 +37,7 @@ import {
   codegraphStatusLabel,
   copyToClipboard,
   dedentCodeSnippet,
+  formatWorktreeLabel,
 } from "../../lib/ui/format.ts";
 import type { EvolveRpcContract } from "../../server/contract.ts";
 import {
@@ -303,7 +304,7 @@ export function CodegraphView({
         cancellable: false,
         initialLog: isComposite
           ? `target=${selectedMember ? selectedMember.dirName : "all-members"}`
-          : `worktree=${wt?.branch ?? wt?.worktreeKey}`,
+          : `worktree=${wt ? formatWorktreeLabel(wt).combined : "unknown"}`,
         task: async () => {
           const out = isComposite
             ? selectedMember
@@ -560,20 +561,20 @@ export function CodegraphView({
                 value={activeWorktree?.worktreeKey ?? ""}
                 onValueChange={setSelectedWorktreeKey}
               >
-                <SelectTrigger className="h-8 w-full min-w-0 text-xs sm:w-64">
+                <SelectTrigger className="h-8 w-full min-w-0 text-xs sm:w-72">
                   <SelectValue placeholder="选择 Worktree..." />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="evolve">
                   {worktrees.map((wt) => {
-                    const folderName =
-                      wt.path.split("/").filter(Boolean).at(-1) ?? wt.path;
+                    const wtLabel = formatWorktreeLabel(wt);
                     return (
                       <SelectItem
                         key={wt.worktreeKey}
                         value={wt.worktreeKey}
                         className="text-xs"
                       >
-                        {wt.branch ?? "HEAD"} · {folderName}
+                        {wtLabel.combined}
+                        {wtLabel.folderName ? ` (${wtLabel.folderName})` : ""}
                       </SelectItem>
                     );
                   })}

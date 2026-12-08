@@ -82,6 +82,7 @@ export default function register(bb: BbPluginApi): void {
         environmentPath: ctx.environment.path,
       }).projectKey;
 
+    const envAlias = ctx.environment.name?.trim() || null;
     if (!service.isEffectiveProjectEnabled(candidateKey, settings)) {
       if (!match.snapshot) {
         queueMicrotask(() => {
@@ -95,6 +96,7 @@ export default function register(bb: BbPluginApi): void {
               environmentId: ctx.environment.id,
               environmentPath: ctx.environment.path,
               branchName: ctx.environment.branchName,
+              worktreeAlias: envAlias,
               hostId: ctx.host.id,
             })
             .catch(() => {});
@@ -115,6 +117,7 @@ export default function register(bb: BbPluginApi): void {
       projectName: ctx.project.name,
       environmentPath: ctx.environment.path,
       branchName: ctx.environment.branchName ?? match.worktree?.branch ?? null,
+      worktreeAlias: envAlias ?? match.worktree?.alias ?? null,
       budgetChars: settings.contextBudgetChars,
       maxMemories: settings.maxInjectedMemories,
       federatedMembers,
@@ -125,6 +128,34 @@ export default function register(bb: BbPluginApi): void {
     if (matchedSnapshot) {
       queueMicrotask(() => {
         try {
+          if (
+            match.worktree &&
+            ((match.worktree.alias ?? null) !== envAlias ||
+              (ctx.environment.branchName &&
+                ctx.environment.branchName !== match.worktree.branch) ||
+              (!match.worktree.environmentId && ctx.environment.id))
+          ) {
+            const nextBranch =
+              ctx.environment.branchName ?? match.worktree.branch;
+            const nextEnvId =
+              match.worktree.environmentId ?? ctx.environment.id;
+            service.store.upsertWorktree({
+              worktreeKey: match.worktree.worktreeKey,
+              projectKey: match.worktree.projectKey,
+              hostId: match.worktree.hostId,
+              environmentId: nextEnvId,
+              alias: envAlias,
+              path: match.worktree.path,
+              branch: nextBranch,
+              isMainWorktree: match.worktree.isMainWorktree,
+            });
+            service.syncCache.patchWorktreeMetadata({
+              ...match.worktree,
+              environmentId: nextEnvId,
+              alias: envAlias,
+              branch: nextBranch,
+            });
+          }
           service.store.upsertThreadBinding({
             threadId: ctx.thread.id,
             projectKey: matchedSnapshot.projectKey,
@@ -150,6 +181,7 @@ export default function register(bb: BbPluginApi): void {
             environmentId: ctx.environment.id,
             environmentPath: ctx.environment.path,
             branchName: ctx.environment.branchName,
+            worktreeAlias: envAlias,
             hostId: ctx.host.id,
           })
           .catch(() => {});
@@ -168,6 +200,7 @@ export default function register(bb: BbPluginApi): void {
       const [diagnostics, settings] = await Promise.all([
         service.getDiagnostics(),
         service.loadSettings(),
+        service.syncWorktreeAliasesFromBb({ maxAgeMs: 5_000 }).catch(() => 0),
       ]);
       const projects = service.syncCache.listProjectSummaries(service.store, settings);
       const totalPendingCandidates = projects.reduce(
@@ -389,13 +422,41 @@ export default function register(bb: BbPluginApi): void {
       });
       const isPersonalEnv =
         project?.kind === "personal" || env?.workspaceProvisionType === "personal";
+      const envAlias = env ? env.name?.trim() || null : undefined;
+      const envBranch = env?.branchName ?? null;
       if (cached.snapshot && (isPersonalEnv || !env?.path || cached.worktree)) {
+        if (
+          cached.worktree &&
+          env &&
+          ((cached.worktree.alias ?? null) !== (envAlias ?? null) ||
+            (envBranch && envBranch !== cached.worktree.branch) ||
+            (!cached.worktree.environmentId && env.id))
+        ) {
+          const nextBranch = envBranch ?? cached.worktree.branch;
+          const nextEnvId = cached.worktree.environmentId ?? env.id;
+          service.store.upsertWorktree({
+            worktreeKey: cached.worktree.worktreeKey,
+            projectKey: cached.worktree.projectKey,
+            hostId: cached.worktree.hostId,
+            environmentId: nextEnvId,
+            alias: envAlias,
+            path: cached.worktree.path,
+            branch: nextBranch,
+            isMainWorktree: cached.worktree.isMainWorktree,
+          });
+          service.syncCache.patchWorktreeMetadata({
+            ...cached.worktree,
+            environmentId: nextEnvId,
+            alias: envAlias ?? null,
+            branch: nextBranch,
+          });
+        }
         service.store.upsertThreadBinding({
           threadId: thread.id,
           projectKey: cached.snapshot.projectKey,
           worktreeKey: cached.worktree?.worktreeKey ?? null,
           worktreePath: env?.path ?? null,
-          branch: cached.worktree?.branch ?? env?.name ?? null,
+          branch: envBranch ?? cached.worktree?.branch ?? null,
         });
         return;
       }
@@ -408,7 +469,8 @@ export default function register(bb: BbPluginApi): void {
         bbProjectSourcePath: sourceMatch?.path ?? null,
         environmentId: env?.id ?? thread.environmentId,
         environmentPath: env?.path ?? null,
-        branchName: env?.name ?? null,
+        branchName: envBranch,
+        worktreeAlias: envAlias,
         hostId: env?.hostId ?? null,
       });
       const refreshed = service.syncCache.lookupSync({
@@ -425,7 +487,7 @@ export default function register(bb: BbPluginApi): void {
         projectKey: reg.projectKey,
         worktreeKey: reg.worktreeKey,
         worktreePath: env?.path ?? null,
-        branch: refreshed.worktree?.branch ?? env?.name ?? null,
+        branch: refreshed.worktree?.branch ?? envBranch,
       });
       bb.realtime.publish(EVOLVE_STATE_CHANNEL, { projectKey: reg.projectKey });
     } catch {

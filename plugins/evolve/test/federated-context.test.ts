@@ -74,6 +74,7 @@ describe("federated composite-workspace context & candidate attribution", () => 
           projectKey: "acme-web-111111111111",
           hostId: "local",
           environmentId: null,
+          alias: null,
           path: "/work/task-1/acme-web",
           branch: "feat/task-1",
           isMainWorktree: false,

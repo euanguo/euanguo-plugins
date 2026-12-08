@@ -260,6 +260,69 @@ export function codegraphStatusBadgeClass(status: string): string {
   return "";
 }
 
+export interface FormattedWorktreeLabel {
+  /** Prominent label: BB worktree alias when set, otherwise Git branch / folder / HEAD. */
+  readonly primary: string;
+  /** Distinct Git branch when a non-identical alias is present; otherwise null. */
+  readonly branch: string | null;
+  /** Compact inline display (`别名 · 分支` or `分支`). */
+  readonly combined: string;
+  /** Final folder segment of the worktree path, if available. */
+  readonly folderName: string | null;
+  readonly hasAlias: boolean;
+}
+
+/**
+ * Formats a BB Worktree using both its BB-assigned `alias` (`environment.name`)
+ * and its Git `branch`, avoiding duplicate labels when alias matches branch.
+ */
+export function formatWorktreeLabel(input: {
+  readonly alias?: string | null;
+  readonly branch?: string | null;
+  readonly path?: string | null;
+}): FormattedWorktreeLabel {
+  const cleanAlias = input.alias?.trim() || null;
+  const cleanBranch = input.branch?.trim() || null;
+  const folderName = input.path
+    ? (input.path.split(/[\\/]/).filter(Boolean).at(-1) ?? null)
+    : null;
+
+  if (cleanAlias && cleanAlias !== cleanBranch) {
+    return {
+      primary: cleanAlias,
+      branch: cleanBranch,
+      combined: cleanBranch ? `${cleanAlias} · ${cleanBranch}` : cleanAlias,
+      folderName,
+      hasAlias: true,
+    };
+  }
+
+  const fallback = cleanBranch ?? folderName ?? "HEAD";
+  return {
+    primary: fallback,
+    branch: cleanBranch,
+    combined: fallback,
+    folderName,
+    hasAlias: false,
+  };
+}
+
+export function matchesWorktreeFilter(
+  wt: {
+    readonly alias?: string | null;
+    readonly branch?: string | null;
+    readonly path?: string | null;
+  },
+  queryLower: string,
+): boolean {
+  if (!queryLower) return true;
+  return (
+    (wt.alias ?? "").toLowerCase().includes(queryLower) ||
+    (wt.branch ?? "").toLowerCase().includes(queryLower) ||
+    (wt.path ?? "").toLowerCase().includes(queryLower)
+  );
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (text.length === 0) return false;
   return experimental_copyToClipboard({ text });

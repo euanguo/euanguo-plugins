@@ -349,6 +349,26 @@ export class ProjectSyncIndexCache {
     return this.byProjectKey.get(projectKey) ?? null;
   }
 
+  patchWorktreeMetadata(worktree: WorktreeRecord): void {
+    const normalized = normalizeFsPath(worktree.path);
+    this.projectKeyByEnvPath.set(normalized, worktree.projectKey);
+    this.worktreeByEnvPath.set(normalized, worktree);
+    const snapshot = this.byProjectKey.get(worktree.projectKey);
+    if (!snapshot) return;
+    const idx = snapshot.worktrees.findIndex(
+      (w) => w.worktreeKey === worktree.worktreeKey,
+    );
+    const nextWorktrees =
+      idx >= 0
+        ? snapshot.worktrees.map((w, i) => (i === idx ? worktree : w))
+        : [...snapshot.worktrees, worktree];
+    this.byProjectKey.set(worktree.projectKey, {
+      ...snapshot,
+      worktrees: nextWorktrees,
+      updatedAt: Date.now(),
+    });
+  }
+
   enrichMembers(
     memberRows: readonly StoredWorkspaceMemberRow[],
     projectByKey: ReadonlyMap<string, StoredProjectRow>,

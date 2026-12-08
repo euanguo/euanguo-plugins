@@ -100,6 +100,7 @@ export function buildEvolveDynamicInstructions(args: {
   readonly projectName: string | null;
   readonly environmentPath: string | null;
   readonly branchName: string | null;
+  readonly worktreeAlias?: string | null;
   readonly budgetChars: number;
   readonly maxMemories: number;
   readonly federatedMembers?: readonly FederatedMemberContextInput[];
@@ -317,9 +318,15 @@ export function buildEvolveDynamicInstructions(args: {
     };
   }
 
+  const aliasTrimmed = args.worktreeAlias?.trim() || null;
+  const branchTrimmed = args.branchName?.trim() || null;
+  const activeWorktreeLabel =
+    aliasTrimmed && branchTrimmed && aliasTrimmed !== branchTrimmed
+      ? `${aliasTrimmed} · ${branchTrimmed}`
+      : aliasTrimmed ?? branchTrimmed ?? "HEAD";
   headerLines.push(
     `- Recognized Project: \`${snap.displayName}\` (\`projectKey=${snap.projectKey}\`, shared across all ${Math.max(1, snap.worktrees.length)} observed worktree(s)).`,
-    `- Active Worktree: \`${args.branchName ?? "HEAD"}\`${args.environmentPath ? ` @ \`${args.environmentPath}\`` : ""}.`,
+    `- Active Worktree: \`${activeWorktreeLabel}\`${args.environmentPath ? ` @ \`${args.environmentPath}\`` : ""}.`,
     `- Available Tools: \`evolve_recall\`, \`evolve_record\`, \`evolve_wiki\`, \`evolve_session\`, \`evolve_code\`, \`evolve_closeout\`.`,
   );
 

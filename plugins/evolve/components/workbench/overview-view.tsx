@@ -42,6 +42,7 @@ import {
   codegraphStatusLabel,
   copyToClipboard,
   formatRelativeTime,
+  formatWorktreeLabel,
   getKindMeta,
   parseCandidateWikiRelations,
 } from "../../lib/ui/format.ts";
@@ -867,93 +868,115 @@ export function OverviewView({
             ) : (
               <>
                 <div className="space-y-2 md:hidden">
-                  {worktrees.map((wt) => (
-                    <div
-                      key={wt.worktreeKey}
-                      className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <Icon
-                            name="GitBranch"
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <span className="truncate font-mono font-medium">
-                            {wt.branch ?? "HEAD"}
-                          </span>
-                          <Pill
-                            variant={wt.isMainWorktree ? "secondary" : "outline"}
-                            size="sm"
+                  {worktrees.map((wt) => {
+                    const wtLabel = formatWorktreeLabel(wt);
+                    return (
+                      <div
+                        key={wt.worktreeKey}
+                        className="space-y-1.5 rounded-md border border-border p-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <Icon
+                              name="GitBranch"
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="truncate font-medium">
+                              {wtLabel.primary}
+                            </span>
+                            {wtLabel.hasAlias && wtLabel.branch ? (
+                              <span className="truncate font-mono text-[11px] text-muted-foreground">
+                                · {wtLabel.branch}
+                              </span>
+                            ) : null}
+                            <Pill
+                              variant={wt.isMainWorktree ? "secondary" : "outline"}
+                              size="sm"
+                            >
+                              {wt.isMainWorktree ? "主仓" : "Worktree"}
+                            </Pill>
+                          </div>
+                          <Badge
+                            variant="outline"
+                            className={codegraphStatusBadgeClass(wt.codegraphStatus)}
                           >
-                            {wt.isMainWorktree ? "主仓" : "Worktree"}
-                          </Pill>
+                            {codegraphStatusLabel(wt.codegraphStatus)}
+                          </Badge>
                         </div>
-                        <Badge
-                          variant="outline"
-                          className={codegraphStatusBadgeClass(wt.codegraphStatus)}
-                        >
-                          {codegraphStatusLabel(wt.codegraphStatus)}
-                        </Badge>
+                        <TruncateStart className="font-mono text-[11px] text-muted-foreground">
+                          {wt.path}
+                        </TruncateStart>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="evolve-tabular text-[11px] text-muted-foreground">
+                            {wt.codegraphNodeCount > 0
+                              ? `${wt.codegraphFileCount} 文件 · ${wt.codegraphNodeCount} 符号`
+                              : "尚未建图"}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={busyKey === wt.worktreeKey}
+                            onClick={() =>
+                              handleCodegraph(
+                                project.projectKey,
+                                wt.worktreeKey,
+                                "sync",
+                              )
+                            }
+                          >
+                            增量建图
+                          </Button>
+                        </div>
                       </div>
-                      <TruncateStart className="font-mono text-[11px] text-muted-foreground">
-                        {wt.path}
-                      </TruncateStart>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="evolve-tabular text-[11px] text-muted-foreground">
-                          {wt.codegraphNodeCount > 0
-                            ? `${wt.codegraphFileCount} 文件 · ${wt.codegraphNodeCount} 符号`
-                            : "尚未建图"}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 text-xs"
-                          disabled={busyKey === wt.worktreeKey}
-                          onClick={() =>
-                            handleCodegraph(
-                              project.projectKey,
-                              wt.worktreeKey,
-                              "sync",
-                            )
-                          }
-                        >
-                          增量建图
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="hidden md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>分支</TableHead>
+                        <TableHead>Worktree / 分支</TableHead>
                         <TableHead>路径</TableHead>
                         <TableHead>CodeGraph</TableHead>
                         <TableHead className="text-right">操作</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {worktrees.map((wt) => (
-                        <TableRow key={wt.worktreeKey}>
-                          <TableCell className="whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <Icon
-                                name="GitBranch"
-                                className="size-3.5 text-muted-foreground"
-                              />
-                              <span className="font-mono text-xs font-medium">
-                                {wt.branch ?? "HEAD"}
-                              </span>
-                              <Pill
-                                variant={wt.isMainWorktree ? "secondary" : "outline"}
-                                size="sm"
-                              >
-                                {wt.isMainWorktree ? "主仓" : "Worktree"}
-                              </Pill>
-                            </div>
-                          </TableCell>
+                      {worktrees.map((wt) => {
+                        const wtLabel = formatWorktreeLabel(wt);
+                        return (
+                          <TableRow key={wt.worktreeKey}>
+                            <TableCell className="whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <Icon
+                                  name="GitBranch"
+                                  className="size-3.5 shrink-0 text-muted-foreground"
+                                />
+                                {wtLabel.hasAlias ? (
+                                  <>
+                                    <span className="text-xs font-medium text-foreground">
+                                      {wtLabel.primary}
+                                    </span>
+                                    <span className="text-muted-foreground">·</span>
+                                    <span className="font-mono text-xs text-muted-foreground">
+                                      {wtLabel.branch}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="font-mono text-xs font-medium">
+                                    {wtLabel.primary}
+                                  </span>
+                                )}
+                                <Pill
+                                  variant={wt.isMainWorktree ? "secondary" : "outline"}
+                                  size="sm"
+                                >
+                                  {wt.isMainWorktree ? "主仓" : "Worktree"}
+                                </Pill>
+                              </div>
+                            </TableCell>
                           <TableCell className="max-w-[280px]">
                             <TruncateStart className="font-mono text-xs text-muted-foreground">
                               {wt.path}
@@ -1005,7 +1028,8 @@ export function OverviewView({
                             </Button>
                           </TableCell>
                         </TableRow>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>

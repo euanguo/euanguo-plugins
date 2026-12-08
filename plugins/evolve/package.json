@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-evolve",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Zero-intrusion BB plugin embedding and bridging self-evolving-workflow across every project and Git worktree.",
   "license": "MIT",
   "author": "euanguo",
@@ -23,7 +23,7 @@
   },
   "bb": {
     "name": "Evolve",
-    "description": "Zero-intrusion project & worktree memory, external Wiki, Rule Overlays, workflow sessions, and sandboxed CodeGraph.",
+    "description": "Preserve tiered project & worktree memory, external Wiki, Rule Overlays, workflow sessions, and sandboxed CodeGraph across BB.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
@@ -40,6 +40,14 @@
     "secondaryCategories": [
       "tasks-and-workflows",
       "code-and-reviews"
+    ],
+    "screenshots": [
+      "./docs/media/01-overview-dark.png",
+      "./docs/media/02-context-gate-dark.png",
+      "./docs/media/03-health-lineage-dark.png",
+      "./docs/media/04-sessions-provenance-dark.png",
+      "./docs/media/05-codegraph-hourglass-dark.png",
+      "./docs/media/06-worktrees-light.png"
     ]
   },
   "dependencies": {
