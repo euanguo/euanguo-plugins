@@ -371,10 +371,19 @@ test("split toolbar buttons keep a flat shared seam", () => {
   );
 });
 
-test("prompt-stack rule covers both PromptStackCard and rounded-xl queued/edit cards", () => {
+test("prompt-stack rule covers both PromptStackCard and rounded-xl queued/edit cards and syncs inner --surface-raised-solid", () => {
   assert.match(
     css,
     /\.rounded-lg\.border\.border-border\.bg-surface-raised-solid,\s*\.rounded-xl\.bg-surface-raised-solid\.shadow-lift/,
+  );
+  const stackBlock = css.match(
+    /\[data-promptbox-shell\]\s+:is\(\s*\.rounded-lg\.border\.border-border\.bg-surface-raised-solid,[\s\S]*?\)\s*\{([^}]*)\}/,
+  );
+  assert.ok(stackBlock, "prompt-stack rule block not found");
+  assert.match(
+    stackBlock[1],
+    /--surface-raised-solid:\s*color-mix\(\s*in oklab,\s*var\(--popover\)\s+90%,\s*var\(--canvas\)\s*\);/,
+    "prompt-stack / queued card must re-declare --surface-raised-solid so action docks and OverflowFade match the frosted card surface",
   );
 });
 

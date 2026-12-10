@@ -1011,6 +1011,11 @@
     .rounded-lg.border.border-border.bg-surface-raised-solid,
     .rounded-xl.bg-surface-raised-solid.shadow-lift
   ) {
+  --surface-raised-solid: color-mix(
+    in oklab,
+    var(--popover) 90%,
+    var(--canvas)
+  );
   background-color: var(--chatgpt-elevated) !important;
   background-clip: padding-box;
   border: 1px solid var(--chatgpt-elevated-ring) !important;
