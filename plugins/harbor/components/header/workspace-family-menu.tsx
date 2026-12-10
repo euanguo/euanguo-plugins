@@ -253,7 +253,7 @@ export function FamilyDrilldownBody({
       ) : null}
       <div
         ref={focus.listRef}
-        className="max-h-[50dvh] overflow-x-hidden overflow-y-auto md:max-h-72"
+        className="max-h-[60dvh] overflow-x-hidden overflow-y-auto md:max-h-72"
         onFocusCapture={focus.onListFocusCapture}
         onPointerMoveCapture={focus.onListPointerMoveCapture}
       >
@@ -262,11 +262,12 @@ export function FamilyDrilldownBody({
             <MenuRow
               onSelect={() => onOpenThread(tab.thread.id)}
               className={cn(
-                "group/row cursor-pointer items-center gap-2 rounded-lg border",
-                "[@media(pointer:coarse)]:min-h-10",
+                "group/row cursor-pointer items-center gap-2 border",
+                touchSized ? "rounded-xl" : "rounded-lg",
+                "[@media(pointer:coarse)]:min-h-11",
                 tab.thread.id === activeThreadId
-                  ? "border-border/70 bg-accent/60 font-medium text-foreground"
-                  : "border-border/60 bg-muted/25",
+                  ? "border-border/70 bg-accent/65 font-medium text-foreground"
+                  : "border-border/60 bg-muted/30",
               )}
             >
               <FamilyStatusMarker status={tab.selfStatus} />
@@ -301,10 +302,11 @@ export function FamilyDrilldownBody({
                   onSelect={() => onOpenThread(child.thread.id)}
                   className={cn(
                     "group/row cursor-pointer items-center gap-2",
-                    "[@media(pointer:coarse)]:min-h-10",
+                    touchSized && "rounded-xl",
+                    "[@media(pointer:coarse)]:min-h-11",
                     familyDepthIndentClass(child.depth),
                     child.thread.id === activeThreadId &&
-                      "bg-accent/60 font-medium text-foreground",
+                      "bg-accent/65 font-medium text-foreground",
                   )}
                 >
                   {child.depth >= 2 ? (

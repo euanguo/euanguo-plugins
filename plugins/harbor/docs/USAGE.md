@@ -412,7 +412,9 @@ child, the switcher label shows the child above a muted `↑ Parent` line. Both
 halves of the mobile split pill drive one shared bottom sheet with in-place
 drill-down: **All (N)** opens at Level 1 as a clean list of root conversations
 (showing the active child on one muted line under its root instead of
-auto-expanding all descendants), and tapping `⑂ N ›` — or tapping `Workflow N`
+auto-expanding all descendants, with a compact trailing `⋯` on touch rows that
+reveals an inline labeled `Pin / Snooze / Settle` bar matching desktop hover
+actions), and tapping `⑂ N ›` — or tapping `Workflow N`
 directly from the bar — switches that same sheet to Level 2 with a **‹ All
 conversations** back header, a framed **Main** parent card, and a dedicated
 **Children (N)** tree. During global search, matching descendants appear in a

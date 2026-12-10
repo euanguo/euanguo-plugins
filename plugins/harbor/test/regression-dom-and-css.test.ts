@@ -381,7 +381,7 @@ const [
   },
   { WorkspaceFamilySubbar },
   { WorkspaceFamilyMenu },
-  { AllConversationsMenu },
+  { AllConversationsMenu, MobileRowActionBar },
   { WorkspaceCompactTabBar, WorkspaceTabSwitcher },
   { OVERLAY_Z_VALUES, Z_DIALOG, Z_DIALOG_POPOVER, Z_HOVER, Z_MENU, Z_SUBMENU, Z_TOOLTIP },
   { Menu, MENU_CONTENT_CLASS, MENU_SUBMENU_CLASS },
@@ -1035,7 +1035,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(familyMenuHtml, /data-harbor-family-view=""/);
     assert.match(familyMenuHtml, /data-harbor-family-parent-card=""/);
     assert.doesNotMatch(familyMenuHtml, /data-harbor-family-parent-card=""[^>]*border/);
-    assert.match(familyMenuHtml, /rounded-lg border[^>]*border-border\/60 bg-muted\/25/);
+    assert.match(familyMenuHtml, /border-border\/60 bg-muted\/30/);
     assert.match(familyMenuHtml, /Thread family/);
     assert.match(familyMenuHtml, /Children \(2\)/);
     assert.match(familyMenuHtml, /\bpl-2\b/);
@@ -1140,6 +1140,92 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(allMenuDrilledHtml, /Children \(20\)/);
     assert.match(allMenuDrilledHtml, /aria-label="Search this thread family"/);
     assert.doesNotMatch(allMenuDrilledHtml, /data-harbor-family-drill=""/);
+
+    // Mobile Level 1 keeps full desktop parity via compact `⋯` toggle + inline labeled action bar (no 3 permanent icons squeezing titles).
+    const mobileAllActionsHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [manyRootTab],
+        currentThreadId: "thr_many_0",
+        onOpen: () => {},
+        onTogglePin: () => {},
+        onSnooze: () => {},
+        onSettle: () => {},
+        activeFamily: manyFamily,
+        activeRootId: "thr_root",
+        providerInfoById: new Map(),
+        open: true,
+        touchSized: true,
+      }),
+    );
+    assert.match(mobileAllActionsHtml, /data-harbor-row-actions-toggle=""/);
+    assert.match(mobileAllActionsHtml, /aria-label="Actions for Main feature thread"/);
+    assert.match(mobileAllActionsHtml, /aria-expanded="false"/);
+    assert.match(mobileAllActionsHtml, /data-bb-icon="MoreHorizontal"/);
+    assert.match(mobileAllActionsHtml, /data-bb-icon="Search"/);
+    assert.match(mobileAllActionsHtml, /pl-9 pr-9/);
+    assert.doesNotMatch(mobileAllActionsHtml, /bg-muted\/35 px-3/);
+    assert.match(mobileAllActionsHtml, /w-auto min-w-0 flex-1/);
+    assert.match(mobileAllActionsHtml, /h-7 gap-1 rounded-full px-2/);
+    assert.match(mobileAllActionsHtml, /max-h-\[60dvh\]/);
+    assert.doesNotMatch(mobileAllActionsHtml, /data-harbor-row-actions=""/);
+    assert.doesNotMatch(mobileAllActionsHtml, /group-hover\/row:flex/);
+
+    const desktopAllActionsHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [manyRootTab],
+        currentThreadId: "thr_many_0",
+        onOpen: () => {},
+        onTogglePin: () => {},
+        onSnooze: () => {},
+        onSettle: () => {},
+        activeFamily: manyFamily,
+        activeRootId: "thr_root",
+        providerInfoById: new Map(),
+        open: true,
+        touchSized: false,
+      }),
+    );
+    assert.doesNotMatch(desktopAllActionsHtml, /data-harbor-row-actions-toggle=""/);
+    assert.match(desktopAllActionsHtml, /group-hover\/row:flex/);
+
+    const expandedActionBarHtml = renderToStaticMarkup(
+      createElement(MobileRowActionBar, {
+        title: "Main feature thread",
+        isPinned: false,
+        canPin: true,
+        canSnooze: true,
+        canSettle: true,
+        onTogglePin: () => {},
+        onSnooze: () => {},
+        onSettle: () => {},
+      }),
+    );
+    assert.match(expandedActionBarHtml, /data-harbor-row-actions=""/);
+    assert.match(expandedActionBarHtml, /min-h-9 flex-1/);
+    assert.match(expandedActionBarHtml, /bg-foreground\/\[0\.06\]/);
+    assert.doesNotMatch(expandedActionBarHtml, /bg-background\/60/);
+    assert.match(expandedActionBarHtml, /aria-label="Pin Main feature thread"/);
+    assert.match(expandedActionBarHtml, />Pin<\/span>/);
+    assert.match(expandedActionBarHtml, /aria-label="Snooze Main feature thread until tomorrow"/);
+    assert.match(expandedActionBarHtml, />Snooze<\/span>/);
+    assert.match(expandedActionBarHtml, /aria-label="Settle Main feature thread"/);
+    assert.match(expandedActionBarHtml, />Settle<\/span>/);
+
+    const pinnedOnlyBarHtml = renderToStaticMarkup(
+      createElement(MobileRowActionBar, {
+        title: "Pinned thread",
+        isPinned: true,
+        canPin: true,
+        canSnooze: true,
+        canSettle: false,
+        onTogglePin: () => {},
+        onSnooze: () => {},
+        onSettle: () => {},
+      }),
+    );
+    assert.match(pinnedOnlyBarHtml, /data-bb-icon="PinOff"/);
+    assert.match(pinnedOnlyBarHtml, />Unpin<\/span>/);
+    assert.doesNotMatch(pinnedOnlyBarHtml, />Settle<\/span>/);
 
     // Orphan child subbar renders Back to parent + reason label.
     const orphanSubbarHtml = renderToStaticMarkup(

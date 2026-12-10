@@ -105,8 +105,11 @@ so `+` and monochrome **Back** match the rest of the host header's square icon c
 and a split pill offers the full workspace switcher plus a 48×40px `Workflow N`
 trigger. On phones both halves of the split pill drive one shared touch bottom
 drawer (`AllConversationsMenu`) with single-sheet drill-down: Level 1 stays a
-clean root list (with one muted `↳` active-child line under the active family and
-a lightweight `⑂ N ›` drill control), while tapping `⑂ N ›` or the right
+clean root list (with one muted `↳` active-child line under the active family,
+a lightweight `⑂ N ›` drill control, and a compact trailing `⋯` toggle on touch
+that expands a single-row labeled `Pin / Snooze / Settle` action bar inside the
+same card without nested borders so mobile keeps full parity with desktop hover
+actions), while tapping `⑂ N ›` or the right
 `Workflow N` half switches that same sheet in place to Level 2
 (`FamilyDrilldownBody`) — a `‹ All conversations` back header, a framed `Main`
 parent card, a dedicated `Children (N)` list using pure Tailwind depth classes
