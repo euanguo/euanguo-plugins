@@ -5,8 +5,10 @@ import { act, createElement, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import {
   buildCompactPrefixSteps,
+  COMPACT_GROW_BAND_PX,
   compactSpareWidth,
   fitCompactTabLevels,
+  shrinkCompactTabLevels,
 } from "../lib/ui/scope-strip-fit.ts";
 
 registerHooks({
@@ -139,6 +141,73 @@ describe("fitCompactTabLevels", () => {
     assert.deepEqual(levels, [1, 4, 1]);
   });
 
+  it("keeps shrinking strictly monotonic per tab across a 1px drag without ping-ponging", () => {
+    const tabs = [
+      [24, 28, 31],
+      [24, 38, 48, 58],
+      [24, 38, 48, 58, 68],
+      [24, 38, 48, 58, 68],
+      [24, 38],
+    ];
+    let levels = fitCompactTabLevels({ available: 292, gapPx: 4, tabs });
+    for (let available = 291; available >= 130; available -= 1) {
+      const spare = compactSpareWidth({ available, gapPx: 4, tabs, levels });
+      if (spare < 0) {
+        const next = shrinkCompactTabLevels({ available, gapPx: 4, tabs, levels });
+        for (let i = 0; i < tabs.length; i += 1) {
+          assert.ok(
+            (next[i] ?? 0) <= (levels[i] ?? 0),
+            `tab ${i} grew from ${levels[i]} to ${next[i]} at ${available}px`,
+          );
+        }
+        levels = next;
+      }
+      if (available >= 137) {
+        assert.ok(
+          compactSpareWidth({ available, gapPx: 4, tabs, levels }) >= 0,
+          `levels did not fit at ${available}px`,
+        );
+      }
+    }
+    assert.deepEqual(levels, [0, 0, 0, 0, 0]);
+  });
+
+  it("keeps widening strictly monotonic per tab when initialLevels is supplied", () => {
+    const tabs = [
+      [24, 28, 31],
+      [24, 38, 48, 58],
+      [24, 38, 48, 58, 68],
+      [24, 38, 48, 58, 68],
+      [24, 38],
+    ];
+    let levels: readonly number[] = [0, 0, 0, 0, 0];
+    let anchor = 136;
+    for (let available = 137; available <= 300; available += 1) {
+      const spare = compactSpareWidth({ available, gapPx: 4, tabs, levels });
+      if (
+        spare >= COMPACT_GROW_BAND_PX &&
+        available >= anchor + COMPACT_GROW_BAND_PX
+      ) {
+        const next = fitCompactTabLevels({
+          available,
+          gapPx: 4,
+          tabs,
+          initialLevels: levels,
+        });
+        for (let i = 0; i < tabs.length; i += 1) {
+          assert.ok(
+            (next[i] ?? 0) >= (levels[i] ?? 0),
+            `tab ${i} shrank from ${levels[i]} to ${next[i]} at ${available}px`,
+          );
+        }
+        if (next.some((value, index) => value !== levels[index])) {
+          anchor = available;
+          levels = next;
+        }
+      }
+    }
+    assert.deepEqual(levels, [2, 3, 4, 4, 1]);
+  });
 });
 
 describe("compactSpareWidth", () => {
@@ -536,42 +605,79 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
       singleTile: true,
     });
 
-    // One pixel over the budget forces one allocation, and the width that
-    // forced it is remembered.
+    // One pixel over the budget shrinks strictly monotonically without shuffling
+    // other tabs, and remembers the width that forced the shrink.
     await act(async () => {
       boxEl.clientWidth = 103;
       observerCallback?.([], {} as ResizeObserver);
-      for (const cb of [...rafQueue.values()]) cb(16);
-      rafQueue.clear();
+    });
+    assert.deepEqual(readFit().get("__all__"), {
+      text: "All",
+      singleTile: false,
+    });
+    assert.deepEqual(readFit().get("grp_core"), {
+      text: "核",
+      singleTile: true,
+    });
+
+    // Shrink All down to "Al" at 89px.
+    await act(async () => {
+      boxEl.clientWidth = 89;
+      observerCallback?.([], {} as ResizeObserver);
     });
     assert.deepEqual(readFit().get("__all__"), {
       text: "Al",
       singleTile: false,
     });
 
-    // Wobbling back over the boundary does not hand the character straight
-    // back: the room that allocation frees is wide enough to grow into, so
-    // without the band this is the frame-by-frame flicker of a drag.
-    for (const width of [104, 107, 110]) {
+    // Wobbling back inside COMPACT_GROW_BAND_PX (12px) does not allocate
+    // anything new.
+    for (const width of [92, 96, 100]) {
       await act(async () => {
         boxEl.clientWidth = width;
         observerCallback?.([], {} as ResizeObserver);
-        for (const cb of [...rafQueue.values()]) cb(16);
-        rafQueue.clear();
       });
       assert.deepEqual(
         readFit().get("__all__"),
         { text: "Al", singleTile: false },
         `all badge changed at ${width}px`,
       );
+      assert.deepEqual(
+        readFit().get("grp_core"),
+        { text: "核", singleTile: true },
+        `core badge changed at ${width}px`,
+      );
     }
 
-    // A full band wider than the width of that decision, it allocates again.
+    // A full band wider than the width of that decision grows monotonically
+    // (narrowest unfinished tile "核" first, then "Al" -> "All" on next band).
     await act(async () => {
-      boxEl.clientWidth = 111;
+      boxEl.clientWidth = 101;
       observerCallback?.([], {} as ResizeObserver);
-      for (const cb of [...rafQueue.values()]) cb(16);
-      rafQueue.clear();
+    });
+    assert.deepEqual(readFit().get("grp_core"), {
+      text: "核心",
+      singleTile: false,
+    });
+    assert.deepEqual(readFit().get("__all__"), {
+      text: "Al",
+      singleTile: false,
+    });
+
+    // Next band (113px): "工" (24px) is narrower than "Al" (28px), so "工" -> "工具" first.
+    await act(async () => {
+      boxEl.clientWidth = 113;
+      observerCallback?.([], {} as ResizeObserver);
+    });
+    assert.deepEqual(readFit().get("grp_infra"), {
+      text: "工具",
+      singleTile: false,
+    });
+
+    // Next band (125px): "Al" grows to "All".
+    await act(async () => {
+      boxEl.clientWidth = 125;
+      observerCallback?.([], {} as ResizeObserver);
     });
     assert.deepEqual(readFit().get("__all__"), {
       text: "All",
@@ -582,8 +688,6 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     await act(async () => {
       boxEl.clientWidth = 280;
       observerCallback?.([], {} as ResizeObserver);
-      for (const cb of [...rafQueue.values()]) cb(16);
-      rafQueue.clear();
     });
     assert.deepEqual(readFit().get("grp_infra"), {
       text: "工具与基建",
@@ -594,8 +698,6 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     await act(async () => {
       boxEl.clientWidth = 170;
       observerCallback?.([], {} as ResizeObserver);
-      for (const cb of [...rafQueue.values()]) cb(16);
-      rafQueue.clear();
     });
     await act(async () => {
       root?.render(

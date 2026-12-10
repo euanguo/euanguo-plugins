@@ -60,3 +60,40 @@
     color-mix(in srgb, var(--harbor-badge-accent) 46%, #ffffff)
   );
 }
+
+.harbor-scope-badge {
+  background-color: transparent;
+  border-color: light-dark(
+    color-mix(in srgb, var(--harbor-badge-accent) 38%, transparent),
+    color-mix(in srgb, var(--harbor-badge-accent) 45%, transparent)
+  );
+  color: var(--muted-foreground);
+}
+
+.harbor-scope-badge[data-selected="true"] {
+  background-color: light-dark(
+    var(--harbor-badge-accent),
+    color-mix(in srgb, var(--harbor-badge-accent) 88%, #000000)
+  );
+  border-color: light-dark(
+    var(--harbor-badge-accent),
+    color-mix(in srgb, var(--harbor-badge-accent) 88%, #000000)
+  );
+  color: #ffffff;
+}
+
+button:hover .harbor-scope-badge[data-selected="false"] {
+  background-color: light-dark(
+    color-mix(in srgb, var(--harbor-badge-accent) 10%, transparent),
+    color-mix(in srgb, var(--harbor-badge-accent) 16%, transparent)
+  );
+  border-color: light-dark(
+    color-mix(in srgb, var(--harbor-badge-accent) 56%, transparent),
+    color-mix(in srgb, var(--harbor-badge-accent) 62%, transparent)
+  );
+  color: var(--foreground);
+}
+
+.harbor-scope-dot[data-selected="true"] {
+  box-shadow: 0 0 0 1.5px var(--sidebar, var(--background));
+}

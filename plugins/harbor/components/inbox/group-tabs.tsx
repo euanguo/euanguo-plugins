@@ -16,16 +16,16 @@ import {
 } from "@/lib/domain/groups";
 
 const COMPACT_SINGLE_TAB_CLASS =
-  "relative flex size-6 items-center justify-center rounded-md px-1 text-2xs";
+  "relative flex size-6 items-center justify-center rounded-md px-px text-2xs";
 
 const COMPACT_PILL_TAB_CLASS =
-  "relative flex h-6 min-w-6 max-w-[9rem] items-center justify-center rounded-md px-1 text-2xs";
+  "relative flex h-6 min-w-6 max-w-[9rem] items-center justify-center rounded-md px-0.5 text-2xs";
 
 const COMPACT_BADGE_CLASS =
-  "harbor-project-badge pointer-events-none relative flex h-4 min-w-4 shrink-0 select-none items-center justify-center rounded border leading-none";
+  "harbor-scope-badge pointer-events-none relative flex h-[22px] min-w-[22px] shrink-0 select-none items-center justify-center rounded-md border leading-none transition-colors duration-150 ease-out motion-reduce:transition-none";
 
 const COMPACT_BADGE_TEXT_CLASS =
-  "whitespace-nowrap text-[0.625rem] font-medium leading-none";
+  "whitespace-nowrap text-[11px] font-medium leading-none";
 
 /**
  * The horizontal scope strip above the tree.
@@ -136,18 +136,16 @@ export function GroupTabs({
                       ? COMPACT_SINGLE_TAB_CLASS
                       : COMPACT_PILL_TAB_CLASS,
                     "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                    selected
-                      ? "bg-sidebar-accent text-foreground"
-                      : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
                   )}
                 >
                   <span
                     aria-hidden
                     data-harbor-project-badge={key}
+                    data-selected={selected ? "true" : "false"}
                     className={cn(
                       COMPACT_BADGE_CLASS,
                       COMPACT_BADGE_TEXT_CLASS,
-                      singleTile ? "size-4 px-0" : "px-1",
+                      singleTile ? "size-[22px] px-0" : "px-1.5",
                     )}
                     style={
                       {
@@ -158,7 +156,10 @@ export function GroupTabs({
                     {display?.text ?? "?"}
                   </span>
                   {tab.statusKind === null ? null : (
-                    <span className="absolute right-0.5 top-0.5 flex shrink-0 items-center">
+                    <span
+                      data-selected={selected ? "true" : "false"}
+                      className="harbor-scope-dot absolute right-0 top-0 flex shrink-0 items-center rounded-full"
+                    >
                       <StatusDot
                         status={familyStatusPresentation(tab.statusKind)}
                       />
@@ -180,13 +181,13 @@ export function GroupTabs({
         >
           <div ref={compactProbe} className="flex w-max items-center gap-1">
             <span data-probe-tile="" className={COMPACT_SINGLE_TAB_CLASS}>
-              <span className="size-4 rounded text-[0.625rem] leading-none" />
+              <span className="size-[22px] rounded-md text-[11px] leading-none" />
             </span>
             <span
               data-probe-pill-chrome=""
               className={cn(COMPACT_PILL_TAB_CLASS, "min-w-0")}
             >
-              <span className={cn(COMPACT_BADGE_CLASS, "min-w-0 px-1")} />
+              <span className={cn(COMPACT_BADGE_CLASS, "min-w-0 px-1.5")} />
             </span>
             {tabs.map((tab) => {
               const key = groupScopeKey(tab.scope);

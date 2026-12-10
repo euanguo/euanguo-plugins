@@ -4,6 +4,8 @@ import {
   COMPACT_GROW_BAND_PX,
   compactSpareWidth,
   fitCompactTabLevels,
+  sameCompactTabLevels,
+  shrinkCompactTabLevels,
   type CompactPrefixStep,
 } from "@/lib/ui/scope-strip-fit";
 
@@ -147,19 +149,26 @@ function sameDisplays(
   return true;
 }
 
+function measureAvailableWidth(boxElement: HTMLElement): number {
+  const rectWidth = boxElement.getBoundingClientRect().width;
+  if (Number.isFinite(rectWidth) && rectWidth > 0) {
+    return Math.floor(rectWidth);
+  }
+  return boxElement.clientWidth;
+}
+
 /**
  * What each group badge in the scope strip shows, held still.
  *
  * `compactProbe` is a hidden layer that holds the badge chrome metrics and the
  * full names; `box` is the strip's own width. Measuring strictly from these
- * keeps a resize from feeding rendered text back into its own measurement.
+ * keeps a resize from feeding rendered text back into its own measurement, and
+ * cached probe metrics avoid DOM text measurement on width-only drag frames.
  *
- * The levels last drawn are kept for as long as they fit, so a drag that wobbles
- * around a boundary keeps its text instead of flipping a character off and on.
- * They are allocated again only when they stop fitting, or when the strip is a
- * full band wider than the width of the last decision and has the room to show
- * more — and they are dropped as soon as the tabs or their measured widths
- * change, because then they no longer describe what is on screen.
+ * The levels last drawn change monotonically when dragged: shrinking steps down
+ * only the widest badge(s) until the strip fits, and growing waits for a full
+ * `COMPACT_GROW_BAND_PX` of spare width before advancing from the current
+ * levels. No badge ever ping-pongs while dragging steadily in one direction.
  *
  * `fullNames` skips the fit entirely: every badge is pinned to the longest
  * step it has, which is its whole name unless the name is longer than a badge
@@ -181,6 +190,7 @@ export function useScopeStripFit({
   const tabsRef = useRef<readonly ScopeStripTabSpec[]>(tabs);
   tabsRef.current = tabs;
   const levelsRef = useRef<readonly number[] | null>(null);
+  const metricsRef = useRef<CompactTabMetrics | null>(null);
   const metricsKeyRef = useRef<string | null>(null);
   const anchorWidthRef = useRef<number | null>(null);
 
@@ -188,103 +198,123 @@ export function useScopeStripFit({
     .map((tab) => `${tab.key}\0${tab.label}`)
     .join("\n");
 
-  const decide = useCallback(() => {
-    const boxElement = box.current;
-    if (boxElement === null) return;
+  const decide = useCallback(
+    (remeasureProbe = false) => {
+      const boxElement = box.current;
+      if (boxElement === null) return;
 
-    const currentTabs = tabsRef.current;
-    const available = boxElement.clientWidth;
-    const metrics = measureCompactTabs({
-      compactProbeElement: compactProbe.current,
-      tabs: currentTabs,
-    });
+      const currentTabs = tabsRef.current;
+      const available = measureAvailableWidth(boxElement);
+      if (remeasureProbe || metricsRef.current === null) {
+        metricsRef.current = measureCompactTabs({
+          compactProbeElement: compactProbe.current,
+          tabs: currentTabs,
+        });
+      }
+      const metrics = metricsRef.current;
 
-    if (fullNames) {
-      levelsRef.current = null;
-      metricsKeyRef.current = null;
-      anchorWidthRef.current = null;
-      const pinned = new Map<string, CompactTabDisplay>();
+      if (fullNames) {
+        levelsRef.current = null;
+        metricsKeyRef.current = null;
+        anchorWidthRef.current = null;
+        const pinned = new Map<string, CompactTabDisplay>();
+        for (let index = 0; index < currentTabs.length; index += 1) {
+          const tab = currentTabs[index];
+          if (tab === undefined) continue;
+          const steps =
+            metrics?.steps[index] ?? buildCompactPrefixSteps(tab.label);
+          const chosen = steps[steps.length - 1] ?? steps[0];
+          pinned.set(tab.key, {
+            text: chosen?.text ?? "?",
+            singleTile: chosen?.singleTile ?? true,
+          });
+        }
+        setDisplays((previous) =>
+          sameDisplays(previous, pinned) ? previous : pinned,
+        );
+        return;
+      }
+
+      if (metrics === null || available <= 0 || currentTabs.length === 0) {
+        levelsRef.current = null;
+        metricsKeyRef.current = null;
+        anchorWidthRef.current = null;
+        const fallback = fallbackCompactDisplays(currentTabs);
+        setDisplays((previous) =>
+          sameDisplays(previous, fallback) ? previous : fallback,
+        );
+        return;
+      }
+
+      const key = metricsKey(metrics);
+      const previous =
+        metricsKeyRef.current === key ? levelsRef.current : null;
+      let levels: readonly number[];
+      if (previous === null) {
+        levels = fitCompactTabLevels({
+          available,
+          gapPx: metrics.gapPx,
+          tabs: metrics.widths,
+        });
+        anchorWidthRef.current = available;
+      } else {
+        const spare = compactSpareWidth({
+          available,
+          gapPx: metrics.gapPx,
+          tabs: metrics.widths,
+          levels: previous,
+        });
+        const anchor = anchorWidthRef.current;
+        if (spare < 0) {
+          levels = shrinkCompactTabLevels({
+            available,
+            gapPx: metrics.gapPx,
+            tabs: metrics.widths,
+            levels: previous,
+          });
+          if (!sameCompactTabLevels(previous, levels)) {
+            anchorWidthRef.current = available;
+          }
+        } else if (
+          spare >= COMPACT_GROW_BAND_PX &&
+          (anchor === null || available >= anchor + COMPACT_GROW_BAND_PX)
+        ) {
+          levels = fitCompactTabLevels({
+            available,
+            gapPx: metrics.gapPx,
+            tabs: metrics.widths,
+            initialLevels: previous,
+          });
+          if (!sameCompactTabLevels(previous, levels)) {
+            anchorWidthRef.current = available;
+          }
+        } else {
+          levels = previous;
+        }
+      }
+      levelsRef.current = levels;
+      metricsKeyRef.current = key;
+
+      const next = new Map<string, CompactTabDisplay>();
       for (let index = 0; index < currentTabs.length; index += 1) {
         const tab = currentTabs[index];
         if (tab === undefined) continue;
-        const steps =
-          metrics?.steps[index] ?? buildCompactPrefixSteps(tab.label);
-        const chosen = steps[steps.length - 1] ?? steps[0];
-        pinned.set(tab.key, {
+        const steps = metrics.steps[index];
+        const level = levels[index] ?? 0;
+        const chosen = steps?.[level] ?? steps?.[0];
+        next.set(tab.key, {
           text: chosen?.text ?? "?",
           singleTile: chosen?.singleTile ?? true,
         });
       }
-      setDisplays((previous) =>
-        sameDisplays(previous, pinned) ? previous : pinned,
-      );
-      return;
-    }
 
-    if (metrics === null || available <= 0 || currentTabs.length === 0) {
-      levelsRef.current = null;
-      metricsKeyRef.current = null;
-      anchorWidthRef.current = null;
-      const fallback = fallbackCompactDisplays(currentTabs);
-      setDisplays((previous) =>
-        sameDisplays(previous, fallback) ? previous : fallback,
-      );
-      return;
-    }
-
-    const key = metricsKey(metrics);
-    const previous =
-      metricsKeyRef.current === key ? levelsRef.current : null;
-    let levels: readonly number[];
-    if (previous === null) {
-      levels = fitCompactTabLevels({
-        available,
-        gapPx: metrics.gapPx,
-        tabs: metrics.widths,
-      });
-      anchorWidthRef.current = available;
-    } else {
-      const spare = compactSpareWidth({
-        available,
-        gapPx: metrics.gapPx,
-        tabs: metrics.widths,
-        levels: previous,
-      });
-      const anchor = anchorWidthRef.current;
-      const reallocate =
-        spare < 0 ||
-        (spare >= COMPACT_GROW_BAND_PX &&
-          (anchor === null || available >= anchor + COMPACT_GROW_BAND_PX));
-      levels = reallocate
-        ? fitCompactTabLevels({
-            available,
-            gapPx: metrics.gapPx,
-            tabs: metrics.widths,
-          })
-        : previous;
-      if (reallocate) anchorWidthRef.current = available;
-    }
-    levelsRef.current = levels;
-    metricsKeyRef.current = key;
-
-    const next = new Map<string, CompactTabDisplay>();
-    for (let index = 0; index < currentTabs.length; index += 1) {
-      const tab = currentTabs[index];
-      if (tab === undefined) continue;
-      const steps = metrics.steps[index];
-      const level = levels[index] ?? 0;
-      const chosen = steps?.[level] ?? steps?.[0];
-      next.set(tab.key, {
-        text: chosen?.text ?? "?",
-        singleTile: chosen?.singleTile ?? true,
-      });
-    }
-
-    setDisplays((previous) => (sameDisplays(previous, next) ? previous : next));
-  }, [box, compactProbe, fullNames]);
+      setDisplays((previous) => (sameDisplays(previous, next) ? previous : next));
+    },
+    [box, compactProbe, fullNames],
+  );
 
   useLayoutEffect(() => {
-    decide();
+    decide(true);
   }, [decide, tabsSignature]);
 
   useEffect(() => {
@@ -292,18 +322,15 @@ export function useScopeStripFit({
     const compactProbeElement = compactProbe.current;
     if (boxElement === null || compactProbeElement === null) return;
 
-    // One decision per frame: a drag delivers several resize notifications per
-    // frame, and each one forces a layout to read.
-    let frame: number | null = null;
-    const schedule = () => {
-      if (frame !== null) return;
-      frame = requestAnimationFrame(() => {
-        frame = null;
-        decide();
-      });
-    };
-
-    const observer = new ResizeObserver(schedule);
+    // ResizeObserver already delivers once per animation frame before paint.
+    // Deciding synchronously here keeps badge updates in the same frame as
+    // ScrollStrip's own ResizeObserver so dragging never flashes a 1-frame fade.
+    const observer = new ResizeObserver((entries) => {
+      const probeChanged = entries.some(
+        (entry) => entry.target === compactProbeElement,
+      );
+      decide(probeChanged);
+    });
     // The strip's width, and the widths the immutable hidden probe asks for.
     // Watching the probe rather than the visible strip ensures what is on
     // screen cannot feed back into its own measurement.
@@ -311,7 +338,6 @@ export function useScopeStripFit({
     observer.observe(compactProbeElement);
     return () => {
       observer.disconnect();
-      if (frame !== null) cancelAnimationFrame(frame);
     };
   }, [box, compactProbe, decide]);
 

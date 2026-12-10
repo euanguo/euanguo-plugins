@@ -8,6 +8,11 @@
  * (narrowest unfinished badge first, stopping once a short name is shown in
  * full) until no further character fits.
  *
+ * During sidebar drags, `shrinkCompactTabLevels` and monotonic
+ * `fitCompactTabLevels(..., initialLevels)` step strictly down or up from the
+ * currently displayed levels so no badge ever bounces back and forth when
+ * dragging steadily in one direction.
+ *
  * Widths come from a hidden probe layer that always lays out the chrome metrics
  * and the full names, so what is on screen cannot feed back into its own fit
  * calculation.
@@ -17,11 +22,10 @@ export const COMPACT_FIT_SLACK_PX = 1;
 
 /**
  * How far the strip's width has to move from the width of the last decision
- * before the badges are allocated again. Without it a width that wobbles
- * around a boundary flips the same character off and on while the sidebar is
- * dragged.
+ * before the badges grow again. Sized past one CJK glyph so a drag hovering
+ * around a boundary settles instead of flipping a character off and on.
  */
-export const COMPACT_GROW_BAND_PX = 8;
+export const COMPACT_GROW_BAND_PX = 12;
 
 export interface CompactPrefixStep {
   readonly text: string;
@@ -99,21 +103,43 @@ export function buildCompactPrefixSteps(
   return steps;
 }
 
+function clampTabLevels(
+  tabs: readonly (readonly number[])[],
+  initialLevels?: readonly number[],
+): number[] {
+  return tabs.map((widths, index) => {
+    const maxLevel = Math.max(0, widths.length - 1);
+    const raw = initialLevels?.[index] ?? 0;
+    return Math.min(Math.max(Math.trunc(raw), 0), maxLevel);
+  });
+}
+
+export function sameCompactTabLevels(
+  left: readonly number[],
+  right: readonly number[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 /**
  * Water-filling prefix allocation across compact tabs.
  *
- * Each tab begins at level 0 (single-character square tile). While budget
- * remains, the narrowest unfinished tab whose next prefix step still fits
- * advances by one step. Short names hit their full width and stop growing so
- * remaining space flows to longer names.
+ * When `initialLevels` is omitted, each tab begins at level 0 (single-character
+ * square tile). When `initialLevels` is supplied (during widening drags), tabs
+ * grow monotonically from those levels so no badge shrinks while widening.
  */
 export function fitCompactTabLevels(input: {
   readonly available: number;
   readonly gapPx: number;
   readonly tabs: readonly (readonly number[])[];
   readonly slackPx?: number;
+  readonly initialLevels?: readonly number[];
 }): readonly number[] {
-  const levels = input.tabs.map(() => 0);
+  const levels = clampTabLevels(input.tabs, input.initialLevels);
   if (input.tabs.length === 0 || input.available <= 0) return levels;
 
   const slack = input.slackPx ?? COMPACT_FIT_SLACK_PX;
@@ -122,8 +148,10 @@ export function fitCompactTabLevels(input: {
   const budget = input.available - slack - gapTotal;
 
   let used = 0;
-  for (const widths of input.tabs) {
-    used += widths[0] ?? 0;
+  for (let index = 0; index < input.tabs.length; index += 1) {
+    const widths = input.tabs[index];
+    const level = levels[index] ?? 0;
+    used += widths?.[level] ?? 0;
   }
 
   let remaining = budget - used;
@@ -164,6 +192,72 @@ export function fitCompactTabLevels(input: {
     if (bestIndex === -1) break;
     levels[bestIndex] = (levels[bestIndex] ?? 0) + 1;
     remaining -= bestDelta;
+  }
+
+  return levels;
+}
+
+/**
+ * Strictly monotonic shrink from `levels` when the strip narrows (`spare < 0`).
+ *
+ * Reduces the widest badge (breaking ties by highest level, then rightmost tab)
+ * one step at a time until the row fits again, never allowing any other badge to
+ * grow while the strip is shrinking.
+ */
+export function shrinkCompactTabLevels(input: {
+  readonly available: number;
+  readonly gapPx: number;
+  readonly tabs: readonly (readonly number[])[];
+  readonly levels: readonly number[];
+  readonly slackPx?: number;
+}): readonly number[] {
+  const levels = clampTabLevels(input.tabs, input.levels);
+  if (input.tabs.length === 0) return levels;
+
+  const slack = input.slackPx ?? COMPACT_FIT_SLACK_PX;
+  const gapTotal =
+    Math.max(0, input.gapPx) * Math.max(0, input.tabs.length - 1);
+  const budget = input.available - slack - gapTotal;
+
+  let used = 0;
+  for (let index = 0; index < input.tabs.length; index += 1) {
+    const widths = input.tabs[index];
+    const level = levels[index] ?? 0;
+    used += widths?.[level] ?? 0;
+  }
+
+  while (used > budget) {
+    let bestIndex = -1;
+    let bestWidth = Number.NEGATIVE_INFINITY;
+    let bestLevel = -1;
+
+    for (let index = 0; index < input.tabs.length; index += 1) {
+      const widths = input.tabs[index];
+      const currentLevel = levels[index] ?? 0;
+      if (widths === undefined || currentLevel <= 0) continue;
+
+      const currentWidth = widths[currentLevel] ?? 0;
+      if (
+        bestIndex === -1 ||
+        currentWidth > bestWidth ||
+        (currentWidth === bestWidth &&
+          (currentLevel > bestLevel ||
+            (currentLevel === bestLevel && index > bestIndex)))
+      ) {
+        bestIndex = index;
+        bestWidth = currentWidth;
+        bestLevel = currentLevel;
+      }
+    }
+
+    if (bestIndex === -1) break;
+    const prevLevel = levels[bestIndex] ?? 0;
+    const nextLevel = prevLevel - 1;
+    levels[bestIndex] = nextLevel;
+    const widths = input.tabs[bestIndex];
+    const prevWidth = widths?.[prevLevel] ?? 0;
+    const nextWidth = widths?.[nextLevel] ?? 0;
+    used -= Math.max(0, prevWidth - nextWidth);
   }
 
   return levels;
