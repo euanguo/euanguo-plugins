@@ -542,6 +542,16 @@
   backdrop-filter: blur(var(--chatgpt-overlay-blur));
 }
 
+/* ComposerPopupHost passes `contentClassName="p-0"`, which strips
+ * `ResponsiveDrawerShell`'s `pb-[var(--bb-safe-area-bottom,env(safe-area-inset-bottom))]`
+ * via tailwind-merge; restore safe-area bottom clearance here. */
+[data-bb-portaled-overlay][data-persistent-drawer-content][class~="p-0"] {
+  padding-bottom: var(
+    --bb-safe-area-bottom,
+    env(safe-area-inset-bottom)
+  ) !important;
+}
+
 /* Clear opaque `bg-background` bands placed on drawer handles (e.g.
  * `ModelReasoningPicker`'s `HANDOFF_DRAWER_TOP_CLASS_NAME`) so the top bar
  * blends seamlessly into the frosted drawer surface. */
@@ -667,6 +677,35 @@
 
 .dark .bb-app-shell [data-promptbox] {
   box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.28) !important;
+}
+
+/* ---- Composer inline mention pills (`.prompt-mention-pill`) -----------
+ * BB's dark `--pill-surface` mixes 13% ink over `--canvas`, landing at almost
+ * the exact luminance of `--chatgpt-composer` (`#303030`) so inserted model /
+ * thread / file pills melt into the composer background. Lift pills relative
+ * to `--chatgpt-composer` with balanced padding and a centered 14px glyph. */
+.bb-app-shell .prompt-mention-pill {
+  align-items: center !important;
+  gap: 0.25rem !important;
+  padding: 0.125rem 0.5rem 0.125rem 0.375rem !important;
+  background: color-mix(in oklab, var(--ink) 9%, var(--chatgpt-composer)) !important;
+  border-color: color-mix(in oklab, var(--ink) 14%, transparent) !important;
+  box-shadow: none !important;
+}
+
+.bb-app-shell .prompt-mention-pill.prompt-mention-pill--selected {
+  background: color-mix(
+    in oklab,
+    var(--primary) 18%,
+    var(--chatgpt-composer)
+  ) !important;
+  border-color: color-mix(in oklab, var(--primary) 45%, transparent) !important;
+}
+
+.bb-app-shell .prompt-mention-pill > :is([data-icon-root], svg) {
+  margin-left: 0 !important;
+  width: 0.875rem !important;
+  height: 0.875rem !important;
 }
 
 /* ---- Composer option chips (inside `[data-promptbox]` & `[data-new-thread-footer]`) ----
@@ -1232,9 +1271,31 @@
 
 .bb-app-shell
   [data-promptbox-typeahead-menu]
+  > :has(> [data-bb-plugin-root]) {
+  border: 0 !important;
+  border-radius: var(--chatgpt-radius-2xl) !important;
+  background-color: var(--chatgpt-cmdk) !important;
+  box-shadow: 0 0 0 0.5px var(--chatgpt-elevated-ring),
+    var(--chatgpt-elevated-shadow) !important;
+  backdrop-filter: blur(var(--chatgpt-overlay-blur));
+}
+
+.bb-app-shell
+  [data-promptbox-typeahead-menu]
   > [class~="@container/mention-menu"]
   button {
   border-radius: var(--chatgpt-radius-md) !important;
+}
+
+.bb-app-shell
+  :is([data-persistent-drawer-content], [data-vaul-drawer-direction])
+  [data-promptbox-typeahead-menu]
+  > * {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
 }
 
 /* ---- Resource browse cards -------------------------------------------- */

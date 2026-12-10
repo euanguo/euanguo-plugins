@@ -306,10 +306,18 @@ test("floating dialog rules exclude ImageLightbox, CompactSecondaryPanelShelf, a
     css,
     /\[data-bb-portaled-overlay\]\[role="dialog"\]:is\(\s*\[class~="inset-y-0"\],\s*\[class~="inset-x-0"\]\s*\):not\(\[data-testid="secondary-panel-shelf"\]\):not\(\s*\[data-persistent-drawer-content\]\s*\):not\(\[data-vaul-drawer-direction\]\)/,
   );
-  // Menus / cmdk nested inside a bottom drawer must not paint a nested floating card/curve.
+  // Menus, cmdk, and composer popups nested inside a bottom drawer must not paint a nested floating card/curve.
   assert.match(
     css,
     /\.bb-app-shell\s+:is\(\[data-persistent-drawer-content\],\s*\[data-vaul-drawer-direction\]\)\s+:is\(\[data-radix-menu-content\],\s*\[data-radix-menubar-content\],\s*\[cmdk-root\]\)\s*\{[\s\S]*?border-radius:\s*0\s*!important;[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell\s+:is\(\[data-persistent-drawer-content\],\s*\[data-vaul-drawer-direction\]\)\s+\[data-promptbox-typeahead-menu\]\s*>\s*\*\s*\{[\s\S]*?border:\s*0\s*!important;[\s\S]*?border-radius:\s*0\s*!important;[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+  );
+  assert.match(
+    css,
+    /\[data-bb-portaled-overlay\]\[data-persistent-drawer-content\]\[class~="p-0"\]\s*\{[\s\S]*?padding-bottom:\s*var\(\s*--bb-safe-area-bottom,\s*env\(safe-area-inset-bottom\)\s*\)\s*!important;/,
   );
 });
 
@@ -573,5 +581,20 @@ test("compact icon buttons do not override Enhance prompt pills, color inputs, s
     css,
     /\[data-bb-icon-button\]:is\(\[class~="size-5"\], \[class~="size-6"\]\)\s*\{[\s\S]*?border-radius:\s*var\(--chatgpt-radius-sm\)\s*!important;/,
     "Harbor/compact [data-bb-icon-button] size-5/size-6 must use --chatgpt-radius-sm",
+  );
+});
+
+test("composer mention pills and plugin composer popups have elevated contrast and crisp spacing", () => {
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\[data-promptbox-typeahead-menu\]\s*>\s*:has\(>\s*\[data-bb-plugin-root\]\)/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\.prompt-mention-pill\s*\{[\s\S]*?--chatgpt-composer[\s\S]*?border-color:\s*color-mix\(/,
+  );
+  assert.match(
+    css,
+    /\.bb-app-shell\s+\.prompt-mention-pill\.prompt-mention-pill--selected\s*\{[\s\S]*?--primary/,
   );
 });

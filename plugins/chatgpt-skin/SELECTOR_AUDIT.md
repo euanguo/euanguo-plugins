@@ -52,7 +52,8 @@ Selectors are chosen in this order:
 | Prompt stack / queued / inline edit | `PromptStackCard.tsx`, `QueuedMessagesList.tsx`, `InlineMessageEditorFrame.tsx` | `[data-promptbox-shell] :is(.rounded-lg.border.border-border.bg-surface-raised-solid, .rounded-xl.bg-surface-raised-solid.shadow-lift)` |
 | Follow-up footer | `apps/app/src/components/promptbox/FollowUpPromptBox.tsx`, `apps/app/src/app.css` | `[data-follow-up-composer-footer]` + compact `@container` collapse guard |
 | Command palette & cmdk | `apps/app/src/components/commands/*`, `packages/shared-ui/src/components/ui/command.tsx` | `[data-testid="command-palette"]`, `[data-palette-input-band]`, `[data-palette-results-clip]`, `[cmdk-root]` |
-| Mention/slash menu | `plugins/composer/src/ComposerPopupHost.tsx`, `MentionMenu.tsx` | `[data-promptbox-typeahead-menu] > [class~="@container/mention-menu"]` |
+| Mention/slash menu & plugin composer popups | `plugins/composer/src/ComposerPopupHost.tsx`, `MentionMenu.tsx`, `PluginComposerPopup.tsx` | `[data-promptbox-typeahead-menu] > [class~="@container/mention-menu"]` + `[data-promptbox-typeahead-menu] > :has(> [data-bb-plugin-root])` + mobile drawer `[data-persistent-drawer-content] [data-promptbox-typeahead-menu] > *` reset + `[data-persistent-drawer-content][class~="p-0"]` safe-area restoration |
+| Inline composer mention pills | `apps/app/src/components/promptbox/...`, `MentionPill.tsx` | `.bb-app-shell .prompt-mention-pill`, `.prompt-mention-pill--selected`, `> :is([data-icon-root], svg)` |
 | Resource browse card | `packages/shared-ui/src/components/ui/resource/collection.tsx` | Card class tokens + direct inset overlay button |
 | App toast | `apps/app/src/components/ui/app-toast.tsx` | `[data-sonner-toast].bb-app-toast > div` |
 | Conversation scroll | `apps/app/src/components/ui/bottom-anchored-scroll-body.tsx` | `[data-page-scroll-viewport].thread-scrollbar` |

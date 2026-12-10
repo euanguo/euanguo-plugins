@@ -4,6 +4,10 @@ import {
   useComposer,
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
+import {
+  COARSE_POINTER_ICON_SIZE_CLASS,
+  COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
+} from "@bb-ui/coarse-pointer-sizing";
 import { Icon } from "@bb-ui/icon";
 import { ShortcutPill } from "@bb-ui/shortcut-pill";
 import {
@@ -12,6 +16,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@bb-ui/tooltip";
+import { cn } from "./bb-ui/lib/utils.ts";
 import { SpawnTargetPopup } from "./components/SpawnTargetPopup.tsx";
 import { SpawnTargetSettings } from "./components/SpawnTargetSettings.tsx";
 import { TargetMarkIcon } from "./components/TargetMarkIcon.tsx";
@@ -33,13 +38,16 @@ function SpawnTargetComposerButton() {
             type="button"
             variant="ghost"
             size="icon"
-            className="size-7 rounded-md text-muted-foreground hover:text-foreground"
+            className={cn(
+              COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS,
+              "shrink-0 text-muted-foreground hover:text-foreground",
+            )}
             aria-label="指定子线程模型 (Spawn Target)"
             onClick={() => composer.experimental_openPopup(SPAWN_TARGET_POPUP_ID)}
           >
             <Icon
               name={SPAWN_TARGET_ICON_NAME}
-              className="size-4"
+              className={COARSE_POINTER_ICON_SIZE_CLASS}
               aria-hidden="true"
             />
           </Button>

@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { KeyboardEvent } from "react";
 import {
   experimental_ProviderIcon as ProviderIcon,
@@ -11,7 +17,6 @@ import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { ScrollArea } from "@bb-ui/scroll-area";
-import { Separator } from "@bb-ui/separator";
 import { cn } from "../bb-ui/lib/utils.ts";
 import { isImeComposing } from "../bb-ui/lib/ime-keyboard.ts";
 import {
@@ -75,8 +80,49 @@ function pickDefaultModel(
 
 export function SpawnTargetPopup() {
   const composer = useComposer();
-  const isCompact = useIsCompactViewport();
+  const isCompactViewport = useIsCompactViewport();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchItemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const modelItemRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) {
+        setContainerWidth(width);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const isCompact =
+    isCompactViewport || (containerWidth !== null && containerWidth < 540);
+  const [needsDrawerSafeArea, setNeedsDrawerSafeArea] =
+    useState(isCompactViewport);
+
+  useLayoutEffect(() => {
+    if (!isCompactViewport) {
+      setNeedsDrawerSafeArea(false);
+      return;
+    }
+    const drawer = rootRef.current?.closest(
+      "[data-persistent-drawer-content]",
+    );
+    if (!drawer) {
+      setNeedsDrawerSafeArea(true);
+      return;
+    }
+    const pb = Number.parseFloat(getComputedStyle(drawer).paddingBottom);
+    setNeedsDrawerSafeArea(!Number.isFinite(pb) || pb <= 0);
+  }, [isCompactViewport]);
 
   const scopeArgs = useMemo(() => {
     if (composer.scope.kind === "thread") {
@@ -100,9 +146,20 @@ export function SpawnTargetPopup() {
     };
   }, [composer.scope]);
 
-  const { state, recordRecent, togglePreset } = useSpawnTargetState();
-  const { providers, providerMetaMap, isLoading, isRefreshing, error, refresh } =
-    useSpawnTargetCatalog(scopeArgs);
+  const {
+    state,
+    isLoading: isStateLoading,
+    recordRecent,
+    togglePreset,
+  } = useSpawnTargetState();
+  const {
+    providers,
+    providerMetaMap,
+    isLoading: isCatalogLoading,
+    isRefreshing,
+    error,
+    refresh,
+  } = useSpawnTargetCatalog(scopeArgs);
 
   const [query, setQuery] = useState("");
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
@@ -117,21 +174,54 @@ export function SpawnTargetPopup() {
   const [compactStep, setCompactStep] = useState<CompactStep>("provider");
   const [insertedCount, setInsertedCount] = useState(0);
 
-  useEffect(() => {
-    const timer = globalThis.setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 0);
-    return () => globalThis.clearTimeout(timer);
-  }, []);
+  const hasUserSelectedRef = useRef(false);
+  const hasSeededWithStateRef = useRef(false);
+  const lastSyncedSearchRef = useRef<{ query: string; hitKey: string } | null>(
+    null,
+  );
 
   const orderedProviders = useMemo(
     () => rankProvidersByHistory(providers, state.presets, state.recents),
     [providers, state.presets, state.recents],
   );
 
-  // Seed initial selection once providers arrive.
+  // Seed initial selection once live catalog arrives; re-seed once if state_get lands after catalog_get
+  // and the user has not explicitly interacted yet.
   useEffect(() => {
-    if (orderedProviders.length === 0) return;
+    if (isCatalogLoading || orderedProviders.length === 0) return;
+
+    const composerProviderId = composer.selection?.providerId;
+    const resolveInitialSelection = () => {
+      const initialProvider =
+        orderedProviders.find(
+          (p) => p.available && p.id === composerProviderId,
+        ) ??
+        orderedProviders.find((p) => p.available) ??
+        orderedProviders[0];
+      if (!initialProvider) return;
+      const initialModel = pickDefaultModel(
+        initialProvider,
+        state.recents,
+        state.presets,
+      );
+      setSelectedProviderId(initialProvider.id);
+      setSelectedModelId(initialModel?.model ?? "");
+      setSelectedReasoning(
+        pickPreferredEffort(initialProvider, initialModel, state.recents),
+      );
+      setSelectedServiceTier(
+        pickPreferredServiceTier(initialProvider, initialModel, state.recents),
+      );
+    };
+
+    if (!hasSeededWithStateRef.current && !hasUserSelectedRef.current) {
+      resolveInitialSelection();
+      if (!isStateLoading) {
+        hasSeededWithStateRef.current = true;
+      }
+      return;
+    }
+
     const currentProvider = orderedProviders.find(
       (p) => p.id === selectedProviderId,
     );
@@ -156,29 +246,11 @@ export function SpawnTargetPopup() {
       return;
     }
 
-    const composerProviderId = composer.selection?.providerId;
-    const initialProvider =
-      orderedProviders.find(
-        (p) => p.available && p.id === composerProviderId,
-      ) ??
-      orderedProviders.find((p) => p.available) ??
-      orderedProviders[0];
-    if (!initialProvider) return;
-    const initialModel = pickDefaultModel(
-      initialProvider,
-      state.recents,
-      state.presets,
-    );
-    setSelectedProviderId(initialProvider.id);
-    setSelectedModelId(initialModel?.model ?? "");
-    setSelectedReasoning(
-      pickPreferredEffort(initialProvider, initialModel, state.recents),
-    );
-    setSelectedServiceTier(
-      pickPreferredServiceTier(initialProvider, initialModel, state.recents),
-    );
+    resolveInitialSelection();
   }, [
     composer.selection?.providerId,
+    isCatalogLoading,
+    isStateLoading,
     orderedProviders,
     selectedModelId,
     selectedProviderId,
@@ -255,41 +327,84 @@ export function SpawnTargetPopup() {
   );
 
   const isSearching = query.trim().length > 0;
+  // Freeze recent-history ordering while actively searching so continuous insert (`连插 (+)`)
+  // neither shuffles rows under the user's cursor nor resets manual effort/tier picks.
+  const [searchRecents, setSearchRecents] = useState<RecentSpawnTarget[]>(
+    () => state.recents,
+  );
+  const prevSearchSyncRef = useRef({ query, isStateLoading });
+  useEffect(() => {
+    const prev = prevSearchSyncRef.current;
+    const stateJustLoaded = prev.isStateLoading && !isStateLoading;
+    const queryChanged = prev.query !== query;
+    prevSearchSyncRef.current = { query, isStateLoading };
+    if (!isSearching || queryChanged || stateJustLoaded) {
+      setSearchRecents(state.recents);
+    }
+  }, [isSearching, isStateLoading, query, state.recents]);
+
   const searchHits = useMemo(
     () =>
       isSearching
         ? searchCatalogModels(providers, query, {
             limit: 48,
             presets: state.presets,
-            recents: state.recents,
+            recents: searchRecents,
           })
         : [],
-    [isSearching, providers, query, state.presets, state.recents],
+    [isSearching, providers, query, searchRecents, state.presets],
   );
 
   useEffect(() => {
     setSearchCursor(0);
   }, [query]);
 
-  // Keep active selection synced to highlighted search hit when searching.
+  // Keep active selection synced to highlighted search hit when query or cursor changes.
   useEffect(() => {
-    if (!isSearching || searchHits.length === 0) return;
-    const hit = searchHits[Math.min(searchCursor, searchHits.length - 1)];
+    if (!isSearching || searchHits.length === 0) {
+      lastSyncedSearchRef.current = null;
+      return;
+    }
+    const clampedIdx = Math.min(searchCursor, searchHits.length - 1);
+    const hit = searchHits[clampedIdx];
     if (!hit) return;
+    const hitKey = `${hit.provider.id}\0${hit.model.model}`;
+    if (
+      lastSyncedSearchRef.current?.query === query &&
+      lastSyncedSearchRef.current?.hitKey === hitKey
+    ) {
+      return;
+    }
+    lastSyncedSearchRef.current = { query, hitKey };
     setSelectedProviderId(hit.provider.id);
     setSelectedModelId(hit.model.model);
     if (hit.matchedReasoningLevel) {
       setSelectedReasoning(hit.matchedReasoningLevel);
     } else {
       setSelectedReasoning(
-        pickPreferredEffort(hit.provider, hit.model, state.recents),
+        pickPreferredEffort(hit.provider, hit.model, searchRecents),
       );
     }
     setSelectedServiceTier(
       hit.matchedServiceTier ??
-        pickPreferredServiceTier(hit.provider, hit.model, state.recents),
+        pickPreferredServiceTier(hit.provider, hit.model, searchRecents),
     );
-  }, [isSearching, searchCursor, searchHits, state.recents]);
+  }, [isSearching, query, searchCursor, searchHits, searchRecents]);
+
+  useEffect(() => {
+    if (!isSearching || searchHits.length === 0) return;
+    const clampedIdx = Math.min(searchCursor, searchHits.length - 1);
+    searchItemRefs.current[clampedIdx]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isSearching, searchCursor, searchHits.length]);
+
+  useEffect(() => {
+    if (isSearching || !activeProvider || !activeModel) return;
+    modelItemRefs.current
+      .get(`${activeProvider.id}\0${activeModel.model}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [activeModel, activeProvider, isSearching]);
 
   const currentSpec = useMemo<SpawnTargetSpec | null>(() => {
     if (!activeProvider || !activeModel) return null;
@@ -326,6 +441,7 @@ export function SpawnTargetPopup() {
     : false;
 
   function selectProvider(provider: CatalogProviderEntry) {
+    hasUserSelectedRef.current = true;
     const nextModel = pickDefaultModel(provider, state.recents, state.presets);
     setSelectedProviderId(provider.id);
     setSelectedModelId(nextModel?.model ?? "");
@@ -339,6 +455,7 @@ export function SpawnTargetPopup() {
   }
 
   function selectModel(provider: CatalogProviderEntry, model: CatalogModelEntry) {
+    hasUserSelectedRef.current = true;
     setSelectedProviderId(provider.id);
     setSelectedModelId(model.model);
     setSelectedReasoning(pickPreferredEffort(provider, model, state.recents));
@@ -365,12 +482,13 @@ export function SpawnTargetPopup() {
       composer.experimental_closePopup();
     } else {
       setInsertedCount((n) => n + 1);
-      searchInputRef.current?.focus();
+      searchInputRef.current?.focus({ preventScroll: true });
     }
   }
 
   function stepReasoning(delta: -1 | 1) {
     if (reasoningOptions.length === 0) return;
+    hasUserSelectedRef.current = true;
     const idx = reasoningOptions.findIndex(
       (opt) => opt.id === (currentSpec?.reasoningLevel ?? selectedReasoning),
     );
@@ -381,14 +499,31 @@ export function SpawnTargetPopup() {
     setSelectedReasoning(reasoningOptions[nextIdx]?.id ?? null);
   }
 
-  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  function handlePopupKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (isImeComposing(event)) return;
 
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       composer.experimental_closePopup();
       return;
     }
+
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const target = event.target as HTMLElement | null;
+      const isInTextInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement;
+      const allowStep = event.altKey || !isInTextInput || query.length === 0;
+      if (allowStep) {
+        event.preventDefault();
+        stepReasoning(event.key === "ArrowLeft" ? -1 : 1);
+      }
+    }
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (isImeComposing(event)) return;
 
     if (event.key === "Enter") {
       event.preventDefault();
@@ -398,24 +533,14 @@ export function SpawnTargetPopup() {
       return;
     }
 
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      stepReasoning(-1);
-      return;
-    }
-
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      stepReasoning(1);
-      return;
-    }
-
     if (isSearching && searchHits.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        hasUserSelectedRef.current = true;
         setSearchCursor((prev) => (prev + 1) % searchHits.length);
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
+        hasUserSelectedRef.current = true;
         setSearchCursor(
           (prev) => (prev - 1 + searchHits.length) % searchHits.length,
         );
@@ -469,10 +594,25 @@ export function SpawnTargetPopup() {
     return [...presetChips, ...recentChips];
   }, [state.presets, state.recents]);
 
+  const activeSearchIndex =
+    isSearching && searchHits.length > 0
+      ? Math.min(searchCursor, searchHits.length - 1)
+      : -1;
+
   return (
-    <div className="flex w-full max-w-[660px] flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg">
+    <div
+      ref={rootRef}
+      onKeyDown={handlePopupKeyDown}
+      className={cn(
+        "flex min-h-0 min-w-0 flex-col text-popover-foreground",
+        isCompactViewport &&
+          (needsDrawerSafeArea
+            ? "max-h-[calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-2rem)]"
+            : "max-h-[calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-2rem-var(--bb-safe-area-bottom,env(safe-area-inset-bottom,0px)))]"),
+      )}
+    >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <Icon
             name={SPAWN_TARGET_ICON_NAME}
@@ -482,11 +622,19 @@ export function SpawnTargetPopup() {
           <span className="truncate text-xs font-semibold text-foreground">
             指定子线程模型 (Spawn Target)
           </span>
-          <Badge variant="outline" className="hidden px-1.5 py-0 text-[11px] sm:inline-flex">
-            输入 {triggerHint} 可直搜
-          </Badge>
+          {!isCompact ? (
+            <Badge
+              variant="outline"
+              className="shrink-0 rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground"
+            >
+              输入 {triggerHint} 可直搜
+            </Badge>
+          ) : null}
           {insertedCount > 0 ? (
-            <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
+            <Badge
+              variant="secondary"
+              className="shrink-0 rounded-full px-2 py-0 text-[11px]"
+            >
               已插 {insertedCount} 枚
             </Badge>
           ) : null}
@@ -498,6 +646,7 @@ export function SpawnTargetPopup() {
             size="sm"
             className="h-6 px-2 text-xs text-muted-foreground"
             disabled={isRefreshing}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void refresh()}
           >
             {isRefreshing ? "刷新中..." : "刷新"}
@@ -516,7 +665,7 @@ export function SpawnTargetPopup() {
       </div>
 
       {/* Search bar */}
-      <div className="border-b border-border px-3 py-2">
+      <div className="shrink-0 border-b border-border px-3 py-2">
         <div className="relative flex items-center">
           <Icon
             name="Search"
@@ -526,19 +675,35 @@ export function SpawnTargetPopup() {
           <Input
             ref={searchInputRef}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              hasUserSelectedRef.current = true;
+              setQuery(event.target.value);
+            }}
             onKeyDown={handleSearchKeyDown}
-            placeholder="跨供应商搜模型 / 缩写 / 思考强度（如 codex sol xh、agy neon h）..."
+            placeholder={
+              isCompact
+                ? "搜模型 / 缩写 / 思考强度（如 codex sol xh）..."
+                : "跨供应商搜模型 / 缩写 / 思考强度（如 codex sol xh、agy neon h）..."
+            }
             aria-label="搜索供应商、模型和思考强度"
+            aria-controls={
+              activeSearchIndex >= 0 ? "spawn-target-search-results" : undefined
+            }
+            aria-activedescendant={
+              activeSearchIndex >= 0
+                ? `spawn-target-hit-${activeSearchIndex}`
+                : undefined
+            }
             className="h-8 pl-8 pr-7 text-xs"
           />
           {query ? (
             <button
               type="button"
               aria-label="清空搜索"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setQuery("");
-                searchInputRef.current?.focus();
+                searchInputRef.current?.focus({ preventScroll: true });
               }}
               className="absolute right-2 rounded p-0.5 text-muted-foreground hover:text-foreground"
             >
@@ -553,12 +718,13 @@ export function SpawnTargetPopup() {
               <button
                 key={chip.key}
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insertSpec(chip.spec, true)}
-                className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary/60 px-2 py-0.5 text-[11px] text-secondary-foreground transition-colors hover:bg-state-hover"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-2.5 py-0.5 text-[11px] text-secondary-foreground transition-colors hover:border-border hover:bg-state-hover"
                 title={`点击立即插入 ${chip.label}`}
               >
                 {chip.kind === "preset" ? (
-                  <Icon name="Pin" className="size-3 shrink-0" aria-hidden="true" />
+                  <Icon name="Pin" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : null}
                 {chip.alias ? (
                   <span className="font-mono font-medium text-foreground">
@@ -573,8 +739,13 @@ export function SpawnTargetPopup() {
       </div>
 
       {/* Body */}
-      {isLoading ? (
-        <div className="flex h-[220px] items-center justify-center px-4 text-xs text-muted-foreground">
+      {isCatalogLoading ? (
+        <div
+          className={cn(
+            "flex items-center justify-center px-4 text-xs text-muted-foreground",
+            isCompact ? "min-h-[140px] flex-1 max-h-[220px]" : "h-[220px]",
+          )}
+        >
           正在加载可用供应商与模型目录...
         </div>
       ) : error && providers.length === 0 ? (
@@ -585,16 +756,34 @@ export function SpawnTargetPopup() {
           />
         </div>
       ) : isSearching ? (
-        <div className="flex flex-col">
-          <ScrollArea className="h-[220px]">
-            <div className="divide-y divide-border/50 p-1.5">
-              {searchHits.length === 0 ? (
-                <div className="py-10 text-center text-xs text-muted-foreground">
-                  未匹配到 “{query}”，请尝试供应商缩写（codex / agy / cc / ds）或模型名
-                </div>
-              ) : (
-                searchHits.map((hit, idx) => {
-                  const active = idx === searchCursor;
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ScrollArea
+            className={cn(
+              "min-w-0",
+              isCompact
+                ? "h-[220px] max-h-full min-h-[120px] flex-1"
+                : "h-[220px] min-h-0",
+            )}
+            viewportProps={{
+              className: "[&>div]:!block [&>div]:!w-full [&>div]:!min-w-0",
+            }}
+          >
+            {searchHits.length === 0 ? (
+              <div
+                role="status"
+                className="px-3 py-10 text-center text-xs text-muted-foreground"
+              >
+                未匹配到 “{query}”，请尝试供应商缩写（codex / agy / cc / ds）或模型名
+              </div>
+            ) : (
+              <div
+                id="spawn-target-search-results"
+                role="listbox"
+                aria-label="跨供应商模型搜索结果"
+                className="space-y-0.5 p-1.5"
+              >
+                {searchHits.map((hit, idx) => {
+                  const active = idx === activeSearchIndex;
                   const meta = providerMetaMap.get(hit.provider.id);
                   const rowSpec = normalizeSpawnTargetSpec({
                     providerId: hit.provider.id,
@@ -602,53 +791,65 @@ export function SpawnTargetPopup() {
                     reasoningLevel: active
                       ? currentSpec?.reasoningLevel ?? null
                       : hit.matchedReasoningLevel ??
-                        pickPreferredEffort(hit.provider, hit.model, state.recents),
+                        pickPreferredEffort(
+                          hit.provider,
+                          hit.model,
+                          searchRecents,
+                        ),
                     serviceTier: active
                       ? currentSpec?.serviceTier ?? null
                       : hit.matchedServiceTier ??
                         pickPreferredServiceTier(
                           hit.provider,
                           hit.model,
-                          state.recents,
+                          searchRecents,
                         ),
                   });
                   return (
                     <div
                       key={`${hit.provider.id}:${hit.model.model}`}
+                      ref={(el) => {
+                        searchItemRefs.current[idx] = el;
+                      }}
+                      id={`spawn-target-hit-${idx}`}
                       role="option"
                       aria-selected={active}
-                      onMouseEnter={() => setSearchCursor(idx)}
+                      onMouseEnter={() => {
+                        hasUserSelectedRef.current = true;
+                        setSearchCursor(idx);
+                      }}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => insertSpec(rowSpec, true)}
                       className={cn(
-                        "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs transition-colors",
+                        "flex cursor-pointer items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-xs transition-colors",
                         active
-                          ? "bg-state-active text-foreground"
+                          ? "bg-state-active text-foreground ring-1 ring-inset ring-border/80"
                           : "hover:bg-state-hover",
                       )}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <ProviderIcon
                           providerKind="agent"
                           provider={meta ?? { id: hit.provider.id }}
                           className="size-4 shrink-0"
                           aria-hidden="true"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-medium text-foreground">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-medium text-foreground">
                               {hit.model.displayName}
                             </span>
                             {hit.isPinned ? (
-                              <Badge variant="default" className="px-1 py-0 text-[10px]">
+                              <Badge variant="default" className="shrink-0 px-1 py-0 text-[10px]">
                                 置顶
                               </Badge>
                             ) : null}
                             {hit.isRecent ? (
-                              <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                              <Badge variant="outline" className="shrink-0 px-1 py-0 text-[10px]">
                                 常用
                               </Badge>
                             ) : null}
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
+                            <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                               {hit.provider.id} · {formatModelShortName(hit.model.model)}
                             </span>
                           </div>
@@ -673,18 +874,18 @@ export function SpawnTargetPopup() {
                       </div>
                     </div>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </ScrollArea>
 
           {/* Inline effort switcher for highlighted search row */}
           {reasoningOptions.length > 0 || serviceTierOptions.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-border bg-muted/30 px-3 py-1.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border bg-muted/25 px-3 py-2">
               {reasoningOptions.length > 0 ? (
-                <>
-                  <span className="text-[11px] text-muted-foreground">
-                    思考强度 (←/→):
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="mr-0.5 text-[11px] text-muted-foreground">
+                    思考强度 (Alt+←/→):
                   </span>
                   {reasoningOptions.map((opt) => {
                     const selected = currentSpec?.reasoningLevel === opt.id;
@@ -692,24 +893,29 @@ export function SpawnTargetPopup() {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setSelectedReasoning(opt.id)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          hasUserSelectedRef.current = true;
+                          setSelectedReasoning(opt.id);
+                        }}
                         className={cn(
-                          "cursor-pointer rounded px-1.5 py-0.5 text-[11px] transition-colors",
+                          "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] transition-colors",
                           selected
-                            ? "bg-foreground text-background"
-                            : "bg-secondary text-secondary-foreground hover:bg-state-hover",
+                            ? "bg-foreground/12 font-medium text-foreground ring-1 ring-inset ring-foreground/25"
+                            : "bg-secondary/60 text-muted-foreground hover:bg-state-hover hover:text-foreground",
                         )}
                       >
                         {opt.id}
                       </button>
                     );
                   })}
-                </>
+                </div>
               ) : null}
               {serviceTierOptions.length > 0 ? (
-                <>
-                  <Separator orientation="vertical" className="mx-1 h-3.5" />
-                  <span className="text-[11px] text-muted-foreground">档位:</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="mr-0.5 text-[11px] text-muted-foreground">
+                    档位:
+                  </span>
                   {serviceTierOptions.map((tier) => {
                     const selected =
                       (currentSpec?.serviceTier ?? "default") === tier.id;
@@ -717,32 +923,34 @@ export function SpawnTargetPopup() {
                       <button
                         key={tier.id}
                         type="button"
-                        onClick={() =>
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          hasUserSelectedRef.current = true;
                           setSelectedServiceTier(
                             tier.id === "default" ? null : tier.id,
-                          )
-                        }
+                          );
+                        }}
                         className={cn(
-                          "cursor-pointer rounded px-1.5 py-0.5 text-[11px] transition-colors",
+                          "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] transition-colors",
                           selected
-                            ? "bg-foreground text-background"
-                            : "bg-secondary text-secondary-foreground hover:bg-state-hover",
+                            ? "bg-foreground/12 font-medium text-foreground ring-1 ring-inset ring-foreground/25"
+                            : "bg-secondary/60 text-muted-foreground hover:bg-state-hover hover:text-foreground",
                         )}
                       >
                         {tier.label ?? tier.id}
                       </button>
                     );
                   })}
-                </>
+                </div>
               ) : null}
             </div>
           ) : null}
         </div>
       ) : (
-        /* 3-Column Cascade (desktop) or 3-Step Switcher (compact mobile) */
-        <div className="flex flex-col">
+        /* 3-Column Cascade (desktop) or 3-Step Switcher (compact mobile / narrow container) */
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {isCompact ? (
-            <div className="flex border-b border-border px-2 py-1 text-xs">
+            <div className="flex shrink-0 border-b border-border px-2 py-1 text-xs">
               {(
                 [
                   ["provider", `1. 供应商 (${activeProvider?.id ?? "-"})`],
@@ -753,6 +961,7 @@ export function SpawnTargetPopup() {
                 <button
                   key={step}
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setCompactStep(step)}
                   className={cn(
                     "flex-1 cursor-pointer truncate rounded px-2 py-1 text-center transition-colors",
@@ -769,15 +978,20 @@ export function SpawnTargetPopup() {
 
           <div
             className={cn(
-              "grid h-[248px]",
+              "grid min-h-0 overflow-hidden",
               isCompact
-                ? "grid-cols-1"
-                : "grid-cols-[164px_minmax(0,1fr)_182px] divide-x divide-border",
+                ? "h-[248px] max-h-full min-h-[140px] flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)]"
+                : "h-[248px] grid-cols-[164px_minmax(0,1fr)_182px] grid-rows-[minmax(0,1fr)] divide-x divide-border",
             )}
           >
             {/* Col 1: Providers */}
             {!isCompact || compactStep === "provider" ? (
-              <ScrollArea className="h-full">
+              <ScrollArea
+                className="h-full min-h-0 min-w-0"
+                viewportProps={{
+                  className: "[&>div]:!block [&>div]:!w-full [&>div]:!min-w-0",
+                }}
+              >
                 <div className="space-y-0.5 p-1.5">
                   <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
                     供应商 ({orderedProviders.length})
@@ -791,11 +1005,12 @@ export function SpawnTargetPopup() {
                       <button
                         key={provider.id}
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => selectProvider(provider)}
                         className={cn(
-                          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
                           selected
-                            ? "bg-state-active font-medium text-foreground"
+                            ? "bg-state-active font-medium text-foreground ring-1 ring-inset ring-border/80"
                             : "text-foreground/90 hover:bg-state-hover",
                           !provider.available && "opacity-55",
                         )}
@@ -833,7 +1048,12 @@ export function SpawnTargetPopup() {
 
             {/* Col 2: Models */}
             {!isCompact || compactStep === "model" ? (
-              <ScrollArea className="h-full">
+              <ScrollArea
+                className="h-full min-h-0 min-w-0"
+                viewportProps={{
+                  className: "[&>div]:!block [&>div]:!w-full [&>div]:!min-w-0",
+                }}
+              >
                 <div className="space-y-0.5 p-1.5">
                   <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
                     模型 ({activeProvider?.models.length ?? 0})
@@ -853,7 +1073,15 @@ export function SpawnTargetPopup() {
                       return (
                         <button
                           key={model.id}
+                          ref={(el) => {
+                            if (el) {
+                              modelItemRefs.current.set(mKey, el);
+                            } else {
+                              modelItemRefs.current.delete(mKey);
+                            }
+                          }}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => selectModel(activeProvider, model)}
                           onDoubleClick={() => {
                             const spec: SpawnTargetSpec = {
@@ -875,14 +1103,14 @@ export function SpawnTargetPopup() {
                             insertSpec(spec, true);
                           }}
                           className={cn(
-                            "flex w-full cursor-pointer flex-col rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                            "flex w-full min-w-0 cursor-pointer flex-col rounded-md px-2 py-1.5 text-left text-xs transition-colors",
                             selected
-                              ? "bg-state-active text-foreground"
+                              ? "bg-state-active text-foreground ring-1 ring-inset ring-border/80"
                               : "text-foreground/90 hover:bg-state-hover",
                           )}
                         >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate font-medium">
+                          <div className="flex min-w-0 items-center justify-between gap-1.5">
+                            <span className="min-w-0 truncate font-medium">
                               {model.displayName}
                             </span>
                             <span className="flex shrink-0 items-center gap-1">
@@ -918,7 +1146,12 @@ export function SpawnTargetPopup() {
 
             {/* Col 3: Reasoning + Service Tier */}
             {!isCompact || compactStep === "effort" ? (
-              <ScrollArea className="h-full">
+              <ScrollArea
+                className="h-full min-h-0 min-w-0"
+                viewportProps={{
+                  className: "[&>div]:!block [&>div]:!w-full [&>div]:!min-w-0",
+                }}
+              >
                 <div className="space-y-3 p-2">
                   <div>
                     <div className="mb-1 px-1 text-[11px] font-medium text-muted-foreground">
@@ -937,31 +1170,37 @@ export function SpawnTargetPopup() {
                             <button
                               key={opt.id}
                               type="button"
-                              onClick={() => setSelectedReasoning(opt.id)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                hasUserSelectedRef.current = true;
+                                setSelectedReasoning(opt.id);
+                              }}
                               className={cn(
-                                "flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-xs transition-colors",
+                                "flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
                                 selected
-                                  ? "bg-foreground font-medium text-background"
-                                  : "bg-secondary/50 text-foreground hover:bg-state-hover",
+                                  ? "bg-foreground/12 font-medium text-foreground ring-1 ring-inset ring-foreground/25"
+                                  : "bg-secondary/45 text-muted-foreground hover:bg-state-hover hover:text-foreground",
                               )}
                             >
-                              <span className="truncate">
+                              <span className="min-w-0 truncate">
                                 {opt.label && opt.label !== opt.id
                                   ? `${opt.id} (${opt.label})`
                                   : opt.id}
                               </span>
-                              {activeModel?.defaultReasoningEffort === opt.id ? (
-                                <span
-                                  className={cn(
-                                    "text-[10px]",
-                                    selected
-                                      ? "text-background/75"
-                                      : "text-muted-foreground",
-                                  )}
-                                >
-                                  默认
-                                </span>
-                              ) : null}
+                              <span className="flex shrink-0 items-center gap-1">
+                                {activeModel?.defaultReasoningEffort === opt.id ? (
+                                  <span className="text-[10px] text-muted-foreground">
+                                    默认
+                                  </span>
+                                ) : null}
+                                {selected ? (
+                                  <Icon
+                                    name="Check"
+                                    className="size-3 text-foreground"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                              </span>
                             </button>
                           );
                         })}
@@ -977,15 +1216,26 @@ export function SpawnTargetPopup() {
                       <div className="space-y-1">
                         <button
                           type="button"
-                          onClick={() => setSelectedServiceTier(null)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            hasUserSelectedRef.current = true;
+                            setSelectedServiceTier(null);
+                          }}
                           className={cn(
-                            "flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-xs transition-colors",
+                            "flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
                             !currentSpec?.serviceTier
-                              ? "bg-foreground font-medium text-background"
-                              : "bg-secondary/50 text-foreground hover:bg-state-hover",
+                              ? "bg-foreground/12 font-medium text-foreground ring-1 ring-inset ring-foreground/25"
+                              : "bg-secondary/45 text-muted-foreground hover:bg-state-hover hover:text-foreground",
                           )}
                         >
                           <span>default</span>
+                          {!currentSpec?.serviceTier ? (
+                            <Icon
+                              name="Check"
+                              className="size-3 shrink-0 text-foreground"
+                              aria-hidden="true"
+                            />
+                          ) : null}
                         </button>
                         {serviceTierOptions
                           .filter((t) => t.id !== "default")
@@ -996,17 +1246,28 @@ export function SpawnTargetPopup() {
                               <button
                                 key={tier.id}
                                 type="button"
-                                onClick={() => setSelectedServiceTier(tier.id)}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  hasUserSelectedRef.current = true;
+                                  setSelectedServiceTier(tier.id);
+                                }}
                                 className={cn(
-                                  "flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-xs transition-colors",
+                                  "flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
                                   selected
-                                    ? "bg-foreground font-medium text-background"
-                                    : "bg-secondary/50 text-foreground hover:bg-state-hover",
+                                    ? "bg-foreground/12 font-medium text-foreground ring-1 ring-inset ring-foreground/25"
+                                    : "bg-secondary/45 text-muted-foreground hover:bg-state-hover hover:text-foreground",
                                 )}
                               >
                                 <span className="truncate">
                                   {tier.label ?? tier.id}
                                 </span>
+                                {selected ? (
+                                  <Icon
+                                    name="Check"
+                                    className="size-3 shrink-0 text-foreground"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
                               </button>
                             );
                           })}
@@ -1021,14 +1282,35 @@ export function SpawnTargetPopup() {
       )}
 
       {/* Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div
+        data-spawn-target-footer=""
+        className={cn(
+          "flex shrink-0 border-t border-border bg-muted/30 px-3 py-2",
+          isCompact
+            ? "flex-col items-stretch gap-2"
+            : "flex-wrap items-center justify-between gap-2",
+        )}
+        style={
+          needsDrawerSafeArea
+            ? {
+                paddingBottom:
+                  "calc(0.5rem + var(--bb-safe-area-bottom, env(safe-area-inset-bottom, 0px)))",
+              }
+            : undefined
+        }
+      >
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1.5",
+            isCompact ? "justify-between" : "flex-1",
+          )}
+        >
           {currentSpec ? (
             <>
-              <span className="inline-flex min-w-0 items-center gap-1 rounded border border-border bg-secondary/70 px-2 py-0.5 text-xs text-foreground">
+              <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/80 bg-secondary/75 px-2.5 py-1 text-xs font-medium text-foreground">
                 <Icon
-                  name="GitBranch"
-                  className="size-3 shrink-0 text-muted-foreground"
+                  name={SPAWN_TARGET_ICON_NAME}
+                  className="size-3.5 shrink-0 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <span className="truncate">
@@ -1039,8 +1321,9 @@ export function SpawnTargetPopup() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground"
+                className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground max-md:pointer-coarse:h-8"
                 aria-label={isPinned ? "取消收藏此预设" : "收藏此预设"}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void togglePreset({ spec: currentSpec })}
               >
                 <Icon
@@ -1061,12 +1344,20 @@ export function SpawnTargetPopup() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-1.5",
+            isCompact && "justify-end",
+          )}
+        >
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-7 px-2.5 text-xs"
+            className={cn(
+              "h-7 px-2.5 text-xs max-md:pointer-coarse:h-9",
+              isCompact && "flex-1",
+            )}
             disabled={!currentSpec}
             onClick={() => {
               if (currentSpec) insertSpec(currentSpec, false);
@@ -1078,7 +1369,10 @@ export function SpawnTargetPopup() {
             type="button"
             variant="default"
             size="sm"
-            className="h-7 px-3 text-xs"
+            className={cn(
+              "h-7 px-3 text-xs max-md:pointer-coarse:h-9",
+              isCompact && "flex-1",
+            )}
             disabled={!currentSpec}
             onClick={() => {
               if (currentSpec) insertSpec(currentSpec, true);

@@ -4,6 +4,7 @@
     "badge",
     "button",
     "card",
+    "coarse-pointer-sizing",
     "empty-state",
     "icon",
     "ime-keyboard",
@@ -15,6 +16,7 @@
     "settings-section",
     "shortcut-pill",
     "switch",
-    "tooltip"
+    "tooltip",
+    "use-compact-viewport"
   ]
 }
