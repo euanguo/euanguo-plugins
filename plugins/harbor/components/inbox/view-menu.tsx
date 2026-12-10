@@ -451,7 +451,7 @@ export function ViewMenu({
 
               {isSidebarSectionVisible(preferences.sidebarSectionLayout, "groupTabs") ? (
                 <QuickSegmentedRow
-                  label="Group tabs layout"
+                  label="Group tabs"
                   value={scopeStrip}
                   options={SCOPE_STRIP_MODES}
                   labels={SCOPE_STRIP_LABELS}

@@ -53,8 +53,8 @@ export interface StoredViewPreferences {
   /** The bottom switch: the thread tree or the physical workspace tree. */
   readonly sidebarMode: SidebarMode;
   /**
-   * Whether the scope strip may fall back to a letter tile per scope when the
-   * names stop fitting, or must keep the names and scroll instead.
+   * Whether the scope strip shortens its badges to fit the width, or keeps
+   * every group name whole and scrolls sideways instead.
    */
   readonly scopeStrip: ScopeStripMode;
 }

@@ -1,13 +1,12 @@
 /**
  * How the scope strip above the tree names its scopes.
  *
- * The strip has one width to work with and a variable number of scopes, so it
- * has always had two layouts: names while they fit, and a letter tile each once
- * they do not. Which one is drawn is normally the strip's own call. This is the
- * exception — a standing choice that the names stay, and the strip scrolls
- * sideways instead of switching. Stored with the view preferences for the same
- * reason the sort modes are: it is a lens over the tree, and the frontend cannot
- * write `bb.settings`.
+ * Every scope is a coloured badge, so there is one layout, not two. This is
+ * the standing choice over how much of a name that badge has to show: fit the
+ * width and let the badges shorten to a prefix, or keep every name whole and
+ * let the strip scroll sideways. Stored with the view preferences for the same
+ * reason the sort modes are: it is a lens over the tree, and the frontend
+ * cannot write `bb.settings`.
  */
 import {
   SCOPE_STRIP_MODES,

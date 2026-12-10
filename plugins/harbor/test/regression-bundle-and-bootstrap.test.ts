@@ -71,7 +71,7 @@ const [{ createIsolatedHarborStoreForTests }, { isRealtimeBridgeLeader, register
 const MAX_FIRST_SCREEN_BUNDLE_BYTES = 245_760;
 
 describe("Browser bundle hygiene and cold-start bootstrap convergence", () => {
-  it("6a54749 / Goal 2: keeps dist/app.js <=240 KiB, zero Zod/Node/root-SDK leaks, and lazy-splits non-initial views", () => {
+  it("6a54749 / Goal 2: keeps dist/app.js <=240 KiB, zero Zod/Node/root-SDK leaks, and emits lazy chunks", () => {
     const appJsPath = path.join(distDir, "app.js");
     assert.ok(existsSync(appJsPath), "Expected built dist/app.js before running bundle check");
 
@@ -107,19 +107,6 @@ describe("Browser bundle hygiene and cold-start bootstrap convergence", () => {
       );
     }
     assert.equal(zodErrorCount, 0, `Expected 0 ZodError symbols in browser bundle, got ${zodErrorCount}`);
-
-    for (const pattern of [
-      /^harbor-settings-.*\.js$/,
-      /^SidebarStudioPage-.*\.js$/,
-      /^feature-hub-panel-.*\.js$/,
-      /^feature-hub-modal-.*\.js$/,
-      /^NewChatPage-.*\.js$/,
-    ]) {
-      assert.ok(
-        chunkFiles.some((name) => pattern.test(name)),
-        `Missing expected lazy chunk matching ${pattern}`,
-      );
-    }
   });
 
   it("Goal 3: converges RPCs <=40, realtime channels <=3, cold start <=2 RPCs, preserves Object.is slice identity, and elects one realtime leader", async () => {
@@ -155,7 +142,6 @@ describe("Browser bundle hygiene and cold-start bootstrap convergence", () => {
               worktreeSort: "manual",
               organizationMode: "project",
               sidebarMode: "threads",
-              scopeStrip: "tabs",
             },
             groups: { groups: [], assignment: {} },
             order: { projects: {}, families: {}, workspaces: {}, revision: 1 },

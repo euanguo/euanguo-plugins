@@ -19,6 +19,7 @@ import {
   WORKTREE_SORT_MODES,
 } from "../domain/constants.ts";
 import { canonicalGroupIcon, validGroupIcon } from "../domain/group-icons.ts";
+import { DEFAULT_SCOPE_STRIP_MODE } from "../domain/scope-strip.ts";
 import type { ViewPreferencesSnapshot } from "../schemas/settings.ts";
 import type {
   GroupsSnapshot,
@@ -151,8 +152,7 @@ function decodeViewPreferencesSnapshot(raw: unknown): ViewPreferencesSnapshot | 
     !isOption(raw.threadSort, THREAD_SORT_MODES) ||
     !isOption(raw.worktreeSort, WORKTREE_SORT_MODES) ||
     !isOption(raw.organizationMode, ORGANIZATION_MODES) ||
-    !isOption(raw.sidebarMode, SIDEBAR_MODES) ||
-    !isOption(raw.scopeStrip, SCOPE_STRIP_MODES)
+    !isOption(raw.sidebarMode, SIDEBAR_MODES)
   ) {
     return null;
   }
@@ -162,7 +162,13 @@ function decodeViewPreferencesSnapshot(raw: unknown): ViewPreferencesSnapshot | 
     worktreeSort: raw.worktreeSort,
     organizationMode: raw.organizationMode,
     sidebarMode: raw.sidebarMode,
-    scopeStrip: raw.scopeStrip,
+    // Deliberately not strict: the strip has one layout, so a record that
+    // predates this field, or carries a value this build does not know, is
+    // still a whole record. Dropping it would throw away every other
+    // preference with it.
+    scopeStrip: isOption(raw.scopeStrip, SCOPE_STRIP_MODES)
+      ? raw.scopeStrip
+      : DEFAULT_SCOPE_STRIP_MODE,
   };
 }
 

@@ -1,6 +1,5 @@
 import { useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { Icon } from "@bb-ui/icon";
-import { ProjectBadge } from "@/components/inbox/project-node";
 import { cn } from "@/lib/ui/utils";
 import { CHROME_EDGE_CLASS } from "@/components/inbox/inbox-layout";
 import { ScrollStrip } from "@/components/ui/scroll-strip";
@@ -16,24 +15,16 @@ import {
   type GroupTab,
 } from "@/lib/domain/groups";
 
-/**
- * The label layout of one tab, shared by the strip and the layer that measures
- * it. The two have to agree on what a label costs — including the status dot —
- * or the measurement decides for a strip that is not the one being drawn.
- */
-const LABEL_TAB_CLASS =
-  "flex h-6.5 max-w-[9rem] items-center gap-1.5 rounded-md px-1.5 text-2xs";
-
 const COMPACT_SINGLE_TAB_CLASS =
   "relative flex size-6 items-center justify-center rounded-md px-1 text-2xs";
 
 const COMPACT_PILL_TAB_CLASS =
   "relative flex h-6 min-w-6 max-w-[9rem] items-center justify-center rounded-md px-1 text-2xs";
 
-const COMPACT_PILL_BADGE_CLASS =
-  "harbor-project-badge pointer-events-none relative flex h-4 min-w-4 shrink-0 select-none items-center justify-center rounded border px-1 leading-none";
+const COMPACT_BADGE_CLASS =
+  "harbor-project-badge pointer-events-none relative flex h-4 min-w-4 shrink-0 select-none items-center justify-center rounded border leading-none";
 
-const COMPACT_PILL_TEXT_CLASS =
+const COMPACT_BADGE_TEXT_CLASS =
   "whitespace-nowrap text-[0.625rem] font-medium leading-none";
 
 /**
@@ -42,21 +33,17 @@ const COMPACT_PILL_TEXT_CLASS =
  * It is a scope selector, not a second tree: picking a group narrows what the
  * tree below draws, and projects are still the first level inside it.
  *
- * Sizing is deliberate. These are the coarsest destination in the sidebar, so
- * they are one step larger than the rows beneath them (`h-7` / `text-xs`
- * against the rows' `text-2xs` metadata) — which also makes the strip the
- * natural reading order: scope, then project, then thread.
+ * Every group is one coloured badge. A badge starts as a single-character
+ * square tile and grows into a pill showing as much of the name as the strip
+ * can hold, so the same identity reads the same way at any sidebar width; the
+ * full name stays available on hover and to assistive technology. Asking for
+ * names (`scopeStrip`) pins every badge to its whole name and lets the strip
+ * scroll instead of shortening them.
  *
  * The strip scrolls sideways rather than wrapping, because with many groups a
  * wrapped strip would push the actual thread list off screen. It hands that
  * scrolling to `ScrollStrip`, which keeps the bar hidden and fades whichever
  * edge still hides a tab, so the strip's height never changes.
- *
- * With many groups and a narrow sidebar the names stop fitting, and the strip
- * falls back to a letter tile per scope. Which of the two is drawn is decided in
- * `useScopeStripFit` from a layer that always lays the names out, so the answer
- * does not depend on what is on screen — and the user can rule the fallback out
- * entirely by asking for names (`scopeStrip`).
  */
 export function GroupTabs({
   tabs,
@@ -74,7 +61,7 @@ export function GroupTabs({
   onSelect: (scope: GroupScope) => void;
   onManage: () => void;
   showManageButton?: boolean;
-  /** Whether the strip may fall back to tiles, or must keep the names. */
+  /** Whether the badges may shorten to fit, or must keep the names whole. */
   scopeStrip: ScopeStripMode;
   /**
    * Trailing controls for the strip. The project count and these actions used
@@ -92,7 +79,6 @@ export function GroupTabs({
   panelId: string;
 }) {
   const stripBox = useRef<HTMLDivElement>(null);
-  const stripProbe = useRef<HTMLDivElement>(null);
   const compactProbe = useRef<HTMLDivElement>(null);
   const tabSpecs = useMemo(
     () =>
@@ -102,14 +88,12 @@ export function GroupTabs({
       })),
     [tabs],
   );
-  const fit = useScopeStripFit({
+  const displays = useScopeStripFit({
     box: stripBox,
-    probe: stripProbe,
     compactProbe,
     tabs: tabSpecs,
-    enabled: scopeStrip === "auto",
+    fullNames: scopeStrip === "labels",
   });
-  const compact = fit.kind === "compact";
   const tabId = (key: string) => `${panelId}-tab-${encodeURIComponent(key)}`;
   return (
     <div
@@ -128,9 +112,8 @@ export function GroupTabs({
           {tabs.map((tab) => {
             const key = groupScopeKey(tab.scope);
             const selected = key === activeKey;
-            const compactDisplay =
-              fit.kind === "compact" ? fit.displays.get(key) : undefined;
-            const singleTile = compactDisplay?.singleTile ?? true;
+            const display = displays.get(key);
+            const singleTile = display?.singleTile ?? true;
             return (
               <span key={key} className="shrink-0">
                 <button
@@ -143,58 +126,43 @@ export function GroupTabs({
                   // below is that panel — the strip narrows what it draws — so
                   // the two are wired together rather than left as loose roles.
                   aria-controls={panelId}
-                  aria-label={compact ? tab.label : undefined}
+                  aria-label={tab.label}
                   id={tabId(key)}
                   onClick={() => onSelect(tab.scope)}
                   title={tab.label}
-                  data-bb-icon-button={compact && singleTile ? "" : undefined}
+                  data-bb-icon-button={singleTile ? "" : undefined}
                   className={cn(
-                    compact
-                      ? singleTile
-                        ? COMPACT_SINGLE_TAB_CLASS
-                        : COMPACT_PILL_TAB_CLASS
-                      : LABEL_TAB_CLASS,
+                    singleTile
+                      ? COMPACT_SINGLE_TAB_CLASS
+                      : COMPACT_PILL_TAB_CLASS,
                     "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                     selected
                       ? "bg-sidebar-accent text-foreground"
                       : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
                   )}
                 >
-                  {compact ? (
-                    <>
-                      {singleTile ? (
-                        <ProjectBadge
-                          projectId={key}
-                          name={tab.label}
-                          className="size-4 rounded text-[0.625rem] leading-none"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden
-                          data-harbor-project-badge={key}
-                          className={cn(
-                            COMPACT_PILL_BADGE_CLASS,
-                            COMPACT_PILL_TEXT_CLASS,
-                          )}
-                          style={
-                            {
-                              "--harbor-badge-accent": automaticProjectColor(key),
-                            } as CSSProperties
-                          }
-                        >
-                          {compactDisplay?.text}
-                        </span>
-                      )}
-                      {tab.statusKind === null ? null : (
-                        <span className="absolute right-0.5 top-0.5 flex shrink-0 items-center">
-                          <StatusDot
-                            status={familyStatusPresentation(tab.statusKind)}
-                          />
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <TabLabel tab={tab} />
+                  <span
+                    aria-hidden
+                    data-harbor-project-badge={key}
+                    className={cn(
+                      COMPACT_BADGE_CLASS,
+                      COMPACT_BADGE_TEXT_CLASS,
+                      singleTile ? "size-4 px-0" : "px-1",
+                    )}
+                    style={
+                      {
+                        "--harbor-badge-accent": automaticProjectColor(key),
+                      } as CSSProperties
+                    }
+                  >
+                    {display?.text ?? "?"}
+                  </span>
+                  {tab.statusKind === null ? null : (
+                    <span className="absolute right-0.5 top-0.5 flex shrink-0 items-center">
+                      <StatusDot
+                        status={familyStatusPresentation(tab.statusKind)}
+                      />
+                    </span>
                   )}
                 </button>
               </span>
@@ -202,22 +170,14 @@ export function GroupTabs({
           })}
         </ScrollStrip>
         {/*
-         * The width the names ask for, plus compact tile/pill chrome metrics
-         * and full compact text nodes, laid out off to the side and never seen.
-         * Measuring from here keeps what is on screen from feeding back into
-         * its own fit calculation.
+         * The tile and pill chrome metrics plus the full names, laid out off to
+         * the side and never seen. Measuring from here keeps what is on screen
+         * from feeding back into its own fit calculation.
          */}
         <div
           aria-hidden
           className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden"
         >
-          <div ref={stripProbe} className="flex w-max items-center gap-1">
-            {tabs.map((tab) => (
-              <span key={groupScopeKey(tab.scope)} className={LABEL_TAB_CLASS}>
-                <TabLabel tab={tab} />
-              </span>
-            ))}
-          </div>
           <div ref={compactProbe} className="flex w-max items-center gap-1">
             <span data-probe-tile="" className={COMPACT_SINGLE_TAB_CLASS}>
               <span className="size-4 rounded text-[0.625rem] leading-none" />
@@ -226,7 +186,7 @@ export function GroupTabs({
               data-probe-pill-chrome=""
               className={cn(COMPACT_PILL_TAB_CLASS, "min-w-0")}
             >
-              <span className={cn(COMPACT_PILL_BADGE_CLASS, "min-w-0")} />
+              <span className={cn(COMPACT_BADGE_CLASS, "min-w-0 px-1")} />
             </span>
             {tabs.map((tab) => {
               const key = groupScopeKey(tab.scope);
@@ -234,7 +194,7 @@ export function GroupTabs({
                 <span
                   key={key}
                   data-probe-compact-text={key}
-                  className={COMPACT_PILL_TEXT_CLASS}
+                  className={COMPACT_BADGE_TEXT_CLASS}
                 >
                   {normalizeCompactLabel(tab.label)}
                 </span>
@@ -263,19 +223,5 @@ export function GroupTabs({
         </button>
       ) : null}
     </div>
-  );
-}
-
-/** One tab's label and its activity dot, as it is drawn when names fit. */
-function TabLabel({ tab }: { tab: GroupTab }) {
-  return (
-    <>
-      <span className="truncate">{tab.label}</span>
-      {tab.statusKind === null ? null : (
-        <span className="flex shrink-0 items-center">
-          <StatusDot status={familyStatusPresentation(tab.statusKind)} />
-        </span>
-      )}
-    </>
   );
 }

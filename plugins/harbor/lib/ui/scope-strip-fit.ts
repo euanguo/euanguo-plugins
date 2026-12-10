@@ -1,35 +1,27 @@
 /**
- * Which layout the scope strip draws, decided from what the labels *need*, and
- * how each compact group badge grows to fill the remaining width.
+ * How each group badge in the scope strip grows to fill the available width.
  *
- * The strip used to decide by measuring what was on screen: labels overflowed,
- * so it drew tiles, and tiles fitted, so it kept them. Anything that asked it to
- * look again — a one-pixel sidebar resize did — showed a frame of labels before
- * the tiles came back, which is what made the boundary flicker. The measurement
- * now comes from a layer that always draws the full labels and full text nodes,
- * so what is on screen cannot change the answer.
+ * The strip has one layout: a coloured badge per group. Instead of locking every
+ * badge to a single-letter square tile and leaving the rest of the row blank,
+ * `fitCompactTabLevels` allocates the remaining horizontal space using
+ * water-filling: every badge starts as a single tile and grows step-by-step
+ * (narrowest unfinished badge first, stopping once a short name is shown in
+ * full) until no further character fits.
  *
- * A single threshold would still flip at ±1px, so there are two: an overflow
- * has to reach `ENTER_SLACK_PX` before the compact strip wins, and the labels
- * only come back once the strip has `LEAVE_BAND_PX` of room to spare. Between
- * the two the strip keeps whatever it is already showing.
- *
- * Inside compact mode, instead of locking every tab to a single-letter square
- * tile and leaving the rest of the row blank, `fitCompactTabLevels` allocates
- * remaining horizontal space using water-filling: every tab starts as a single
- * tile and grows step-by-step (narrowest unfinished badge first, stopping once
- * a short name is shown in full) until no further character fits.
+ * Widths come from a hidden probe layer that always lays out the chrome metrics
+ * and the full names, so what is on screen cannot feed back into its own fit
+ * calculation.
  */
-export type ScopeStripLayout = "labels" | "compact";
-
-/** Overflow below this is a subpixel rounding artefact, not a reason to switch. */
-export const ENTER_SLACK_PX = 2;
-
-/** The room the labels need before a compact strip gives them back. */
-export const LEAVE_BAND_PX = 16;
-
 /** Safety slack reserved inside compact mode so subpixel widths never trigger a scroll fade. */
 export const COMPACT_FIT_SLACK_PX = 1;
+
+/**
+ * How far the strip's width has to move from the width of the last decision
+ * before the badges are allocated again. Without it a width that wobbles
+ * around a boundary flips the same character off and on while the sidebar is
+ * dragged.
+ */
+export const COMPACT_GROW_BAND_PX = 8;
 
 export interface CompactPrefixStep {
   readonly text: string;
@@ -41,22 +33,6 @@ const GRAPHEME_SEGMENTER =
   typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
     : null;
-
-export function nextScopeStripLayout(input: {
-  current: ScopeStripLayout;
-  /** Width the label layout asks for. */
-  needed: number;
-  /** Width the strip has. */
-  available: number;
-}): ScopeStripLayout {
-  const { current, needed, available } = input;
-  // Nothing has been laid out yet: the first pass with real numbers decides.
-  if (available <= 0 || needed <= 0) return current;
-  if (current === "compact") {
-    return needed <= available - LEAVE_BAND_PX ? "labels" : "compact";
-  }
-  return needed > available + ENTER_SLACK_PX ? "compact" : "labels";
-}
 
 export function normalizeCompactLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ");
@@ -191,4 +167,30 @@ export function fitCompactTabLevels(input: {
   }
 
   return levels;
+}
+
+/**
+ * How much width the given levels leave unused: negative when they no longer
+ * fit, which is the only thing that forces the strip to allocate again.
+ */
+export function compactSpareWidth(input: {
+  readonly available: number;
+  readonly gapPx: number;
+  readonly tabs: readonly (readonly number[])[];
+  readonly levels: readonly number[];
+  readonly slackPx?: number;
+}): number {
+  const slack = input.slackPx ?? COMPACT_FIT_SLACK_PX;
+  const gapTotal =
+    Math.max(0, input.gapPx) * Math.max(0, input.tabs.length - 1);
+  let used = 0;
+  for (let index = 0; index < input.tabs.length; index += 1) {
+    const widths = input.tabs[index];
+    const level = Math.min(
+      Math.max(Math.trunc(input.levels[index] ?? 0), 0),
+      Math.max(0, (widths?.length ?? 1) - 1),
+    );
+    used += widths?.[level] ?? 0;
+  }
+  return input.available - slack - gapTotal - used;
 }

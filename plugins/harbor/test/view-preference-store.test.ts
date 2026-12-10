@@ -115,6 +115,28 @@ describe("view preference store", () => {
       assert.equal(store.get().projectSort, "manual");
       insert.run("organizationMode", "by-vibes", 0);
       assert.equal(store.get().organizationMode, "project");
+      insert.run("scopeStrip", "tabs", 0);
+      assert.equal(store.get().scopeStrip, "auto");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps the rest of the record when the strip row is missing", () => {
+    const { db, store } = createStore();
+    try {
+      const insert = db.prepare(
+        `INSERT INTO view_preferences (key, value, updated_at) VALUES (?, ?, ?)`,
+      );
+      insert.run("projectSort", "status", 0);
+      assert.deepEqual(store.get(), {
+        projectSort: "status",
+        threadSort: "manual",
+        worktreeSort: "manual",
+        organizationMode: "project",
+        sidebarMode: "threads",
+        scopeStrip: "auto",
+      });
     } finally {
       db.close();
     }

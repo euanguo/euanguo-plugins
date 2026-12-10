@@ -5,10 +5,8 @@ import { act, createElement, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import {
   buildCompactPrefixSteps,
-  ENTER_SLACK_PX,
+  compactSpareWidth,
   fitCompactTabLevels,
-  LEAVE_BAND_PX,
-  nextScopeStripLayout,
 } from "../lib/ui/scope-strip-fit.ts";
 
 registerHooks({
@@ -33,48 +31,6 @@ registerHooks({
 });
 
 const { useScopeStripFit } = await import("../hooks/use-scope-strip-fit.ts");
-
-const decide = (
-  current: "labels" | "compact",
-  needed: number,
-  available: number,
-) => nextScopeStripLayout({ current, needed, available });
-
-describe("scope strip layout", () => {
-  it("keeps the names while they fit", () => {
-    assert.equal(decide("labels", 300, 320), "labels");
-  });
-
-  it("falls back to tiles once the names overflow", () => {
-    assert.equal(decide("labels", 340, 320), "compact");
-  });
-
-  it("ignores an overflow inside the slack", () => {
-    // A rounding artefact is not a reason to redraw the strip.
-    assert.equal(decide("labels", 320 + ENTER_SLACK_PX, 320), "labels");
-    assert.equal(decide("labels", 320 + ENTER_SLACK_PX + 1, 320), "compact");
-  });
-
-  it("gives the names back once there is room to spare", () => {
-    assert.equal(decide("compact", 300, 320), "labels");
-    assert.equal(decide("compact", 300, 300 + LEAVE_BAND_PX + 1), "labels");
-  });
-
-  it("holds still inside the band, whichever way it arrived", () => {
-    // The two thresholds do not meet on purpose: a width that fits the names
-    // but barely is left alone rather than becoming a fifth of a second of
-    // flicker on every resize.
-    const barelyFits = 320 - LEAVE_BAND_PX + 1;
-    assert.equal(decide("compact", barelyFits, 320), "compact");
-    assert.equal(decide("labels", barelyFits, 320), "labels");
-  });
-
-  it("waits for a measurement before changing anything", () => {
-    assert.equal(decide("labels", 0, 0), "labels");
-    assert.equal(decide("compact", 0, 320), "compact");
-    assert.equal(decide("compact", 300, 0), "compact");
-  });
-});
 
 describe("buildCompactPrefixSteps", () => {
   it("starts with uppercased single grapheme tile and builds clean multi-char prefixes without trailing spaces", () => {
@@ -182,6 +138,44 @@ describe("fitCompactTabLevels", () => {
     // Budget = 180 - 1 - 8 = 171; 30 + 68 + 38 = 136 <= 171 -> all full!
     assert.deepEqual(levels, [1, 4, 1]);
   });
+
+});
+
+describe("compactSpareWidth", () => {
+  const tabs = [
+    [24, 38],
+    [24, 38],
+    [24, 38],
+  ];
+
+  it("goes negative once the drawn levels stop fitting", () => {
+    // Budget = 100 - 1 - 8 = 91; drawing 38 + 38 + 24 = 100 does not fit.
+    assert.equal(
+      compactSpareWidth({ available: 100, gapPx: 4, tabs, levels: [1, 1, 0] }),
+      -9,
+    );
+  });
+
+  it("reports the room left while they fit", () => {
+    // 24 + 24 + 38 = 86 leaves 5px, which is inside the band.
+    assert.equal(
+      compactSpareWidth({ available: 100, gapPx: 4, tabs, levels: [0, 0, 1] }),
+      5,
+    );
+  });
+
+  it("clamps a level to the steps that exist", () => {
+    // Budget = 100 - 1 - 0 = 99; the only step past the tile is 38.
+    assert.equal(
+      compactSpareWidth({
+        available: 100,
+        gapPx: 4,
+        tabs: [[24, 38]],
+        levels: [7],
+      }),
+      61,
+    );
+  });
 });
 
 interface MockCompactElement {
@@ -251,7 +245,6 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
   let host: MockCompactElement;
   let doc: Document;
   let boxEl: MockCompactElement;
-  let probeEl: MockCompactElement;
   let compactProbeEl: MockCompactElement;
   let observerCallback: ResizeObserverCallback | null = null;
   let observedNodes: Set<Element>;
@@ -378,7 +371,6 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     ) as unknown as HTMLElement;
 
     boxEl = makeElement("div", { clientWidth: 170 });
-    probeEl = makeElement("div", { scrollWidth: 260 });
     compactProbeEl = makeElement("div");
 
     const tileProbe = makeElement("span", { rectWidth: 24 });
@@ -461,7 +453,7 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     globals.cancelAnimationFrame = prevCancelRaf;
   });
 
-  it("computes multi-char compact prefixes on narrow mount, expands on resize, and resets when disabled", async () => {
+  it("computes multi-char prefixes on mount and re-fits on resize and on new tabs", async () => {
     const holder: { fit: ReturnType<typeof useScopeStripFit> | null } = {
       fit: null,
     };
@@ -472,33 +464,29 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     ];
 
     function Probe({
-      enabled,
       tabs,
+      fullNames = false,
     }: {
-      readonly enabled: boolean;
       readonly tabs: readonly { readonly key: string; readonly label: string }[];
+      readonly fullNames?: boolean;
     }) {
       const boxRef = {
         current: boxEl as unknown as HTMLElement,
-      } as RefObject<HTMLElement | null>;
-      const probeRef = {
-        current: probeEl as unknown as HTMLElement,
       } as RefObject<HTMLElement | null>;
       const compactProbeRef = {
         current: compactProbeEl as unknown as HTMLElement,
       } as RefObject<HTMLElement | null>;
       holder.fit = useScopeStripFit({
         box: boxRef,
-        probe: probeRef,
         compactProbe: compactProbeRef,
         tabs,
-        enabled,
+        fullNames,
       });
       return createElement("div");
     }
 
     await act(async () => {
-      root?.render(createElement(Probe, { enabled: true, tabs: baseTabs }));
+      root?.render(createElement(Probe, { tabs: baseTabs }));
     });
 
     const readFit = () => {
@@ -507,23 +495,21 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     };
 
     const initialFit = readFit();
-    assert.equal(initialFit.kind, "compact");
-    if (initialFit.kind === "compact") {
-      // Available 170 - 1 - 8 = 161: All(33), 核心模块(58), 工具与基建(58) => 149 <= 161
-      assert.deepEqual(initialFit.displays.get("__all__"), {
-        text: "All",
-        singleTile: false,
-      });
-      assert.deepEqual(initialFit.displays.get("grp_core"), {
-        text: "核心模块",
-        singleTile: false,
-      });
-      assert.deepEqual(initialFit.displays.get("grp_infra"), {
-        text: "工具与基建",
-        singleTile: false,
-      });
-    }
-    assert.equal(observedNodes.size, 3);
+    // Available 170 - 1 - 8 = 161: All(33), 核心模块(58), 工具与基建(58) => 149 <= 161
+    assert.deepEqual(initialFit.get("__all__"), {
+      text: "All",
+      singleTile: false,
+    });
+    assert.deepEqual(initialFit.get("grp_core"), {
+      text: "核心模块",
+      singleTile: false,
+    });
+    assert.deepEqual(initialFit.get("grp_infra"), {
+      text: "工具与基建",
+      singleTile: false,
+    });
+    // The strip's own width and the hidden probe, and nothing that is drawn.
+    assert.equal(observedNodes.size, 2);
 
     // Narrow down to 112px so prefixes shrink gracefully rather than overflowing.
     await act(async () => {
@@ -534,46 +520,166 @@ describe("useScopeStripFit lifecycle and adaptive compact display", () => {
     });
 
     const shrunkFit = readFit();
-    assert.equal(shrunkFit.kind, "compact");
-    if (shrunkFit.kind === "compact") {
-      // Available 112 - 1 - 8 = 103; base tiles = 72; remaining = 31.
-      // All grows to "Al" (+4->28, rem 27), then "All" (+5->33, rem 22);
-      // grp_core grows to "核心" (+14->38, rem 8), grp_infra stays at "工" (24)
-      assert.deepEqual(shrunkFit.displays.get("__all__"), {
-        text: "All",
-        singleTile: false,
+    // Available 112 - 1 - 8 = 103; base tiles = 72; remaining = 31.
+    // All grows to "Al" (+4->28, rem 27), then "All" (+5->33, rem 22);
+    // grp_core grows to "核心" (+14->38, rem 8), grp_infra stays at "工" (24)
+    assert.deepEqual(shrunkFit.get("__all__"), {
+      text: "All",
+      singleTile: false,
+    });
+    assert.deepEqual(shrunkFit.get("grp_core"), {
+      text: "核心",
+      singleTile: false,
+    });
+    assert.deepEqual(shrunkFit.get("grp_infra"), {
+      text: "工",
+      singleTile: true,
+    });
+
+    // One pixel over the budget forces one allocation, and the width that
+    // forced it is remembered.
+    await act(async () => {
+      boxEl.clientWidth = 103;
+      observerCallback?.([], {} as ResizeObserver);
+      for (const cb of [...rafQueue.values()]) cb(16);
+      rafQueue.clear();
+    });
+    assert.deepEqual(readFit().get("__all__"), {
+      text: "Al",
+      singleTile: false,
+    });
+
+    // Wobbling back over the boundary does not hand the character straight
+    // back: the room that allocation frees is wide enough to grow into, so
+    // without the band this is the frame-by-frame flicker of a drag.
+    for (const width of [104, 107, 110]) {
+      await act(async () => {
+        boxEl.clientWidth = width;
+        observerCallback?.([], {} as ResizeObserver);
+        for (const cb of [...rafQueue.values()]) cb(16);
+        rafQueue.clear();
       });
-      assert.deepEqual(shrunkFit.displays.get("grp_core"), {
-        text: "核心",
-        singleTile: false,
-      });
-      assert.deepEqual(shrunkFit.displays.get("grp_infra"), {
-        text: "工",
-        singleTile: true,
-      });
+      assert.deepEqual(
+        readFit().get("__all__"),
+        { text: "Al", singleTile: false },
+        `all badge changed at ${width}px`,
+      );
     }
 
-    // Widen beyond needed + LEAVE_BAND_PX (260 + 16 = 276) -> switches back to full labels.
+    // A full band wider than the width of that decision, it allocates again.
+    await act(async () => {
+      boxEl.clientWidth = 111;
+      observerCallback?.([], {} as ResizeObserver);
+      for (const cb of [...rafQueue.values()]) cb(16);
+      rafQueue.clear();
+    });
+    assert.deepEqual(readFit().get("__all__"), {
+      text: "All",
+      singleTile: false,
+    });
+
+    // Widen again: every badge grows back to its full name.
     await act(async () => {
       boxEl.clientWidth = 280;
       observerCallback?.([], {} as ResizeObserver);
       for (const cb of [...rafQueue.values()]) cb(16);
       rafQueue.clear();
     });
-    assert.equal(readFit().kind, "labels");
+    assert.deepEqual(readFit().get("grp_infra"), {
+      text: "工具与基建",
+      singleTile: false,
+    });
 
-    // Shrink again then disable scopeStrip ("labels" preference): resets immediately to labels.
+    // A renamed group is measured again without a resize.
     await act(async () => {
       boxEl.clientWidth = 170;
       observerCallback?.([], {} as ResizeObserver);
       for (const cb of [...rafQueue.values()]) cb(16);
       rafQueue.clear();
     });
-    assert.equal(readFit().kind, "compact");
+    await act(async () => {
+      root?.render(
+        createElement(Probe, {
+          tabs: [
+            { key: "__all__", label: "All" },
+            { key: "grp_core", label: "核心模块" },
+            { key: "grp_infra", label: "Infra" },
+          ],
+        }),
+      );
+    });
+    assert.deepEqual(readFit().get("grp_infra"), {
+      text: "Infra",
+      singleTile: false,
+    });
+  });
+
+  it("pins every badge to its whole name when names are asked for", async () => {
+    const holder: { fit: ReturnType<typeof useScopeStripFit> | null } = {
+      fit: null,
+    };
+    const baseTabs = [
+      { key: "__all__", label: "All" },
+      { key: "grp_core", label: "核心模块" },
+      { key: "grp_infra", label: "工具与基建" },
+    ];
+
+    function Probe() {
+      const boxRef = {
+        current: boxEl as unknown as HTMLElement,
+      } as RefObject<HTMLElement | null>;
+      const compactProbeRef = {
+        current: compactProbeEl as unknown as HTMLElement,
+      } as RefObject<HTMLElement | null>;
+      holder.fit = useScopeStripFit({
+        box: boxRef,
+        compactProbe: compactProbeRef,
+        tabs: baseTabs,
+        fullNames: true,
+      });
+      return createElement("div");
+    }
 
     await act(async () => {
-      root?.render(createElement(Probe, { enabled: false, tabs: baseTabs }));
+      root?.render(createElement(Probe));
     });
-    assert.equal(readFit().kind, "labels");
+
+    const readFit = () => {
+      assert.ok(holder.fit);
+      return holder.fit;
+    };
+
+    // A width that would shorten the badges to single tiles keeps the names.
+    await act(async () => {
+      boxEl.clientWidth = 112;
+      observerCallback?.([], {} as ResizeObserver);
+      for (const cb of [...rafQueue.values()]) cb(16);
+      rafQueue.clear();
+    });
+
+    assert.deepEqual(readFit().get("__all__"), {
+      text: "All",
+      singleTile: false,
+    });
+    assert.deepEqual(readFit().get("grp_core"), {
+      text: "核心模块",
+      singleTile: false,
+    });
+    assert.deepEqual(readFit().get("grp_infra"), {
+      text: "工具与基建",
+      singleTile: false,
+    });
+
+    // Narrower still: nothing shortens, the strip scrolls instead.
+    await act(async () => {
+      boxEl.clientWidth = 60;
+      observerCallback?.([], {} as ResizeObserver);
+      for (const cb of [...rafQueue.values()]) cb(16);
+      rafQueue.clear();
+    });
+    assert.deepEqual(readFit().get("grp_infra"), {
+      text: "工具与基建",
+      singleTile: false,
+    });
   });
 });

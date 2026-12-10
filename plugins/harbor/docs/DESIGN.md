@@ -21,6 +21,23 @@ exist and it has a project, so it is never a second All or an empty destination.
 Feature folders and Feature-owned worktrees are never mixed into `Projects → All`
 and are never flagged as external `unseen-worktree` diagnostics under projects.
 
+The scope strip above the tree has one layout: every group is a coloured badge
+that starts as a single-character tile and grows into a pill showing as much of
+the name as the strip can hold (`lib/ui/scope-strip-fit.ts`,
+`hooks/use-scope-strip-fit.ts`, measured from a hidden probe so what is drawn
+cannot feed back into its own fit). Identity therefore does not change with the
+sidebar's width. `scopeStrip` is the standing choice over how much of a name a
+badge has to show: `auto` lets the badges shorten to fit, `labels` pins every
+badge to its whole name and lets the strip scroll sideways. A cached record
+without the field, or with a value this build does not know, keeps the rest of
+its preferences and takes the default.
+
+The allocation is held still while the badges fit: it is recomputed only when
+they stop fitting, or when the strip is a full `COMPACT_GROW_BAND_PX` wider than
+the width of the last decision and has the room to show more. A drag that
+hovers around a boundary therefore settles instead of flipping a character off
+and on, and every change is still the plain water-filling result for that width.
+
 ## Stable order and worktree tiering
 
 Projects and complete root/child families stay where the user puts them. Drag

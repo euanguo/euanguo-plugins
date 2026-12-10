@@ -21,6 +21,12 @@ decisions for the row you are looking at -- **Rename…**, **Copy group ID**,
 
 The strip is a **scope selector, not a second tree**: choosing a group narrows
 what the tree below draws, and projects are still the first level inside it.
+Every tab is one **coloured badge** that starts as a single character and grows
+to show as much of the group's name as the strip can hold, so a group looks the
+same at any sidebar width; the full name is always on hover and is the tab's
+accessible name. With more groups than fit, the strip scrolls sideways instead
+of wrapping. **Always show names** in the view menu pins every badge to its
+whole name and lets the strip scroll rather than shorten them.
 **Ungrouped** earns its tab: it appears only once groups exist, and only while it
 holds a project, so it is never a second copy of **All** and never a destination
 to an empty list. A project filed out of its last group brings it back, and a

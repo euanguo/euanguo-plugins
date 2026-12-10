@@ -221,6 +221,30 @@ describe("view preferences snapshot codec", () => {
     );
   });
 
+  it("keeps the rest of a record whose strip mode is missing or unknown", () => {
+    // The strip mode is a lens over one control, so a cached record written
+    // without it, or with a value this build does not know, is still a whole
+    // record: dropping it would throw every other preference away with it.
+    assert.deepEqual(
+      VIEW_PREFERENCES_SNAPSHOT_CODEC.decode(
+        JSON.stringify({
+          projectSort: "name-asc",
+          threadSort: "updated-desc",
+          worktreeSort: "threads-desc",
+          organizationMode: "machine",
+          sidebarMode: "threads",
+        }),
+      ),
+      { ...viewPreferencesValue, scopeStrip: "auto" },
+    );
+    assert.deepEqual(
+      VIEW_PREFERENCES_SNAPSHOT_CODEC.decode(
+        corrupt(viewPreferencesValue, { scopeStrip: "tabs" }),
+      ),
+      { ...viewPreferencesValue, scopeStrip: "auto" },
+    );
+  });
+
   it("rejects a record missing a field", () => {
     assert.equal(
       VIEW_PREFERENCES_SNAPSHOT_CODEC.decode(
@@ -488,4 +512,3 @@ describe("every codec, given junk", () => {
     );
   });
 });
-
