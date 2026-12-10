@@ -312,7 +312,7 @@ export function useInboxTreeModel(input: {
     () => machine.sections.map((section) => machineSectionCollapseKey(section.id)),
     [machine.sections],
   );
-  const groupScope = useMemo(
+  const requestedGroupScope = useMemo(
     () =>
       groupTabsVisible
         ? resolveGroupScope(viewState.scope, organizationIds)
@@ -333,7 +333,7 @@ export function useInboxTreeModel(input: {
         searchQuery,
         selectedRootIds: input.selectedRootIds,
         selectionMode: input.selectionMode,
-        groupScope,
+        groupScope: requestedGroupScope,
         organization,
         organizationIds,
         groups: groupsApi.groups,
@@ -358,6 +358,8 @@ export function useInboxTreeModel(input: {
         worktreeGrouping: preferences.worktreeGrouping,
         pinnedScope,
         showWorkingSection,
+        hideAllGroupTabWhenGrouped: preferences.hideAllGroupTabWhenGrouped,
+        groupTabsVisible,
         features: sources.featuresApi.features,
         featureAdoptions: sources.featuresApi.adoptions,
         featureThreadLinks: sources.featuresApi.threadLinks,
@@ -370,7 +372,8 @@ export function useInboxTreeModel(input: {
       effectiveSurface,
       featuresSurfaceMode,
       filterPreset,
-      groupScope,
+      requestedGroupScope,
+      groupTabsVisible,
       groupsApi.groups,
       lifecycle,
       now,
@@ -383,6 +386,7 @@ export function useInboxTreeModel(input: {
       paths,
       pinnedScope,
       preferences.groupByRepository,
+      preferences.hideAllGroupTabWhenGrouped,
       preferences.worktreeGrouping,
       projects,
       repoFacts,
@@ -406,6 +410,8 @@ export function useInboxTreeModel(input: {
       viewState.pinnedFeatures,
     ],
   );
+
+  const groupScope = viewModel.groupScope;
 
   useInboxViewSync({
     surface: effectiveSurface,

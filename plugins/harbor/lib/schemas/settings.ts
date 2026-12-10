@@ -139,6 +139,7 @@ export const appearanceSchema = z.object({
   worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS).default("flat"),
   showBulkSelectButton: z.boolean().default(true),
   showGroupManageButton: z.boolean().default(true),
+  hideAllGroupTabWhenGrouped: z.boolean().default(false),
   headerWorkspaceTabs: z.enum(HEADER_WORKSPACE_TABS_OPTIONS).default("auto"),
   enableHoverPreview: z.boolean().default(true),
   showGroupHeaders: z.boolean().default(true),

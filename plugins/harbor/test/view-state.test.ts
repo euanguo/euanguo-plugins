@@ -161,6 +161,38 @@ describe("resolveGroupScope", () => {
       kind: "ungrouped",
     });
   });
+
+  it("falls back to the first group when All is disallowed and preserves explicit valid groups", () => {
+    const multi = new Set(["grp_a", "grp_b"]);
+    assert.deepEqual(
+      resolveGroupScope(ALL_SCOPE_KEY, multi, {
+        allowAll: false,
+        fallbackGroupId: "grp_a",
+      }),
+      { kind: "group", groupId: "grp_a" },
+    );
+    assert.deepEqual(
+      resolveGroupScope("grp_gone", multi, {
+        allowAll: false,
+        fallbackGroupId: "grp_a",
+      }),
+      { kind: "group", groupId: "grp_a" },
+    );
+    assert.deepEqual(
+      resolveGroupScope("grp_b", multi, {
+        allowAll: false,
+        fallbackGroupId: "grp_a",
+      }),
+      { kind: "group", groupId: "grp_b" },
+    );
+    assert.deepEqual(
+      resolveGroupScope(ALL_SCOPE_KEY, multi, {
+        allowAll: false,
+        fallbackGroupId: "grp_missing",
+      }),
+      { kind: "all" },
+    );
+  });
 });
 
 describe("view-state v2 defaults and machine keys", () => {

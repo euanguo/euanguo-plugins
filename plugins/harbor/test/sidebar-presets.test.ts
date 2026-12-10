@@ -40,7 +40,7 @@ describe("sidebar presets and element capabilities", () => {
         "clean-workspaces",
       ],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 26);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 27);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -246,11 +246,13 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(treeCaps.showWorkingSectionApplicable, true);
     assert.equal(treeCaps.showPinnedSectionApplicable, true);
     assert.equal(treeCaps.groupManageButtonApplicable, false);
+    assert.equal(treeCaps.hideAllGroupTabApplicable, false);
     assert.equal(treeCaps.groupHeaderElementsApplicable, false);
     assert.equal(treeCaps.defaultChildExpansionApplicable, false);
     assert.equal(treeCaps.dedupeWorktreeRowsApplicable, false);
     assert.ok(treeCaps.dedupeWorktreeRowsNote !== null);
     assert.ok(treeCaps.groupManageButtonNote !== null);
+    assert.ok(treeCaps.hideAllGroupTabNote !== null);
     assert.ok(treeCaps.groupHeaderElementsNote !== null);
     assert.ok(treeCaps.defaultChildExpansionNote !== null);
     assert.ok(treeCaps.remoteHostNote !== null);
@@ -272,6 +274,7 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(focusCaps.showWorkingSectionApplicable, false);
     assert.equal(focusCaps.groupHeaderElementsApplicable, false);
     assert.equal(focusCaps.groupManageButtonApplicable, true);
+    assert.equal(focusCaps.hideAllGroupTabApplicable, true);
     assert.equal(focusCaps.defaultChildExpansionApplicable, true);
     assert.equal(focusCaps.dedupeWorktreeRowsApplicable, false);
     assert.ok(focusCaps.worktreeGroupingNote !== null);

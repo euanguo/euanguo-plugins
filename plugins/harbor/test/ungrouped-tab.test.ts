@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { shouldShowUngroupedTab } from "../lib/domain/groups.ts";
+import {
+  shouldShowAllGroupTab,
+  shouldShowUngroupedTab,
+} from "../lib/domain/groups.ts";
 
 describe("the Ungrouped tab", () => {
   it("stays away until groups exist, because it would duplicate All", () => {
@@ -23,5 +26,76 @@ describe("the Ungrouped tab", () => {
 
   it("shows when the only ungrouped project has no thread or workspace yet", () => {
     assert.equal(shouldShowUngroupedTab(4, 1, 13), true);
+  });
+});
+
+describe("the All group tab", () => {
+  it("stays visible when hideWhenAllGrouped is off", () => {
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: false,
+        organizationMode: "project",
+        projectGroupCount: 3,
+        ungroupedProjectCount: 0,
+        projectCount: 8,
+      }),
+      true,
+    );
+  });
+
+  it("hides only in project mode once groups exist and zero projects are ungrouped", () => {
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: true,
+        organizationMode: "project",
+        projectGroupCount: 3,
+        ungroupedProjectCount: 0,
+        projectCount: 8,
+      }),
+      false,
+    );
+  });
+
+  it("stays visible or returns when ungrouped projects exist, groups are empty, or mode is machine", () => {
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: true,
+        organizationMode: "project",
+        projectGroupCount: 3,
+        ungroupedProjectCount: 1,
+        projectCount: 8,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: true,
+        organizationMode: "project",
+        projectGroupCount: 0,
+        ungroupedProjectCount: 0,
+        projectCount: 2,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: true,
+        organizationMode: "project",
+        projectGroupCount: 3,
+        ungroupedProjectCount: 0,
+        projectCount: 0,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldShowAllGroupTab({
+        hideWhenAllGrouped: true,
+        organizationMode: "machine",
+        projectGroupCount: 3,
+        ungroupedProjectCount: 0,
+        projectCount: 8,
+      }),
+      true,
+    );
   });
 });

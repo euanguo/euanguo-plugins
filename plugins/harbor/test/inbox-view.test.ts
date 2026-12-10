@@ -606,4 +606,112 @@ describe("inbox view model", () => {
     assert.equal(projectIds.includes("proj_empty"), true);
     assert.equal(projectIds.includes("proj_selected"), true);
   });
+
+  it("hides All tab and falls back to the first group only when all projects are grouped", () => {
+    const groups = [
+      { id: "grp_core", name: "Core", icon: "Target" as const, position: 0 },
+      { id: "grp_infra", name: "Infra", icon: "Code" as const, position: 1 },
+    ];
+    const baseInput = {
+      threads: [thread("thr_a", "proj_a"), thread("thr_b", "proj_b")],
+      projects: [project("proj_a"), project("proj_b")],
+      parkedThreadIds: new Set<string>(),
+      shelfFor: () => "active" as const,
+      wakeAtFor: () => null,
+      now: 1_000,
+      filterPreset: "all" as const,
+      searchQuery: "",
+      selectedRootIds: new Set<string>(),
+      selectionMode: false,
+      sidebarMode: "threads" as const,
+      groupScope: { kind: "all" as const },
+      groups,
+      viewPreferences: {
+        organizationMode: "project" as const,
+        projectSort: "manual" as const,
+        threadSort: "manual" as const,
+        worktreeSort: "manual" as const,
+      },
+      projectOrder: {},
+      familyOrder: {},
+      workspaceOrder: {},
+      paths: { environments: {}, projects: {} },
+      workspaceIndex: testWorkspaceIndex(),
+      repoFacts: { repoKeyByProject: {} },
+      workspaceOwnership: undefined,
+      unseenWorkspaces: undefined,
+      mergeRepos: false,
+      features: [],
+      featureAdoptions: {},
+      hideAllGroupTabWhenGrouped: true,
+    };
+
+    const allGrouped = buildInboxView({
+      ...baseInput,
+      organization: {
+        assignment: { proj_a: "grp_core", proj_b: "grp_infra" },
+        sections: groups.map(({ id, name, icon }) => ({ id, name, icon })),
+      },
+      organizationIds: new Set(["grp_core", "grp_infra"]),
+    });
+    assert.deepEqual(
+      allGrouped.groupTabs.map((tab) => [tab.label, tab.count]),
+      [
+        ["Core", 1],
+        ["Infra", 1],
+      ],
+    );
+    assert.deepEqual(allGrouped.groupScope, {
+      kind: "group",
+      groupId: "grp_core",
+    });
+    assert.deepEqual(
+      allGrouped.projectGroups.map((group) => group.project.id),
+      ["proj_a"],
+    );
+
+    const hiddenStrip = buildInboxView({
+      ...baseInput,
+      groupTabsVisible: false,
+      organization: {
+        assignment: { proj_a: "grp_core", proj_b: "grp_infra" },
+        sections: groups.map(({ id, name, icon }) => ({ id, name, icon })),
+      },
+      organizationIds: new Set(["grp_core", "grp_infra"]),
+    });
+    assert.deepEqual(hiddenStrip.groupScope, { kind: "all" });
+    assert.deepEqual(
+      hiddenStrip.projectGroups.map((group) => group.project.id),
+      ["proj_a", "proj_b"],
+    );
+
+    const withUngrouped = buildInboxView({
+      ...baseInput,
+      threads: [
+        thread("thr_a", "proj_a"),
+        thread("thr_b", "proj_b"),
+        thread("thr_u", "proj_u"),
+      ],
+      projects: [project("proj_a"), project("proj_b"), project("proj_u")],
+      organization: {
+        assignment: { proj_a: "grp_core", proj_b: "grp_infra" },
+        sections: groups.map(({ id, name, icon }) => ({ id, name, icon })),
+      },
+      organizationIds: new Set(["grp_core", "grp_infra"]),
+    });
+    assert.deepEqual(
+      withUngrouped.groupTabs.map((tab) => [tab.label, tab.count]),
+      [
+        ["All", 3],
+        ["Core", 1],
+        ["Infra", 1],
+        ["Ungrouped", 1],
+      ],
+    );
+    assert.deepEqual(withUngrouped.groupScope, { kind: "all" });
+    assert.deepEqual(
+      withUngrouped.projectGroups.map((group) => group.project.id),
+      ["proj_a", "proj_b", "proj_u"],
+    );
+  });
 });

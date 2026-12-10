@@ -12,7 +12,7 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 35);
+    assert.equal(APPEARANCE_KEYS.length, 36);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
@@ -120,6 +120,9 @@ describe("appearance:v2 domain model", () => {
     assert.equal(validAppearanceValue("dedupeWorktreeRows", false), true);
     assert.equal(normalizeAppearanceValue("dedupeWorktreeRows", false), false);
     assert.equal(normalizeAppearanceValue("dedupeWorktreeRows", "yes"), undefined);
+    assert.equal(validAppearanceValue("hideAllGroupTabWhenGrouped", true), true);
+    assert.equal(normalizeAppearanceValue("hideAllGroupTabWhenGrouped", true), true);
+    assert.equal(normalizeAppearanceValue("hideAllGroupTabWhenGrouped", "yes"), undefined);
     assert.equal(validAppearanceValue("sidebarTextSize", "compact"), true);
     assert.equal(validAppearanceValue("sidebarTextSize", "default"), true);
     assert.equal(validAppearanceValue("sidebarTextSize", "large"), true);

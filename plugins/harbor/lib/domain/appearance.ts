@@ -61,6 +61,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   worktreeGrouping: "flat",
   showBulkSelectButton: true,
   showGroupManageButton: true,
+  hideAllGroupTabWhenGrouped: false,
   headerWorkspaceTabs: "auto",
   enableHoverPreview: true,
   showGroupHeaders: true,
@@ -137,6 +138,7 @@ export function validAppearanceValue(
     case "featureRowShowDisclosure":
     case "showBulkSelectButton":
     case "showGroupManageButton":
+    case "hideAllGroupTabWhenGrouped":
     case "enableHoverPreview":
     case "showGroupHeaders":
     case "groupShowIcon":

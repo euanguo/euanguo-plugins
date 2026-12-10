@@ -116,6 +116,16 @@ export const STUDIO_BOOL_SPECS: readonly StudioBoolSpec[] = [
     read: (p) => p.groupShowRollup,
   },
   {
+    id: "hideAllGroupTabWhenGrouped",
+    patchKey: "hideAllGroupTabWhenGrouped",
+    group: "containers",
+    label: "Hide All tab when grouped",
+    hint: "Omit All tab when zero ungrouped projects exist",
+    resolveHint: (c) => c.hideAllGroupTabNote ?? undefined,
+    isDisabled: (c) => !c.hideAllGroupTabApplicable,
+    read: (p) => p.hideAllGroupTabWhenGrouped,
+  },
+  {
     id: "projectShowRollup",
     patchKey: "projectShowRollup",
     group: "containers",

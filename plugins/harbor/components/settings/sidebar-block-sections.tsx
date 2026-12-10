@@ -219,6 +219,20 @@ export function SidebarBlockSections({
             quickFixLabel = "Show group headers";
             onQuickFix = () => setAppearance({ showGroupHeaders: true });
           }
+        } else if (spec.id === "hideAllGroupTabWhenGrouped") {
+          if (!capabilities.hideAllGroupTabApplicable) {
+            quickFixLabel = "Show group tabs";
+            onQuickFix = () =>
+              setAppearance({
+                sidebarSectionLayout: storedSidebarSectionLayout(
+                  setSidebarSectionVisible(
+                    preferences.sidebarSectionLayout,
+                    "groupTabs",
+                    true,
+                  ),
+                ),
+              });
+          }
         } else if (spec.id === "dedupeWorktreeRows") {
           quickFixLabel = "Switch to Tree";
           onQuickFix = () => {
@@ -333,7 +347,7 @@ export function SidebarBlockSections({
       {showGroup("containers") ? (
         <CollapsibleBlockGroup
           title="Trees, Projects & Worktrees"
-          countLabel="12 rules"
+          countLabel="13 rules"
           expanded={expandedGroups.containers}
           forcedOpen={activeCategory === "containers" || filteringAll}
           onToggle={() => toggleGroup("containers")}

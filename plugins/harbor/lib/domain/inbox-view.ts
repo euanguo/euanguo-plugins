@@ -6,6 +6,7 @@ import type {
 import {
   groupIdForProject,
   projectInScope,
+  shouldShowAllGroupTab,
   shouldShowUngroupedTab,
   type GroupScope,
   type ProjectGroup,
@@ -187,6 +188,10 @@ export interface InboxViewInput {
   readonly pinnedScope?: PinnedSectionScope;
   /** Whether live working/attention conversations collect into a Working strip in Tree mode. */
   readonly showWorkingSection?: boolean;
+  /** Hide the "All" group tab when organizing by project groups and zero projects are ungrouped. */
+  readonly hideAllGroupTabWhenGrouped?: boolean;
+  /** Whether the group tabs strip itself is visible in the active layout. */
+  readonly groupTabsVisible?: boolean;
 }
 
 export interface InboxView {
@@ -195,6 +200,8 @@ export interface InboxView {
   readonly snoozed: PluginSidebarThread[];
   readonly settled: PluginSidebarThread[];
   readonly groupTabs: GroupTab[];
+  /** Effective group scope matched against visible `groupTabs`. */
+  readonly groupScope: GroupScope;
   /** The two facts the Features switch carries: how many, and how they are doing. */
   readonly featureSummary: {
     readonly count: number;
@@ -271,6 +278,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     worktreeGrouping = "flat",
     pinnedScope = "all-groups",
     showWorkingSection = false,
+    hideAllGroupTabWhenGrouped = false,
+    groupTabsVisible = true,
   } = input;
   const featuresSurfaceVisible = resolveFeaturesSurfaceVisible({
     mode: showFeaturesSurface,
@@ -399,14 +408,36 @@ export function buildInboxView(input: InboxViewInput): InboxView {
   const projectSummary = {
     statusKind: allStatusKind,
   };
+  const showAllTab = shouldShowAllGroupTab({
+    hideWhenAllGrouped: groupTabsVisible && hideAllGroupTabWhenGrouped,
+    organizationMode: viewPreferences.organizationMode,
+    projectGroupCount: groups.length,
+    ungroupedProjectCount: ungroupedCount,
+    projectCount: allCount,
+  });
+  const firstSectionId = organization.sections[0]?.id ?? null;
+  const effectiveGroupScope: GroupScope = !groupTabsVisible
+    ? { kind: "all" }
+    : !showAllTab &&
+        (groupScope.kind === "all" ||
+          (groupScope.kind === "group" &&
+            !organizationIds.has(groupScope.groupId))) &&
+        firstSectionId !== null
+      ? { kind: "group", groupId: firstSectionId }
+      : groupScope;
+
   const groupTabs: GroupTab[] = [
-    {
-      scope: { kind: "all" },
-      label: "All",
-      count: allCount,
-      icon: "Eye",
-      statusKind: allStatusKind,
-    },
+    ...(showAllTab
+      ? [
+          {
+            scope: { kind: "all" } as const,
+            label: "All",
+            count: allCount,
+            icon: "Eye" as const,
+            statusKind: allStatusKind,
+          },
+        ]
+      : []),
     ...organization.sections.map((section) => {
       const scope: GroupScope = { kind: "group", groupId: section.id };
       const stats = tabStats.get(section.id);
@@ -441,7 +472,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     const projectId = ownerProjectIdForThread(thread, workspaceOwnership);
     if (containerProjectIds.has(projectId)) return false;
     return projectInScope(
-      groupScope,
+      effectiveGroupScope,
       organization.assignment,
       organizationIds,
       projectId,
@@ -487,6 +518,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       unfilteredProjectGroups: projectUnfilteredGroups,
       projectGroups: [],
       groupTabs,
+      groupScope: effectiveGroupScope,
       featureSummary,
       projectSummary,
       treeNodes: [],
@@ -519,12 +551,12 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     organization.sections.map((section) => [section.id, section.name]),
   );
   const pinnedInScope =
-    pinnedScope === "active-group" && groupScope.kind !== "all"
+    pinnedScope === "active-group" && effectiveGroupScope.kind !== "all"
       ? rawPinnedFamilies.filter(
           (entry) =>
             !containerProjectIds.has(entry.projectId) &&
             projectInScope(
-              groupScope,
+              effectiveGroupScope,
               organization.assignment,
               organizationIds,
               entry.projectId,
@@ -545,7 +577,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
 
   const inScopeUnfilteredGroups = projectUnfilteredGroups.filter((group) =>
     projectInScope(
-      groupScope,
+      effectiveGroupScope,
       organization.assignment,
       organizationIds,
       group.project.id,
@@ -555,7 +587,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     (group) =>
       !containerProjectIds.has(group.project.id) &&
       projectInScope(
-        groupScope,
+        effectiveGroupScope,
         organization.assignment,
         organizationIds,
         group.project.id,
@@ -654,6 +686,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     unfilteredProjectGroups: projectUnfilteredGroups,
     projectGroups,
     groupTabs,
+    groupScope: effectiveGroupScope,
     featureSummary,
     projectSummary,
     treeNodes,

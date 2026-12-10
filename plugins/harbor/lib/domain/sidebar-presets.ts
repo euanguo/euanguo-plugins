@@ -50,6 +50,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   worktreeGrouping: "flat",
   showBulkSelectButton: true,
   showGroupManageButton: true,
+  hideAllGroupTabWhenGrouped: false,
   headerWorkspaceTabs: "auto",
   enableHoverPreview: true,
   showGroupHeaders: true,
@@ -267,6 +268,7 @@ export function extractPresetBlocksFromPreferences(
     worktreeGrouping: preferences.worktreeGrouping,
     showBulkSelectButton: preferences.showBulkSelectButton,
     showGroupManageButton: preferences.showGroupManageButton,
+    hideAllGroupTabWhenGrouped: preferences.hideAllGroupTabWhenGrouped,
     headerWorkspaceTabs: preferences.headerWorkspaceTabs,
     enableHoverPreview: preferences.enableHoverPreview,
     showGroupHeaders: preferences.showGroupHeaders,
@@ -351,6 +353,7 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   worktreeGrouping: "Worktree hierarchy",
   showBulkSelectButton: "Bulk select button",
   showGroupManageButton: "Group manager button",
+  hideAllGroupTabWhenGrouped: "Hide All tab when grouped",
   headerWorkspaceTabs: "Header workspace tabs",
   enableHoverPreview: "Hover card previews",
   showGroupHeaders: "Group headers",
@@ -478,6 +481,8 @@ export interface SidebarElementCapabilities {
   readonly groupHeaderElementsNote: string | null;
   readonly groupManageButtonApplicable: boolean;
   readonly groupManageButtonNote: string | null;
+  readonly hideAllGroupTabApplicable: boolean;
+  readonly hideAllGroupTabNote: string | null;
   readonly defaultChildExpansionApplicable: boolean;
   readonly defaultChildExpansionNote: string | null;
   readonly dedupeWorktreeRowsApplicable: boolean;
@@ -556,6 +561,10 @@ export function resolveSidebarCapabilities(input: {
     groupManageButtonNote: showGroupTabs
       ? null
       : "Move Group tabs out of Hidden in Sidebar Structure to show the Group Manager button.",
+    hideAllGroupTabApplicable: showGroupTabs,
+    hideAllGroupTabNote: showGroupTabs
+      ? null
+      : "Move Group tabs out of Hidden in Sidebar Structure to configure hiding the All tab.",
     defaultChildExpansionApplicable: childTreeActive,
     defaultChildExpansionNote: childTreeActive
       ? null

@@ -361,6 +361,7 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
             worktreeGrouping: "flat",
             showBulkSelectButton: false,
             showGroupManageButton: false,
+            hideAllGroupTabWhenGrouped: true,
             headerWorkspaceTabs: "off",
             enableHoverPreview: false,
             showGroupHeaders: false,

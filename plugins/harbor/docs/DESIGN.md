@@ -16,6 +16,10 @@ lets a project or worktree outlive the work currently running in it.
 **All** and **Ungrouped** are scopes, not groups: they cannot be named,
 reordered, removed, or filled with projects. Ungrouped appears only when groups
 exist and it has a project, so it is never a second All or an empty destination.
+**All** stays visible by default, and `hideAllGroupTabWhenGrouped` optionally
+hides it when organizing by project groups once groups exist and every project
+belongs to a group (`ungroupedCount === 0`), resolving `"__all__"` onto the first
+group tab and bringing **All** back automatically if an ungrouped project appears.
 
 **Features** is a strictly separate top-level scope for multi-repository work.
 Feature folders and Feature-owned worktrees are never mixed into `Projects → All`

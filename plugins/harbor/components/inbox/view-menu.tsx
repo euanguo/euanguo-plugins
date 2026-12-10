@@ -450,15 +450,28 @@ export function ViewMenu({
               ) : null}
 
               {isSidebarSectionVisible(preferences.sidebarSectionLayout, "groupTabs") ? (
-                <QuickSegmentedRow
-                  label="Group tabs"
-                  value={scopeStrip}
-                  options={SCOPE_STRIP_MODES}
-                  labels={SCOPE_STRIP_LABELS}
-                  onChange={(mode) => {
-                    if (validScopeStripMode(mode)) onScopeStripChange(mode);
-                  }}
-                />
+                <>
+                  <QuickSegmentedRow
+                    label="Group tabs"
+                    value={scopeStrip}
+                    options={SCOPE_STRIP_MODES}
+                    labels={SCOPE_STRIP_LABELS}
+                    onChange={(mode) => {
+                      if (validScopeStripMode(mode)) onScopeStripChange(mode);
+                    }}
+                  />
+                  {organizationMode === "project" ? (
+                    <QuickToggleChip
+                      label="Hide All when all grouped"
+                      checked={preferences.hideAllGroupTabWhenGrouped}
+                      onToggle={() =>
+                        onPatchAppearance({
+                          hideAllGroupTabWhenGrouped: !preferences.hideAllGroupTabWhenGrouped,
+                        })
+                      }
+                    />
+                  ) : null}
+                </>
               ) : null}
 
               {!focusMode ? (

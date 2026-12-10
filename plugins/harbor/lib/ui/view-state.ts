@@ -315,19 +315,37 @@ export function withId(
   return present ? [...ids, id] : ids.filter((value) => value !== id);
 }
 
+export interface ResolveGroupScopeOptions {
+  /** Whether `"__all__"` is currently available as a visible scope destination. */
+  readonly allowAll?: boolean;
+  /** Group id to fall back to when `"All"` is hidden. */
+  readonly fallbackGroupId?: string | null;
+}
+
 /**
  * The stored scope, checked against the groups that exist right now.
  *
  * A scope naming a group the user has since deleted would otherwise select an
- * empty tree with no visible cause, so it degrades to "All" instead.
+ * empty tree with no visible cause, so it degrades to `"All"` (or the first
+ * available group when `"All"` is hidden) instead.
  */
 export function resolveGroupScope(
   key: string,
   validGroupIds: ReadonlySet<string>,
+  options?: ResolveGroupScopeOptions,
 ): GroupScope {
   if (key === UNGROUPED_SCOPE_KEY) return { kind: "ungrouped" };
   if (key !== ALL_SCOPE_KEY && validGroupIds.has(key)) {
     return { kind: "group", groupId: key };
+  }
+  const allowAll = options?.allowAll ?? true;
+  const fallbackGroupId = options?.fallbackGroupId ?? null;
+  if (
+    !allowAll &&
+    fallbackGroupId !== null &&
+    validGroupIds.has(fallbackGroupId)
+  ) {
+    return { kind: "group", groupId: fallbackGroupId };
   }
   return { kind: "all" };
 }

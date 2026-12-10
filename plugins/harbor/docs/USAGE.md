@@ -30,8 +30,11 @@ whole name and lets the strip scroll rather than shorten them.
 **Ungrouped** earns its tab: it appears only once groups exist, and only while it
 holds a project, so it is never a second copy of **All** and never a destination
 to an empty list. A project filed out of its last group brings it back, and a
-selection left on it falls back to **All** rather than scoping the tree to
-nothing.
+selection left on it falls back to **All** (or the first group when **All** is
+hidden) rather than scoping the tree to nothing. Turning on **Hide All when all
+grouped** in View options (or **Hide All tab when grouped** in Harbor Studio)
+omits **All** whenever every project belongs to a group; adding or ungrouping a
+project brings **All** and **Ungrouped** right back.
 
 An icon is a **monochrome BB vector icon** (`Folder`, `Settings`, `Home`,
 `Puzzle`, `Layers`, `Workflow`, `Terminal`, etc.) matching the rest of the sidebar.
@@ -794,7 +797,7 @@ the button carries a dot whenever anything is off its default:
   Status.
 - **Group by** — By project *(default)*, By machine *(shown when connected to
   more than one host)*.
-- **Group tabs** — Fit the width *(default)*, Always show names.
+- **Group tabs** — Fit the width *(default)*, Always show names, plus optional **Hide All when all grouped** *(when organizing by project)*.
 - **Group by repository** & **Show untracked worktrees** toggles.
 - **Collapse all** and **Reset view**.
 

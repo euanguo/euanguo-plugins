@@ -101,6 +101,11 @@ export function SidebarPreviewShell({
     effectiveSurface === "projects" &&
     (!isSidebarSectionVisible(layout, "groupTabs") ||
       findSidebarSectionPlacement(layout, "groupTabs").zone === "hidden");
+  const effectivePreviewTab =
+    preferences.hideAllGroupTabWhenGrouped && previewTab === "all" ? "work" : previewTab;
+  const visiblePreviewTabs = preferences.hideAllGroupTabWhenGrouped
+    ? PREVIEW_TABS.filter((tab) => tab.id !== "all")
+    : PREVIEW_TABS;
 
   const renderZoneTokens = (
     zone: "top" | "before" | "after" | "bottom",
@@ -143,8 +148,8 @@ export function SidebarPreviewShell({
         case "pinned": {
           if (effectiveSurface !== "projects" || sidebarMode === "workspaces") return null;
           const items =
-            token.form === "active-group" && previewTab !== "all"
-              ? PINNED_ITEMS.filter((i) => i.group === previewTab)
+            token.form === "active-group" && effectivePreviewTab !== "all"
+              ? PINNED_ITEMS.filter((i) => i.group === effectivePreviewTab)
               : PINNED_ITEMS;
           if (items.length === 0) return null;
           return (
@@ -193,14 +198,14 @@ export function SidebarPreviewShell({
               )}
             >
               <div className="flex min-w-0 items-center gap-0.5 text-2xs">
-                {PREVIEW_TABS.map((tab) => (
+                {visiblePreviewTabs.map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => onPreviewTabChange(tab.id)}
                     className={cn(
                       "inline-flex h-6 items-center gap-1 rounded px-1.5 transition-colors",
-                      previewTab === tab.id
+                      effectivePreviewTab === tab.id
                         ? "bg-sidebar-accent font-medium text-foreground"
                         : "text-muted-foreground hover:text-foreground",
                     )}

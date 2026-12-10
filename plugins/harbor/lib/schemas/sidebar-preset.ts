@@ -67,6 +67,7 @@ export const sidebarPresetAppearanceSchema = z.object({
   worktreeGrouping: z.enum(WORKTREE_GROUPING_OPTIONS),
   showBulkSelectButton: z.boolean(),
   showGroupManageButton: z.boolean(),
+  hideAllGroupTabWhenGrouped: z.boolean().default(false),
   headerWorkspaceTabs: z.enum(HEADER_WORKSPACE_TABS_OPTIONS),
   enableHoverPreview: z.boolean(),
   showGroupHeaders: z.boolean(),

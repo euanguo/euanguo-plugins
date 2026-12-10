@@ -66,6 +66,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "modeSwitcher"), true);
     assert.equal(prefs.showBulkSelectButton, true);
     assert.equal(prefs.showGroupManageButton, true);
+    assert.equal(prefs.hideAllGroupTabWhenGrouped, false);
     assert.equal(prefs.headerWorkspaceTabs, "auto");
     assert.equal(prefs.enableHoverPreview, true);
     assert.equal(prefs.showGroupHeaders, true);
@@ -112,6 +113,7 @@ describe("resolveHarborPreferences", () => {
       worktreeGrouping: "always",
       showBulkSelectButton: false,
       showGroupManageButton: false,
+      hideAllGroupTabWhenGrouped: true,
       headerWorkspaceTabs: "off",
       enableHoverPreview: false,
       showGroupHeaders: false,
@@ -146,6 +148,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(findSidebarRowItemPlacement(prefs.sidebarRowLayout, "status").visible, false);
     assert.equal(prefs.showBulkSelectButton, false);
     assert.equal(prefs.showGroupManageButton, false);
+    assert.equal(prefs.hideAllGroupTabWhenGrouped, true);
     assert.equal(prefs.headerWorkspaceTabs, "off");
     assert.equal(prefs.enableHoverPreview, false);
     assert.equal(prefs.showGroupHeaders, false);

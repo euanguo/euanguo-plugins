@@ -21,6 +21,7 @@ import type {
 } from "../schemas/sidebar.ts";
 import type { GroupIconName } from "./group-icons.ts";
 import type { FamilyStatusKind } from "./family-status.ts";
+import type { OrganizationMode } from "./organization.ts";
 
 export {
   MAX_GROUP_ID_LENGTH,
@@ -120,6 +121,27 @@ export function shouldShowUngroupedTab(
   // Until this view has at least one project, there is nothing for a scope to
   // contain, so no scope tab should imply otherwise.
   return projectCount > 0 && projectGroupCount > 0 && ungroupedProjectCount > 0;
+}
+
+/**
+ * Whether the strip draws its "All" scope tab.
+ *
+ * All stays visible by default. When `hideWhenAllGrouped` is active under
+ * project-group organization and every visible project already belongs to a
+ * group (`ungroupedProjectCount === 0` with `projectGroupCount > 0`), hiding
+ * All avoids a redundant catch-all tab and opens on the first group instead.
+ */
+export function shouldShowAllGroupTab(input: {
+  readonly hideWhenAllGrouped: boolean;
+  readonly organizationMode: OrganizationMode;
+  readonly projectGroupCount: number;
+  readonly ungroupedProjectCount: number;
+  readonly projectCount: number;
+}): boolean {
+  if (!input.hideWhenAllGrouped) return true;
+  if (input.organizationMode !== "project") return true;
+  if (input.projectCount === 0 || input.projectGroupCount === 0) return true;
+  return input.ungroupedProjectCount > 0;
 }
 
 /**

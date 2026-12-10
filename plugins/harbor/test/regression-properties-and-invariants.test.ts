@@ -115,6 +115,7 @@ function alternateAppearanceRecord(rng: () => number): AppearanceValues {
     worktreeGrouping: pick(rng, WORKTREE_GROUPING_OPTIONS.slice(1)),
     showBulkSelectButton: false,
     showGroupManageButton: false,
+    hideAllGroupTabWhenGrouped: true,
     headerWorkspaceTabs: pick(rng, HEADER_WORKSPACE_TABS_OPTIONS.slice(1)),
     enableHoverPreview: false,
     showGroupHeaders: false,

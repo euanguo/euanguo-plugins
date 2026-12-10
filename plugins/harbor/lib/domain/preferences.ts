@@ -226,6 +226,8 @@ export interface HarborPreferences {
   showBulkSelectButton: boolean;
   /** Whether the toolbar Group Manager button is rendered beside Group tabs. */
   showGroupManageButton: boolean;
+  /** Hide the "All" scope tab when organizing by project groups and no ungrouped projects exist. */
+  hideAllGroupTabWhenGrouped: boolean;
   /** When the conversation tab strip appears above thread timelines. */
   headerWorkspaceTabs: HeaderWorkspaceTabsMode;
   /** Whether rich hover preview cards open on project, workspace, and feature rows. */
@@ -425,6 +427,10 @@ export function resolveHarborPreferences(
     ),
     showBulkSelectButton: readBoolean(values?.showBulkSelectButton, true),
     showGroupManageButton: readBoolean(values?.showGroupManageButton, true),
+    hideAllGroupTabWhenGrouped: readBoolean(
+      values?.hideAllGroupTabWhenGrouped,
+      false,
+    ),
     headerWorkspaceTabs: readOption(
       values?.headerWorkspaceTabs,
       HEADER_WORKSPACE_TABS_OPTIONS,

@@ -49,6 +49,18 @@ export function useInboxViewSync(input: {
   const ungroupedTabVisible = groupTabs.some(
     (tab) => tab.scope.kind === "ungrouped",
   );
+  const allTabVisible = groupTabs.some((tab) => tab.scope.kind === "all");
+  const firstGroupTab = groupTabs.find(
+    (
+      tab,
+    ): tab is GroupTab & {
+      readonly scope: { readonly kind: "group"; readonly groupId: string };
+    } => tab.scope.kind === "group",
+  );
+  const fallbackGroupId = firstGroupTab?.scope.groupId ?? null;
+  const fallbackScopeKey = allTabVisible
+    ? ALL_SCOPE_KEY
+    : (fallbackGroupId ?? ALL_SCOPE_KEY);
 
   useEffect(() => {
     if (surface !== "projects") return;
@@ -56,10 +68,16 @@ export function useInboxViewSync(input: {
     if (ungroupedTabVisible) return;
     patchViewStateWith((current) =>
       current.scope === UNGROUPED_SCOPE_KEY
-        ? { ...current, scope: ALL_SCOPE_KEY }
+        ? { ...current, scope: fallbackScopeKey }
         : current,
     );
-  }, [groupScope.kind, patchViewStateWith, surface, ungroupedTabVisible]);
+  }, [
+    fallbackScopeKey,
+    groupScope.kind,
+    patchViewStateWith,
+    surface,
+    ungroupedTabVisible,
+  ]);
 
   useEffect(() => {
     if (activeThreadId === null) return;
@@ -78,7 +96,10 @@ export function useInboxViewSync(input: {
       const scoped =
         ancestors.inFeature ||
         projectInScope(
-          resolveGroupScope(current.scope, validGroupIds),
+          resolveGroupScope(current.scope, validGroupIds, {
+            allowAll: allTabVisible,
+            fallbackGroupId,
+          }),
           groupAssignment,
           validGroupIds,
           ancestors.projectId,
@@ -127,6 +148,8 @@ export function useInboxViewSync(input: {
     });
   }, [
     activeThreadId,
+    allTabVisible,
+    fallbackGroupId,
     featureNodes,
     groupAssignment,
     groups,
