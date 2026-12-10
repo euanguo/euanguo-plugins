@@ -130,9 +130,10 @@ plus `draft_root_path` on `features`):
   conversations reuse the host's single `"Features"` BB project
   (`harbor-features`), never creating a duplicate `"Features"` project for
   `harbor-drafts`.
-- **One-time materialization (`draft` → `materialized`)**: Naming/configuring a
-  draft via `update_info`, adding a writable `worktree`, upgrading a `ref`, or
-  calling `materialize` promotes the feature into `harbor-features/<slug>` —
+- **One-time materialization (`draft` → `materialized`)**: Calling `materialize`
+  (optionally with `name`, `slug`, and branch/ref initialization params),
+  adding a writable `worktree`, or upgrading a `ref` promotes the feature into
+  `harbor-features/<slug>` —
   migrating `AGENTS.md` user notes, user files, and `ref` symlinks, auto-linking
   open draft threads via `feature_thread_links` (preserving single-root
   `featureForPath` identity), and removing the old directory and empty draft
@@ -141,8 +142,8 @@ plus `draft_root_path` on `features`):
   move or finish, then removing both the stub and orphaned draft environment via
   `cleanupRetiredDraftRoots` on thread activity/deletion, `syncContextFiles`, or
   `remove`).
-- **Post-materialization decoupling**: Once `materialized`, `rename` /
-  `update_info` updates `name` and `slug` (and replaces `<old-slug>.code-workspace`)
+- **Post-materialization decoupling**: Once `materialized`, `rename` updates
+  `name` and optional `slug` (and replaces `<old-slug>.code-workspace`)
   while keeping `rootPath` fixed so live worktree git metadata stays intact.
 
 Inside the **Features** surface, Feature rows represent the orchestrator root
@@ -262,10 +263,14 @@ defaulting to **`read-only`**:
   `harbor_feature_git_status` inside feature folders, adopted worktrees, or
   linked threads) with compact sidebar context kept under 1,000 tokens.
 - **`full`**: enables all 10 consolidated Harbor tools, adding
-  `harbor_feature_meta`, `harbor_feature_repos`, `harbor_feature_lifecycle`
-  (including `link_thread` / `unlink_thread`), `harbor_sidebar_organize`,
-  `harbor_thread_spawn` (inheriting per-feature dispatch defaults and optional
-  brief prelude), and `harbor_admin_delete`.
+  `harbor_feature_meta` (`brief`, `decide`, `link`), `harbor_feature_repos`,
+  `harbor_feature_lifecycle` (supporting single or batch `feature_ids`,
+  including `finish` / `park` / `unpark` / `reopen` / `delete` /
+  `link_thread` / `unlink_thread`), `harbor_sidebar_organize` (single and
+  batch organization with name-or-ID target resolution), `harbor_thread_spawn`
+  (single or `spawns` fan-out inheriting per-feature dispatch defaults and
+  optional brief prelude), and `harbor_admin_delete` (including batch
+  `worktree_remove` backed by `batchSurvey`/`batchRemove` and `preview_token`).
 
 A single canonical table (`lib/domain/agent-access.ts`) drives tool visibility
 in `bb.agents.configure`, runtime execution gating in `registerTool`, and the

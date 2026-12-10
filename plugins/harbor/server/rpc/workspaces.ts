@@ -159,7 +159,12 @@ export function workspaceHandlers(
     },
 
     async renameEnvironment({ environmentId, name }) {
-      return { name: await harborAgentActions.setWorkspaceAlias(environmentId, name) };
+      const outcome = await harborAgentActions.setWorkspaceAliases([
+        { environmentId, alias: name },
+      ]);
+      const failure = outcome.failed[0];
+      if (failure !== undefined) throw new Error(failure.message);
+      return { name: outcome.updated[0]?.alias ?? null };
     },
 
     async spawnThread({ request }) {

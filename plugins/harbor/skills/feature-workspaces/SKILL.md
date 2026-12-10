@@ -77,16 +77,16 @@ branches or a final `harbor-features/<slug>` directory). When the user clarifies
 requirements and asks to **initialize or update the Feature Brief**:
 
 1. Gather or propose the concise updates: final feature `name` (and optional
-   `slug`), requirement `goal` / `acceptance` brief, reference link (`ref_url` /
+   `slug`), requirement `goal` / `acceptance` brief, reference link (`url` /
    `ref_id`), and semantic branch name(s). Confirm destructive/branch changes
    cleanly first when appropriate.
-2. Call `harbor_feature_lifecycle` with `action: "update_info"` (or
-   `action: "materialize"` when only promoting the draft directory) to
-   materialize `harbor-drafts/<id>` → `harbor-features/<slug>`, migrate notes
-   and `ref` symlinks, auto-link active draft threads, save the brief/links, and
-   upgrade `ref` links into writable worktrees (`initialize_refs: true` or
-   `repo_branches`).
-3. If `update_info` or `materialize` reports that the feature folder moved from
+2. Save the brief/links via `harbor_feature_meta` (`action: "brief"` /
+   `"link"`), then call `harbor_feature_lifecycle` with `action: "materialize"`
+   (passing `name`, `slug`, and optional `branch` / `repo_branches` /
+   `initialize_refs: true`) to move `harbor-drafts/<id>` →
+   `harbor-features/<slug>`, migrate notes and `ref` symlinks, auto-link active
+   draft threads, and initialize writable worktrees.
+3. If `materialize` reports that the feature folder moved from
    `harbor-drafts/<id>` to `harbor-features/<slug>` while this thread is running
    in the old draft directory, call `update_environment_directory` with the new
    `rootPath` and end the turn so the next turn runs inside the materialized
@@ -102,11 +102,11 @@ You can also perform single-repository operations via `harbor_feature_repos`:
 
 ## Changing the feature
 
-Tools taking an `environment_id` or `feature_id` want an id from
-`harbor_sidebar_map` or `harbor_feature_list`, not a name two projects might share.
+Tools accepting `feature_id` (or batch `feature_ids` up to 20), `project_id`,
+`group_id`, or `environment_id` resolve both exact IDs and unique names/slugs/aliases.
 Inside a feature folder, omit `feature_id` — the tool finds the feature from
-this thread's path. Only mutate feature state when the user asks, and remember
-that write tools require **Agent Access** set to **Full control**.
+this thread's location. Only mutate state when the user asks, and remember that
+write tools require **Agent Access** set to **Full control**.
 
 ### Bring a repository in
 
@@ -137,12 +137,13 @@ the user asks. Removing a member takes two calls:
 Its branch is kept. Removing a dirty worktree refuses unless `force: true` is
 explicitly agreed to by the user.
 
-### Create, rename, park, promote, adopt, reopen, delete
+### Create, rename, finish, park, promote, adopt, reopen, delete
 
-Use `harbor_feature_lifecycle` (`action`):
+Use `harbor_feature_lifecycle` (`action`), supporting single `feature_id` or batch `feature_ids` (up to 20) on `finish`, `park`, `unpark`, `reopen`, and `delete`:
 
 - `create`: `name`, optional `repositories`.
-- `rename`: `name` (changes the display name; folder slug and branches stay).
+- `rename`: `name` (and/or `slug`).
+- `finish`: archive finished features concurrently (removes worktrees and archives threads while keeping branches and feature folder); takes two calls (`acknowledged: false` preview issuing a `preview_token`, then `acknowledged: true`).
 - `park` / `unpark`: park a waiting feature (`reason`, `note`, `wake_at`,
   `wake_on_activity`) without deleting worktrees or archiving threads, or wake it.
 - `promote`: turn an existing single-repo workspace into a multi-repo feature
@@ -150,15 +151,12 @@ Use `harbor_feature_lifecycle` (`action`):
 - `adopt`: file an outside worktree under `feature_id`, or pass
   `feature_id: null` to release it (a worktree physically inside the feature
   folder belongs to it by path).
-- `link_thread` / `unlink_thread`: associate an existing external thread with a
-  feature (`feature_id`, `thread_id`) without moving its project ownership, or
-  remove the link (`thread_id`).
-- `reopen`: return a finished feature to Active (re-add repositories with
+- `link_thread` / `unlink_thread`: associate external thread(s) (`thread_id` or batch `thread_ids`) with a feature without moving project ownership.
+- `reopen`: return finished feature(s) to Active (re-add repositories with
   `harbor_feature_repos` before resuming code work).
 - `delete`: takes two calls. Call first with `acknowledged: false` (default) to
-  preview what will be removed, show the user, then call again with
-  `acknowledged: true`. `delete_branches: true` also removes branches created by
-  Harbor; pre-existing branches survive.
+  inspect active threads/worktrees and obtain `preview_token`, show the user,
+  then call again with `acknowledged: true` (and `preview_token`). `delete_branches: true` also removes branches created by Harbor; pre-existing branches survive.
 
 ## When a call is refused
 

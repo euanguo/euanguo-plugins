@@ -265,6 +265,10 @@ function spyService(): { service: ProjectService; calls: string[] } {
       record("renameProject");
       return name;
     },
+    async renameProjects(items) {
+      record("renameProjects");
+      return { renamed: items.map((item) => ({ id: item.projectId, name: item.name })), failed: [] };
+    },
     async removeProject() {
       record("removeProject");
       return true;
@@ -273,17 +277,41 @@ function spyService(): { service: ProjectService; calls: string[] } {
       record("createGroup");
       return { id: "grp_new", name, icon: canonicalGroupIcon(icon), position: 0 };
     },
+    async createGroups(items) {
+      record("createGroups");
+      return {
+        created: items.map((item, idx) => ({
+          id: `grp_new_${idx}`,
+          name: item.name,
+          icon: canonicalGroupIcon(item.icon),
+          position: idx,
+        })),
+        failed: [],
+      };
+    },
     async renameGroup() {
       record("renameGroup");
       return true;
+    },
+    async renameGroups(items) {
+      record("renameGroups");
+      return { succeeded: items.map((item) => item.groupId), failed: [] };
     },
     async deleteGroup() {
       record("deleteGroup");
       return true;
     },
+    async deleteGroups(groupIds) {
+      record("deleteGroups");
+      return { deleted: [...groupIds], notFound: [] };
+    },
     async assignProjectToGroup() {
       record("assignProjectToGroup");
       return true;
+    },
+    async assignProjectsToGroups(items) {
+      record("assignProjectsToGroups");
+      return { succeeded: items.map((item) => item.projectId), failed: [] };
     },
   };
   return { service, calls };

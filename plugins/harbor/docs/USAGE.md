@@ -279,10 +279,12 @@ Every destructive action in `full` mode stays guarded:
 
 - `harbor_feature_meta` (`action: "decide"`) always records a **draft**; only
   the human can confirm it inside **Feature Hub → Brief**.
-- `harbor_admin_delete`, `harbor_feature_lifecycle` (`action: "delete"`), and
-  `harbor_feature_repos` (`action: "remove"`) refuse on the first call,
-  previewing exact affected items, and act only when a follow-up call passes
-  `acknowledged: true` (`project_delete` also requires exact `expected_name`).
+- `harbor_admin_delete`, `harbor_feature_lifecycle` (`action: "finish"` or
+  `"delete"`), and `harbor_feature_repos` (`action: "remove"`) refuse on the
+  first call, run real surveys and issue an expiring `preview_token`, and act
+  only when a follow-up call passes `acknowledged: true` (`project_delete` also
+  requires exact `expected_name`). All batch tools support name-or-ID target
+  resolution with partial-success reporting and coalesced refreshes.
 - Manual list ordering is never exposed to agents, so ordering requires no
   conflict-resolution protocol.
 

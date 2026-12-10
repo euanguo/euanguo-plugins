@@ -74,15 +74,7 @@ export function createSidebarIndexService(input: {
   const { bb, groups, repoFacts, index, featureStore, featureMembers } = input;
   const danglingByEnvironmentId = new Map<string, boolean>();
 
-  const readWorkspaceDescriptors = async (): Promise<{
-    environments: Readonly<
-      Record<string, WorkspaceEnvironmentDescriptor>
-    >;
-    projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
-    hosts: Readonly<Record<string, WorkspaceHostDescriptor>>;
-    localHostId: string | null;
-    truncated: boolean;
-  }> => {
+  const loadWorkspaceDescriptors = async () => {
     const [environments, projects, rawHosts] = await Promise.all([
       // One past the cap, so "exactly at the cap" is not reported as a
       // truncation. The extra row is dropped below.
@@ -142,13 +134,26 @@ export function createSidebarIndexService(input: {
       };
     }
     return {
-      environments: environmentDescriptors,
-      projects: projectDescriptors,
-      hosts,
-      localHostId,
-      truncated: environments.length > WORKSPACE_PATH_LIMIT,
+      descriptors: {
+        environments: environmentDescriptors,
+        projects: projectDescriptors,
+        hosts,
+        localHostId,
+        truncated: environments.length > WORKSPACE_PATH_LIMIT,
+      },
+      rawProjects: projects,
     };
   };
+
+  const readWorkspaceDescriptors = async (): Promise<{
+    environments: Readonly<
+      Record<string, WorkspaceEnvironmentDescriptor>
+    >;
+    projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+    hosts: Readonly<Record<string, WorkspaceHostDescriptor>>;
+    localHostId: string | null;
+    truncated: boolean;
+  }> => (await loadWorkspaceDescriptors()).descriptors;
 
 function detectLocalHostId(
   rawHosts: readonly {
@@ -174,10 +179,15 @@ function detectLocalHostId(
   return null;
 }
 
-  const refresh = async (): Promise<SidebarIndex | null> => {
+  let inFlightRefresh: Promise<SidebarIndex | null> | null = null;
+  let queuedRefresh: Promise<SidebarIndex | null> | null = null;
+
+  const runRefresh = async (): Promise<SidebarIndex | null> => {
     try {
-      const { environments, projects, truncated } =
-        await readWorkspaceDescriptors();
+      const {
+        descriptors: { environments, projects, truncated },
+        rawProjects: list,
+      } = await loadWorkspaceDescriptors();
       const workspaceTargets = deduplicateTargets([
         ...Object.values(environments).flatMap((environment) =>
           environment.path === null
@@ -336,7 +346,6 @@ function detectLocalHostId(
           message: diagnostic.message,
         };
       });
-      const list = await bb.sdk.projects.list({});
       const featureProjectIds =
         featureStore === undefined
           ? []
@@ -376,6 +385,34 @@ function detectLocalHostId(
       );
       return index.read();
     }
+  };
+
+  const startRefresh = (): Promise<SidebarIndex | null> => {
+    const active = runRefresh().finally(() => {
+      if (inFlightRefresh === active) inFlightRefresh = null;
+    });
+    inFlightRefresh = active;
+    return active;
+  };
+
+  /**
+   * Single-flight index refresh: concurrent callers share the active host probe,
+   * and writes during a scan coalesce into at most one queued follow-up pass.
+   */
+  const refresh = (options?: {
+    readonly afterWrite?: boolean;
+  }): Promise<SidebarIndex | null> => {
+    if (inFlightRefresh === null) return startRefresh();
+    if (options?.afterWrite !== true) return inFlightRefresh;
+    if (queuedRefresh === null) {
+      queuedRefresh = inFlightRefresh
+        .catch(() => undefined)
+        .then(() => {
+          queuedRefresh = null;
+          return inFlightRefresh ?? startRefresh();
+        });
+    }
+    return queuedRefresh;
   };
 
   const prime = async (attempts: number, signal?: AbortSignal): Promise<void> => {

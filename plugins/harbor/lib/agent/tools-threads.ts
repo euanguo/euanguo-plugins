@@ -1,8 +1,8 @@
 /**
  * Thread tidying action executor used by `harbor_sidebar_organize`.
  *
- * Keeps settle, snooze, pin, and rename behind one consolidated sidebar/thread
- * organization tool without inflating the registered tool count.
+ * Executes settle, snooze, pin, and rename via Harbor's batch actions so
+ * multi-thread cleanups run concurrently with coalesced sidebar publishes.
  */
 
 import type { AgentToolDeps } from "./actions.ts";
@@ -18,6 +18,7 @@ export interface ThreadOrganizeInput {
   readonly action: ThreadOrganizeAction;
   readonly thread_id?: string;
   readonly thread_ids?: readonly string[];
+  readonly renames?: readonly { readonly id: string; readonly name: string }[];
   readonly settled: boolean;
   readonly until?: string | null;
   readonly pinned: boolean;
@@ -29,14 +30,14 @@ const targetIds = (
   callerId: string,
 ): readonly string[] => threadIds ?? [callerId];
 
-function report(
-  threadIds: readonly string[],
-  outcome: (threadId: string) => string | null,
+function formatBatchReport(
+  targets: readonly string[],
+  failures: ReadonlyMap<string, string>,
 ): string {
-  return threadIds
+  return targets
     .map((threadId) => {
-      const failure = outcome(threadId);
-      return failure === null ? `- ${threadId}: done` : `- ${threadId}: ${failure}`;
+      const failure = failures.get(threadId);
+      return failure === undefined ? `- ${threadId}: done` : `- ${threadId}: ${failure}`;
     })
     .join("\n");
 }
@@ -49,12 +50,9 @@ export async function executeThreadOrganizeAction(
   switch (input.action) {
     case "thread_settle": {
       const targets = targetIds(input.thread_ids, callerThreadId);
-      const failures = new Map<string, string>();
-      for (const threadId of targets) {
-        const result = await deps.actions.settleThread(threadId, input.settled);
-        if (!result.ok) failures.set(threadId, result.message ?? "bb refused.");
-      }
-      return report(targets, (threadId) => failures.get(threadId) ?? null);
+      const outcome = await deps.actions.settleThreads(targets, input.settled);
+      const failures = new Map(outcome.failed.map((f) => [f.threadId, f.message]));
+      return formatBatchReport(targets, failures);
     }
 
     case "thread_snooze": {
@@ -73,35 +71,44 @@ export async function executeThreadOrganizeAction(
         }
         snoozedUntil = parsed;
       }
-      const failures = new Map<string, string>();
-      for (const threadId of targets) {
-        const result = await deps.actions.snoozeThread(threadId, snoozedUntil);
-        if (!result.ok) failures.set(threadId, result.message ?? "bb refused.");
-      }
-      return report(targets, (threadId) => failures.get(threadId) ?? null);
+      const outcome = await deps.actions.snoozeThreads(targets, snoozedUntil);
+      const failures = new Map(outcome.failed.map((f) => [f.threadId, f.message]));
+      return formatBatchReport(targets, failures);
     }
 
     case "thread_pin": {
       const targets = targetIds(input.thread_ids, callerThreadId);
-      const failures = new Map<string, string>();
-      for (const threadId of targets) {
-        if (!(await deps.actions.setThreadPinned(threadId, input.pinned))) {
-          failures.set(threadId, "bb refused.");
-        }
-      }
-      return report(targets, (threadId) => failures.get(threadId) ?? null);
+      const outcome = await deps.actions.setThreadsPinned(targets, input.pinned);
+      const failures = new Map(outcome.failed.map((f) => [f.threadId, f.message]));
+      return formatBatchReport(targets, failures);
     }
 
     case "thread_rename": {
+      if (input.renames !== undefined && input.renames.length > 0) {
+        const items: { threadId: string; title: string }[] = [];
+        for (const entry of input.renames) {
+          const trimmed = entry.name.trim();
+          if (trimmed.length === 0) {
+            return `Blank title for thread ${entry.id}. Each entry in renames needs a non-empty name.`;
+          }
+          items.push({ threadId: entry.id, title: trimmed });
+        }
+        const outcome = await deps.actions.renameThreads(items);
+        const failures = new Map(outcome.failed.map((f) => [f.threadId, f.message]));
+        return formatBatchReport(
+          items.map((item) => item.threadId),
+          failures,
+        );
+      }
       const trimmed = input.title?.trim() ?? "";
       if (trimmed.length === 0) {
-        return "title is required for thread_rename.";
+        return "title (or renames) is required for thread_rename.";
       }
       const target = input.thread_id ?? callerThreadId;
-      const renamed = await deps.actions.renameThread(target, trimmed);
-      return renamed
+      const outcome = await deps.actions.renameThreads([{ threadId: target, title: trimmed }]);
+      return outcome.failed.length === 0
         ? `Renamed ${target} to ${quoteName(trimmed)}.`
-        : `bb would not rename ${target}. The thread may be gone, or the title refused.`;
+        : `bb would not rename ${target}: ${outcome.failed[0]?.message ?? "The thread may be gone, or the title refused."}`;
     }
 
     default: {

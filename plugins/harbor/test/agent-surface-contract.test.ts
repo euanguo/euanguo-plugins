@@ -32,11 +32,14 @@ function registeredTools(tier: AgentAccessTier = "full") {
     index: () => null,
     refreshIndex: async () => undefined,
     actions: {
-      renameProject: async () => "New name",
-      settleThread: async () => ({ ok: true, message: null }),
-      snoozeThread: async () => ({ ok: true, message: null }),
-      setThreadPinned: async () => true,
-      renameThread: async () => true,
+      renameProjects: async (items) => ({
+        renamed: items.map((i) => ({ id: i.projectId, name: i.name })),
+        failed: [],
+      }),
+      settleThreads: async (threadIds) => ({ succeeded: [...threadIds], failed: [] }),
+      snoozeThreads: async (threadIds) => ({ succeeded: [...threadIds], failed: [] }),
+      setThreadsPinned: async (threadIds) => ({ succeeded: [...threadIds], failed: [] }),
+      renameThreads: async (items) => ({ renamed: items.map((i) => i.threadId), failed: [] }),
       deleteThreads: async () => ({
         preview: {
           token: null,
@@ -50,20 +53,17 @@ function registeredTools(tier: AgentAccessTier = "full") {
         result: null,
       }),
       removeProject: async () => true,
-      deleteGroup: async () => true,
-      removeWorkspace: async () => ({
-        ok: true,
-        code: null,
-        archivedThreads: true,
-        environmentRemoved: true,
-        directory: "removed" as const,
-        message: null,
-      }),
+      deleteGroups: async (groupIds) => ({ deleted: [...groupIds], notFound: [] }),
+      surveyWorktrees: async () => ({ items: [], previewToken: null }),
+      removeWorktrees: async () => ({ items: [], removedCount: 0, skippedCount: 0, failedCount: 0 }),
       spawnThread: async () => "thr_new",
-      assignProjectToGroup: async () => true,
-      createGroup: async () => null,
-      renameGroup: async () => true,
-      setWorkspaceAlias: async () => null,
+      assignProjectsToGroups: async (items) => ({
+        succeeded: items.map((i) => i.projectId),
+        failed: [],
+      }),
+      createGroups: async () => ({ created: [], failed: [] }),
+      renameGroups: async (items) => ({ succeeded: items.map((i) => i.groupId), failed: [] }),
+      setWorkspaceAliases: async () => ({ updated: [], failed: [] }),
     },
   };
   registerReadTools(registry, deps);
@@ -74,8 +74,7 @@ function registeredTools(tier: AgentAccessTier = "full") {
     features: () => [],
     membersOf: () => [],
     refLinks: () => [],
-    threadPath: async () => null,
-    threadEnvironmentId: async () => null,
+    threadLocation: async () => ({ path: null, environmentId: null }),
     projects: async () => [],
     refresh: async () => undefined,
     create: async () => {
@@ -131,7 +130,7 @@ function registeredTools(tier: AgentAccessTier = "full") {
   registerFeatureCockpitTools(registry, featurePort);
   registerSpawnTool(registry, {
     locate: () => null,
-    threadPath: async () => null,
+    threadLocation: async () => ({ path: null, environmentId: null }),
     environment: async () => null,
     homeProject: async () => null,
     resolveProject: async () => null,
@@ -218,7 +217,10 @@ describe("starting a thread inside a feature", () => {
           members: [],
           inRoot: true,
         }),
-        threadPath: async () => "/Users/example/harbor-features/ai-voice",
+        threadLocation: async () => ({
+          path: "/Users/example/harbor-features/ai-voice",
+          environmentId: null,
+        }),
         environment: async () => null,
         homeProject: async (containerPath) => {
           homeProjectCalls.push(containerPath);

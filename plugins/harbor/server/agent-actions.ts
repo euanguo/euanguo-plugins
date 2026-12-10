@@ -1,25 +1,28 @@
 /**
  * The writes Harbor offers an agent, built once for the server.
  *
- * Each method here is the same operation the sidebar's own row menu performs,
- * through the same store or service — that is the point of the seam. A second
- * implementation would be a second place for the publish to be forgotten, and
- * the symptom is the one thing a user will not forgive: a sidebar that changes
- * without being asked, or a click that appears to do nothing.
- *
- * It lives beside the entry point rather than inside it so the entry point
- * stays a list of what is wired, and so the rules below — publish, refresh the
- * index, answer with what actually happened — are read in one place.
+ * Each method shares the underlying service used by RPC handlers, batches SDK
+ * calls with bounded concurrency, and coalesces publishes and index refreshes.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import type { HarborAgentActions, SpawnThreadInput } from "../lib/agent/actions.ts";
+import { createPreviewTokenStore } from "../lib/agent/preview-tokens.ts";
+import type { BulkDeletePreview } from "../lib/domain/bulk-delete.ts";
+import { mapConcurrent } from "../lib/domain/concurrent.ts";
+import type { BatchWorktreeSurveyItem } from "../lib/domain/worktree-removal.ts";
 import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 import type { createBulkDeleteService } from "./bulk-delete-service.ts";
 import type { createLifecycleService } from "./lifecycle-service.ts";
-import type { createWorktreeRemovalService } from "./worktree-removal-service.ts";
 import type { ProjectService } from "./project-service.ts";
+import type { createWorktreeRemovalService } from "./worktree-removal-service.ts";
+
+interface WorktreePreviewPayload {
+  readonly environmentIds: readonly string[];
+  readonly digestsByEnvId: Readonly<Record<string, string>>;
+  readonly items: readonly BatchWorktreeSurveyItem[];
+}
 
 export function createHarborAgentActions(input: {
   readonly bb: BbPluginApi;
@@ -28,115 +31,238 @@ export function createHarborAgentActions(input: {
   readonly bulkDelete: ReturnType<typeof createBulkDeleteService>;
   readonly removal: ReturnType<typeof createWorktreeRemovalService>;
   /** Recompute the index after a write, so the next read is not stale. */
-  readonly refreshIndex: () => Promise<unknown>;
+  readonly refreshIndex: (options?: { readonly afterWrite?: boolean }) => Promise<unknown>;
 }): HarborAgentActions {
   const { bb, projects, lifecycle, bulkDelete, removal, refreshIndex } = input;
+  const worktreePreviewTokens = createPreviewTokenStore<WorktreePreviewPayload>();
 
   return {
-    async deleteThreads({ threadIds, protectedThreadId, acknowledged }) {
-      const preview = await bulkDelete.preview(threadIds, protectedThreadId);
-      if (preview.token === null || !acknowledged) return { preview, result: null };
-      return { preview, result: await bulkDelete.confirm(preview.token) };
+    async deleteThreads({ threadIds, protectedThreadId, acknowledged, previewToken }) {
+      if (!acknowledged) {
+        const preview = await bulkDelete.preview(threadIds ?? [], protectedThreadId);
+        if (preview.token !== null) {
+          // Store under the exact token returned by bulkDelete so the agent echoes one token.
+          threadPreviewTokenAliases.set(preview.token, {
+            preview,
+            expiresAt: preview.expiresAt ?? Date.now() + 5 * 60_000,
+          });
+        }
+        return { preview, result: null };
+      }
+
+      if (previewToken !== undefined && previewToken.trim().length > 0) {
+        const cached = takeThreadPreviewAlias(previewToken.trim());
+        if (cached === null) {
+          throw new Error(
+            "Thread delete preview_token is invalid or expired. Run action \"thread_delete\" with acknowledged: false first.",
+          );
+        }
+        const result = await bulkDelete.confirm(previewToken.trim());
+        if (result.deleted.length > 0) await refreshIndex({ afterWrite: true });
+        return { preview: cached.preview, result };
+      }
+
+      const preview = await bulkDelete.preview(threadIds ?? [], protectedThreadId);
+      if (preview.token === null) return { preview, result: null };
+      const result = await bulkDelete.confirm(preview.token);
+      if (result.deleted.length > 0) await refreshIndex({ afterWrite: true });
+      return { preview, result };
     },
 
     async removeProject(projectId, expectedName) {
       return projects.removeProject(projectId, expectedName);
     },
 
-    async deleteGroup(groupId) {
-      return projects.deleteGroup(groupId);
+    async deleteGroups(groupIds) {
+      return projects.deleteGroups(groupIds);
     },
 
-    async removeWorkspace({ environmentId, deleteDirectory, acknowledged }) {
-      // The agent reads the same survey the dialog reads, then sends that
-      // digest back: an agent that inspected a clean directory cannot delete
-      // one that gained files while its request was in flight.
-      const { digest } = await removal.inspect(environmentId);
-      const outcome = await removal.remove({
-        environmentId,
+    async surveyWorktrees(environmentIds) {
+      const uniqueIds = [...new Set(environmentIds)];
+      const { items } = await removal.batchSurvey(uniqueIds);
+      const digestsByEnvId: Record<string, string> = {};
+      for (const item of items) {
+        if (item.digest !== null) digestsByEnvId[item.environmentId] = item.digest;
+      }
+      const hasSurvivableTarget = items.some((item) => item.ok);
+      const previewToken = hasSurvivableTarget
+        ? worktreePreviewTokens.issue({
+            environmentIds: items.map((item) => item.environmentId),
+            digestsByEnvId,
+            items,
+          }).token
+        : null;
+      return { items, previewToken };
+    },
+
+    async removeWorktrees({ environmentIds, deleteDirectory, force = false, acknowledged, previewToken }) {
+      if (!acknowledged) {
+        throw new Error("worktree_remove requires acknowledged: true to execute removals.");
+      }
+
+      let targetIds = environmentIds ? [...new Set(environmentIds)] : [];
+      let expectedDigests: Record<string, string> | undefined;
+
+      if (previewToken !== undefined && previewToken.trim().length > 0) {
+        const cached = worktreePreviewTokens.consume(previewToken.trim());
+        if (cached === null) {
+          throw new Error(
+            "Worktree preview_token is invalid or expired. Run action \"worktree_remove\" with acknowledged: false first.",
+          );
+        }
+        if (targetIds.length === 0) {
+          targetIds = [...cached.environmentIds];
+        }
+        expectedDigests = {};
+        for (const id of targetIds) {
+          const digest = cached.digestsByEnvId[id];
+          if (digest !== undefined) expectedDigests[id] = digest;
+        }
+      }
+
+      const outcome = await removal.batchRemove({
+        environmentIds: targetIds,
         deleteDirectory,
-        acknowledged,
-        expectedDigest: digest,
+        force,
+        ...(expectedDigests === undefined ? {} : { expectedDigests }),
       });
-      if (outcome.ok) void refreshIndex();
+      if (outcome.removedCount > 0) await refreshIndex({ afterWrite: true });
       return outcome;
     },
 
-    async spawnThread(input: SpawnThreadInput) {
+    async spawnThread(spawnInput: SpawnThreadInput) {
       const spawned = await bb.sdk.threads.spawn({
-        projectId: input.projectId,
-        prompt: input.prompt,
+        projectId: spawnInput.projectId,
+        prompt: spawnInput.prompt,
         origin: "plugin",
-        ...(input.title === undefined ? {} : { title: input.title }),
-        ...(input.parentThreadId === undefined
+        ...(spawnInput.title === undefined ? {} : { title: spawnInput.title }),
+        ...(spawnInput.parentThreadId === undefined
           ? {}
-          : { parentThreadId: input.parentThreadId }),
-        ...(input.environment === undefined ? {} : { environment: input.environment }),
-        ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
-        ...(input.model === undefined ? {} : { model: input.model }),
-        ...(input.reasoningLevel === undefined
+          : { parentThreadId: spawnInput.parentThreadId }),
+        ...(spawnInput.environment === undefined ? {} : { environment: spawnInput.environment }),
+        ...(spawnInput.providerId === undefined ? {} : { providerId: spawnInput.providerId }),
+        ...(spawnInput.model === undefined ? {} : { model: spawnInput.model }),
+        ...(spawnInput.reasoningLevel === undefined
           ? {}
-          : { reasoningLevel: input.reasoningLevel }),
+          : { reasoningLevel: spawnInput.reasoningLevel }),
       } as Parameters<typeof bb.sdk.threads.spawn>[0]);
       return spawned.id ?? null;
     },
 
-    async renameProject(projectId, name) {
-      return projects.renameProject(projectId, name);
+    async renameProjects(items) {
+      return projects.renameProjects(items);
     },
 
-    async settleThread(threadId, settled) {
-      if (settled) {
-        const result = await lifecycle.settleThread(threadId);
-        return { ok: result.ok, message: null };
+    async settleThreads(threadIds, settled) {
+      return lifecycle.batchSettle(threadIds, settled);
+    },
+
+    async snoozeThreads(threadIds, snoozedUntil) {
+      return lifecycle.batchSnooze(threadIds, snoozedUntil);
+    },
+
+    async setThreadsPinned(threadIds, pinned) {
+      const uniqueIds = [...new Set(threadIds)];
+      const outcomes = await mapConcurrent(uniqueIds, 4, async (threadId) => {
+        try {
+          await (pinned ? bb.sdk.threads.pin({ threadId }) : bb.sdk.threads.unpin({ threadId }));
+          return { threadId, ok: true as const };
+        } catch (error) {
+          return {
+            threadId,
+            ok: false as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      });
+      const succeeded: string[] = [];
+      const failed: { threadId: string; message: string }[] = [];
+      for (const item of outcomes) {
+        if (item.ok) succeeded.push(item.threadId);
+        else failed.push({ threadId: item.threadId, message: item.message });
       }
-      return lifecycle.unsettleThread(threadId);
+      return { succeeded, failed };
     },
 
-    async snoozeThread(threadId, snoozedUntil) {
-      return lifecycle.snoozeThread(threadId, snoozedUntil);
-    },
-
-    async setThreadPinned(threadId, pinned) {
-      try {
-        await (pinned
-          ? bb.sdk.threads.pin({ threadId })
-          : bb.sdk.threads.unpin({ threadId }));
-        return true;
-      } catch {
-        return false;
+    async renameThreads(items) {
+      const deduped = new Map<string, string>();
+      for (const item of items) deduped.set(item.threadId, item.title);
+      const outcomes = await mapConcurrent([...deduped.entries()], 4, async ([threadId, title]) => {
+        try {
+          await bb.sdk.threads.update({ threadId, title });
+          return { threadId, ok: true as const };
+        } catch (error) {
+          return {
+            threadId,
+            ok: false as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      });
+      const renamed: string[] = [];
+      const failed: { threadId: string; message: string }[] = [];
+      for (const item of outcomes) {
+        if (item.ok) renamed.push(item.threadId);
+        else failed.push({ threadId: item.threadId, message: item.message });
       }
+      return { renamed, failed };
     },
 
-    async renameThread(threadId, title) {
-      try {
-        await bb.sdk.threads.update({ threadId, title });
-        return true;
-      } catch {
-        return false;
+    async assignProjectsToGroups(assignments) {
+      return projects.assignProjectsToGroups(assignments);
+    },
+
+    async createGroups(items) {
+      return projects.createGroups(items);
+    },
+
+    async renameGroups(items) {
+      return projects.renameGroups(items);
+    },
+
+    async setWorkspaceAliases(items) {
+      const deduped = new Map<string, string | null>();
+      for (const item of items) deduped.set(item.environmentId, item.alias);
+      const outcomes = await mapConcurrent([...deduped.entries()], 4, async ([environmentId, alias]) => {
+        try {
+          const environment = await bb.sdk.environments.update({ environmentId, name: alias });
+          return { environmentId, alias: environment.name, ok: true as const };
+        } catch (error) {
+          return {
+            environmentId,
+            ok: false as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      });
+      const updated: { environmentId: string; alias: string | null }[] = [];
+      const failed: { id: string; message: string }[] = [];
+      for (const item of outcomes) {
+        if (item.ok) updated.push({ environmentId: item.environmentId, alias: item.alias });
+        else failed.push({ id: item.environmentId, message: item.message });
       }
-    },
-
-    async assignProjectToGroup(projectId, groupId) {
-      return projects.assignProjectToGroup(projectId, groupId);
-    },
-
-    async createGroup(name, icon) {
-      return projects.createGroup(name, icon);
-    },
-
-    async renameGroup(groupId, name, icon) {
-      return projects.renameGroup(groupId, name, icon);
-    },
-
-    async setWorkspaceAlias(environmentId, alias) {
-      // Routed through the environment area, which is where bb keeps a
-      // worktree's display name. The publish is what makes every sidebar row
-      // for that worktree pick the new name up.
-      const environment = await bb.sdk.environments.update({ environmentId, name: alias });
-      bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["groups"] });
-      void refreshIndex();
-      return environment.name;
+      if (updated.length > 0) {
+        bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["groups"] });
+        bb.rpc?.experimental_invalidate?.(["groups"]);
+        await refreshIndex({ afterWrite: true });
+      }
+      return { updated, failed };
     },
   };
+}
+
+const threadPreviewTokenAliases = new Map<
+  string,
+  { readonly preview: BulkDeletePreview; readonly expiresAt: number }
+>();
+
+function takeThreadPreviewAlias(token: string) {
+  const now = Date.now();
+  for (const [key, entry] of threadPreviewTokenAliases) {
+    if (entry.expiresAt <= now) threadPreviewTokenAliases.delete(key);
+  }
+  const found = threadPreviewTokenAliases.get(token);
+  if (found === undefined) return null;
+  threadPreviewTokenAliases.delete(token);
+  return found;
 }

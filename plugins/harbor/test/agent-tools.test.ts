@@ -148,36 +148,140 @@ function depsWith(overrides: Partial<HarborAgentActions> = {}): {
         result: null,
       }),
     removeProject: overrides.removeProject ?? record("remove-project", true),
-    deleteGroup: overrides.deleteGroup ?? record("delete-group", true),
-    removeWorkspace:
-      overrides.removeWorkspace ??
-      record("remove-workspace", {
-        ok: true,
-        code: null,
-        archivedThreads: true,
-        environmentRemoved: true,
-        directory: "removed",
-        message: null,
+    deleteGroups:
+      overrides.deleteGroups ??
+      (async (groupIds) => {
+        calls.push({ name: "delete-groups", args: [groupIds] });
+        return { deleted: [...groupIds], notFound: [] };
+      }),
+    surveyWorktrees:
+      overrides.surveyWorktrees ??
+      (async (environmentIds) => {
+        calls.push({ name: "survey-worktrees", args: [environmentIds] });
+        return {
+          items: environmentIds.map((environmentId) => ({
+            environmentId,
+            ok: true,
+            survey: {
+              path: `/worktrees/${environmentId}`,
+              hostId: "host_1",
+              branch: "feat/x",
+              bbOwned: true,
+              gitWorktree: true,
+              directoryExists: true,
+              mainRepoPath: "/repos/app",
+              changedFiles: 0,
+              untrackedFiles: 0,
+              aheadCommits: 0,
+              baseRef: "origin/main",
+              threads: 0,
+              liveThreads: 0,
+              openTerminals: 0,
+            },
+            plan: null,
+            digest: `dig_${environmentId}`,
+            dirty: false,
+            blockedReason: null,
+            error: null,
+          })),
+          previewToken: "wtok_1",
+        };
+      }),
+    removeWorktrees:
+      overrides.removeWorktrees ??
+      (async (input) => {
+        calls.push({ name: "remove-worktrees", args: [input] });
+        const ids = input.environmentIds ?? ["env_wt"];
+        return {
+          items: ids.map((environmentId) => ({
+            environmentId,
+            status: "removed" as const,
+            outcome: {
+              ok: true,
+              code: null,
+              archivedThreads: true,
+              environmentRemoved: true,
+              directory: input.deleteDirectory ? ("removed" as const) : ("kept" as const),
+              message: null,
+            },
+            reason: null,
+          })),
+          removedCount: ids.length,
+          skippedCount: 0,
+          failedCount: 0,
+        };
       }),
     spawnThread: overrides.spawnThread ?? record("spawn", "thr_new"),
-    renameProject: overrides.renameProject ?? record("rename-project", "New name"),
-    settleThread: overrides.settleThread ?? record("settle", { ok: true, message: null }),
-    snoozeThread: overrides.snoozeThread ?? record("snooze", { ok: true, message: null }),
-    setThreadPinned: overrides.setThreadPinned ?? record("pin", true),
-    renameThread: overrides.renameThread ?? record("rename-thread", true),
-    assignProjectToGroup: overrides.assignProjectToGroup ?? record("assign", true),
-    createGroup:
-      overrides.createGroup ??
-      (async (name: string) => {
-        calls.push({ name: "create", args: [name] });
-        return { id: "grp_new", name, icon: "Folder", position: 1 };
+    renameProjects:
+      overrides.renameProjects ??
+      (async (items) => {
+        calls.push({ name: "rename-projects", args: [items] });
+        return {
+          renamed: items.map((item) => ({ id: item.projectId, name: item.name })),
+          failed: [],
+        };
       }),
-    renameGroup: overrides.renameGroup ?? record("rename", true),
-    setWorkspaceAlias:
-      overrides.setWorkspaceAlias ??
-      (async (environmentId: string, alias: string | null) => {
-        calls.push({ name: "alias", args: [environmentId, alias] });
-        return alias;
+    settleThreads:
+      overrides.settleThreads ??
+      (async (threadIds, settled) => {
+        calls.push({ name: "settle-threads", args: [threadIds, settled] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    snoozeThreads:
+      overrides.snoozeThreads ??
+      (async (threadIds, until) => {
+        calls.push({ name: "snooze-threads", args: [threadIds, until] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    setThreadsPinned:
+      overrides.setThreadsPinned ??
+      (async (threadIds, pinned) => {
+        calls.push({ name: "pin-threads", args: [threadIds, pinned] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    renameThreads:
+      overrides.renameThreads ??
+      (async (items) => {
+        calls.push({ name: "rename-threads", args: [items] });
+        return { renamed: items.map((item) => item.threadId), failed: [] };
+      }),
+    assignProjectsToGroups:
+      overrides.assignProjectsToGroups ??
+      (async (items) => {
+        calls.push({ name: "assign-groups", args: [items] });
+        return { succeeded: items.map((item) => item.projectId), failed: [] };
+      }),
+    createGroups:
+      overrides.createGroups ??
+      (async (items) => {
+        calls.push({ name: "create-groups", args: [items] });
+        return {
+          created: items.map((item, idx) => ({
+            id: idx === 0 ? "grp_new" : `grp_new_${idx}`,
+            name: item.name,
+            icon: "Folder" as const,
+            position: idx + 1,
+          })),
+          failed: [],
+        };
+      }),
+    renameGroups:
+      overrides.renameGroups ??
+      (async (items) => {
+        calls.push({ name: "rename-groups", args: [items] });
+        return { succeeded: items.map((item) => item.groupId), failed: [] };
+      }),
+    setWorkspaceAliases:
+      overrides.setWorkspaceAliases ??
+      (async (items) => {
+        calls.push({ name: "set-aliases", args: [items] });
+        return {
+          updated: items.map((item) => ({
+            environmentId: item.environmentId,
+            alias: item.alias,
+          })),
+          failed: [],
+        };
       }),
   };
 
@@ -271,10 +375,57 @@ describe("the map an agent reads", () => {
     assert.doesNotMatch(rendered, /Internal container noise/);
     assert.match(rendered, /proj_main/);
   });
+
+  it("supports filters, concise auto-switching, refresh flag, and preserves Findings under OUTPUT_LIMIT", async () => {
+    const { deps } = depsWith();
+    const mapTool = byName(registrationsFor(deps), "harbor_sidebar_map");
+
+    const filtered = await mapTool.execute({ group: "Work" }, CONTEXT);
+    assert.match(filtered, /proj_main/);
+    assert.doesNotMatch(filtered, /proj_other/);
+
+    const onlyFindings = await mapTool.execute({ sections: ["findings"] }, CONTEXT);
+    assert.match(onlyFindings, /## Findings/);
+    assert.doesNotMatch(onlyFindings, /## Projects/);
+
+    await mapTool.execute({ refresh: true }, CONTEXT);
+    assert.equal(deps.index()?.updatedAt, 2);
+
+    const largeIndex: SidebarIndex = {
+      ...index(),
+      projects: Array.from({ length: 40 }, (_, i) => ({
+        id: `proj_${i}`,
+        name: `project-${i}-${"x".repeat(120)}`,
+      })),
+      repoFacts: {
+        ...index().repoFacts,
+        unavailableHostIds: ["host_offline"],
+        repos: Array.from({ length: 40 }, (_, i) => {
+          const seedRepo = index().repoFacts.repos[0];
+          assert.ok(seedRepo);
+          return {
+            ...seedRepo,
+            key: `k_${i}`,
+            name: `repo-${i}-${"y".repeat(300)}`,
+            primaryProjectId: `proj_${i}`,
+          };
+        }),
+        repoKeyByProject: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`proj_${i}`, `k_${i}`])),
+      },
+    };
+    const autoConcise = renderSidebarMap(largeIndex);
+    assert.match(autoConcise, /# Harbor sidebar \(concise\)/);
+    assert.doesNotMatch(autoConcise, /repository:/);
+
+    const largeDetailed = renderSidebarMap(largeIndex, { verbosity: "detailed" });
+    assert.ok(largeDetailed.length <= 16_000, `expected <=16000 got ${largeDetailed.length}`);
+    assert.match(largeDetailed, /## Findings/);
+    assert.match(largeDetailed, /host_offline/);
+  });
 });
 
 describe("consolidated sidebar organization tool", () => {
-  it("files a project and refreshes what the next read sees", async () => {
+  it("files a project (by id or name) and refreshes what the next read sees", async () => {
     const { deps, calls } = depsWith();
     const organize = byName(registrationsFor(deps), "harbor_sidebar_organize");
 
@@ -283,9 +434,24 @@ describe("consolidated sidebar organization tool", () => {
       CONTEXT,
     );
 
-    assert.deepEqual(calls, [{ name: "assign", args: ["proj_main", "grp_work"] }]);
+    assert.deepEqual(calls, [
+      { name: "assign-groups", args: [[{ projectId: "proj_main", groupId: "grp_work" }]] },
+    ]);
     assert.match(answer, /Filed "sample-portal" under "Work"\./);
     assert.equal(deps.index()?.updatedAt, 2);
+
+    const byNameAnswer = await organize.execute(
+      {
+        action: "project_set_group",
+        assignments: [
+          { project_id: "sample-portal", group_id: "Work" },
+          { project_id: "sample-cli", group_id: null },
+        ],
+      },
+      CONTEXT,
+    );
+    assert.match(byNameAnswer, /proj_main/);
+    assert.match(byNameAnswer, /proj_other/);
   });
 
   it("unfiles a project with a null group", async () => {
@@ -297,7 +463,9 @@ describe("consolidated sidebar organization tool", () => {
       CONTEXT,
     );
 
-    assert.deepEqual(calls, [{ name: "assign", args: ["proj_other", null] }]);
+    assert.deepEqual(calls, [
+      { name: "assign-groups", args: [[{ projectId: "proj_other", groupId: null }]] },
+    ]);
     assert.match(answer, /under Ungrouped/);
   });
 
@@ -309,17 +477,17 @@ describe("consolidated sidebar organization tool", () => {
       { action: "project_set_group", project_id: "proj_gone", group_id: "grp_work" },
       CONTEXT,
     );
-    assert.match(missingProject, /No project with id proj_gone/);
+    assert.match(missingProject, /no bb project by that name or id/);
 
     const missingGroup = await organize.execute(
       { action: "project_set_group", project_id: "proj_main", group_id: "grp_gone" },
       CONTEXT,
     );
-    assert.match(missingGroup, /No group with id grp_gone/);
+    assert.match(missingGroup, /no Harbor group by that name or id/);
     assert.deepEqual(calls, []);
   });
 
-  it("creates and renames groups and handles refusal cleanly", async () => {
+  it("creates and renames groups (single and batch) and handles refusal cleanly", async () => {
     const { deps, calls } = depsWith();
     const organize = byName(registrationsFor(deps), "harbor_sidebar_organize");
 
@@ -334,16 +502,33 @@ describe("consolidated sidebar organization tool", () => {
       CONTEXT,
     );
     assert.match(renamed, /Renamed "Work" to "Day job"\./);
-    assert.deepEqual(calls[1], { name: "rename", args: ["grp_work", "Day job"] });
+    assert.deepEqual(calls[1], {
+      name: "rename-groups",
+      args: [[{ groupId: "grp_work", name: "Day job" }]],
+    });
+
+    const batchCreated = await organize.execute(
+      { action: "group_create", group_names: ["Alpha", "Beta"] },
+      CONTEXT,
+    );
+    assert.match(batchCreated, /Created grp_new "Alpha"/);
+    assert.match(batchCreated, /Created grp_new_1 "Beta"/);
 
     const refused = await byName(
-      registrationsFor(depsWith({ createGroup: async () => null }).deps),
+      registrationsFor(
+        depsWith({
+          createGroups: async (items) => ({
+            created: [],
+            failed: items.map((item) => ({ id: item.name, message: "Group limit reached." })),
+          }),
+        }).deps,
+      ),
       "harbor_sidebar_organize",
     ).execute({ action: "group_create", name: "Work" }, CONTEXT);
     assert.match(refused, /Could not create a group named "Work"/);
   });
 
-  it("sets and clears a workspace alias and rejects unknown environment ids", async () => {
+  it("sets and clears workspace aliases (single, batch, and by branch/alias) and rejects unknown targets", async () => {
     const { deps, calls } = depsWith();
     const organize = byName(registrationsFor(deps), "harbor_sidebar_organize");
 
@@ -366,17 +551,25 @@ describe("consolidated sidebar organization tool", () => {
         { action: "workspace_set_alias", environment_id: "env_gone", alias: "x" },
         CONTEXT,
       ),
-      /No environment with id env_gone/,
+      /no worktree\/environment by that name or id/,
+    );
+    await organize.execute(
+      {
+        action: "workspace_set_alias",
+        aliases: [{ environment_id: "bb/thr_1", alias: "hotfix" }],
+      },
+      CONTEXT,
     );
     assert.deepEqual(calls, [
-      { name: "alias", args: ["env_wt", "release"] },
-      { name: "alias", args: ["env_wt", null] },
+      { name: "set-aliases", args: [[{ environmentId: "env_wt", alias: "release" }]] },
+      { name: "set-aliases", args: [[{ environmentId: "env_wt", alias: null }]] },
+      { name: "set-aliases", args: [[{ environmentId: "env_wt", alias: "hotfix" }]] },
     ]);
   });
 });
 
 describe("destructive two-step confirmation gates", () => {
-  it("requires acknowledged true for every harbor_admin_delete action", async () => {
+  it("requires acknowledged true and runs real preview surveys for harbor_admin_delete", async () => {
     const { deps, calls } = depsWith();
     const del = byName(registrationsFor(deps), "harbor_admin_delete");
 
@@ -392,6 +585,15 @@ describe("destructive two-step confirmation gates", () => {
       false,
     );
 
+    await del.execute(
+      { action: "thread_delete", preview_token: "tok_1", acknowledged: true },
+      CONTEXT,
+    );
+    assert.equal(
+      (calls[1]?.args[0] as { previewToken?: string } | undefined)?.previewToken,
+      "tok_1",
+    );
+
     const previewProject = await del.execute(
       {
         action: "project_delete",
@@ -404,18 +606,20 @@ describe("destructive two-step confirmation gates", () => {
     assert.match(previewProject, /acknowledged true/);
 
     const previewGroup = await del.execute(
-      { action: "group_delete", group_id: "grp_work", acknowledged: false },
+      { action: "group_delete", group_ids: ["Work"], acknowledged: false },
       CONTEXT,
     );
     assert.match(previewGroup, /acknowledged true/);
+    assert.match(previewGroup, /grp_work/);
 
     const previewWorktree = await del.execute(
-      { action: "worktree_remove", environment_id: "env_wt", acknowledged: false },
+      { action: "worktree_remove", environment_ids: ["env_wt"], acknowledged: false },
       CONTEXT,
     );
+    assert.match(previewWorktree, /Preview token: wtok_1/);
     assert.match(previewWorktree, /acknowledged true/);
-    // None of project/group/worktree mutations ran on preview.
-    assert.equal(calls.length, 1);
+    // Only the read-only surveyWorktrees ran on preview; no mutations yet.
+    assert.equal(calls.at(-1)?.name, "survey-worktrees");
 
     await del.execute(
       {
@@ -427,21 +631,24 @@ describe("destructive two-step confirmation gates", () => {
       CONTEXT,
     );
     await del.execute(
-      { action: "group_delete", group_id: "grp_work", acknowledged: true },
+      { action: "group_delete", group_ids: ["grp_work"], acknowledged: true },
       CONTEXT,
     );
-    await del.execute(
+    const removedWt = await del.execute(
       {
         action: "worktree_remove",
-        environment_id: "env_wt",
+        environment_ids: ["env_wt"],
         delete_directory: true,
+        force: true,
+        preview_token: "wtok_1",
         acknowledged: true,
       },
       CONTEXT,
     );
+    assert.match(removedWt, /1 removed, 0 skipped, 0 failed/);
     assert.deepEqual(
-      calls.slice(1).map((call) => call.name),
-      ["remove-project", "delete-group", "remove-workspace"],
+      calls.slice(3).map((call) => call.name),
+      ["remove-project", "delete-groups", "remove-worktrees"],
     );
   });
 

@@ -516,8 +516,7 @@ describe("Agent gating, unified spawn, sidebar activity sort & parked auto-wake"
       features: () => [f],
       membersOf: () => [],
       refLinks: () => [],
-      threadPath: async () => f.rootPath,
-      threadEnvironmentId: async () => "env_root",
+      threadLocation: async () => ({ path: f.rootPath, environmentId: "env_root" }),
       projects: async () => [{ id: "proj_web", name: "acme-web" }],
       refresh: async () => undefined,
       create: async () => ({ feature: f, repositories: [] }),
@@ -597,8 +596,7 @@ describe("Agent gating, unified spawn, sidebar activity sort & parked auto-wake"
         dispatched.push(args);
         return { threadId: "thr_new", targetPath: `${f.rootPath}/acme-web` };
       },
-      threadPath: port.threadPath,
-      threadEnvironmentId: port.threadEnvironmentId,
+      threadLocation: port.threadLocation,
       environment: async () => null,
       homeProject: async () => "proj_features",
       resolveProject: async () => ({ id: "proj_override", name: "custom" }),

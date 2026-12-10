@@ -18,7 +18,7 @@ import {
 } from "../domain/agent-access.ts";
 import { describeActionError } from "../domain/rpc-error.ts";
 
-const OUTPUT_LIMIT = 16_000;
+export const OUTPUT_LIMIT = 16_000;
 
 export function truncateToolOutput(text: string, limit = OUTPUT_LIMIT): string {
   if (text.length <= limit) return text;

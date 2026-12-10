@@ -14,6 +14,7 @@
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
+import { mapConcurrent } from "../lib/domain/concurrent.ts";
 import {
   classifyBatchSurvey,
   dirtyBatchWorktreeReason,
@@ -63,6 +64,7 @@ export interface BatchWorkspaceRemovalRequest {
   readonly environmentIds: readonly string[];
   readonly deleteDirectory: boolean;
   readonly force?: boolean;
+  readonly expectedDigests?: Readonly<Record<string, string>>;
 }
 
 export function createWorktreeRemovalService(input: {
@@ -85,15 +87,16 @@ export function createWorktreeRemovalService(input: {
     readonly survey: WorktreeSurvey;
     readonly via: "git" | "delete";
     readonly deleteDirectory: boolean;
+    readonly skipInvalidate?: boolean;
   }): Promise<WorkspaceRemovalOutcome> => {
-    const { environmentId, survey, via, deleteDirectory } = args;
+    const { environmentId, survey, via, deleteDirectory, skipInvalidate } = args;
     await bb.sdk.environments.archiveThreads({ environmentId });
 
     let environmentRemoved = false;
     try {
       await bb.sdk.environments.delete({ environmentId });
       environmentRemoved = true;
-      invalidateFacts();
+      if (!skipInvalidate) invalidateFacts();
     } catch (error) {
       return {
         ok: false,
@@ -201,14 +204,10 @@ export function createWorktreeRemovalService(input: {
   const batchRemove = async (
     request: BatchWorkspaceRemovalRequest,
   ): Promise<BatchRemoveWorktreesResult> => {
-    const { environmentIds, deleteDirectory, force = false } = request;
+    const { environmentIds, deleteDirectory, force = false, expectedDigests } = request;
     const uniqueIds = [...new Set(environmentIds)];
-    const items: BatchWorktreeRemovalItem[] = [];
-    let removedCount = 0;
-    let skippedCount = 0;
-    let failedCount = 0;
-
-    for (const environmentId of uniqueIds) {
+    let anyEnvironmentRemoved = false;
+    const items = await mapConcurrent(uniqueIds, 4, async (environmentId): Promise<BatchWorktreeRemovalItem> => {
       let survey: WorktreeSurvey;
       try {
         survey = await withTimeout(
@@ -217,26 +216,32 @@ export function createWorktreeRemovalService(input: {
           `Timed out inspecting worktree (${surveyTimeoutMs}ms).`,
         );
       } catch (error) {
-        failedCount += 1;
-        items.push({
+        return {
           environmentId,
           status: "failed",
           outcome: null,
           reason: error instanceof Error ? error.message : String(error),
-        });
-        continue;
+        };
+      }
+
+      const expectedDigest = expectedDigests?.[environmentId];
+      if (expectedDigest !== undefined && worktreePlanDigest(survey) !== expectedDigest) {
+        return {
+          environmentId,
+          status: "failed",
+          outcome: null,
+          reason: WORKSPACE_CHANGED_MESSAGE,
+        };
       }
 
       const dirtyReason = dirtyBatchWorktreeReason(survey);
       if (dirtyReason !== null && !force) {
-        skippedCount += 1;
-        items.push({
+        return {
           environmentId,
           status: "skipped",
           outcome: null,
           reason: dirtyReason,
-        });
-        continue;
+        };
       }
 
       // Dangling worktrees already have no directory on disk, so only archive
@@ -244,14 +249,12 @@ export function createWorktreeRemovalService(input: {
       const effectiveDeleteDirectory = deleteDirectory && survey.directoryExists;
       const plan = planWorktreeRemoval(survey);
       if (effectiveDeleteDirectory && plan.directory.refusal !== null) {
-        skippedCount += 1;
-        items.push({
+        return {
           environmentId,
           status: "skipped",
           outcome: null,
           reason: plan.directory.refusal,
-        });
-        continue;
+        };
       }
 
       try {
@@ -260,41 +263,50 @@ export function createWorktreeRemovalService(input: {
           survey,
           via: plan.directory.via,
           deleteDirectory: effectiveDeleteDirectory,
+          skipInvalidate: true,
         });
+        if (outcome.environmentRemoved) anyEnvironmentRemoved = true;
         if (!outcome.ok) {
-          failedCount += 1;
-          items.push({
+          return {
             environmentId,
             status: "failed",
             outcome,
             reason: outcome.message ?? outcome.code ?? "Removal blocked.",
-          });
-        } else if (effectiveDeleteDirectory && outcome.directory === "failed") {
-          failedCount += 1;
-          items.push({
+          };
+        }
+        if (effectiveDeleteDirectory && outcome.directory === "failed") {
+          return {
             environmentId,
             status: "failed",
             outcome,
             reason: outcome.message ?? "Failed to remove worktree directory.",
-          });
-        } else {
-          removedCount += 1;
-          items.push({
-            environmentId,
-            status: "removed",
-            outcome,
-            reason: null,
-          });
+          };
         }
+        return {
+          environmentId,
+          status: "removed",
+          outcome,
+          reason: null,
+        };
       } catch (error) {
-        failedCount += 1;
-        items.push({
+        return {
           environmentId,
           status: "failed",
           outcome: null,
           reason: error instanceof Error ? error.message : String(error),
-        });
+        };
       }
+    });
+
+    if (anyEnvironmentRemoved) invalidateFacts();
+
+    let removedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    for (const item of items) {
+      if (item.status === "removed") removedCount += 1;
+      else if (item.status === "skipped") skippedCount += 1;
+      else failedCount += 1;
     }
 
     return { items, removedCount, skippedCount, failedCount };

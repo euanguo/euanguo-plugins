@@ -2,6 +2,7 @@
  * Feature creation, root resolution, and adding worktree members.
  */
 import { featureRootParent } from "../../lib/domain/feature-root.ts";
+import { mapConcurrent } from "../../lib/domain/concurrent.ts";
 import {
   childDirectoryFor,
   planMaterialize,
@@ -30,26 +31,6 @@ import {
 } from "./types.ts";
 
 const PROVISION_CONCURRENCY = 4;
-
-async function mapConcurrent<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const run = async (): Promise<void> => {
-    while (nextIndex < items.length) {
-      const idx = nextIndex;
-      nextIndex += 1;
-      const item = items[idx];
-      if (item === undefined) continue;
-      results[idx] = await worker(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
-  return results;
-}
 
 export function createFeatureProvisioner(input: {
   readonly core: FeatureServiceCore;

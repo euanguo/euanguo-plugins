@@ -236,9 +236,9 @@ while a local checkout stays on disk.
    schemas/dependencies), and enable *discuss first* if branches shouldn't be
    created until requirements are clear.
 2. Discuss goals and edge cases in the Feature's root conversation. Once aligned,
-   ask your agent to run `update_info` (via `harbor_feature_lifecycle`) to
-   materialize the feature into `harbor-features/<slug>`, finalize the Feature
-   name, requirement brief, and repository branches atomically.
+   save the requirement brief/links via `harbor_feature_meta`, then run
+   `materialize` (via `harbor_feature_lifecycle`) to promote the folder into
+   `harbor-features/<slug>` and initialize repository branches cleanly.
 3. Click the **Hub** button in the thread header to dock **Feature Hub** on the
    right panel (`Threads` to triage conversations, fan out parallel workers with
    `+ Dispatch`, and link external threads; `Delivery` for the cross-repo
@@ -296,16 +296,16 @@ The tool table is driven by one canonical specification
 
 | Tool | Min tier | Scope | What it does |
 | --- | --- | --- | --- |
-| `harbor_sidebar_map` | `read-only` | global | Read groups, projects, workspaces, diagnostics, and repository identity IDs. |
-| `harbor_feature_list` | `read-only` | global | List features with state, folder paths, and attached members. |
-| `harbor_feature_brief` | `read-only` | inside feature | Read requirement (goal/non-goals/acceptance), open questions, blockers, references, and full decision log including drafts. |
-| `harbor_feature_git_status` | `read-only` | inside feature | Inspect live multi-repo branch, diff stats, upstream ahead/behind, role (`worktree` vs `ref`), and submodule status. |
-| `harbor_feature_meta` | `full` | inside feature | Record draft decisions (`action: "decide"`) for user confirmation in Feature Hub, or attach references (`action: "link"`). |
-| `harbor_feature_repos` | `full` | inside feature | Add writable worktrees or read-only `ref` links (`action: "add"`), or remove a member worktree (`action: "remove"`, requires `acknowledged: true`). |
-| `harbor_feature_lifecycle` | `full` | global | `create`, `rename`, `materialize`, `park`, `unpark`, `promote`, `adopt`, `link_thread`, `unlink_thread`, `update_info`, `reopen`, or `delete` (requires `acknowledged: true`) features. |
-| `harbor_sidebar_organize` | `full` | global | Reversible sidebar & thread organization: `project_rename`, `project_set_group`, `group_create`, `group_rename`, `workspace_set_alias`, `thread_settle`, `thread_snooze`, `thread_pin`, `thread_rename`. |
-| `harbor_thread_spawn` | `full` | global | Start a thread (child by default) inside the feature folder, a writable member folder, or an explicit environment ID. |
-| `harbor_admin_delete` | `full` | global | Permanent `thread_delete`, `project_delete` (with `expected_name`), `group_delete`, or `worktree_remove`, each gated behind `acknowledged: true`. |
+| `harbor_sidebar_map` | `read-only` | global | Read groups, projects, workspaces, diagnostics, and repository identity IDs (with `group`/`project`/`sections`/`verbosity`/`refresh` controls). |
+| `harbor_feature_list` | `read-only` | global | List features with `state`/`query` filters, `concise`/`detailed` verbosity, folder paths, and attached members. |
+| `harbor_feature_brief` | `read-only` | inside feature | Read requirement brief, references, decision log (filterable by status/limit/sections), and active feature threads (lazy-loaded unless skipped). |
+| `harbor_feature_git_status` | `read-only` | inside feature | Inspect live multi-repo branch, diff stats, upstream ahead/behind, role (`worktree` vs `ref`), and submodule status across one or batch `feature_ids`. |
+| `harbor_feature_meta` | `full` | inside feature | Update requirement brief (`brief`), record draft decisions (`decide`) for confirmation in Feature Hub, or attach references (`link` / `links`). |
+| `harbor_feature_repos` | `full` | inside feature | Add writable worktrees or concurrent read-only `ref` links (`add`), rename branches (`rename_branch`), upgrade refs concurrently (`upgrade_ref`), or batch-remove worktrees (`remove`, requires `acknowledged: true`). |
+| `harbor_feature_lifecycle` | `full` | global | `create`, `rename`, `materialize`, `finish` (two-step `acknowledged`), `park`, `unpark`, `reopen`, `promote`, `adopt`, `link_thread`, `unlink_thread`, or `delete` (two-step `acknowledged`), with single or batch `feature_ids` / `thread_ids`. |
+| `harbor_sidebar_organize` | `full` | global | Reversible sidebar & thread organization (single or batch `assignments` / `aliases` / `group_names` / `renames` / `thread_ids`, accepting names or IDs): `project_rename`, `project_set_group`, `group_create`, `group_rename`, `workspace_set_alias`, `thread_settle`, `thread_snooze`, `thread_pin`, `thread_rename`. |
+| `harbor_thread_spawn` | `full` | global | Start one thread or fan out concurrent workers (`spawns`) inside the feature folder, writable member folder, or explicit environment ID. |
+| `harbor_admin_delete` | `full` | global | Permanent `thread_delete`, `project_delete` (with `expected_name`), single/batch `group_delete`, or single/batch `worktree_remove` (backed by real survey + `preview_token` + `force`), each gated behind `acknowledged: true`. |
 
 Run `bb harbor status` (or `bb harbor status --json`) from the CLI to inspect
 the active tier, exposed tools, and indexed counts.

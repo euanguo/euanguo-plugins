@@ -11,6 +11,7 @@ import {
   type FeatureAgentPort,
 } from "../lib/agent/tools-features.ts";
 import { registerFeatureCockpitTools } from "../lib/agent/tools-features-cockpit.ts";
+import { registerSpawnTool, type ThreadSpawnPort } from "../lib/agent/tools-spawn.ts";
 import { registerWriteTools } from "../lib/agent/tools-write.ts";
 import { createAgentToolRegistry } from "../lib/agent/toolkit.ts";
 
@@ -69,38 +70,76 @@ function actionsWith(overrides: Partial<HarborAgentActions> = {}): {
         result: { deleted: [], skipped: [], failed: [] },
       }),
     removeProject: overrides.removeProject ?? record("remove-project", true),
-    deleteGroup: overrides.deleteGroup ?? record("delete-group", true),
-    removeWorkspace:
-      overrides.removeWorkspace ??
-      record("remove-workspace", {
-        ok: true,
-        code: null,
-        archivedThreads: true,
-        environmentRemoved: true,
-        directory: "removed",
-        message: null,
+    deleteGroups:
+      overrides.deleteGroups ??
+      (async (groupIds) => {
+        calls.push({ name: "delete-groups", args: [groupIds] });
+        return { deleted: [...groupIds], notFound: [] };
       }),
+    surveyWorktrees:
+      overrides.surveyWorktrees ??
+      record("survey-worktrees", { items: [], previewToken: null }),
+    removeWorktrees:
+      overrides.removeWorktrees ??
+      record("remove-worktrees", { items: [], removedCount: 0, skippedCount: 0, failedCount: 0 }),
     spawnThread: overrides.spawnThread ?? record("spawn", "thr_new"),
-    renameProject: overrides.renameProject ?? record("rename-project", "New"),
-    settleThread: overrides.settleThread ?? record("settle", { ok: true, message: null }),
-    snoozeThread: overrides.snoozeThread ?? record("snooze", { ok: true, message: null }),
-    setThreadPinned: overrides.setThreadPinned ?? record("pin", true),
-    renameThread: overrides.renameThread ?? record("rename-thread", true),
-    assignProjectToGroup: overrides.assignProjectToGroup ?? record("assign", true),
-    createGroup: overrides.createGroup ?? record("create-group", null),
-    renameGroup: overrides.renameGroup ?? record("rename-group", true),
-    setWorkspaceAlias: overrides.setWorkspaceAlias ?? record("alias", null),
+    renameProjects:
+      overrides.renameProjects ??
+      (async (items) => {
+        calls.push({ name: "rename-projects", args: [items] });
+        return { renamed: items.map((i) => ({ id: i.projectId, name: i.name })), failed: [] };
+      }),
+    settleThreads:
+      overrides.settleThreads ??
+      (async (threadIds, settled) => {
+        calls.push({ name: "settle", args: [threadIds, settled] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    snoozeThreads:
+      overrides.snoozeThreads ??
+      (async (threadIds, until) => {
+        calls.push({ name: "snooze", args: [threadIds, until] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    setThreadsPinned:
+      overrides.setThreadsPinned ??
+      (async (threadIds, pinned) => {
+        calls.push({ name: "pin", args: [threadIds, pinned] });
+        return { succeeded: [...threadIds], failed: [] };
+      }),
+    renameThreads:
+      overrides.renameThreads ??
+      (async (items) => {
+        calls.push({ name: "rename-thread", args: [items] });
+        return { renamed: items.map((i) => i.threadId), failed: [] };
+      }),
+    assignProjectsToGroups:
+      overrides.assignProjectsToGroups ??
+      (async (items) => {
+        calls.push({ name: "assign", args: [items] });
+        return { succeeded: items.map((i) => i.projectId), failed: [] };
+      }),
+    createGroups:
+      overrides.createGroups ?? record("create-group", { created: [], failed: [] }),
+    renameGroups:
+      overrides.renameGroups ??
+      (async (items) => {
+        calls.push({ name: "rename-group", args: [items] });
+        return { succeeded: items.map((i) => i.groupId), failed: [] };
+      }),
+    setWorkspaceAliases:
+      overrides.setWorkspaceAliases ?? record("alias", { updated: [], failed: [] }),
   };
   return { deps: { index: () => null, refreshIndex: async () => undefined, actions }, calls };
 }
 
 describe("thread tidying actions via harbor_sidebar_organize", () => {
-  it("settles a batch and reports a per-thread refusal", async () => {
+  it("settles a batch concurrently and reports a per-thread refusal", async () => {
     const { deps } = actionsWith({
-      settleThread: async (threadId) =>
-        threadId === "thr_b"
-          ? { ok: false, message: "bb refused." }
-          : { ok: true, message: null },
+      settleThreads: async (threadIds) => ({
+        succeeded: threadIds.filter((id) => id !== "thr_b"),
+        failed: threadIds.includes("thr_b") ? [{ threadId: "thr_b", message: "bb refused." }] : [],
+      }),
     });
     const { tool } = registryWith((registry) => registerWriteTools(registry, deps));
     const text = await tool("harbor_sidebar_organize").execute(
@@ -118,7 +157,7 @@ describe("thread tidying actions via harbor_sidebar_organize", () => {
       { action: "thread_settle", thread_ids: ["thr_a"], settled: false },
       CONTEXT,
     );
-    assert.deepEqual(calls[0], { name: "settle", args: ["thr_a", false] });
+    assert.deepEqual(calls[0], { name: "settle", args: [["thr_a"], false] });
   });
 
   it("reads an ISO time and refuses one in the past without calling bb", async () => {
@@ -156,12 +195,15 @@ describe("thread tidying actions via harbor_sidebar_organize", () => {
       { action: "thread_snooze", thread_ids: ["thr_a"], until: null },
       CONTEXT,
     );
-    assert.deepEqual(calls[0], { name: "snooze", args: ["thr_a", null] });
+    assert.deepEqual(calls[0], { name: "snooze", args: [["thr_a"], null] });
   });
 
-  it("pins a batch, defaults to caller thread, and trims titles", async () => {
+  it("pins a batch, defaults to caller thread, and supports batch renames", async () => {
     const { deps: refusedDeps } = actionsWith({
-      setThreadPinned: async (threadId) => threadId !== "thr_b",
+      setThreadsPinned: async (threadIds) => ({
+        succeeded: threadIds.filter((id) => id !== "thr_b"),
+        failed: threadIds.includes("thr_b") ? [{ threadId: "thr_b", message: "bb refused." }] : [],
+      }),
     });
     const refusedTool = registryWith((registry) =>
       registerWriteTools(registry, refusedDeps),
@@ -180,9 +222,28 @@ describe("thread tidying actions via harbor_sidebar_organize", () => {
     ).tool("harbor_sidebar_organize");
     await organize.execute({ action: "thread_pin", pinned: true }, CONTEXT);
     await organize.execute({ action: "thread_rename", title: "  Renamed self  " }, CONTEXT);
+    await organize.execute(
+      {
+        action: "thread_rename",
+        renames: [
+          { id: "thr_1", name: "First" },
+          { id: "thr_2", name: "Second" },
+        ],
+      },
+      CONTEXT,
+    );
     assert.deepEqual(calls, [
-      { name: "pin", args: ["thr_1", true] },
-      { name: "rename-thread", args: ["thr_1", "Renamed self"] },
+      { name: "pin", args: [["thr_1"], true] },
+      { name: "rename-thread", args: [[{ threadId: "thr_1", title: "Renamed self" }]] },
+      {
+        name: "rename-thread",
+        args: [
+          [
+            { threadId: "thr_1", title: "First" },
+            { threadId: "thr_2", title: "Second" },
+          ],
+        ],
+      },
     ]);
   });
 });
@@ -216,10 +277,14 @@ function portWith(overrides: Partial<FeatureAgentPort> = {}): {
     features: () => [FEATURE],
     membersOf: () => [MEMBER],
     refLinks: () => [],
-    threadPath: async () => FEATURE.rootPath,
-    threadEnvironmentId: async () => "env_1",
+    threadLocation: async () => ({ path: FEATURE.rootPath, environmentId: "env_1" }),
     projects: async () => [{ id: "prj_api", name: "acme-api" }],
-    refresh: async () => undefined,
+    refresh: async (options) => {
+      calls.push({ name: "refresh", args: [options ?? null] });
+    },
+    publishChanges: (featureIds) => {
+      calls.push({ name: "publish-changes", args: [featureIds ?? []] });
+    },
     create: async (input) => {
       calls.push({ name: "create", args: [input.name ?? "(draft)", input.repositories, input.role ?? "worktree"] });
       return {
@@ -262,8 +327,16 @@ function portWith(overrides: Partial<FeatureAgentPort> = {}): {
         reason: null,
       };
     },
-    reopen: async (featureId) => {
-      calls.push({ name: "reopen", args: [featureId] });
+    survey: async (featureId) => {
+      calls.push({ name: "survey", args: [featureId] });
+      return { threadCount: 1, warnings: ["1 active thread"], requiresConfirmation: true };
+    },
+    finish: async (featureId, _acknowledged, options) => {
+      calls.push({ name: "finish", args: [featureId, options ?? null] });
+      return { archivedThreads: 1, removedWorktrees: 1, leftovers: [] };
+    },
+    reopen: async (featureId, options) => {
+      calls.push({ name: "reopen", args: [featureId, options ?? null] });
     },
     adopt: async ({ environmentId, featureId }) => {
       calls.push({ name: "adopt", args: [environmentId, featureId] });
@@ -417,7 +490,10 @@ describe("consolidated feature lifecycle tools", () => {
     assert.deepEqual(calls[0], { name: "rename", args: ["f_ai", "AI 助手"] });
 
     await lifecycle.execute({ action: "reopen", feature_id: "f_done" }, CONTEXT);
-    assert.deepEqual(calls[1], { name: "reopen", args: ["f_done"] });
+    assert.deepEqual(calls[1], {
+      name: "reopen",
+      args: ["f_done", null],
+    });
 
     await lifecycle.execute({ action: "adopt", environment_id: "env_x" }, CONTEXT);
     await lifecycle.execute(
@@ -434,13 +510,14 @@ describe("consolidated feature lifecycle tools", () => {
       CONTEXT,
     );
     assert.match(previewDel, /acknowledged true/);
-    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[4], { name: "survey", args: ["f_ai"] });
+    assert.equal(calls.length, 5);
 
     await lifecycle.execute(
       { action: "delete", feature_id: "f_ai", acknowledged: true },
       CONTEXT,
     );
-    assert.deepEqual(calls[4], { name: "delete-feature", args: ["f_ai"] });
+    assert.deepEqual(calls[5], { name: "delete-feature", args: ["f_ai"] });
   });
 });
 
@@ -695,7 +772,188 @@ describe("feature cockpit, repos, and workspace instructions", () => {
     );
   });
 
-  it("supports draft creation without name and coordinated update_info in harbor_feature_lifecycle", async () => {
+  it("excludes update_info and duplicate brief/ref fields from harbor_feature_lifecycle and executes finish/park/unpark/delete/link batches", async () => {
+    const f2: Feature = { ...FEATURE, id: "f_two", name: "Billing", slug: "billing" };
+    const { port, calls } = portWith({
+      features: () => [FEATURE, f2],
+    });
+    const { tool } = registryWith((registry) => registerFeatureCockpitTools(registry, port));
+    const lifecycle = tool("harbor_feature_lifecycle");
+    const shape = (lifecycle.parameters as z.ZodObject<z.ZodRawShape>).shape;
+    assert.equal("goal" in shape, false);
+    assert.equal("ref_url" in shape, false);
+    const actionOptions = (shape.action as unknown as { readonly options: readonly string[] }).options;
+    assert.equal(actionOptions.includes("update_info"), false);
+    assert.ok(actionOptions.includes("finish"));
+
+    const previewFinish = await lifecycle.execute(
+      { action: "finish", feature_ids: ["AI", "f_two"], acknowledged: false },
+      CONTEXT,
+    );
+    assert.match(previewFinish, /Preview token: ptok_/);
+    assert.match(previewFinish, /acknowledged true/);
+    const token = previewFinish.match(/Preview token: (ptok_[^\s\n]+)/)?.[1];
+    assert.ok(token);
+
+    calls.length = 0;
+    const finished = await lifecycle.execute(
+      { action: "finish", acknowledged: true, preview_token: token },
+      CONTEXT,
+    );
+    assert.match(finished, /Finished "AI"/);
+    assert.match(finished, /Finished "Billing"/);
+    assert.deepEqual(
+      calls.map((c) => c.name),
+      ["finish", "finish", "refresh", "publish-changes"],
+    );
+
+    calls.length = 0;
+    await lifecycle.execute(
+      { action: "park", feature_ids: ["AI", "billing"] },
+      CONTEXT,
+    );
+    assert.deepEqual(
+      calls.map((c) => c.name),
+      ["park", "park", "refresh", "publish-changes"],
+    );
+
+    calls.length = 0;
+    await lifecycle.execute(
+      { action: "delete", feature_ids: ["AI", "f_two"], acknowledged: true },
+      CONTEXT,
+    );
+    assert.deepEqual(
+      calls.map((c) => c.name),
+      ["delete-feature", "delete-feature", "refresh", "publish-changes"],
+    );
+  });
+
+  it("supports brief filtering, concise list filtering, batch git status, batch repo removal, and batch thread spawns", async () => {
+    const f2: Feature = { ...FEATURE, id: "f_two", name: "Billing", slug: "billing", state: "parked" };
+    let listedThreads = 0;
+    let threadLocationCalls = 0;
+    const spawnedPrompts: string[] = [];
+    const { port, calls } = portWith({
+      features: () => [FEATURE, f2],
+      listFeatureThreads: async () => {
+        listedThreads += 1;
+        return [
+          {
+            id: "thr_x",
+            title: "Worker",
+            status: "idle",
+            location: "root",
+            origin: "root",
+            parentThreadId: null,
+          },
+        ];
+      },
+      meta: () => ({
+        brief: { ...EMPTY_BRIEF, goal: "Unify notify" },
+        refs: [],
+        decisions: [
+          {
+            id: "d1",
+            featureId: "f_ai",
+            seq: 1,
+            title: "Draft choice",
+            choice: "A",
+            rationale: "Long rationale",
+            alternativesRejected: [],
+            impact: "",
+            status: "draft",
+            author: "agent",
+            threadId: "thr_1",
+            supersedes: null,
+            supersededBy: null,
+            createdAt: 1,
+          },
+          {
+            id: "d2",
+            featureId: "f_ai",
+            seq: 2,
+            title: "Confirmed choice",
+            choice: "B",
+            rationale: "Decided",
+            alternativesRejected: [],
+            impact: "",
+            status: "confirmed",
+            author: "human",
+            threadId: null,
+            supersedes: null,
+            supersededBy: null,
+            createdAt: 2,
+          },
+        ],
+      }),
+    });
+    const spawnPort: ThreadSpawnPort = {
+      locate: port.locate,
+      threadLocation: async () => {
+        threadLocationCalls += 1;
+        return { path: FEATURE.rootPath, environmentId: "env_1" };
+      },
+      environment: async () => null,
+      homeProject: async () => "proj_features",
+      resolveProject: async () => null,
+      spawn: async (input) => {
+        spawnedPrompts.push(input.prompt);
+        return `thr_${spawnedPrompts.length}`;
+      },
+    };
+    const { tool } = registryWith((registry) => {
+      registerFeatureTools(registry, port);
+      registerFeatureCockpitTools(registry, port);
+      registerSpawnTool(registry, spawnPort);
+    });
+
+    const listed = await tool("harbor_feature_list").execute(
+      { state: "parked", query: "billing", verbosity: "concise" },
+      CONTEXT,
+    );
+    assert.match(listed, /"Billing"/);
+    assert.doesNotMatch(listed, /"AI"/);
+    assert.doesNotMatch(listed, /HarborFeatures/);
+
+    const briefConcise = await tool("harbor_feature_brief").execute(
+      { feature_id: "ai", sections: ["brief", "decisions"], decision_status: "confirmed", verbosity: "concise" },
+      CONTEXT,
+    );
+    assert.equal(listedThreads, 0);
+    assert.match(briefConcise, /Confirmed choice/);
+    assert.doesNotMatch(briefConcise, /Draft choice/);
+    assert.doesNotMatch(briefConcise, /Why: Decided/);
+
+    const gitBatch = await tool("harbor_feature_git_status").execute(
+      { feature_ids: ["AI", "billing"] },
+      CONTEXT,
+    );
+    assert.match(gitBatch, /Feature "AI" git summary/);
+    assert.match(gitBatch, /Feature "Billing" git summary/);
+
+    const repoBatchRemove = await tool("harbor_feature_repos").execute(
+      { action: "remove", folders: ["acme-web", "acme-api"], acknowledged: true },
+      CONTEXT,
+    );
+    assert.match(repoBatchRemove, /Removed acme-web\//);
+    assert.match(repoBatchRemove, /Removed acme-api\//);
+
+    const fanout = await tool("harbor_thread_spawn").execute(
+      {
+        spawns: [
+          { prompt: "Task A", folder: "acme-web" },
+          { prompt: "Task B" },
+        ],
+      },
+      CONTEXT,
+    );
+    assert.equal(threadLocationCalls, 1);
+    assert.match(fanout, /Spawned 2\/2 threads/);
+    assert.deepEqual(spawnedPrompts, ["Task A", "Task B"]);
+    assert.ok(calls.some((c) => c.name === "git-status"));
+  });
+
+  it("supports draft creation without name, meta updates, and draft materialization with branches", async () => {
     const refMember: FeatureMember = {
       ...MEMBER,
       directory: "acme-api",
@@ -704,10 +962,38 @@ describe("feature cockpit, repos, and workspace instructions", () => {
       branch: null,
       role: "ref",
     };
+    const draftFeature: Feature = {
+      ...FEATURE,
+      id: "f_draft_1",
+      name: "Draft · amber-anchor",
+      slug: "draft-amber-anchor",
+      rootPath: "/home/u/.bb/harbor-drafts/f_draft_1",
+      phase: "draft",
+      draftRootPath: null,
+    };
     const { port, calls } = portWith({
+      features: () => [draftFeature],
       membersOf: () => [MEMBER, refMember],
+      materialize: async ({ featureId, name, slug }) => {
+        calls.push({ name: "materialize", args: [featureId, name, slug] });
+        return {
+          feature: {
+            ...draftFeature,
+            name: name ?? "Order Notify V2",
+            slug: slug ?? "order-notify-v2",
+            rootPath: `/home/u/.bb/harbor-features/${slug ?? "order-notify-v2"}`,
+            phase: "materialized",
+            draftRootPath: draftFeature.rootPath,
+          },
+          migratedFrom: draftFeature.rootPath,
+          linkedThreadCount: 1,
+        };
+      },
     });
-    const { tool } = registryWith((registry) => registerFeatureCockpitTools(registry, port));
+    const { tool } = registryWith((registry) => {
+      registerFeatureTools(registry, port);
+      registerFeatureCockpitTools(registry, port);
+    });
     const lifecycle = tool("harbor_feature_lifecycle");
 
     const draft = await lifecycle.execute(
@@ -718,33 +1004,32 @@ describe("feature cockpit, repos, and workspace instructions", () => {
     assert.deepEqual(calls[0], { name: "create", args: ["(draft)", ["prj_api"], "ref"] });
 
     calls.length = 0;
-    const updated = await lifecycle.execute(
+    const materialized = await lifecycle.execute(
       {
-        action: "update_info",
+        action: "materialize",
+        feature_id: "f_draft_1",
         name: "Order Notify V2",
-        goal: "Replace webhook polling",
-        ref_url: "https://issues.example.com/202",
-        ref_title: "PRD 202",
+        slug: "order-notify-v2",
         branch: "feat/order-notify-v2",
         initialize_refs: true,
       },
       CONTEXT,
     );
-    assert.match(updated, /Feature renamed: "AI" -> "Order Notify V2"/u);
-    assert.match(updated, /Requirement brief updated \(goal\)/u);
-    assert.match(updated, /Linked link: "PRD 202"/u);
-    assert.match(updated, /acme-web\/: branch renamed to feat\/order-notify-v2/u);
-    assert.match(updated, /acme-api: added .* on feat\/order-notify-v2/u);
+    assert.match(materialized, /Materialized "Order Notify V2"/u);
+    assert.match(materialized, /1 existing draft thread auto-linked/u);
+    assert.match(materialized, /update_environment_directory/u);
+    assert.match(materialized, /acme-web\/: branch renamed to feat\/order-notify-v2/u);
+    assert.match(materialized, /acme-api: added .* on feat\/order-notify-v2/u);
     assert.deepEqual(
       calls.map((c) => c.name),
-      ["rename", "set-brief", "add-ref", "rename-branch", "upgrade-ref"],
+      ["materialize", "refresh", "rename-branch", "upgrade-ref"],
     );
   });
 
-  it("includes draft & update_info guidance in featureInstructions under full access", () => {
+  it("includes draft & materialize guidance in featureInstructions under full access", () => {
     const rendered = featureInstructions(
       {
-        feature: { ...FEATURE, name: "Draft · calm-cove" },
+        feature: { ...FEATURE, name: "Draft · calm-cove", phase: "draft" },
         members: [
           {
             ...MEMBER,
@@ -758,65 +1043,7 @@ describe("feature cockpit, repos, and workspace instructions", () => {
       { tier: "full" },
     );
     assert.match(rendered, /Draft\/discussion mode:/u);
-    assert.match(rendered, /harbor_feature_lifecycle\(action='update_info'\)/u);
-  });
-
-  it("materializes draft features in update_info and materialize actions with continuity guidance", async () => {
-    const draftFeature: Feature = {
-      ...FEATURE,
-      id: "f_draft_1",
-      name: "Draft · amber-anchor",
-      slug: "draft-amber-anchor",
-      rootPath: "/home/u/.bb/harbor-drafts/f_draft_1",
-      phase: "draft",
-      draftRootPath: null,
-    };
-    const { port, calls } = portWith({
-      features: () => [draftFeature],
-      materialize: async ({ featureId, name, slug }) => {
-        calls.push({ name: "materialize", args: [featureId, name, slug] });
-        return {
-          feature: {
-            ...draftFeature,
-            name: name ?? "Order Notify",
-            slug: slug ?? "order-notify",
-            rootPath: `/home/u/.bb/harbor-features/${slug ?? "order-notify"}`,
-            phase: "materialized",
-            draftRootPath: draftFeature.rootPath,
-          },
-          migratedFrom: draftFeature.rootPath,
-          linkedThreadCount: 1,
-        };
-      },
-    });
-    const { tool } = registryWith((registry) => registerFeatureCockpitTools(registry, port));
-    const lifecycle = tool("harbor_feature_lifecycle");
-
-    const updated = await lifecycle.execute(
-      {
-        action: "update_info",
-        feature_id: "f_draft_1",
-        name: "Order Notify",
-        slug: "order-notify",
-      },
-      CONTEXT,
-    );
-    assert.match(updated, /Feature folder materialized:/u);
-    assert.match(updated, /1 existing draft thread auto-linked/u);
-    assert.match(updated, /update_environment_directory/u);
-    assert.equal(calls[0]?.name, "materialize");
-
-    calls.length = 0;
-    const explicit = await lifecycle.execute(
-      {
-        action: "materialize",
-        feature_id: "f_draft_1",
-        name: "Order Notify",
-      },
-      CONTEXT,
-    );
-    assert.match(explicit, /Materialized "Order Notify"/u);
-    assert.match(explicit, /update_environment_directory/u);
-    assert.equal(calls[0]?.name, "materialize");
+    assert.match(rendered, /harbor_feature_meta/u);
+    assert.match(rendered, /harbor_feature_lifecycle\(action='materialize'\)/u);
   });
 });

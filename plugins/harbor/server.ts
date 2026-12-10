@@ -212,6 +212,7 @@ export default function plugin(bb: BbPluginApi) {
     settleThread,
     unsettleThread,
     snoozeThread,
+    batchSettle,
   } = lifecycleService;
 
   const { projectSource } = workspaceService;
@@ -267,7 +268,7 @@ export default function plugin(bb: BbPluginApi) {
 
   const agentDeps: AgentToolDeps = {
     index: () => sidebarIndex.read(),
-    refreshIndex: () => refreshSidebarIndex(),
+    refreshIndex: (options) => refreshSidebarIndex(options),
     actions: harborAgentActions,
   };
 
@@ -332,6 +333,7 @@ export default function plugin(bb: BbPluginApi) {
       settleThread,
       unsettleThread,
       snoozeThread,
+      batchSettleThreads: (threadIds) => batchSettle(threadIds, true),
       threads: threadReader,
       listVisibleThreadRows: () => threadReader.listVisibleThreadRows(),
       bulkDelete,

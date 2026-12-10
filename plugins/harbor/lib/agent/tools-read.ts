@@ -9,7 +9,20 @@ import { ownedWorkspaces } from "../domain/workspace-ownership.ts";
 import type { AgentToolDeps } from "./actions.ts";
 import type { SidebarIndex } from "./index-cache.ts";
 import { quoteName } from "./instructions.ts";
-import type { AgentToolRegistry } from "./toolkit.ts";
+import { resolveGroupTarget, resolveSingleProject } from "./resolve-targets.ts";
+import { OUTPUT_LIMIT, type AgentToolRegistry } from "./toolkit.ts";
+
+const SIDEBAR_SECTIONS = ["groups", "projects", "findings"] as const;
+type SidebarSection = (typeof SIDEBAR_SECTIONS)[number];
+
+export interface SidebarMapOptions {
+  readonly group?: string;
+  readonly project?: string;
+  readonly sections?: readonly SidebarSection[];
+  readonly verbosity?: "auto" | "concise" | "detailed";
+}
+
+const DEFAULT_CONCISE_THRESHOLD = 12;
 
 export function registerReadTools(
   registry: AgentToolRegistry,
@@ -18,17 +31,50 @@ export function registerReadTools(
   registry.register({
     name: "harbor_sidebar_map",
     description:
-      "Read how the user has organized projects in the Harbor sidebar: groups, which group each project is filed under, every workspace with its branch, display alias, and environment id, unseen worktrees on disk with no bb environment, and repository diagnostics.",
-    parameters: z.object({}),
-    async execute() {
+      "Read Harbor's sidebar map: groups, projects, workspaces (branch, alias, environment_id), unseen worktrees, and repository diagnostics. Filter with group/project or select sections to save context; auto switches to concise mode above 12 visible projects unless filtered. Pass refresh: true right after writes to force a live re-scan.",
+    parameters: z.object({
+      group: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Filter projects to one group (id or name), or \"ungrouped\"."),
+      project: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Filter to a single project by id or name."),
+      sections: z
+        .array(z.enum(SIDEBAR_SECTIONS))
+        .min(1)
+        .max(3)
+        .optional()
+        .describe("Include only specified sections (defaults to all: groups, projects, findings)."),
+      verbosity: z
+        .enum(["auto", "concise", "detailed"])
+        .default("auto")
+        .describe("Detail level: auto uses concise above 12 projects unless filtered; concise omits per-workspace details."),
+      refresh: z
+        .boolean()
+        .default(false)
+        .describe("Force a fresh live index scan before rendering (recommended after writes)."),
+    }),
+    async execute(params) {
+      if (params.refresh) {
+        await deps.refreshIndex({ afterWrite: true });
+      }
       const index = deps.index();
       if (index === null) {
         return (
-          "Harbor has not read the sidebar structure yet. This usually means the " +
-          "plugin just started; try again in a moment."
+          "Harbor has not read the sidebar structure yet. Pass refresh: true to force a scan, or " +
+          "try again in a moment."
         );
       }
-      return renderSidebarMap(index);
+      return renderSidebarMap(index, {
+        group: params.group,
+        project: params.project,
+        sections: params.sections,
+        verbosity: params.verbosity,
+      });
     },
   });
 }
@@ -36,138 +82,229 @@ export function registerReadTools(
 /**
  * Pure text rendering of `SidebarIndex` so tests can exercise it directly.
  */
-export function renderSidebarMap(index: SidebarIndex): string {
+export function renderSidebarMap(
+  index: SidebarIndex,
+  options: SidebarMapOptions = {},
+): string {
   const groupName = (id: string | null): string => {
     if (id === null) return "Ungrouped";
     return index.groups.find((group) => group.id === id)?.name ?? "Ungrouped";
   };
 
   const hiddenProjectIds = new Set(index.featureProjectIds ?? []);
-  const visibleProjects = index.projects.filter(
+  const allVisibleProjects = index.projects.filter(
     (project) => !hiddenProjectIds.has(project.id),
   );
 
-  const lines: string[] = ["# Harbor sidebar"];
-
-  lines.push("", "## Groups");
-  if (index.groups.length === 0) {
-    lines.push("  (none — every project is Ungrouped)");
-  } else {
-    const counts = new Map<string, number>();
-    for (const project of visibleProjects) {
-      const groupId = index.assignment[project.id] ?? "";
-      counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
-    }
-    for (const group of index.groups) {
-      const count = counts.get(group.id) ?? 0;
-      lines.push(
-        `  ${group.id}  ${quoteName(group.name)}  icon ${group.icon}  ` +
-          `${count} project${count === 1 ? "" : "s"}`,
+  let filteredProjects = allVisibleProjects;
+  if (options.group !== undefined) {
+    if (options.group.trim().toLowerCase() === "ungrouped") {
+      filteredProjects = filteredProjects.filter(
+        (project) => (index.assignment[project.id] ?? null) === null,
       );
-    }
-    const ungrouped = counts.get("") ?? 0;
-    if (ungrouped > 0) {
-      lines.push(`  (ungrouped)  ${ungrouped} project${ungrouped === 1 ? "" : "s"}`);
+    } else {
+      const match = resolveGroupTarget(index.groups, options.group);
+      if ("problem" in match) return match.problem;
+      filteredProjects = filteredProjects.filter(
+        (project) => index.assignment[project.id] === match.group.id,
+      );
     }
   }
 
-  lines.push("", "## Projects");
-  if (visibleProjects.length === 0) {
-    lines.push("  (none)");
-  }
-  for (const project of visibleProjects) {
-    const groupId = index.assignment[project.id] ?? null;
-    const repoKey = index.repoFacts.repoKeyByProject[project.id] ?? null;
-    const repo =
-      repoKey === null
-        ? undefined
-        : index.repoFacts.repos.find((candidate) => candidate.key === repoKey);
-    lines.push(
-      `  ${project.id}  ${quoteName(project.name)}  group ${quoteName(groupName(groupId))}` +
-        (groupId === null ? "" : ` (${groupId})`),
-    );
-    if (repo !== undefined) {
-      lines.push(
-        `    repository: ${repo.name}  ${repo.kind}` +
-          `${repo.remoteUrl === null ? "" : `  ${repo.remoteUrl}`}`,
-      );
-    }
-
-    const workspaces = ownedWorkspaces(
-      index.repoFacts.repos,
-      index.repoFacts.workspaceOwnership,
-      project.id,
-    );
-    for (const workspace of workspaces) {
-      const environmentId = workspace.environmentId ?? undefined;
-      const environment =
-        environmentId === undefined
-          ? undefined
-          : index.environments[environmentId];
-      lines.push(`    workspace ${workspace.workspace.path}`);
-      const details: string[] = [];
-      if (workspace.repo.key !== repo?.key) {
-        details.push(`repository ${quoteName(workspace.repo.name)}`);
-      }
-      if (environment?.branchName != null) {
-        details.push(`branch ${quoteName(environment.branchName)}`);
-      }
-      if (environment?.name != null) {
-        details.push(`alias ${quoteName(environment.name)}`);
-      }
-      if (environmentId !== undefined) {
-        details.push(`environment_id ${environmentId}`);
-      }
-      if (environment !== undefined) {
-        details.push(
-          `kind ${classifyWorkspace(environment, index.projectSources[project.id])}`,
-        );
-      }
-      if (details.length > 0) lines.push(`      ${details.join("  ")}`);
-      if (workspace.workspace.environmentIds.length > 1) {
-        lines.push(
-          `      (${workspace.workspace.environmentIds.length} environment records for this directory)`,
-        );
-      }
-    }
-
-    const unseen = repo?.unseenWorktrees ?? [];
-    if (unseen.length > 0) {
-      lines.push(
-        "    worktrees on disk with no environment in bb (no thread can start here yet):",
-      );
-      for (const worktree of unseen) {
-        lines.push(
-          `      ${worktree.path}` +
-            `${worktree.branch === null ? "" : `  branch ${quoteName(worktree.branch)}`}` +
-            `${worktree.detached ? "  detached" : ""}` +
-            `${worktree.prunable ? "  (directory is gone)" : ""}`,
-        );
-      }
-    }
+  if (options.project !== undefined) {
+    const match = resolveSingleProject(filteredProjects, options.project);
+    if ("problem" in match) return match.problem;
+    filteredProjects = [match.project];
   }
 
-  const visibleDiagnostics = index.repoFacts.diagnostics.filter(
-    (diagnostic) =>
-      !diagnostic.subjects.some((subject) => hiddenProjectIds.has(subject)),
+  const wantedSections = new Set<SidebarSection>(
+    options.sections && options.sections.length > 0 ? options.sections : SIDEBAR_SECTIONS,
   );
-  lines.push("", "## Findings");
-  if (visibleDiagnostics.length === 0) {
-    lines.push("  Every workspace agrees with the project bb filed it under.");
-  } else {
-    for (const diagnostic of visibleDiagnostics) {
-      lines.push(`  [${diagnostic.code}] ${diagnostic.message}`);
-      if (diagnostic.subjects.length > 0) {
-        lines.push(`    ${diagnostic.subjects.join(", ")}`);
+  const requestedVerbosity = options.verbosity ?? "auto";
+  const isFiltered = options.group !== undefined || options.project !== undefined;
+  const effectiveVerbosity =
+    requestedVerbosity === "auto"
+      ? isFiltered || filteredProjects.length <= DEFAULT_CONCISE_THRESHOLD
+        ? "detailed"
+        : "concise"
+      : requestedVerbosity;
+
+  const groupsLines: string[] = [];
+  if (wantedSections.has("groups")) {
+    groupsLines.push("", "## Groups");
+    if (index.groups.length === 0) {
+      groupsLines.push("  (none — every project is Ungrouped)");
+    } else {
+      const counts = new Map<string, number>();
+      for (const project of allVisibleProjects) {
+        const groupId = index.assignment[project.id] ?? "";
+        counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
+      }
+      for (const group of index.groups) {
+        const count = counts.get(group.id) ?? 0;
+        groupsLines.push(
+          `  ${group.id}  ${quoteName(group.name)}  icon ${group.icon}  ` +
+            `${count} project${count === 1 ? "" : "s"}`,
+        );
+      }
+      const ungrouped = counts.get("") ?? 0;
+      if (ungrouped > 0) {
+        groupsLines.push(`  (ungrouped)  ${ungrouped} project${ungrouped === 1 ? "" : "s"}`);
       }
     }
   }
-  if (index.repoFacts.unavailableHostIds.length > 0) {
-    lines.push(
-      `  ${index.repoFacts.unavailableHostIds.length} machine(s) did not answer, so their workspaces ` +
-        `are shown from their paths alone: ${index.repoFacts.unavailableHostIds.join(", ")}`,
-    );
+
+  const findingsLines: string[] = [];
+  if (wantedSections.has("findings")) {
+    const filteredProjectIds = new Set(filteredProjects.map((project) => project.id));
+    const visibleDiagnostics = index.repoFacts.diagnostics.filter((diagnostic) => {
+      if (diagnostic.subjects.some((subject) => hiddenProjectIds.has(subject))) return false;
+      if (!isFiltered) return true;
+      return diagnostic.subjects.some((subject) => filteredProjectIds.has(subject));
+    });
+    findingsLines.push("", "## Findings");
+    if (visibleDiagnostics.length === 0) {
+      findingsLines.push("  Every workspace agrees with the project bb filed it under.");
+    } else {
+      for (const diagnostic of visibleDiagnostics) {
+        findingsLines.push(`  [${diagnostic.code}] ${diagnostic.message}`);
+        if (diagnostic.subjects.length > 0) {
+          findingsLines.push(`    ${diagnostic.subjects.join(", ")}`);
+        }
+      }
+    }
+    if (index.repoFacts.unavailableHostIds.length > 0) {
+      findingsLines.push(
+        `  ${index.repoFacts.unavailableHostIds.length} machine(s) did not answer, so their workspaces ` +
+          `are shown from their paths alone: ${index.repoFacts.unavailableHostIds.join(", ")}`,
+      );
+    }
   }
 
-  return lines.join("\n");
+  const projectBlocks: string[][] = [];
+  if (wantedSections.has("projects")) {
+    for (const project of filteredProjects) {
+      const block: string[] = [];
+      const groupId = index.assignment[project.id] ?? null;
+      const repoKey = index.repoFacts.repoKeyByProject[project.id] ?? null;
+      const repo =
+        repoKey === null
+          ? undefined
+          : index.repoFacts.repos.find((candidate) => candidate.key === repoKey);
+      const workspaces = ownedWorkspaces(
+        index.repoFacts.repos,
+        index.repoFacts.workspaceOwnership,
+        project.id,
+      );
+      const unseen = repo?.unseenWorktrees ?? [];
+
+      if (effectiveVerbosity === "concise") {
+        block.push(
+          `  ${project.id}  ${quoteName(project.name)}  group ${quoteName(groupName(groupId))}` +
+            (groupId === null ? "" : ` (${groupId})`) +
+            `  ${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}` +
+            (unseen.length > 0 ? `  ${unseen.length} unseen` : "") +
+            (repo !== undefined ? `  repo ${repo.name}` : ""),
+        );
+        projectBlocks.push(block);
+        continue;
+      }
+
+      block.push(
+        `  ${project.id}  ${quoteName(project.name)}  group ${quoteName(groupName(groupId))}` +
+          (groupId === null ? "" : ` (${groupId})`),
+      );
+      if (repo !== undefined) {
+        block.push(
+          `    repository: ${repo.name}  ${repo.kind}` +
+            `${repo.remoteUrl === null ? "" : `  ${repo.remoteUrl}`}`,
+        );
+      }
+
+      for (const workspace of workspaces) {
+        const environmentId = workspace.environmentId ?? undefined;
+        const environment =
+          environmentId === undefined
+            ? undefined
+            : index.environments[environmentId];
+        block.push(`    workspace ${workspace.workspace.path}`);
+        const details: string[] = [];
+        if (workspace.repo.key !== repo?.key) {
+          details.push(`repository ${quoteName(workspace.repo.name)}`);
+        }
+        if (environment?.branchName != null) {
+          details.push(`branch ${quoteName(environment.branchName)}`);
+        }
+        if (environment?.name != null) {
+          details.push(`alias ${quoteName(environment.name)}`);
+        }
+        if (environmentId !== undefined) {
+          details.push(`environment_id ${environmentId}`);
+        }
+        if (environment !== undefined) {
+          details.push(
+            `kind ${classifyWorkspace(environment, index.projectSources[project.id])}`,
+          );
+        }
+        if (details.length > 0) block.push(`      ${details.join("  ")}`);
+        if (workspace.workspace.environmentIds.length > 1) {
+          block.push(
+            `      (${workspace.workspace.environmentIds.length} environment records for this directory)`,
+          );
+        }
+      }
+
+      if (unseen.length > 0) {
+        block.push(
+          "    worktrees on disk with no environment in bb (no thread can start here yet):",
+        );
+        for (const worktree of unseen) {
+          block.push(
+            `      ${worktree.path}` +
+              `${worktree.branch === null ? "" : `  branch ${quoteName(worktree.branch)}`}` +
+              `${worktree.detached ? "  detached" : ""}` +
+              `${worktree.prunable ? "  (directory is gone)" : ""}`,
+          );
+        }
+      }
+      projectBlocks.push(block);
+    }
+  }
+
+  const headerLines = [
+    effectiveVerbosity === "concise" ? "# Harbor sidebar (concise)" : "# Harbor sidebar",
+  ];
+  const fixedTail = findingsLines.join("\n");
+  const headText = [...headerLines, ...groupsLines].join("\n");
+
+  const projectLines: string[] = [];
+  if (wantedSections.has("projects")) {
+    projectLines.push("", "## Projects");
+    if (projectBlocks.length === 0) {
+      projectLines.push("  (none)");
+    } else {
+      // Reserve budget for ## Findings so repository/host diagnostics are never truncated.
+      const budget = Math.max(512, OUTPUT_LIMIT - headText.length - fixedTail.length - 160);
+      let used = projectLines.join("\n").length;
+      let omitted = 0;
+      for (let i = 0; i < projectBlocks.length; i++) {
+        const block = projectBlocks[i];
+        if (block === undefined) continue;
+        const blockText = block.join("\n");
+        if (used + blockText.length + 1 > budget && i > 0) {
+          omitted = projectBlocks.length - i;
+          break;
+        }
+        projectLines.push(blockText);
+        used += blockText.length + 1;
+      }
+      if (omitted > 0) {
+        projectLines.push(
+          `  ... (${omitted} more project${omitted === 1 ? "" : "s"} omitted to preserve Findings; filter by group/project or pass verbosity: "concise")`,
+        );
+      }
+    }
+  }
+
+  return [headText, projectLines.join("\n"), fixedTail].filter((part) => part.length > 0).join("\n");
 }

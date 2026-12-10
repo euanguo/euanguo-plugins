@@ -29,7 +29,9 @@ describe("the AGENTS.md a feature folder carries", () => {
     assert.match(file, /feat\/ai-voice/u);
     assert.match(file, /git -C <folder>/u);
     assert.match(file, /harbor_feature_repos/u);
-    assert.match(file, /action: "update_info"/u);
+    assert.match(file, /harbor_feature_meta/u);
+    assert.match(file, /action: "materialize"/u);
+    assert.doesNotMatch(file, /update_info/u);
     assert.doesNotMatch(file, /harbor_feature_add_repos/u);
   });
 

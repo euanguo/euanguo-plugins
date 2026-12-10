@@ -43,6 +43,8 @@ export function createFeatureParkController(input: {
     readonly note?: string | null;
     readonly wakeAt?: number | null;
     readonly wakeOnActivity?: boolean;
+    readonly skipRefresh?: boolean;
+    readonly skipPublish?: boolean;
   }): Promise<Feature> => {
     const existing = store.find(input.featureId);
     if (existing === undefined) {
@@ -63,17 +65,24 @@ export function createFeatureParkController(input: {
     if (!ok) {
       throw new FeatureError("Could not park feature.", "unavailable");
     }
-    await refresh();
+    if (input.skipRefresh !== true) {
+      await refresh();
+    }
     const updated = store.find(input.featureId);
     if (updated === undefined) {
       throw new FeatureError("That feature no longer exists.", "not-found");
     }
-    notify(updated.id);
+    if (input.skipPublish !== true) {
+      notify(updated.id);
+    }
     scheduleNextWake();
     return updated;
   };
 
-  const unpark = async (featureId: string): Promise<Feature> => {
+  const unpark = async (
+    featureId: string,
+    options?: { readonly skipRefresh?: boolean; readonly skipPublish?: boolean },
+  ): Promise<Feature> => {
     const existing = store.find(featureId);
     if (existing === undefined) {
       throw new FeatureError("That feature no longer exists.", "not-found");
@@ -89,12 +98,16 @@ export function createFeatureParkController(input: {
     if (!ok) {
       throw new FeatureError("Could not wake feature.", "unavailable");
     }
-    await refresh();
+    if (options?.skipRefresh !== true) {
+      await refresh();
+    }
     const updated = store.find(featureId);
     if (updated === undefined) {
       throw new FeatureError("That feature no longer exists.", "not-found");
     }
-    notify(updated.id);
+    if (options?.skipPublish !== true) {
+      notify(updated.id);
+    }
     scheduleNextWake();
     return updated;
   };

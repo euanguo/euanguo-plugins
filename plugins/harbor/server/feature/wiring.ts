@@ -74,6 +74,19 @@ export function wireFeatures(input: {
     await service.prime(5, signal);
   });
 
+  const threadLocation = async (
+    threadId: string,
+  ): Promise<{ readonly path: string | null; readonly environmentId: string | null }> => {
+    const thread = await bb.sdk.threads.get({ threadId });
+    const environmentId =
+      "environmentId" in thread && typeof thread.environmentId === "string"
+        ? thread.environmentId
+        : null;
+    if (environmentId === null) return { path: null, environmentId: null };
+    const environment = await bb.sdk.environments.get({ environmentId }).catch(() => null);
+    return { path: environment?.path ?? null, environmentId };
+  };
+
   const agentPort: FeatureAgentPort = {
     locate: service.locate,
     locateForThread: service.locateForThread,
@@ -81,21 +94,11 @@ export function wireFeatures(input: {
     membersOf: (featureId) =>
       service.snapshot().members.filter((member) => member.featureId === featureId),
     refLinks: () => service.snapshot().refLinks,
-    threadPath: async (threadId) => {
-      const thread = await bb.sdk.threads.get({ threadId });
-      const environmentId = "environmentId" in thread ? thread.environmentId : null;
-      if (typeof environmentId !== "string") return null;
-      const environment = await bb.sdk.environments.get({ environmentId });
-      return environment.path ?? null;
-    },
-    threadEnvironmentId: async (threadId) => {
-      const thread = await bb.sdk.threads.get({ threadId });
-      const environmentId = "environmentId" in thread ? thread.environmentId : null;
-      return typeof environmentId === "string" ? environmentId : null;
-    },
+    threadLocation,
     projects: async () =>
       (await bb.sdk.projects.list({})).map((project) => ({ id: project.id, name: project.name })),
     refresh: service.refresh,
+    publishChanges: service.publishChanges,
     create: ({ name, slug, draft, repositories, role }) =>
       service.create({
         ...(name === undefined ? {} : { name }),
@@ -113,7 +116,9 @@ export function wireFeatures(input: {
     rename: service.rename,
     renameMemberBranch: service.renameMemberBranch,
     upgradeReferenceRepo: service.upgradeReferenceRepo,
-    reopen: (featureId) => service.reopen(featureId),
+    survey: (featureId, options) => service.survey(featureId, options),
+    finish: (featureId, acknowledged, options) => service.finish(featureId, acknowledged, options),
+    reopen: (featureId, options) => service.reopen(featureId, options),
     adopt: async ({ environmentId, featureId }) =>
       service.adopt({ environmentId, featureId }),
     deleteFeature: (args) => service.remove(args),
@@ -147,9 +152,9 @@ export function wireFeatures(input: {
       );
       return feature === undefined ? null : { featureId: feature.id, name: feature.name };
     },
-    linkThread: async ({ featureId, threadId }) =>
-      service.linkThread({ featureId, threadId, linkedBy: "agent" }),
-    unlinkThread: async (threadId) => service.unlinkThread(threadId),
+    linkThread: async ({ featureId, threadId }, options) =>
+      service.linkThread({ featureId, threadId, linkedBy: "agent" }, options),
+    unlinkThread: async (threadId, options) => service.unlinkThread(threadId, options),
     listFeatureThreads: async (featureId) => {
       const snap = service.snapshot();
       const feature = snap.features.find((candidate) => candidate.id === featureId);
@@ -278,8 +283,7 @@ export function wireFeatures(input: {
       };
     },
     dispatchFeatureThread: (args) => service.dispatchThread(args),
-    threadPath: agentPort.threadPath,
-    threadEnvironmentId: agentPort.threadEnvironmentId,
+    threadLocation,
     environment: async (environmentId) => {
       const environment = await bb.sdk.environments.get({ environmentId });
       return {

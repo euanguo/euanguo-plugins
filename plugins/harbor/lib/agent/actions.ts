@@ -1,23 +1,19 @@
 /**
  * The writes Harbor offers an agent, as one seam.
  *
- * These are the same four operations the sidebar's own RPC already performs —
- * the row menus, the group manager and the rename dialog all reach them — so
- * this exists to make sure an agent's write and a click go through the same
- * code. Two implementations of "file this project under that group" is two
- * places for the publish to be forgotten, and the symptom is the one thing a
- * user will not forgive: a sidebar that changes without being asked, or a click
- * that appears to do nothing until a reload.
- *
- * Every method answers with whether it changed anything, because a tool has to
- * tell the model what happened, and `false` is a real answer — an id that no
- * longer exists is a stale map, not a failure.
+ * These go through the same services the sidebar's own RPC calls use so an
+ * agent write and a UI click publish once, invalidate once, and leave the
+ * materialized index consistent. Batch operations coalesce side effects at
+ * batch completion instead of emitting N redundant publishes and refreshes.
  */
 
 import type { BulkDeletePreview, BulkDeleteResult } from "../domain/bulk-delete.ts";
 import type { ProjectGroup } from "../domain/groups.ts";
+import type {
+  BatchRemoveWorktreesResult,
+  BatchWorktreeSurveyItem,
+} from "../domain/worktree-removal.ts";
 import type { SidebarIndex } from "./index-cache.ts";
-import type { WorkspaceRemovalOutcome } from "../domain/worktree-removal.ts";
 
 /** How a spawned thread gets its workspace. */
 export type SpawnEnvironment =
@@ -46,64 +42,101 @@ export interface DeleteThreadsOutcome {
   readonly result: BulkDeleteResult | null;
 }
 
+export interface BatchThreadOutcome {
+  readonly succeeded: readonly string[];
+  readonly failed: readonly { readonly threadId: string; readonly message: string }[];
+}
+
+export interface BatchWorktreesSurveyOutcome {
+  readonly items: readonly BatchWorktreeSurveyItem[];
+  readonly previewToken: string | null;
+}
+
 export interface HarborAgentActions {
-  /** Renames a project's display name; null when bb refused or it is gone. */
-  renameProject(projectId: string, name: string): Promise<string | null>;
-  /**
-   * Settles or unsettles one thread.
-   *
-   * Settling archives it in bb and parks it on the shelf; it is reversible from
-   * the sidebar, which is what makes it an agent action rather than a
-   * destructive one.
-   */
-  settleThread(threadId: string, settled: boolean): Promise<{ ok: boolean; message: string | null }>;
-  /** Snoozes until an epoch-ms moment, or unsnoozes with null. */
-  snoozeThread(threadId: string, snoozedUntil: number | null): Promise<{ ok: boolean; message: string | null }>;
-  /** Pins or unpins a thread in bb's own sidebar order. */
-  setThreadPinned(threadId: string, pinned: boolean): Promise<boolean>;
-  /** Replaces a thread's title; false when bb refused. */
-  renameThread(threadId: string, title: string): Promise<boolean>;
+  /** Renames one or more bb projects and returns per-item outcomes. */
+  renameProjects(
+    items: readonly { readonly projectId: string; readonly name: string }[],
+  ): Promise<{
+    readonly renamed: readonly { readonly id: string; readonly name: string }[];
+    readonly failed: readonly { readonly id: string; readonly message: string }[];
+  }>;
+  /** Settles or unsettles a batch of threads concurrently with one publish. */
+  settleThreads(threadIds: readonly string[], settled: boolean): Promise<BatchThreadOutcome>;
+  /** Snoozes until an epoch-ms moment, or unsnoozes with null, for a batch. */
+  snoozeThreads(threadIds: readonly string[], snoozedUntil: number | null): Promise<BatchThreadOutcome>;
+  /** Pins or unpins a batch of threads concurrently in bb's sidebar order. */
+  setThreadsPinned(threadIds: readonly string[], pinned: boolean): Promise<BatchThreadOutcome>;
+  /** Replaces titles for one or more threads concurrently. */
+  renameThreads(
+    items: readonly { readonly threadId: string; readonly title: string }[],
+  ): Promise<{
+    readonly renamed: readonly string[];
+    readonly failed: readonly { readonly threadId: string; readonly message: string }[];
+  }>;
   /**
    * Deletes thread families, preview first.
    *
-   * Without `acknowledged` it only previews — what would go, what is protected
-   * — so the model can show the user before anything is destroyed. With it,
-   * the preview's token is confirmed immediately.
+   * With `acknowledged: false` it issues an expiring preview token; with
+   * `acknowledged: true` and `previewToken`, it confirms directly without
+   * re-running preview.
    */
   deleteThreads(input: {
-    threadIds: readonly string[];
+    readonly threadIds?: readonly string[];
     /** The calling thread, which can never delete itself out from under the turn. */
-    protectedThreadId: string | null;
-    acknowledged: boolean;
+    readonly protectedThreadId: string | null;
+    readonly acknowledged: boolean;
+    readonly previewToken?: string;
   }): Promise<DeleteThreadsOutcome>;
   /** Deletes a project after the caller names it; false on a name mismatch. */
   removeProject(projectId: string, expectedName: string): Promise<boolean>;
-  /** Deletes a group; its projects fall back to Ungrouped. */
-  deleteGroup(groupId: string): Promise<boolean>;
-  /** Removes a workspace, or releases it while keeping the directory. */
-  removeWorkspace(input: {
-    environmentId: string;
-    deleteDirectory: boolean;
-    acknowledged: boolean;
-  }): Promise<WorkspaceRemovalOutcome>;
+  /** Deletes one or more groups; their projects fall back to Ungrouped. */
+  deleteGroups(groupIds: readonly string[]): Promise<{
+    readonly deleted: readonly string[];
+    readonly notFound: readonly string[];
+  }>;
+  /** Surveys worktrees before removal and issues a digest-bound preview token. */
+  surveyWorktrees(environmentIds: readonly string[]): Promise<BatchWorktreesSurveyOutcome>;
+  /** Removes or releases one or more worktrees concurrently, checking preview digests. */
+  removeWorktrees(input: {
+    readonly environmentIds?: readonly string[];
+    readonly deleteDirectory: boolean;
+    readonly force?: boolean;
+    readonly acknowledged: boolean;
+    readonly previewToken?: string;
+  }): Promise<BatchRemoveWorktreesResult>;
   /**
    * Starts a thread. `plugin` origin, so it does not overwrite the user's
    * remembered model and reasoning defaults.
    */
   spawnThread(input: SpawnThreadInput): Promise<string | null>;
-  /** Moves a project into a group, or out of one when `groupId` is null. */
-  assignProjectToGroup(projectId: string, groupId: string | null): Promise<boolean>;
-  /** Creates a group, or null when the name or the limit refuses it. */
-  createGroup(name: string, icon: string | undefined): Promise<ProjectGroup | null>;
-  /** Renames a group, or false when it is gone. */
-  renameGroup(groupId: string, name: string, icon?: string): Promise<boolean>;
-  /**
-   * Sets a worktree's display name, or clears it with null.
-   *
-   * Returns the stored name, which is the trimmed one bb kept rather than the
-   * one that was asked for, so a reply can quote what is actually there.
-   */
-  setWorkspaceAlias(environmentId: string, alias: string | null): Promise<string | null>;
+  /** Moves one or more projects into groups, or out of groups with null. */
+  assignProjectsToGroups(
+    assignments: readonly { readonly projectId: string; readonly groupId: string | null }[],
+  ): Promise<{
+    readonly succeeded: readonly string[];
+    readonly failed: readonly { readonly id: string; readonly message: string }[];
+  }>;
+  /** Creates one or more groups with optional icons in a single refresh pass. */
+  createGroups(
+    items: readonly { readonly name: string; readonly icon?: string }[],
+  ): Promise<{
+    readonly created: readonly ProjectGroup[];
+    readonly failed: readonly { readonly id: string; readonly message: string }[];
+  }>;
+  /** Renames one or more groups in a single refresh pass. */
+  renameGroups(
+    items: readonly { readonly groupId: string; readonly name?: string; readonly icon?: string }[],
+  ): Promise<{
+    readonly succeeded: readonly string[];
+    readonly failed: readonly { readonly id: string; readonly message: string }[];
+  }>;
+  /** Sets or clears display aliases on one or more worktrees concurrently. */
+  setWorkspaceAliases(
+    items: readonly { readonly environmentId: string; readonly alias: string | null }[],
+  ): Promise<{
+    readonly updated: readonly { readonly environmentId: string; readonly alias: string | null }[];
+    readonly failed: readonly { readonly id: string; readonly message: string }[];
+  }>;
 }
 
 /**
@@ -116,7 +149,7 @@ export interface HarborAgentActions {
 export interface AgentToolDeps {
   /** The freshest materialized index, or null before the first read. */
   readonly index: () => SidebarIndex | null;
-  /** Recompute the index after a write, so the next read is not stale. */
-  readonly refreshIndex: () => Promise<unknown>;
+  /** Recompute the index after a write or on explicit read refresh. */
+  readonly refreshIndex: (options?: { readonly afterWrite?: boolean }) => Promise<unknown>;
   readonly actions: HarborAgentActions;
 }

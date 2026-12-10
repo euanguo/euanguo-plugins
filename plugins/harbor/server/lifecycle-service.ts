@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 
+import { mapConcurrent } from "../lib/domain/concurrent.ts";
 import {
   parkedFromRow,
   parseArchivedThreadIds,
@@ -59,7 +60,15 @@ export function createLifecycleService(input: {
     return row === undefined ? undefined : toStoredRow(row);
   };
 
-  const write = (row: StoredLifecycleRow): void => {
+  const publishLifecycle = (threadId?: string): void => {
+    bb.realtime.publish(
+      SIDEBAR_CHANNEL,
+      threadId === undefined ? { scopes: ["lifecycle"] } : { scopes: ["lifecycle"], threadId },
+    );
+    bb.rpc?.experimental_invalidate?.(["lifecycle"]);
+  };
+
+  const write = (row: StoredLifecycleRow, options?: { readonly publish?: boolean }): void => {
     // A parked row is either settled or snoozed, never both. This is the one
     // writer, so the columns below are normalized before they touch SQLite.
     const parked = parkedFromRow(row);
@@ -84,16 +93,18 @@ export function createLifecycleService(input: {
         ? null
         : JSON.stringify(archivedThreadIds),
     );
-    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["lifecycle"], threadId: normalized.threadId });
-    bb.rpc?.experimental_invalidate?.(["lifecycle"]);
+    if (options?.publish !== false) {
+      publishLifecycle(normalized.threadId);
+    }
   };
 
-  const clear = (threadId: string): void => {
+  const clear = (threadId: string, options?: { readonly publish?: boolean }): void => {
     db.prepare(`DELETE FROM thread_lifecycle WHERE thread_id = ?`).run(
       threadId,
     );
-    bb.realtime.publish(SIDEBAR_CHANNEL, { scopes: ["lifecycle"], threadId });
-    bb.rpc?.experimental_invalidate?.(["lifecycle"]);
+    if (options?.publish !== false) {
+      publishLifecycle(threadId);
+    }
   };
 
   const archiveThread = async (threadId: string): Promise<string[]> => {
@@ -154,14 +165,18 @@ export function createLifecycleService(input: {
    */
   const settleThread = async (
     threadId: string,
+    options?: { readonly publish?: boolean },
   ): Promise<{ ok: boolean; archived: boolean }> => {
-    write({
-      threadId,
-      settledAt: Date.now(),
-      snoozedUntil: null,
-      snoozedAt: null,
-      archivedThreadIds: [],
-    });
+    write(
+      {
+        threadId,
+        settledAt: Date.now(),
+        snoozedUntil: null,
+        snoozedAt: null,
+        archivedThreadIds: [],
+      },
+      options,
+    );
     const archivedThreadIds = await archiveThread(threadId);
     if (archivedThreadIds.length > 0) {
       // Second write, second publish — and the publish is the point. bb has
@@ -172,7 +187,7 @@ export function createLifecycleService(input: {
       // the settle that started before it.
       const row = readOne(threadId);
       if (row !== undefined && row.settledAt !== null) {
-        write({ ...row, archivedThreadIds });
+        write({ ...row, archivedThreadIds }, options);
       }
     }
     return { ok: true, archived: archivedThreadIds.length > 0 };
@@ -181,6 +196,7 @@ export function createLifecycleService(input: {
   /** Unsettle: the archive first, then the row — the mirror of settle. */
   const unsettleThread = async (
     threadId: string,
+    options?: { readonly publish?: boolean },
   ): Promise<{ ok: boolean; message: string | null }> => {
     const ids = archivedIdsFor(threadId);
     let failure = await unarchiveThreads(ids);
@@ -190,7 +206,7 @@ export function createLifecycleService(input: {
       // archived view, which is where the README has always pointed.
       failure = await unarchiveThreads(ids);
     }
-    clear(threadId);
+    clear(threadId, options);
     return { ok: true, message: failure };
   };
 
@@ -205,6 +221,7 @@ export function createLifecycleService(input: {
   const snoozeThread = async (
     threadId: string,
     snoozedUntil: number | null,
+    options?: { readonly publish?: boolean },
   ): Promise<{ ok: boolean; message: string | null }> => {
     if (snoozedUntil === null) {
       // Unsnoozing must never delete a settled record that happens to have
@@ -213,18 +230,21 @@ export function createLifecycleService(input: {
       if (existing === undefined || existing.snoozedUntil === null) {
         return { ok: true, message: null };
       }
-      clear(threadId);
+      clear(threadId, options);
       return { ok: true, message: null };
     }
     const failure = await unarchiveThreads(archivedIdsFor(threadId));
     if (failure !== null) return { ok: false, message: failure };
-    write({
-      threadId,
-      settledAt: null,
-      snoozedUntil,
-      snoozedAt: Date.now(),
-      archivedThreadIds: [],
-    });
+    write(
+      {
+        threadId,
+        settledAt: null,
+        snoozedUntil,
+        snoozedAt: Date.now(),
+        archivedThreadIds: [],
+      },
+      options,
+    );
     return { ok: true, message: null };
   };
 
@@ -232,6 +252,59 @@ export function createLifecycleService(input: {
     const stored = readOne(threadId)?.archivedThreadIds ?? [];
     return stored.length === 0 ? [threadId] : stored;
   };
+
+  const collectLifecycleBatch = async (
+    threadIds: readonly string[],
+    worker: (threadId: string) => Promise<{ ok: boolean; message?: string | null }>,
+    fallbackMessage: string,
+  ): Promise<{
+    readonly succeeded: string[];
+    readonly failed: { threadId: string; message: string }[];
+  }> => {
+    const uniqueIds = [...new Set(threadIds)];
+    if (uniqueIds.length === 0) return { succeeded: [], failed: [] };
+    const outcomes = await mapConcurrent(uniqueIds, 4, async (threadId) => {
+      try {
+        const result = await worker(threadId);
+        return {
+          threadId,
+          ok: result.ok,
+          message: result.message ?? fallbackMessage,
+        };
+      } catch (error) {
+        return {
+          threadId,
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+    const succeeded: string[] = [];
+    const failed: { threadId: string; message: string }[] = [];
+    for (const item of outcomes) {
+      if (item.ok) succeeded.push(item.threadId);
+      else failed.push({ threadId: item.threadId, message: item.message });
+    }
+    if (succeeded.length > 0) publishLifecycle();
+    return { succeeded, failed };
+  };
+
+  const batchSettle = (threadIds: readonly string[], settled: boolean) =>
+    collectLifecycleBatch(
+      threadIds,
+      (threadId) =>
+        settled
+          ? settleThread(threadId, { publish: false })
+          : unsettleThread(threadId, { publish: false }),
+      settled ? "Could not settle thread." : "Could not restore thread.",
+    );
+
+  const batchSnooze = (threadIds: readonly string[], snoozedUntil: number | null) =>
+    collectLifecycleBatch(
+      threadIds,
+      (threadId) => snoozeThread(threadId, snoozedUntil, { publish: false }),
+      "Could not update snooze state.",
+    );
 
   return {
     readAll,
@@ -245,6 +318,8 @@ export function createLifecycleService(input: {
     settleThread,
     unsettleThread,
     snoozeThread,
+    batchSettle,
+    batchSnooze,
   };
 }
 

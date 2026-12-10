@@ -175,52 +175,54 @@ export function createFeatureGitOps(input: {
       byHost.set(repo.hostId, bucket);
     }
 
-    const results: FeatureRepoGitStatus[] = [];
-    for (const [hostId, hostRepos] of byHost) {
-      let hostError: string | null = null;
-      const answer = await call<{ repos: FeatureRepoGitStatus[] }>(
-        "inspectFeatureGitStatus",
-        {
-          repos: hostRepos.map(({ directory, repository, role, path }) => ({
-            directory,
-            repository,
-            role,
-            path,
-          })),
-          baseBranch: baseBranch ?? null,
-        },
-        hostId,
-        SCAN_TIMEOUT_MS,
-      ).catch((error: unknown) => {
-        hostError = error instanceof Error ? error.message : String(error);
-        return {
-          repos: hostRepos.map(
-            ({ directory, repository, role, path }): FeatureRepoGitStatus => ({
+    const hostBuckets = await Promise.all(
+      [...byHost.entries()].map(async ([hostId, hostRepos]) => {
+        let hostError: string | null = null;
+        const answer = await call<{ repos: FeatureRepoGitStatus[] }>(
+          "inspectFeatureGitStatus",
+          {
+            repos: hostRepos.map(({ directory, repository, role, path }) => ({
               directory,
               repository,
               role,
               path,
-              branch: null,
-              upstream: null,
-              exists: true,
-              stagedFiles: 0,
-              unstagedFiles: 0,
-              untrackedFiles: 0,
-              changedFiles: 0,
-              additions: 0,
-              deletions: 0,
-              aheadCommits: null,
-              behindCommits: null,
-              clean: false,
-              statusError: hostError ?? "Could not reach machine for git status.",
-              lastCommitSubject: null,
-              submodules: [],
-            }),
-          ),
-        };
-      });
-      results.push(...answer.repos);
-    }
+            })),
+            baseBranch: baseBranch ?? null,
+          },
+          hostId,
+          SCAN_TIMEOUT_MS,
+        ).catch((error: unknown) => {
+          hostError = error instanceof Error ? error.message : String(error);
+          return {
+            repos: hostRepos.map(
+              ({ directory, repository, role, path }): FeatureRepoGitStatus => ({
+                directory,
+                repository,
+                role,
+                path,
+                branch: null,
+                upstream: null,
+                exists: true,
+                stagedFiles: 0,
+                unstagedFiles: 0,
+                untrackedFiles: 0,
+                changedFiles: 0,
+                additions: 0,
+                deletions: 0,
+                aheadCommits: null,
+                behindCommits: null,
+                clean: false,
+                statusError: hostError ?? "Could not reach machine for git status.",
+                lastCommitSubject: null,
+                submodules: [],
+              }),
+            ),
+          };
+        });
+        return answer.repos;
+      }),
+    );
+    const results = hostBuckets.flat();
 
     // Preserve original repo ordering.
     const byDir = new Map(results.map((entry) => [entry.directory, entry]));

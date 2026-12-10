@@ -480,25 +480,36 @@ export function createFeatureService(input: {
       }
       return ok;
     },
-    linkThread: (input: {
-      readonly featureId: string;
-      readonly threadId: string;
-      readonly linkedBy?: "user" | "agent";
-    }) => {
+    linkThread: (
+      input: {
+        readonly featureId: string;
+        readonly threadId: string;
+        readonly linkedBy?: "user" | "agent";
+      },
+      options?: { readonly skipPublish?: boolean },
+    ) => {
       const ok = store.linkThread(input);
       if (ok) {
         cached = { ...cached, threadLinks: store.threadLinks() };
-        publish();
+        if (options?.skipPublish !== true) publish();
       }
       return ok;
     },
-    unlinkThread: (threadId: string) => {
+    unlinkThread: (threadId: string, options?: { readonly skipPublish?: boolean }) => {
       const ok = store.unlinkThread(threadId);
       if (ok) {
         cached = { ...cached, threadLinks: store.threadLinks() };
-        publish();
+        if (options?.skipPublish !== true) publish();
       }
       return ok;
+    },
+    publishChanges: (featureIds?: readonly string[]) => {
+      publish();
+      if (featureIds !== undefined && featureIds.length > 0) {
+        invalidate(["features", ...featureIds.map((id) => `feature:${id}`)]);
+      } else {
+        invalidate(["features"]);
+      }
     },
     dispatchPolicy,
     setDispatchPolicy,

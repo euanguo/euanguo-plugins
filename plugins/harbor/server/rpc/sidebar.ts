@@ -40,6 +40,12 @@ export interface SidebarHandlerDeps {
     threadId: string,
     snoozedUntil: number | null,
   ) => Promise<{ ok: boolean; message: string | null }>;
+  readonly batchSettleThreads: (
+    threadIds: readonly string[],
+  ) => Promise<{
+    readonly succeeded: readonly string[];
+    readonly failed: readonly { threadId: string; message: string }[];
+  }>;
   readonly threads: ThreadReader;
   readonly listVisibleThreadRows: () => Promise<ThreadPage>;
   readonly bulkDelete: ReturnType<typeof createBulkDeleteCoordinator>;
@@ -119,6 +125,7 @@ export function sidebarHandlers(
     settleThread,
     unsettleThread,
     snoozeThread,
+    batchSettleThreads,
     threads,
     bulkDelete,
   } = deps;
@@ -198,22 +205,8 @@ export function sidebarHandlers(
         case "unsnooze":
           return snoozeThread(input.threadId, null);
         case "batchSettleIdle": {
-          const settled: string[] = [];
-          const failed: { threadId: string; message: string }[] = [];
-          for (const threadId of input.threadIds) {
-            try {
-              const outcome = await settleThread(threadId);
-              if (outcome.ok) settled.push(threadId);
-              else failed.push({ threadId, message: "Could not settle thread." });
-            } catch (error) {
-              failed.push({
-                threadId,
-                message: error instanceof Error ? error.message : String(error),
-              });
-            }
-          }
-          bb.rpc?.experimental_invalidate?.(["lifecycle"]);
-          return { settled, failed };
+          const { succeeded, failed } = await batchSettleThreads(input.threadIds);
+          return { settled: [...succeeded], failed: [...failed] };
         }
       }
     },

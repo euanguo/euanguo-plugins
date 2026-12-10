@@ -1,6 +1,7 @@
 import {
   MAX_BULK_DELETE_ROOTS,
 } from "./constants.ts";
+import { mapConcurrent } from "./concurrent.ts";
 import type {
   BulkDeleteFailedRoot,
   BulkDeleteIncludedRoot,
@@ -104,13 +105,18 @@ export function createBulkDeleteCoordinator(adapter: BulkDeleteAdapter) {
     validateRootIds(threadIds);
 
     const requested = new Set(threadIds);
+    const families = await mapConcurrent(threadIds, 4, (threadId) =>
+      adapter.readFamily(threadId),
+    );
     const included: BulkDeleteIncludedRoot[] = [];
     const boundRoots: PendingPreview["roots"] = [];
     const skipped: BulkDeleteSkippedRoot[] = [];
     let totalObserved = 0;
 
-    for (const threadId of threadIds) {
-      const family = await adapter.readFamily(threadId);
+    for (let index = 0; index < threadIds.length; index += 1) {
+      const threadId = threadIds[index];
+      if (threadId === undefined) continue;
+      const family = families[index] ?? null;
       if (family === null) {
         skipped.push(skippedRoot(threadId, "missing"));
         continue;
@@ -190,24 +196,18 @@ export function createBulkDeleteCoordinator(adapter: BulkDeleteAdapter) {
     // the current state again instead of repeating an ambiguous delete.
     previews.delete(token);
 
-    const deleted: string[] = [];
-    const skipped: BulkDeleteSkippedRoot[] = [];
-    const failed: BulkDeleteFailedRoot[] = [];
-
-    for (const boundRoot of pending.roots) {
+    const outcomes = await mapConcurrent(pending.roots, 4, async (boundRoot) => {
       const threadId = boundRoot.id;
       const family = await adapter.readFamily(threadId);
       if (family === null) {
-        skipped.push(skippedRoot(threadId, "missing"));
-        continue;
+        return { kind: "skipped" as const, entry: skippedRoot(threadId, "missing") };
       }
       const protection = familyProtection(
         family,
         pending.protectedThreadId,
       );
       if (protection !== null) {
-        skipped.push(skippedRoot(threadId, protection));
-        continue;
+        return { kind: "skipped" as const, entry: skippedRoot(threadId, protection) };
       }
       if (
         !arraysEqual(
@@ -215,19 +215,30 @@ export function createBulkDeleteCoordinator(adapter: BulkDeleteAdapter) {
           boundRoot.descendantIds,
         )
       ) {
-        skipped.push(skippedRoot(threadId, "scope-changed"));
-        continue;
+        return { kind: "skipped" as const, entry: skippedRoot(threadId, "scope-changed") };
       }
       try {
         await adapter.deleteRoot(threadId, family.descendants.length > 0);
-        deleted.push(threadId);
+        return { kind: "deleted" as const, id: threadId };
       } catch (error) {
         adapter.reportFailure?.(threadId, error);
-        failed.push({
-          id: threadId,
-          message: "Deletion failed. Review the thread and try again.",
-        });
+        return {
+          kind: "failed" as const,
+          entry: {
+            id: threadId,
+            message: "Deletion failed. Review the thread and try again.",
+          } satisfies BulkDeleteFailedRoot,
+        };
       }
+    });
+
+    const deleted: string[] = [];
+    const skipped: BulkDeleteSkippedRoot[] = [];
+    const failed: BulkDeleteFailedRoot[] = [];
+    for (const outcome of outcomes) {
+      if (outcome.kind === "deleted") deleted.push(outcome.id);
+      else if (outcome.kind === "skipped") skipped.push(outcome.entry);
+      else failed.push(outcome.entry);
     }
 
     return { deleted, skipped, failed };

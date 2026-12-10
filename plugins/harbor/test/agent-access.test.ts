@@ -219,20 +219,26 @@ function stubDeps(index: SidebarIndex | null, onAction?: () => void): AgentToolD
     index: () => index,
     refreshIndex: async () => undefined,
     actions: {
-      renameProject: async () => {
+      renameProjects: async (items) => {
         onAction?.();
-        return "acme";
+        return { renamed: items.map((i) => ({ id: i.projectId, name: i.name })), failed: [] };
       },
-      settleThread: async () => {
+      settleThreads: async (threadIds) => {
         onAction?.();
-        return { ok: true, message: null };
+        return { succeeded: [...threadIds], failed: [] };
       },
-      snoozeThread: async () => {
+      snoozeThreads: async (threadIds) => {
         onAction?.();
-        return { ok: true, message: null };
+        return { succeeded: [...threadIds], failed: [] };
       },
-      setThreadPinned: act,
-      renameThread: act,
+      setThreadsPinned: async (threadIds) => {
+        onAction?.();
+        return { succeeded: [...threadIds], failed: [] };
+      },
+      renameThreads: async (items) => {
+        onAction?.();
+        return { renamed: items.map((i) => i.threadId), failed: [] };
+      },
       deleteThreads: async () => {
         onAction?.();
         return {
@@ -249,31 +255,37 @@ function stubDeps(index: SidebarIndex | null, onAction?: () => void): AgentToolD
         };
       },
       removeProject: act,
-      deleteGroup: act,
-      removeWorkspace: async () => {
+      deleteGroups: async (groupIds) => {
         onAction?.();
-        return {
-          ok: true,
-          code: null,
-          archivedThreads: true,
-          environmentRemoved: true,
-          directory: "removed",
-          message: null,
-        };
+        return { deleted: [...groupIds], notFound: [] };
+      },
+      surveyWorktrees: async (envIds) => {
+        onAction?.();
+        return { items: envIds.map((environmentId) => ({ environmentId, ok: true, survey: null, plan: null, digest: "d", dirty: false, blockedReason: null, error: null })), previewToken: "wtok" };
+      },
+      removeWorktrees: async () => {
+        onAction?.();
+        return { items: [], removedCount: 1, skippedCount: 0, failedCount: 0 };
       },
       spawnThread: async () => {
         onAction?.();
         return "thr_new";
       },
-      assignProjectToGroup: act,
-      createGroup: async () => {
+      assignProjectsToGroups: async (items) => {
         onAction?.();
-        return null;
+        return { succeeded: items.map((i) => i.projectId), failed: [] };
       },
-      renameGroup: act,
-      setWorkspaceAlias: async () => {
+      createGroups: async () => {
         onAction?.();
-        return null;
+        return { created: [], failed: [] };
+      },
+      renameGroups: async (items) => {
+        onAction?.();
+        return { succeeded: items.map((i) => i.groupId), failed: [] };
+      },
+      setWorkspaceAliases: async () => {
+        onAction?.();
+        return { updated: [], failed: [] };
       },
     },
   };
@@ -300,8 +312,7 @@ function stubFeatures(insideFeature: boolean): FeatureAgentPort {
     features: () => [],
     membersOf: () => [],
     refLinks: () => [],
-    threadPath: async () => null,
-    threadEnvironmentId: async () => null,
+    threadLocation: async () => ({ path: null, environmentId: null }),
     projects: async () => [],
     refresh: async () => undefined,
     create: async () => {
@@ -362,7 +373,7 @@ function stubFeatures(insideFeature: boolean): FeatureAgentPort {
 function stubSpawn(): ThreadSpawnPort {
   return {
     locate: () => null,
-    threadPath: async () => null,
+    threadLocation: async () => ({ path: null, environmentId: null }),
     environment: async () => null,
     homeProject: async () => null,
     resolveProject: async () => null,

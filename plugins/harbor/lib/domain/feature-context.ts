@@ -137,10 +137,11 @@ ${summarySection}## Rules for working here
 - To bring another repository into this work, call \`harbor_feature_repos\`
   rather than \`git worktree add\`: it checks the branch is free, puts the folder
   where the others are, and updates this file.
-- To update Feature Info after clarifying requirements (rename the feature,
-  save the requirement brief, rename member branches, or upgrade read-only
-  \`ref\` repos into writable worktrees), call \`harbor_feature_lifecycle\` with
-  \`action: "update_info"\`.
+- To save or refine Feature Brief goals, decisions, or reference links, call
+  \`harbor_feature_meta\`. To rename the feature, initialize branches/worktrees
+  across members, or promote a draft into \`harbor-features/\`, call
+  \`harbor_feature_lifecycle\` with \`action: "materialize"\` or
+  \`harbor_feature_repos\`.
 
 Feature \`${context.slug}\` · id \`${context.id}\`
 ${END}`;
