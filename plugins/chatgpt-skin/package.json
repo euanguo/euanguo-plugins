@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-chatgpt-skin",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, 29 official presets, and custom theme studio.",
   "keywords": [
     "bb",
