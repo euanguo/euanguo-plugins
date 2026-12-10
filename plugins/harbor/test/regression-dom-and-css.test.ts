@@ -26,6 +26,7 @@ const STUB_PREFIX = "harbor-test-stub:";
 
 const STUBBED_PACKAGES = new Set([
   "@get-bb/plugin-sdk/app",
+  "@bb-ui/button",
   "@bb-ui/tabs",
   "@bb-ui/pill",
   "@bb-ui/icon",
@@ -35,6 +36,7 @@ const STUBBED_PACKAGES = new Set([
   "@bb-ui/context-menu",
   "@bb-ui/dialog",
   "@bb-ui/hover-card",
+  "@bb-ui/input",
   "@bb-ui/hooks/use-compact-viewport",
   "sonner",
 ]);
@@ -72,6 +74,10 @@ function compileHarnessModules(): void {
         path.join(pluginRoot, "components/inbox/thread-row-link.tsx"),
         path.join(pluginRoot, "components/inbox/row-metadata.tsx"),
         path.join(pluginRoot, "components/header/workspace-tab-item.tsx"),
+        path.join(pluginRoot, "components/header/workspace-family-menu.tsx"),
+        path.join(pluginRoot, "components/header/workspace-family-subbar.tsx"),
+        path.join(pluginRoot, "components/header/workspace-compact-tab-chip.tsx"),
+        path.join(pluginRoot, "components/header/AllConversationsMenu.tsx"),
         path.join(pluginRoot, "components/ui/menu.tsx"),
         path.join(pluginRoot, "components/ui/popover.tsx"),
         path.join(pluginRoot, "components/ui/tooltip.tsx"),
@@ -194,6 +200,14 @@ export async function experimental_copyToClipboard() {
 }
 `;
   }
+  if (id === "@bb-ui/button") {
+    return `
+import { createElement, forwardRef } from "react";
+export const Button = forwardRef(function Button({ variant, size, asChild: _asChild, children, className, ...rest }, ref) {
+  return createElement("button", { ref, "data-bb-button": variant ?? "default", "data-size": size ?? "default", className, ...rest }, children);
+});
+`;
+  }
   if (id === "@bb-ui/tabs") {
     return `
 import { createElement } from "react";
@@ -223,6 +237,14 @@ import { createElement } from "react";
 export function Pill({ children, className, variant, size }) {
   return createElement("span", { "data-bb-pill": variant ?? "default", "data-size": size, className }, children);
 }
+`;
+  }
+  if (id === "@bb-ui/input") {
+    return `
+import { createElement, forwardRef } from "react";
+export const Input = forwardRef(function Input(props, ref) {
+  return createElement("input", { ref, ...props });
+});
 `;
   }
   if (id === "@bb-ui/icon") {
@@ -357,6 +379,10 @@ const [
     TAB_FLOOR_SIZER_CLASS,
     workspaceTabSizingClass,
   },
+  { WorkspaceFamilySubbar },
+  { WorkspaceFamilyMenu },
+  { AllConversationsMenu },
+  { WorkspaceCompactTabBar, WorkspaceTabSwitcher },
   { OVERLAY_Z_VALUES, Z_DIALOG, Z_DIALOG_POPOVER, Z_HOVER, Z_MENU, Z_SUBMENU, Z_TOOLTIP },
   { Menu, MENU_CONTENT_CLASS, MENU_SUBMENU_CLASS },
   { Popover, PopoverContent, PopoverTrigger },
@@ -372,6 +398,10 @@ const [
   compiledImport("components/settings/settings-tabs.js"),
   compiledImport("components/inbox/row-metadata.js"),
   compiledImport("components/header/workspace-tab-item.js"),
+  compiledImport("components/header/workspace-family-subbar.js"),
+  compiledImport("components/header/workspace-family-menu.js"),
+  compiledImport("components/header/AllConversationsMenu.js"),
+  compiledImport("components/header/workspace-compact-tab-chip.js"),
   compiledImport("components/ui/overlay-layers.js"),
   compiledImport("components/ui/menu.js"),
   compiledImport("components/ui/popover.js"),
@@ -852,5 +882,411 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     );
     assert.match(quietHtml, />3<\/span>/);
     assert.doesNotMatch(quietHtml, /role="img"/);
+  });
+
+  it("renders desktop Scheme A family badge + contextual sub-bar and mobile M1 split pill + back-to-parent cleanly", () => {
+    const idleStatus = familyStatusPresentation("inactive");
+    const waitingStatus = familyStatusPresentation("needs-you");
+    const workingStatus = familyStatusPresentation("working");
+    const rootThread = makeThread({
+      id: "thr_root",
+      displayTitle: "Main feature thread",
+      parentThreadId: null,
+    });
+    const childOne = makeThread({
+      id: "thr_child_1",
+      displayTitle: "Worker one",
+      parentThreadId: "thr_root",
+    });
+    const childTwo = makeThread({
+      id: "thr_child_2",
+      displayTitle: "Worker two",
+      parentThreadId: "thr_root",
+    });
+    const rootTab = {
+      thread: rootThread,
+      status: waitingStatus,
+      selfStatus: idleStatus,
+      childrenStatus: waitingStatus,
+      children: [
+        { thread: childOne, status: workingStatus, depth: 1 },
+        { thread: childTwo, status: waitingStatus, depth: 1 },
+      ],
+      childCount: 2,
+      isOrphanFallback: false,
+    };
+    const activeChildFamily = {
+      kind: "attached" as const,
+      rootTab,
+      activeThread: childOne,
+      isChild: true,
+      parentThread: rootThread,
+      members: [rootThread, childOne, childTwo],
+    };
+
+    // Desktop tab item: clickable Workflow pill tinted with childrenStatus.
+    const tabHtml = renderToStaticMarkup(
+      createElement(WorkspaceTabItem, {
+        tab: rootTab,
+        tabs: [rootTab],
+        active: true,
+        activeThreadId: "thr_child_1",
+        closable: false,
+        singleScrollingTab: false,
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.match(tabHtml, /aria-label="Show workflow with 2 child threads for Main feature thread"/);
+    assert.match(tabHtml, /data-bb-icon="Workflow"/);
+    assert.match(tabHtml, /--harbor-status-waiting/);
+    assert.match(tabHtml, /h-\[18px\][^"]*cursor-pointer/);
+    assert.match(tabHtml, /data-\[state=open\]:bg-current\/20/);
+
+    // Desktop subbar renders Main + children, marks active child, and stays empty when compact.
+    const desktopSubbarHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilySubbar, {
+        compact: false,
+        activeFamily: activeChildFamily,
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(desktopSubbarHtml, /data-harbor-family-subbar=""/);
+    assert.match(desktopSubbarHtml, /min-h-8 shrink-0 items-center gap-1\.5/);
+    assert.match(desktopSubbarHtml, /aria-label="Main thread: Main feature thread"/);
+    assert.match(desktopSubbarHtml, /title="Main feature thread"/);
+    assert.doesNotMatch(desktopSubbarHtml, /data-thread-title="thr_root"/);
+    assert.ok(
+      desktopSubbarHtml.indexOf("aria-label=\"Main thread:") <
+        desktopSubbarHtml.indexOf("data-harbor-scroll-strip=\"\""),
+      "Main stays pinned outside the scrolling child strip",
+    );
+    assert.match(
+      desktopSubbarHtml,
+      /aria-hidden="true" class="h-3\.5 w-px shrink-0 bg-border-hairline"/,
+    );
+    assert.match(desktopSubbarHtml, /aria-current="true"[^>]*>.*thr_child_1/);
+    assert.match(desktopSubbarHtml, /border-border\/80 bg-sidebar-accent/);
+    assert.match(desktopSubbarHtml, /max-w-44 truncate/);
+    assert.match(desktopSubbarHtml, /items-center justify-center size-3\.5/);
+    assert.doesNotMatch(desktopSubbarHtml, /data-bb-icon="ChevronRight"/);
+    assert.doesNotMatch(desktopSubbarHtml, /All 2/);
+    const compactSubbarHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilySubbar, {
+        compact: true,
+        activeFamily: activeChildFamily,
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+      }),
+    );
+    assert.equal(compactSubbarHtml, "");
+
+    const largeChildren = Array.from({ length: 5 }, (_, index) => ({
+      thread: makeThread({
+        id: `thr_large_${index}`,
+        displayTitle: `Large child ${index}`,
+        parentThreadId: "thr_root",
+      }),
+      status: idleStatus,
+      depth: 1,
+    }));
+    const largeRootTab = { ...rootTab, children: largeChildren, childCount: 5 };
+    const largeSubbarHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilySubbar, {
+        compact: false,
+        activeFamily: {
+          kind: "attached" as const,
+          rootTab: largeRootTab,
+          activeThread: largeChildren[0].thread,
+          isChild: true,
+          parentThread: rootThread,
+          members: [rootThread, ...largeChildren.map((child) => child.thread)],
+        },
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(largeSubbarHtml, /aria-label="Show all 5 children of Main feature thread"/);
+    assert.match(largeSubbarHtml, /All 5/);
+    assert.match(largeSubbarHtml, /--harbor-status-waiting/);
+
+    // Family menu: dedicated parent card + Children section, pure Tailwind depth indent, concise summary, active check.
+    const grandchild = makeThread({
+      id: "thr_grandchild_1",
+      displayTitle: "Nested helper",
+      parentThreadId: "thr_child_1",
+    });
+    const nestedTab = {
+      ...rootTab,
+      children: [
+        { thread: childOne, status: workingStatus, depth: 1 },
+        { thread: grandchild, status: waitingStatus, depth: 2 },
+      ],
+    };
+    const familyMenuHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilyMenu, {
+        tab: nestedTab,
+        activeThreadId: "thr_child_1",
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+        trigger: createElement("button", { type: "button" }, "Workflow 2"),
+      }),
+    );
+    assert.match(familyMenuHtml, /data-harbor-family-view=""/);
+    assert.match(familyMenuHtml, /data-harbor-family-parent-card=""/);
+    assert.doesNotMatch(familyMenuHtml, /data-harbor-family-parent-card=""[^>]*border/);
+    assert.match(familyMenuHtml, /rounded-lg border[^>]*border-border\/60 bg-muted\/25/);
+    assert.match(familyMenuHtml, /Thread family/);
+    assert.match(familyMenuHtml, /Children \(2\)/);
+    assert.match(familyMenuHtml, /\bpl-2\b/);
+    assert.match(familyMenuHtml, /\bpl-5\b/);
+    assert.doesNotMatch(familyMenuHtml, /padding-left:/);
+    assert.match(
+      familyMenuHtml,
+      /inline-flex size-4 shrink-0 items-center justify-center/,
+    );
+    assert.match(familyMenuHtml, /1 waiting/);
+    assert.match(familyMenuHtml, /1 running/);
+    assert.match(familyMenuHtml, /data-bb-icon="Check"/);
+    assert.match(familyMenuHtml, /inline-block h-3\.5 w-px shrink-0 bg-border\/70/);
+    assert.doesNotMatch(familyMenuHtml, /aria-label="Search this thread family"/);
+    assert.doesNotMatch(familyMenuHtml, /↳/);
+
+    const searchableChildren = Array.from({ length: 9 }, (_, index) => ({
+      thread: makeThread({
+        id: `thr_search_${index}`,
+        displayTitle: `Search child ${index}`,
+        parentThreadId: "thr_root",
+      }),
+      status: idleStatus,
+      depth: 1,
+    }));
+    const searchableTab = { ...rootTab, children: searchableChildren, childCount: 9 };
+    const searchableMenuHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilyMenu, {
+        tab: searchableTab,
+        activeThreadId: null,
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+        trigger: createElement("button", { type: "button" }, "Workflow 9"),
+      }),
+    );
+    assert.match(searchableMenuHtml, /aria-label="Search this thread family"/);
+    assert.match(searchableMenuHtml, /placeholder="Search 9 children"/);
+    assert.match(searchableMenuHtml, /9 children/);
+    assert.doesNotMatch(searchableMenuHtml, /data-bb-icon="Check"/);
+
+    // All menu Level 1: clean root list with sibling drill-down trigger, zero inline accordion takeover even with 20 children.
+    const manyChildren = Array.from({ length: 20 }, (_, index) => ({
+      thread: makeThread({
+        id: `thr_many_${index}`,
+        displayTitle: `Many child ${index}`,
+        parentThreadId: "thr_root",
+      }),
+      status: idleStatus,
+      depth: 1,
+    }));
+    const manyRootTab = { ...rootTab, children: manyChildren, childCount: 20 };
+    const manyFamily = {
+      kind: "attached" as const,
+      rootTab: manyRootTab,
+      activeThread: manyChildren[0].thread,
+      isChild: true,
+      parentThread: rootThread,
+      members: [rootThread, ...manyChildren.map((child) => child.thread)],
+    };
+    const allMenuHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [manyRootTab, { ...rootTab, children: [], childCount: 0, childrenStatus: null }],
+        currentThreadId: "thr_many_0",
+        onOpen: () => {},
+        activeFamily: manyFamily,
+        activeRootId: "thr_root",
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.doesNotMatch(allMenuHtml, /Current family/);
+    assert.doesNotMatch(allMenuHtml, /data-thread-title="thr_many_0"/);
+    assert.doesNotMatch(allMenuHtml, /data-thread-title="thr_many_19"/);
+    assert.match(allMenuHtml, /↳ Many child 0/);
+    assert.match(allMenuHtml, /bg-accent\/35/);
+    assert.match(allMenuHtml, /data-harbor-family-drill=""/);
+    assert.match(allMenuHtml, /data-bb-icon="ChevronRight"/);
+    assert.match(allMenuHtml, /--harbor-status-waiting/);
+    assert.match(allMenuHtml, /aria-label="Search conversations"/);
+    assert.match(allMenuHtml, /placeholder="Search conversations &amp; children"/);
+    assert.doesNotMatch(allMenuHtml, /Matches \(/);
+    assert.match(allMenuHtml, /w-80 max-w-\[24rem\]/);
+
+    // All menu Level 2 (single-sheet drill-down): switches in-place to back header + parent card + searchable Children list.
+    const allMenuDrilledHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [manyRootTab],
+        currentThreadId: "thr_many_0",
+        onOpen: () => {},
+        activeFamily: manyFamily,
+        activeRootId: "thr_root",
+        providerInfoById: new Map(),
+        open: true,
+        drillRootId: "thr_root",
+        touchSized: true,
+      }),
+    );
+    assert.match(allMenuDrilledHtml, /data-harbor-family-view=""/);
+    assert.match(allMenuDrilledHtml, /data-harbor-family-back=""/);
+    assert.match(allMenuDrilledHtml, /aria-label="Back to All conversations"/);
+    assert.match(allMenuDrilledHtml, /data-bb-icon="ChevronLeft"/);
+    assert.match(allMenuDrilledHtml, /data-harbor-family-parent-card=""/);
+    assert.match(allMenuDrilledHtml, /Children \(20\)/);
+    assert.match(allMenuDrilledHtml, /aria-label="Search this thread family"/);
+    assert.doesNotMatch(allMenuDrilledHtml, /data-harbor-family-drill=""/);
+
+    // Orphan child subbar renders Back to parent + reason label.
+    const orphanSubbarHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilySubbar, {
+        compact: false,
+        activeFamily: {
+          kind: "orphan-child",
+          fallbackTab: { ...rootTab, thread: childOne, children: [], childCount: 0, isOrphanFallback: true },
+          externalParent: rootThread,
+          reason: "cross-workspace",
+        },
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(orphanSubbarHtml, /Back to parent:/);
+    assert.match(orphanSubbarHtml, /another workspace/);
+
+    // Mobile M1 compact bar: standard @bb-ui/button ghost icon Back control (zero primary peach tint), split pill with 2-line child+parent and single-sheet Workflow trigger.
+    const switcher = createElement(WorkspaceTabSwitcher, {
+      tabs: [rootTab],
+      activeThreadId: "thr_child_1",
+      activeRootId: "thr_root",
+      activeFamily: activeChildFamily,
+      untitled: false,
+      compact: true,
+      touchSized: true,
+      closable: false,
+      providerInfoById: new Map(),
+      onOpenTab: () => {},
+      onOpenThread: () => {},
+    });
+    const mobileChildHtml = renderToStaticMarkup(
+      createElement(WorkspaceCompactTabBar, {
+        newChatLabel: "New conversation",
+        switcher,
+        activeFamily: activeChildFamily,
+        touchSized: true,
+        onNewChat: () => {},
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(mobileChildHtml, /data-bb-button="ghost"[^>]*data-size="icon"/);
+    assert.match(mobileChildHtml, /aria-label="Back to parent: Main feature thread"/);
+    assert.match(mobileChildHtml, /data-bb-icon="ArrowLeft"/);
+    assert.doesNotMatch(mobileChildHtml, /data-bb-icon="Plus"/);
+    assert.doesNotMatch(mobileChildHtml, /border-primary\/20/);
+    assert.doesNotMatch(mobileChildHtml, /bg-primary\/10/);
+    assert.doesNotMatch(mobileChildHtml, /h-10 w-9 rounded-full/);
+    assert.match(mobileChildHtml, /data-harbor-compact-pill=""/);
+    assert.match(mobileChildHtml, /data-harbor-compact-family-trigger=""/);
+    assert.match(mobileChildHtml, /↑ Main feature thread/);
+    assert.doesNotMatch(mobileChildHtml, /Parent: Main feature thread/);
+    assert.match(mobileChildHtml, /text-\[13px\] font-medium leading-\[1\.2\]/);
+    assert.match(mobileChildHtml, /text-\[11px\] leading-\[1\.15\]/);
+    assert.match(mobileChildHtml, /min-h-10 rounded-full border border-border\/80/);
+    assert.match(mobileChildHtml, /min-h-10 min-w-12 pl-3 pr-3\.5/);
+    assert.match(mobileChildHtml, /bg-current\/\[0\.08\]/);
+    assert.match(mobileChildHtml, /--harbor-status-waiting/);
+    assert.match(mobileChildHtml, /tabular-nums/);
+    assert.match(mobileChildHtml, /aria-label="Show workflow with 2 child threads"/);
+    assert.doesNotMatch(mobileChildHtml, /Current family/);
+
+    // Working-only children tint text cleanly without adding a heavy background fill box.
+    const workingTab = { ...rootTab, status: workingStatus, childrenStatus: workingStatus };
+    const workingFamily = { ...activeChildFamily, rootTab: workingTab };
+    const mobileWorkingHtml = renderToStaticMarkup(
+      createElement(WorkspaceTabSwitcher, {
+        tabs: [workingTab],
+        activeThreadId: "thr_child_1",
+        activeRootId: "thr_root",
+        activeFamily: workingFamily,
+        untitled: false,
+        compact: true,
+        touchSized: true,
+        closable: false,
+        providerInfoById: new Map(),
+        onOpenTab: () => {},
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(mobileWorkingHtml, /--harbor-status-working/);
+    assert.doesNotMatch(mobileWorkingHtml, /bg-current\/\[0\.08\]/);
+
+    const stripSource = readFileSync(
+      path.join(pluginRoot, "components/header/WorkspaceTabStrip.tsx"),
+      "utf8",
+    );
+    assert.match(stripSource, /min-h-12 gap-1 px-1\.5 py-1/);
+    const tabsSource = readFileSync(
+      path.join(pluginRoot, "components/header/WorkspaceTabs.tsx"),
+      "utf8",
+    );
+    assert.match(tabsSource, /\[@media\(pointer:coarse\)\]:size-9/);
+    assert.doesNotMatch(tabsSource, /\[@media\(pointer:coarse\)\]:rounded-full/);
+    const menuTriggerSource = readFileSync(
+      path.join(pluginRoot, "components/header/WorkspaceMenu.tsx"),
+      "utf8",
+    );
+    assert.match(menuTriggerSource, /\[@media\(pointer:coarse\)\]:size-9/);
+    assert.doesNotMatch(menuTriggerSource, /\[@media\(pointer:coarse\)\]:rounded-full/);
+    const segmentSource = readFileSync(
+      path.join(pluginRoot, "components/thread-context/family-segment.tsx"),
+      "utf8",
+    );
+    assert.match(segmentSource, /!isWorkspaceHeaderVisible\(/);
+
+    // Mobile single thread with 0 children: left keeps standard ghost icon Plus, no right family button, full pill rounding.
+    const soloTab = {
+      ...rootTab,
+      children: [],
+      childCount: 0,
+      childrenStatus: null,
+    };
+    const soloFamily = {
+      kind: "attached" as const,
+      rootTab: soloTab,
+      activeThread: rootThread,
+      isChild: false,
+      parentThread: null,
+      members: [rootThread],
+    };
+    const mobileSoloHtml = renderToStaticMarkup(
+      createElement(WorkspaceCompactTabBar, {
+        newChatLabel: "New conversation",
+        switcher: createElement(WorkspaceTabSwitcher, {
+          tabs: [soloTab],
+          activeThreadId: "thr_root",
+          activeRootId: "thr_root",
+          activeFamily: soloFamily,
+          untitled: false,
+          compact: true,
+          touchSized: true,
+          closable: false,
+          providerInfoById: new Map(),
+          onOpenTab: () => {},
+          onOpenThread: () => {},
+        }),
+        activeFamily: soloFamily,
+        touchSized: true,
+        onNewChat: () => {},
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(mobileSoloHtml, /data-bb-button="ghost"[^>]*data-size="icon"/);
+    assert.match(mobileSoloHtml, /data-bb-icon="Plus"/);
+    assert.doesNotMatch(mobileSoloHtml, /Show workflow with/);
+    assert.match(mobileSoloHtml, /rounded-full border border-border\/80/);
   });
 });

@@ -6,7 +6,9 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 
 - Switch across **Tree**, **Workspaces**, and **Focus** views with project groups, custom ordering, and workspace display aliases.
 - Start a conversation from any workspace row, including Feature member worktrees that BB has not registered yet; the first spawn adopts that member directory.
-- Browse per-workspace tabs cleanly and inspect live thread activity right from the **Thread Row Composer**.
+- Browse per-workspace tabs cleanly; root conversations stay single tabs while their child/workflow threads open from a status-tinted `Workflow N` pill, a contextual desktop sub-bar with a pinned `Main` and an `All N` overflow trigger, or a single-sheet mobile drill-down drawer (`All` ⇄ `Thread family`).
+- Jump back to a parent from a child with the compact back control, the orphan-child sub-bar, or `Alt+ArrowUp`; cycle family members with `Alt+ArrowLeft/Right`.
+- Inspect live thread activity right from the **Thread Row Composer**.
 - Keep multi-branch checkouts and sibling conversations separated by workspace context instead of a single chronological feed.
 
 ## Configurable Feature Row Icons & Harbor Studio

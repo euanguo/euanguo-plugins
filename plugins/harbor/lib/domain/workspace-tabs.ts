@@ -3,6 +3,7 @@ import type {
   PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 
+import type { HeaderWorkspaceTabsMode } from "./constants.ts";
 import { familyStatus, type FamilyStatusPresentation } from "./family-status.ts";
 import type {
   PartialWorkspaceIndex,
@@ -25,6 +26,26 @@ export const WORKSPACE_TAB_STRIP_EXPAND_WIDTH = 560;
  * switcher when the center pane narrows and expanding it back once width
  * returns. Non-positive or non-finite widths preserve the current layout.
  */
+/**
+ * Single source of truth for whether Harbor's workspace header strip owns
+ * family navigation for the active thread. When true, the composer-row
+ * `FamilySegment` yields to avoid duplicating subthread chips on the same screen.
+ */
+export function isWorkspaceHeaderVisible({
+  headerTabsMode,
+  sidebarMode,
+  hasWorkspace,
+}: {
+  readonly headerTabsMode: HeaderWorkspaceTabsMode;
+  readonly sidebarMode: string;
+  readonly hasWorkspace: boolean;
+}): boolean {
+  if (!hasWorkspace) return false;
+  if (headerTabsMode === "off") return false;
+  if (headerTabsMode === "auto" && sidebarMode !== "workspaces") return false;
+  return true;
+}
+
 export function nextWorkspaceTabStripCompact(
   current: boolean,
   width: number,
@@ -51,6 +72,51 @@ export function nextWorkspaceTabStripCompact(
  */
 export type WorkspaceOfThread = Pick<WorkspaceIndex, "workspaceOfThread">;
 
+function threadBelongsToWorkspace(
+  thread: PluginSidebarThread,
+  workspaceKey: string,
+  index: WorkspaceOfThread,
+): boolean {
+  return (
+    !thread.isArchived &&
+    index.workspaceOfThread(thread)?.key === workspaceKey
+  );
+}
+
+/**
+ * The highest live ancestor in this workspace, or null when the thread itself
+ * is gone from it. Hidden roots resolve normally: a child runs where its
+ * family started even though only the root is drawn on the strip.
+ */
+export function resolveRootInWorkspace(
+  threads: readonly PluginSidebarThread[],
+  workspaceKey: string,
+  threadId: string,
+  index: WorkspaceOfThread,
+): PluginSidebarThread | null {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const start = byId.get(threadId);
+  if (start === undefined || !threadBelongsToWorkspace(start, workspaceKey, index)) {
+    return null;
+  }
+  let root = start;
+  const seen = new Set<string>([start.id]);
+  let parentId = start.parentThreadId;
+  while (parentId !== null && !seen.has(parentId)) {
+    const parent = byId.get(parentId);
+    if (
+      parent === undefined ||
+      !threadBelongsToWorkspace(parent, workspaceKey, index)
+    ) {
+      break;
+    }
+    root = parent;
+    seen.add(parent.id);
+    parentId = parent.parentThreadId;
+  }
+  return root;
+}
+
 /** Returns non-pinned, non-active idle or stale conversation IDs eligible for batch settle. */
 export function idleSettleableTabIds(
   tabs: readonly WorkspaceTab[],
@@ -60,7 +126,7 @@ export function idleSettleableTabIds(
     .filter(
       (tab) =>
         !tab.thread.isPinned &&
-        tab.thread.id !== activeThreadId &&
+        !tabContainsThread(tab, activeThreadId) &&
         (tab.status.kind === "inactive" || tab.status.kind === "stale"),
     )
     .map((tab) => tab.thread.id);
@@ -72,20 +138,30 @@ export function workspaceChats(
   currentThreadId: string,
   index: WorkspaceOfThread,
 ): PluginSidebarThread[] {
-  return threads
-    .filter((thread) => {
-      if (thread.isArchived) return false;
-      const workspace = index.workspaceOfThread(thread);
-      if (workspace?.key !== workspaceKey) return false;
-      return (
-        thread.id === currentThreadId ||
-        (!thread.isHidden && thread.parentThreadId === null)
-      );
-    })
-    .sort(
-      (left, right) =>
-        left.createdAt - right.createdAt || left.id.localeCompare(right.id),
-    );
+  const ordered = [...threads].sort(
+    (left, right) =>
+      left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+  );
+  const result = ordered.filter(
+    (thread) =>
+      !thread.isArchived &&
+      thread.parentThreadId === null &&
+      !thread.isHidden &&
+      index.workspaceOfThread(thread)?.key === workspaceKey,
+  );
+  const root = resolveRootInWorkspace(
+    threads,
+    workspaceKey,
+    currentThreadId,
+    index,
+  );
+  if (root !== null && !result.some((thread) => thread.id === root.id)) {
+    result.push(root);
+  }
+  return result.sort(
+    (left, right) =>
+      left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+  );
 }
 
 function buildChildrenByParent(
@@ -101,49 +177,103 @@ function buildChildrenByParent(
   return byParent;
 }
 
-function descendantsFromIndex(
+function visitDescendants(
   byParent: ReadonlyMap<string, readonly PluginSidebarThread[]>,
   rootId: string,
-): PluginSidebarThread[] {
-  const descendants: PluginSidebarThread[] = [];
+  onThread: (thread: PluginSidebarThread, depth: number) => void,
+): void {
   const seen = new Set<string>([rootId]);
-  const queue = [rootId];
-  while (queue.length > 0) {
-    const parentId = queue.shift();
-    if (parentId === undefined) continue;
-    for (const child of byParent.get(parentId) ?? []) {
+  const visit = (parentId: string, depth: number) => {
+    const siblings = [...(byParent.get(parentId) ?? [])].sort(
+      (left, right) =>
+        left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+    );
+    for (const child of siblings) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
-      descendants.push(child);
-      queue.push(child.id);
+      onThread(child, depth);
+      visit(child.id, depth + 1);
     }
-  }
-  return descendants.sort(
-    (left, right) =>
-      left.createdAt - right.createdAt || left.id.localeCompare(right.id),
-  );
+  };
+  visit(rootId, 1);
 }
 
 /**
- * Every live descendant of one root, oldest first.
- *
- * A family is a tree even though the sidebar draws it as one flat run. The tab
- * strip only draws the root, so this is what its status has to aggregate and
- * what its child count has to name. Archived children are already off the
- * strip's own list, so they are off the count too.
+ * Every live descendant of one root in depth-first tree order: a child comes
+ * before its own children, and siblings stay oldest first. A cycle in bb's
+ * parent links cannot make the walk recurse forever.
  */
 export function familyDescendants(
   threads: readonly PluginSidebarThread[],
   rootId: string,
 ): PluginSidebarThread[] {
-  return descendantsFromIndex(buildChildrenByParent(threads), rootId);
+  const descendants: PluginSidebarThread[] = [];
+  visitDescendants(buildChildrenByParent(threads), rootId, (thread) => {
+    descendants.push(thread);
+  });
+  return descendants;
 }
 
-/** One tab: its conversation, the family's state, and how many hide behind it. */
-export interface WorkspaceTab {
+/** One live child in a root tab's family tree. */
+export interface WorkspaceTabChild {
   readonly thread: PluginSidebarThread;
   readonly status: FamilyStatusPresentation;
+  readonly depth: number;
+}
+
+/** One tab: its conversation, its own state, and the family hidden behind it. */
+export interface WorkspaceTab {
+  readonly thread: PluginSidebarThread;
+  /** The root and all descendants, as one state. */
+  readonly status: FamilyStatusPresentation;
+  /** The root alone. */
+  readonly selfStatus: FamilyStatusPresentation;
+  /** The descendants alone; null when there are none. */
+  readonly childrenStatus: FamilyStatusPresentation | null;
+  readonly children: readonly WorkspaceTabChild[];
   readonly childCount: number;
+  /** A child shown as a temporary tab because its root is unreachable here. */
+  readonly isOrphanFallback?: boolean;
+}
+
+/**
+ * Where the active thread sits relative to the root tab it runs under. A
+ * workspace is a tree; keeping this as a union means a renderer cannot ask a
+ * child context for a root tab's members or invent a parent for an orphan.
+ */
+export type ActiveFamilyContext =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "attached";
+      readonly rootTab: WorkspaceTab;
+      readonly activeThread: PluginSidebarThread;
+      readonly isChild: boolean;
+      readonly parentThread: PluginSidebarThread | null;
+      readonly members: readonly PluginSidebarThread[];
+    }
+  | {
+      readonly kind: "orphan-child";
+      readonly fallbackTab: WorkspaceTab;
+      readonly externalParent: PluginSidebarThread | null;
+      readonly reason: "cross-workspace" | "archived" | "missing";
+    };
+
+export interface WorkspaceTabFamilyMatch {
+  readonly tab: WorkspaceTab;
+  readonly matchedSelf: boolean;
+  readonly visibleChildren: readonly WorkspaceTabChild[];
+  readonly forceExpand: boolean;
+}
+
+function tabContainsThread(
+  tab: WorkspaceTab,
+  threadId: string | null,
+): boolean {
+  if (threadId === null) return false;
+  return (
+    tab.thread.id === threadId ||
+    (tab.children ?? []).some((child) => child.thread.id === threadId)
+  );
 }
 
 /**
@@ -152,9 +282,8 @@ export interface WorkspaceTab {
  * Pinned ones first, in bb's pin order: a pin says "keep this where I can see
  * it", and a row that scrolls away is not that. The rest are most recently
  * used first — the conversation read last, then the one before it — so the
- * stack behind the pane behaves like a stack, and the conversation a user
- * wants back is the one at the left edge. One never opened falls back to when
- * it was started, which puts a brand-new conversation where it belongs.
+ * stack behind the pane behaves like a stack. Reading a child keeps its root
+ * tab fresh without giving the child a second pill.
  */
 function tabOrderKey(tab: WorkspaceTab): {
   readonly pinned: number;
@@ -163,11 +292,16 @@ function tabOrderKey(tab: WorkspaceTab): {
   readonly created: number;
   readonly id: string;
 } {
-  const { thread } = tab;
+  const { thread, children } = tab;
+  const recent = children.reduce(
+    (latest, child) =>
+      Math.max(latest, child.thread.lastReadAt ?? child.thread.createdAt),
+    thread.lastReadAt ?? thread.createdAt,
+  );
   return {
     pinned: thread.isPinned ? 0 : 1,
     pin: thread.pinSortKey ?? `${thread.pinnedAt ?? 0}`.padStart(20, "0"),
-    recent: thread.lastReadAt ?? thread.createdAt,
+    recent,
     created: thread.createdAt,
     id: thread.id,
   };
@@ -183,11 +317,30 @@ export function workspaceTabs(
   const byParent = buildChildrenByParent(threads);
   return workspaceChats(threads, workspaceKey, currentThreadId, index)
     .map((thread) => {
-      const family = descendantsFromIndex(byParent, thread.id);
+      const familyThreads: PluginSidebarThread[] = [];
+      const children: WorkspaceTabChild[] = [];
+      visitDescendants(byParent, thread.id, (descendant, depth) => {
+        familyThreads.push(descendant);
+        children.push({
+          thread: descendant,
+          status: familyStatus([descendant], now),
+          depth,
+        });
+      });
       return {
         thread,
-        status: familyStatus([thread, ...family], now),
-        childCount: family.length,
+        status: familyStatus([thread, ...familyThreads], now),
+        selfStatus: familyStatus([thread], now),
+        childrenStatus:
+          children.length === 0
+            ? null
+            : familyStatus(
+                children.map((child) => child.thread),
+                now,
+              ),
+        children,
+        childCount: children.length,
+        isOrphanFallback: thread.parentThreadId !== null,
       };
     })
     .sort((left, right) => {
@@ -203,8 +356,129 @@ export function workspaceTabs(
     });
 }
 
+export function resolveActiveFamily(
+  tabs: readonly WorkspaceTab[],
+  threads: readonly PluginSidebarThread[],
+  activeThreadId: string | null,
+): ActiveFamilyContext {
+  if (activeThreadId === null || activeThreadId.length === 0) {
+    return { kind: "none" };
+  }
+  const tab = tabs.find((entry) => tabContainsThread(entry, activeThreadId));
+  if (tab === undefined) return { kind: "none" };
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+
+  if (tab.isOrphanFallback === true) {
+    const parentId = tab.thread.parentThreadId;
+    const externalParent = parentId === null ? null : (byId.get(parentId) ?? null);
+    const reason =
+      externalParent === null
+        ? "missing"
+        : externalParent.isArchived
+          ? "archived"
+          : "cross-workspace";
+    return {
+      kind: "orphan-child",
+      fallbackTab: tab,
+      externalParent,
+      reason,
+    };
+  }
+
+  const members = [tab.thread, ...tab.children.map((child) => child.thread)];
+  const activeThread = members.find((thread) => thread.id === activeThreadId);
+  if (activeThread === undefined) return { kind: "none" };
+  const isChild = activeThread.id !== tab.thread.id;
+  const parentId = activeThread.parentThreadId;
+  return {
+    kind: "attached",
+    rootTab: tab,
+    activeThread,
+    isChild,
+    parentThread:
+      isChild && parentId !== null
+        ? (members.find((thread) => thread.id === parentId) ?? null)
+        : null,
+    members,
+  };
+}
+
 export function shouldShowWorkspaceSearch(count: number): boolean {
   return count > WORKSPACE_TAB_SEARCH_THRESHOLD;
+}
+
+/** Every live thread behind a set of root tabs, children included. */
+export function countWorkspaceThreads(tabs: readonly WorkspaceTab[]): number {
+  return tabs.reduce((sum, tab) => sum + 1 + tab.childCount, 0);
+}
+
+export interface FamilyStatusCounts {
+  readonly failed: number;
+  readonly needsYou: number;
+  readonly working: number;
+  readonly unread: number;
+}
+
+/** A concise, high-signal account of a family's descendants. */
+export function summarizeFamilyChildren(
+  children: readonly WorkspaceTabChild[],
+): FamilyStatusCounts {
+  const counts = {
+    failed: 0,
+    needsYou: 0,
+    working: 0,
+    unread: 0,
+  };
+  for (const child of children) {
+    switch (child.status.kind) {
+      case "failed":
+        counts.failed += 1;
+        break;
+      case "needs-you":
+        counts.needsYou += 1;
+        break;
+      case "working":
+        counts.working += 1;
+        break;
+      case "unread":
+        counts.unread += 1;
+        break;
+      case "inactive":
+      case "stale":
+        break;
+    }
+  }
+  return counts;
+}
+
+/**
+ * Title match inside one family, keeping each match's ancestor chain.
+ *
+ * Descendants follow their ancestors in depth-first order, so one reverse
+ * pass is enough to propagate a match up its own `parentThreadId` chain
+ * without pulling in a sibling's subtree.
+ */
+export function filterFamilyChildren(
+  children: readonly WorkspaceTabChild[],
+  query: string,
+): readonly WorkspaceTabChild[] {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) return children;
+  const matchingIds = new Set(
+    children
+      .filter((child) =>
+        child.thread.displayTitle.toLowerCase().includes(normalized),
+      )
+      .map((child) => child.thread.id),
+  );
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    const child = children[index];
+    if (child === undefined || !matchingIds.has(child.thread.id)) continue;
+    if (child.thread.parentThreadId !== null) {
+      matchingIds.add(child.thread.parentThreadId);
+    }
+  }
+  return children.filter((child) => matchingIds.has(child.thread.id));
 }
 
 /** Substring match on the visible title, preserving the strip's own order. */
@@ -217,6 +491,78 @@ export function filterWorkspaceTabs(
   return tabs.filter((tab) =>
     tab.thread.displayTitle.toLowerCase().includes(normalized),
   );
+}
+
+/**
+ * Family-aware search: a root match keeps its tree, while a child or
+ * grandchild match keeps the ancestors needed to show where it lives.
+ */
+export function filterWorkspaceTabFamilies(
+  tabs: readonly WorkspaceTab[],
+  query: string,
+): WorkspaceTabFamilyMatch[] {
+  const normalized = query.trim().toLowerCase();
+  return tabs.flatMap<WorkspaceTabFamilyMatch>((tab) => {
+    const matchedSelf =
+      normalized.length === 0 ||
+      tab.thread.displayTitle.toLowerCase().includes(normalized);
+    const children = tab.children;
+    if (normalized.length === 0) {
+      return [
+        {
+          tab,
+          matchedSelf,
+          visibleChildren: children,
+          forceExpand: false,
+        },
+      ];
+    }
+    const matchingIds = new Set(
+      children
+        .filter((child) =>
+          child.thread.displayTitle.toLowerCase().includes(normalized),
+        )
+        .map((child) => child.thread.id),
+    );
+    // Depth-first order puts descendants after their ancestors, so one reverse
+    // pass propagates each match strictly up its own parentThreadId chain.
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const child = children[index];
+      if (child === undefined || !matchingIds.has(child.thread.id)) continue;
+      if (child.thread.parentThreadId !== null) {
+        matchingIds.add(child.thread.parentThreadId);
+      }
+    }
+    const visibleChildren =
+      matchedSelf && matchingIds.size === 0
+        ? children
+        : children.filter((child) => matchingIds.has(child.thread.id));
+    if (!matchedSelf && visibleChildren.length === 0) return [];
+    return [
+      {
+        tab,
+        matchedSelf,
+        visibleChildren,
+        forceExpand:
+          visibleChildren.length > 0 &&
+          (!matchedSelf || matchingIds.size > 0),
+      },
+    ];
+  });
+}
+
+/** Cycles through the live members of one family, wrapping at both ends. */
+export function nextFamilyMember(
+  members: readonly PluginSidebarThread[],
+  currentThreadId: string,
+  direction: "prev" | "next",
+): PluginSidebarThread | null {
+  if (members.length === 0) return null;
+  const current = members.findIndex((thread) => thread.id === currentThreadId);
+  if (current === -1) return null;
+  const offset = direction === "prev" ? -1 : 1;
+  const next = (current + offset + members.length) % members.length;
+  return members[next] ?? null;
 }
 
 export function tabAfterClose(

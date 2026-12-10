@@ -1,18 +1,35 @@
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { ThreadTitle } from "@get-bb/plugin-sdk/app";
 import {
-  FamilyStatusIcon,
-  familyStatusNeedsIcon,
-  StatusDot,
-} from "@/components/inbox/family-status";
+  Fragment,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useState,
+} from "react";
+
+import {
+  ProviderGlyph,
+  type ProviderGlyphInfo,
+} from "@/components/inbox/provider-glyph";
+import { StatusDot, familyStatusColor } from "@/components/inbox/family-status";
+import {
+  FamilyDrilldownBody,
+  FamilyStatusMarker,
+  familyDepthIndentClass,
+} from "@/components/header/workspace-family-menu";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Menu, MenuLabel, MenuRow } from "@/components/ui/menu";
 import {
-  filterWorkspaceTabs,
+  countWorkspaceThreads,
+  filterWorkspaceTabFamilies,
   idleSettleableTabIds,
   shouldShowWorkspaceSearch,
+  type ActiveFamilyContext,
   type WorkspaceTab,
+  type WorkspaceTabFamilyMatch,
 } from "@/lib/domain/workspace-tabs";
+import { useMenuSearchFocus } from "@/components/header/use-menu-search-focus";
 import { cn } from "@/lib/ui/utils";
 
 export { idleSettleableTabIds };
@@ -22,43 +39,21 @@ const STOP = {
   onPointerUp: (event: PointerEvent) => event.stopPropagation(),
 };
 
+const EMPTY_PROVIDERS: ReadonlyMap<string, ProviderGlyphInfo> = new Map();
+
 const ROW_ACTION_CLASS =
-  "inline-flex size-4 items-center justify-center rounded-sm text-subtle-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-8";
+  "inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-subtle-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
 const ROW_CLASS =
-  "items-center [@media(pointer:coarse)]:min-h-10 max-md:pointer-coarse:py-1";
-const POINTER_MOVE_THRESHOLD_PX = 3;
-const TYPING_HOVER_GUARD_MS = 400;
-
-interface PointerPoint {
-  readonly x: number;
-  readonly y: number;
-}
-
-type FocusRegion = "search" | "item" | "action" | null;
-
-function menuItemsOf(container: HTMLElement | null): HTMLElement[] {
-  if (container === null) return [];
-  return [
-    ...container.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]:not([data-disabled])',
-    ),
-  ];
-}
-
-function hasPointerMoved(
-  previous: PointerPoint | null,
-  x: number,
-  y: number,
-): boolean {
-  if (previous === null) return false;
-  return (
-    Math.abs(x - previous.x) > POINTER_MOVE_THRESHOLD_PX ||
-    Math.abs(y - previous.y) > POINTER_MOVE_THRESHOLD_PX
-  );
-}
+  "cursor-pointer items-center gap-2 [@media(pointer:coarse)]:min-h-10 max-md:pointer-coarse:py-1";
 
 /**
- * Every conversation in the workspace, for the ones the strip cannot fit.
+ * Every conversation in the workspace, backed by a single-sheet drill-down.
+ *
+ * Level 1 stays a clean list of root conversations with a lightweight `⑂ N ›`
+ * affordance on families; clicking it switches the same sheet in place to
+ * Level 2 (`FamilyDrilldownBody`) with a `‹ All conversations` back control,
+ * avoiding both accordion crowding and stacked modal sheets.
  */
 export function AllConversationsMenu({
   tabs,
@@ -73,6 +68,16 @@ export function AllConversationsMenu({
   compact = false,
   touchSized,
   currentTitle,
+  activeFamily = { kind: "none" },
+  activeRootId = null,
+  providerInfoById = EMPTY_PROVIDERS,
+  onOpenThread,
+  splitPill = false,
+  hasFamilyTrigger = false,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  drillRootId: controlledDrillRootId,
+  onDrillRootIdChange: controlledOnDrillRootIdChange,
 }: {
   tabs: readonly WorkspaceTab[];
   currentThreadId: string | null;
@@ -86,127 +91,343 @@ export function AllConversationsMenu({
   compact?: boolean;
   touchSized?: boolean;
   currentTitle?: string;
+  activeFamily?: ActiveFamilyContext;
+  activeRootId?: string | null;
+  providerInfoById?: ReadonlyMap<string, ProviderGlyphInfo>;
+  onOpenThread?: (threadId: string) => void;
+  splitPill?: boolean;
+  hasFamilyTrigger?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  drillRootId?: string | null;
+  onDrillRootIdChange?: (rootId: string | null) => void;
 }) {
   const useTouchSizing = touchSized ?? compact;
   const current = tabs.find((tab) => tab.thread.id === currentThreadId);
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
   const [query, setQuery] = useState("");
-  const [keyboardRowNav, setKeyboardRowNav] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const keyboardNavRef = useRef(false);
-  const lastTypingAtRef = useRef(0);
-  const lastPointerRef = useRef<PointerPoint | null>(null);
-  const focusedRegionRef = useRef<FocusRegion>(null);
-  const lastKeyboardItemRef = useRef<HTMLElement | null>(null);
-  const hasSearch = shouldShowWorkspaceSearch(tabs.length);
-
-  useEffect(() => {
-    if (!open) {
+  const [uncontrolledDrillRootId, setUncontrolledDrillRootId] = useState<
+    string | null
+  >(null);
+  const drillRootId =
+    controlledDrillRootId !== undefined
+      ? controlledDrillRootId
+      : uncontrolledDrillRootId;
+  const setDrillRootId = (next: string | null) => {
+    if (controlledDrillRootId === undefined) setUncontrolledDrillRootId(next);
+    controlledOnDrillRootIdChange?.(next);
+  };
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    controlledOnOpenChange?.(next);
+    if (!next) {
       setQuery("");
-      setKeyboardRowNav(false);
-      keyboardNavRef.current = false;
-      lastPointerRef.current = null;
-      focusedRegionRef.current = null;
-      lastKeyboardItemRef.current = null;
-      return;
+      setDrillRootId(null);
     }
-    if (hasSearch && !useTouchSizing) {
-      keyboardNavRef.current = true;
-      focusedRegionRef.current = "search";
-      const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
-      return () => cancelAnimationFrame(frame);
-    }
-    return undefined;
-  }, [hasSearch, open, useTouchSizing]);
+  };
+  const totalThreads = countWorkspaceThreads(tabs);
+  const hasSearch = shouldShowWorkspaceSearch(totalThreads);
+  const drilledTab =
+    drillRootId === null
+      ? null
+      : (tabs.find((tab) => tab.thread.id === drillRootId) ?? null);
+  const isLevelOne = drilledTab === null;
+  const focus = useMenuSearchFocus({
+    open: open && isLevelOne,
+    hasSearch,
+    useTouchSizing,
+    onClose: () => setOpen(false),
+  });
 
-  // Radix's MenuItem `onPointerLeave` calls `contentRef.current?.focus()`,
-  // which would yank focus out of the search box or keyboard-selected item
-  // when filtered rows reflow or the pointer exits a row. Also tracks keyboard
-  // navigation on the menu content and moves ArrowUp from the first item back
-  // into the search box.
   useEffect(() => {
-    if (!open) return;
-    const listEl = listRef.current;
-    const contentEl = listEl?.closest<HTMLElement>('[role="menu"]') ?? null;
-    if (contentEl === null) return;
+    if (open) return;
+    setQuery("");
+    if (controlledDrillRootId === undefined) setUncontrolledDrillRootId(null);
+  }, [controlledDrillRootId, open]);
 
-    const restoreFocusIfStolen = (event: FocusEvent) => {
-      if (event.target !== contentEl) return;
-      if (
-        focusedRegionRef.current === "search" &&
-        searchInputRef.current !== null
-      ) {
-        searchInputRef.current.focus({ preventScroll: true });
-        return;
-      }
-      if (
-        focusedRegionRef.current === "item" &&
-        keyboardNavRef.current &&
-        lastKeyboardItemRef.current?.isConnected === true
-      ) {
-        lastKeyboardItemRef.current.focus({ preventScroll: true });
-      }
-    };
+  const queryEmpty = query.trim().length === 0;
+  const visible: readonly WorkspaceTabFamilyMatch[] = queryEmpty
+    ? tabs.map((tab) => ({
+        tab,
+        matchedSelf: true,
+        visibleChildren: tab.children,
+        forceExpand: false,
+      }))
+    : filterWorkspaceTabFamilies(tabs, query);
+  const idleIds = idleSettleableTabIds(tabs, activeRootId ?? currentThreadId);
+  const openThread = (threadId: string) => {
+    if (onOpenThread === undefined) onOpen(threadId);
+    else onOpenThread(threadId);
+  };
+  const activeThread =
+    activeFamily.kind === "attached"
+      ? activeFamily.activeThread
+      : activeFamily.kind === "orphan-child"
+        ? activeFamily.fallbackTab.thread
+        : (current?.thread ?? null);
+  const activeStatus =
+    activeFamily.kind === "attached"
+      ? activeFamily.isChild
+        ? (activeFamily.rootTab.children.find(
+            (child) => child.thread.id === activeThread?.id,
+          )?.status ?? activeFamily.rootTab.selfStatus)
+        : activeFamily.rootTab.selfStatus
+      : activeFamily.kind === "orphan-child"
+        ? activeFamily.fallbackTab.selfStatus
+        : (current?.status ?? null);
+  const compactIsChild =
+    activeFamily.kind === "orphan-child" ||
+    (activeFamily.kind === "attached" && activeFamily.isChild);
+  const compactParent =
+    activeFamily.kind === "attached"
+      ? (activeFamily.parentThread ?? activeFamily.rootTab.thread)
+      : activeFamily.kind === "orphan-child"
+        ? activeFamily.externalParent
+        : null;
+  const compactTitle =
+    currentTitle ??
+    activeThread?.displayTitle ??
+    `Conversations (${tabs.length})`;
+  const activeChild =
+    activeFamily.kind === "attached" && activeFamily.isChild
+      ? (activeFamily.rootTab.children.find(
+          (child) => child.thread.id === activeFamily.activeThread.id,
+        ) ?? null)
+      : null;
 
-    const handleContentKeyDown = (event: KeyboardEvent) => {
-      if (event.target === searchInputRef.current) return;
-      if (
-        event.key !== "ArrowDown" &&
-        event.key !== "ArrowUp" &&
-        event.key !== "Home" &&
-        event.key !== "End" &&
-        event.key !== "PageUp" &&
-        event.key !== "PageDown"
-      ) {
-        return;
-      }
-      if (event.key === "ArrowUp" && searchInputRef.current !== null) {
-        const items = menuItemsOf(listEl);
-        if (document.activeElement === items[0]) {
-          event.preventDefault();
-          event.stopPropagation();
-          keyboardNavRef.current = true;
-          setKeyboardRowNav(false);
-          focusedRegionRef.current = "search";
-          lastKeyboardItemRef.current = null;
-          searchInputRef.current.focus();
-          return;
-        }
-      }
-      keyboardNavRef.current = true;
-      setKeyboardRowNav(true);
-    };
+  const stopClick = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
-    contentEl.addEventListener("keydown", handleContentKeyDown, { capture: true });
-    contentEl.addEventListener("focusin", restoreFocusIfStolen);
-    return () => {
-      contentEl.removeEventListener("keydown", handleContentKeyDown, {
-        capture: true,
-      });
-      contentEl.removeEventListener("focusin", restoreFocusIfStolen);
-    };
-  }, [open]);
+  const renderFamily = (match: WorkspaceTabFamilyMatch) => {
+    const { tab, visibleChildren } = match;
+    const isActiveFamily =
+      activeFamily.kind === "attached" &&
+      activeFamily.rootTab.thread.id === tab.thread.id;
+    const isRootActive =
+      tab.thread.id === (activeThread?.id ?? currentThreadId);
+    const childrenStatus = tab.childrenStatus;
+    const alertTinted =
+      childrenStatus !== null &&
+      (childrenStatus.kind === "failed" ||
+        childrenStatus.kind === "needs-you" ||
+        childrenStatus.kind === "working" ||
+        childrenStatus.kind === "unread");
+    const showSearchChildren = !queryEmpty && match.forceExpand && visibleChildren.length > 0;
+    const hasDesktopActions =
+      !useTouchSizing &&
+      ((onTogglePin !== undefined && tab.isOrphanFallback !== true) ||
+        (onSettle !== undefined &&
+          (canSettleTab === undefined || canSettleTab(tab))) ||
+        (onSnooze !== undefined &&
+          (canSnoozeTab === undefined || canSnoozeTab(tab))));
 
-  const visible = filterWorkspaceTabs(tabs, query);
-  const idleIds = idleSettleableTabIds(tabs, currentThreadId);
-
-  const focusMenuItem = (target: HTMLElement | undefined) => {
-    if (target === undefined) return;
-    keyboardNavRef.current = true;
-    setKeyboardRowNav(true);
-    focusedRegionRef.current = "item";
-    lastKeyboardItemRef.current = target;
-    target.focus();
+    return (
+      <Fragment key={tab.thread.id}>
+        <div
+          className={cn(
+            "group/row relative flex min-w-0 items-center rounded-md",
+            isRootActive
+              ? "bg-accent/60"
+              : isActiveFamily && "bg-accent/35",
+          )}
+        >
+          <MenuRow
+            onSelect={() => openThread(tab.thread.id)}
+            className={cn(
+              ROW_CLASS,
+              "min-w-0 flex-1",
+              hasSearch && !focus.keyboardRowNav && "hover:bg-accent/50",
+              isRootActive && "font-medium text-foreground",
+            )}
+          >
+            <FamilyStatusMarker
+              status={showSearchChildren ? tab.selfStatus : tab.status}
+            />
+            <ProviderGlyph
+              providerId={tab.thread.providerId}
+              provider={providerInfoById.get(tab.thread.providerId)}
+              className="size-3.5 shrink-0"
+              interactive={false}
+            />
+            <span className="flex min-w-0 flex-1 flex-col justify-center">
+              <span className="min-w-0 truncate" title={tab.thread.displayTitle}>
+                <ThreadTitle threadId={tab.thread.id} />
+              </span>
+              {activeChild !== null && isActiveFamily && !showSearchChildren ? (
+                <span className="truncate text-2xs leading-[1.2] text-muted-foreground">
+                  ↳ {activeChild.thread.displayTitle}
+                </span>
+              ) : null}
+            </span>
+            {tab.thread.isPinned ? (
+              <Icon
+                name="Pin"
+                className={cn(
+                  "size-3 shrink-0 text-muted-foreground/60",
+                  !useTouchSizing &&
+                    "group-hover/row:hidden group-focus-within/row:hidden",
+                )}
+                aria-hidden
+              />
+            ) : null}
+            {isRootActive ? (
+              <Icon
+                name="Check"
+                className="size-3.5 shrink-0 text-primary"
+                aria-hidden
+              />
+            ) : null}
+          </MenuRow>
+          {tab.childCount > 0 ? (
+            <button
+              type="button"
+              data-harbor-family-drill=""
+              aria-label={`View ${tab.childCount} child threads of ${tab.thread.displayTitle}`}
+              title={`View ${tab.childCount} child threads`}
+              className={cn(
+                "mr-1 inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md font-medium leading-none tabular-nums transition-colors hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                useTouchSizing ? "h-8 px-2 text-xs" : "h-6 px-1.5 text-2xs",
+                !alertTinted && "text-muted-foreground",
+              )}
+              style={
+                alertTinted && childrenStatus !== null
+                  ? { color: familyStatusColor(childrenStatus) }
+                  : undefined
+              }
+              {...STOP}
+              onClick={(event) => {
+                stopClick(event);
+                setDrillRootId(tab.thread.id);
+                setQuery("");
+              }}
+            >
+              <Icon name="Workflow" className="size-3 shrink-0" aria-hidden />
+              <span>{tab.childCount}</span>
+              <Icon
+                name="ChevronRight"
+                className="size-3 shrink-0 opacity-60"
+                aria-hidden
+              />
+            </button>
+          ) : null}
+          {hasDesktopActions ? (
+            <span className="pointer-events-auto absolute top-1/2 right-1.5 z-10 hidden -translate-y-1/2 items-center gap-0.5 rounded-md bg-popover/95 px-1 py-0.5 shadow-xs ring-1 ring-border/60 group-hover/row:flex group-focus-within/row:flex">
+              {onTogglePin === undefined || tab.isOrphanFallback === true ? null : (
+                <button
+                  type="button"
+                  aria-label={`${tab.thread.isPinned ? "Unpin" : "Pin"} ${tab.thread.displayTitle}`}
+                  title={tab.thread.isPinned ? "Unpin" : "Pin"}
+                  className={ROW_ACTION_CLASS}
+                  {...STOP}
+                  onClick={(event) => {
+                    stopClick(event);
+                    onTogglePin(tab);
+                  }}
+                >
+                  <Icon
+                    name={tab.thread.isPinned ? "PinOff" : "Pin"}
+                    className="size-3.5"
+                    aria-hidden
+                  />
+                </button>
+              )}
+              {onSettle === undefined ||
+              (canSettleTab !== undefined && !canSettleTab(tab)) ? null : (
+                <button
+                  type="button"
+                  aria-label={`Settle ${tab.thread.displayTitle}`}
+                  title="Settle"
+                  className={ROW_ACTION_CLASS}
+                  {...STOP}
+                  onClick={(event) => {
+                    stopClick(event);
+                    onSettle(tab.thread.id);
+                  }}
+                >
+                  <Icon name="Archive" className="size-3.5" aria-hidden />
+                </button>
+              )}
+              {onSnooze === undefined ||
+              (canSnoozeTab !== undefined && !canSnoozeTab(tab)) ? null : (
+                <button
+                  type="button"
+                  aria-label={`Snooze ${tab.thread.displayTitle} until tomorrow`}
+                  title="Snooze until tomorrow"
+                  className={ROW_ACTION_CLASS}
+                  {...STOP}
+                  onClick={(event) => {
+                    stopClick(event);
+                    onSnooze(tab.thread.id);
+                  }}
+                >
+                  <Icon name="Clock" className="size-3.5" aria-hidden />
+                </button>
+              )}
+            </span>
+          ) : null}
+        </div>
+        {showSearchChildren ? (
+          <div
+            data-harbor-search-children=""
+            className="my-0.5 ml-3 flex flex-col gap-0.5 rounded-md border-l-2 border-border/70 bg-muted/25 py-0.5 pl-1"
+          >
+            {visibleChildren.map((child) => {
+              const childActive =
+                child.thread.id === (activeThread?.id ?? currentThreadId);
+              return (
+                <MenuRow
+                  key={child.thread.id}
+                  onSelect={() => openThread(child.thread.id)}
+                  className={cn(
+                    ROW_CLASS,
+                    familyDepthIndentClass(child.depth),
+                    hasSearch && !focus.keyboardRowNav && "hover:bg-accent/50",
+                    childActive && "bg-accent/60 font-medium text-foreground",
+                  )}
+                >
+                  <FamilyStatusMarker status={child.status} />
+                  <ProviderGlyph
+                    providerId={child.thread.providerId}
+                    provider={providerInfoById.get(child.thread.providerId)}
+                    className="size-3.5 shrink-0"
+                    interactive={false}
+                  />
+                  <span
+                    className="min-w-0 flex-1 truncate"
+                    title={child.thread.displayTitle}
+                  >
+                    <ThreadTitle threadId={child.thread.id} />
+                  </span>
+                  {childActive ? (
+                    <Icon
+                      name="Check"
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden
+                    />
+                  ) : null}
+                </MenuRow>
+              );
+            })}
+          </div>
+        ) : null}
+      </Fragment>
+    );
   };
 
   return (
     <Menu
-      label={`All conversations (${tabs.length})`}
+      label={
+        drilledTab === null
+          ? `All conversations (${tabs.length})`
+          : `Thread family: ${drilledTab.thread.displayTitle}`
+      }
       className={
         useTouchSizing
           ? "w-[calc(100vw-2rem)] max-w-[24rem]"
-          : "w-72 max-w-[22rem]"
+          : "w-80 max-w-[24rem]"
       }
       align={compact ? "start" : "end"}
       sideOffset={useTouchSizing ? 6 : 4}
@@ -217,22 +438,43 @@ export function AllConversationsMenu({
           <button
             type="button"
             aria-label={`Switch conversation (${tabs.length} in this workspace)`}
-            className={
+            className={cn(
+              "inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               useTouchSizing
-                ? "inline-flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-[1.25rem] border border-border px-3 text-sm text-foreground active:bg-state-hover"
-                : "inline-flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/70 bg-sidebar-accent/40 px-2 text-xs text-foreground hover:bg-state-hover"
-            }
-          >
-            {current === undefined ? null : (
-              <StatusDot status={current.status} className="size-2 shrink-0" />
+                ? cn(
+                    "min-h-10 pl-3.5 text-sm active:bg-state-hover",
+                    hasFamilyTrigger ? "pr-2" : "pr-3",
+                    !splitPill && "rounded-full border border-border/80",
+                  )
+                : cn(
+                    "h-7 px-2 text-xs hover:bg-state-hover",
+                    !splitPill && "rounded-md border border-border/70 bg-sidebar-accent/40",
+                  ),
             )}
-            <span className="min-w-0 truncate">
-              {currentTitle ??
-                current?.thread.displayTitle ??
-                `Conversations (${tabs.length})`}
-            </span>
+          >
+            {activeStatus === null ? null : (
+              <StatusDot status={activeStatus} className="size-2 shrink-0" />
+            )}
+            {compactIsChild ? (
+              useTouchSizing ? (
+                <span className="flex min-w-0 flex-1 flex-col justify-center leading-tight">
+                  <span className="truncate text-[13px] font-medium leading-[1.2] text-foreground">
+                    {compactTitle}
+                  </span>
+                  <span className="truncate text-[11px] leading-[1.15] text-muted-foreground">
+                    {compactParent === null
+                      ? "Parent unavailable"
+                      : `↑ ${compactParent.displayTitle}`}
+                  </span>
+                </span>
+              ) : (
+                <span className="min-w-0 flex-1 truncate">↳ {compactTitle}</span>
+              )
+            ) : (
+              <span className="min-w-0 flex-1 truncate">{compactTitle}</span>
+            )}
             {!useTouchSizing && tabs.length > 1 ? (
-              <span className="ml-auto shrink-0 text-2xs tabular-nums text-muted-foreground">
+              <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
                 {tabs.length}
               </span>
             ) : null}
@@ -240,8 +482,7 @@ export function AllConversationsMenu({
               name="ChevronDown"
               className={cn(
                 "shrink-0 text-muted-foreground",
-                useTouchSizing ? "ml-auto size-4" : "size-3.5",
-                !useTouchSizing && tabs.length <= 1 && "ml-auto",
+                useTouchSizing ? "size-4" : "size-3.5",
               )}
               aria-hidden
             />
@@ -249,7 +490,7 @@ export function AllConversationsMenu({
         ) : (
           <button
             type="button"
-            className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            className="inline-flex h-7 cursor-pointer shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
           >
             All ({tabs.length})
             <Icon name="ChevronDown" className="size-3" aria-hidden />
@@ -257,220 +498,98 @@ export function AllConversationsMenu({
         )
       }
     >
-      {hasSearch ? (
-        <div className={useTouchSizing ? "px-1 pb-2" : "px-2 pb-1"}>
-          <Input
-            ref={searchInputRef}
-            value={query}
-            aria-label="Search conversations"
-            placeholder={`Search ${tabs.length} conversations`}
+      {drilledTab !== null ? (
+        <FamilyDrilldownBody
+          tab={drilledTab}
+          activeThreadId={activeThread?.id ?? currentThreadId}
+          providerInfoById={providerInfoById}
+          onOpenThread={openThread}
+          open={open}
+          onClose={() => setOpen(false)}
+          onBack={() => {
+            setDrillRootId(null);
+            setQuery("");
+          }}
+          touchSized={useTouchSizing}
+        />
+      ) : (
+        <>
+          {hasSearch ? (
+            <div className={useTouchSizing ? "px-1 pb-2" : "px-2 pb-1"}>
+              <Input
+                ref={focus.searchInputRef}
+                value={query}
+                aria-label="Search conversations"
+                placeholder={
+                  totalThreads > tabs.length
+                    ? "Search conversations & children"
+                    : `Search ${totalThreads} conversations`
+                }
+                className={cn(
+                  "w-full border border-border bg-transparent text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
+                  useTouchSizing
+                    ? "h-10 rounded-lg px-3 text-base"
+                    : "h-6 rounded-sm px-1.5 text-xs",
+                )}
+                onFocus={focus.onSearchFocus}
+                onChange={(event) => {
+                  setQuery(event.currentTarget.value);
+                  focus.onSearchChange();
+                }}
+                onKeyDown={focus.onSearchKeyDown}
+              />
+            </div>
+          ) : null}
+          <div
+            ref={focus.listRef}
             className={cn(
-              "w-full border border-border bg-transparent text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
-              useTouchSizing
-                ? "h-10 rounded-lg px-3 text-base md:text-base"
-                : "h-6 rounded-sm px-1.5 text-xs md:text-xs",
+              "overflow-x-hidden overflow-y-auto",
+              useTouchSizing ? "max-h-[50dvh]" : "max-h-72",
             )}
-            onFocus={() => {
-              focusedRegionRef.current = "search";
-              setKeyboardRowNav(false);
-            }}
-            onChange={(event) => {
-              lastTypingAtRef.current = Date.now();
-              keyboardNavRef.current = true;
-              setQuery(event.currentTarget.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setOpen(false);
-                return;
-              }
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                const items = menuItemsOf(listRef.current);
-                if (items.length === 0) return;
-                event.preventDefault();
-                event.stopPropagation();
-                focusMenuItem(
-                  event.key === "ArrowDown" ? items[0] : items.at(-1),
-                );
-                return;
-              }
-              keyboardNavRef.current = true;
-              lastTypingAtRef.current = Date.now();
-              event.stopPropagation();
-            }}
-          />
-        </div>
-      ) : null}
-      <MenuLabel>
-        {query.trim().length === 0
-          ? "Conversations"
-          : `Matches (${visible.length} of ${tabs.length})`}
-      </MenuLabel>
-      <div
-        ref={listRef}
-        className={cn(
-          "overflow-x-hidden overflow-y-auto",
-          useTouchSizing ? "max-h-[50dvh]" : "max-h-72",
-        )}
-        onFocusCapture={(event) => {
-          const target = event.target;
-          if (!(target instanceof HTMLElement)) return;
-          if (target.getAttribute("role") === "menuitem") {
-            focusedRegionRef.current = "item";
-            lastKeyboardItemRef.current = target;
-            return;
-          }
-          if (target.closest('[role="menuitem"]') !== null) {
-            focusedRegionRef.current = "action";
-          }
-        }}
-        onPointerMoveCapture={(event) => {
-          const moved = hasPointerMoved(
-            lastPointerRef.current,
-            event.clientX,
-            event.clientY,
-          );
-          lastPointerRef.current = { x: event.clientX, y: event.clientY };
-          const searchFocused =
-            searchInputRef.current !== null &&
-            document.activeElement === searchInputRef.current;
-          const withinTypingBurst =
-            Date.now() - lastTypingAtRef.current < TYPING_HOVER_GUARD_MS;
-          if (
-            searchFocused ||
-            withinTypingBurst ||
-            (keyboardNavRef.current && !moved)
-          ) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-          keyboardNavRef.current = false;
-          setKeyboardRowNav(false);
-          lastKeyboardItemRef.current = null;
-        }}
-      >
-        {visible.length === 0 ? (
-          <p className="px-2 py-1.5 text-2xs text-muted-foreground">
-            No conversation matches.
-          </p>
-        ) : null}
-        {visible.map((tab) => (
-          <MenuRow
-            key={tab.thread.id}
-            onSelect={() => onOpen(tab.thread.id)}
-            className={cn(
-              ROW_CLASS,
-              hasSearch && !keyboardRowNav && "hover:bg-accent/50",
-              tab.thread.id === currentThreadId && "bg-accent/50",
-            )}
+            onFocusCapture={focus.onListFocusCapture}
+            onPointerMoveCapture={focus.onListPointerMoveCapture}
           >
-            <FamilyStatusIcon
-              status={tab.status}
-              variant={familyStatusNeedsIcon(tab.status) ? "icon" : "dot"}
-              className="size-4"
-            />
-            <span className="min-w-0 flex-1 truncate">
-              {tab.thread.displayTitle}
-            </span>
-            {tab.childCount === 0 ? null : (
-              <span
-                title={`${tab.childCount} child threads`}
-                className="shrink-0 rounded-full bg-current/10 px-1 text-[10px] leading-4 tabular-nums text-muted-foreground"
-              >
-                {tab.childCount}
-              </span>
-            )}
-            <span className="flex shrink-0 items-center gap-0.5">
-              {onTogglePin === undefined ? null : (
+            <MenuLabel>
+              {queryEmpty
+                ? "Conversations"
+                : `Matches (${visible.length} of ${tabs.length})`}
+            </MenuLabel>
+            {visible.length === 0 ? (
+              <p className="px-2 py-1.5 text-2xs text-muted-foreground">
+                No conversation matches.
+              </p>
+            ) : null}
+            {visible.map(renderFamily)}
+          </div>
+          {onBatchSettleIdle !== undefined && idleIds.length >= 2 ? (
+            <div className="mt-1 border-t border-border px-1 pt-1">
               <button
                 type="button"
-                aria-label={`${tab.thread.isPinned ? "Unpin" : "Pin"} ${tab.thread.displayTitle}`}
-                title={tab.thread.isPinned ? "Unpin" : "Pin"}
-                className={ROW_ACTION_CLASS}
-                {...STOP}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onTogglePin(tab);
+                onClick={() => {
+                  onBatchSettleIdle(idleIds);
+                  setOpen(false);
                 }}
-              >
-                <Icon
-                  name={tab.thread.isPinned ? "PinOff" : "Pin"}
-                  className="size-3.5 [@media(pointer:coarse)]:size-4"
-                  aria-hidden
-                />
-              </button>
-              )}
-              {onSettle === undefined || (canSettleTab !== undefined && !canSettleTab(tab)) ? null : (
-              <button
-                type="button"
-                aria-label={`Settle ${tab.thread.displayTitle}`}
-                title="Settle"
-                className={ROW_ACTION_CLASS}
-                {...STOP}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onSettle(tab.thread.id);
-                }}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-1.5 rounded-sm text-left text-muted-foreground hover:bg-state-hover hover:text-foreground",
+                  useTouchSizing
+                    ? "min-h-9 px-2.5 py-1.5 text-xs"
+                    : "px-2 py-1 text-2xs",
+                )}
               >
                 <Icon
                   name="Archive"
-                  className="size-3.5 [@media(pointer:coarse)]:size-4"
+                  className={cn(
+                    "shrink-0",
+                    useTouchSizing ? "size-3.5" : "size-3",
+                  )}
                   aria-hidden
                 />
+                Clean up {idleIds.length} idle
               </button>
-              )}
-              {onSnooze === undefined || (canSnoozeTab !== undefined && !canSnoozeTab(tab)) ? null : (
-              <button
-                type="button"
-                aria-label={`Snooze ${tab.thread.displayTitle} until tomorrow`}
-                title="Snooze until tomorrow"
-                className={ROW_ACTION_CLASS}
-                {...STOP}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onSnooze(tab.thread.id);
-                }}
-              >
-                <Icon
-                  name="Clock"
-                  className="size-3.5 [@media(pointer:coarse)]:size-4"
-                  aria-hidden
-                />
-              </button>
-              )}
-            </span>
-          </MenuRow>
-        ))}
-      </div>
-      {onBatchSettleIdle !== undefined && idleIds.length >= 2 ? (
-        <div className="mt-1 border-t border-border px-1 pt-1">
-          <button
-            type="button"
-            onClick={() => {
-              onBatchSettleIdle(idleIds);
-              setOpen(false);
-            }}
-            className={cn(
-              "flex w-full items-center gap-1.5 rounded-sm text-left text-muted-foreground hover:bg-state-hover hover:text-foreground",
-              useTouchSizing
-                ? "min-h-9 px-2.5 py-1.5 text-xs"
-                : "px-2 py-1 text-2xs",
-            )}
-          >
-            <Icon
-              name="Archive"
-              className={cn("shrink-0", useTouchSizing ? "size-3.5" : "size-3")}
-              aria-hidden
-            />
-            Clean up {idleIds.length} idle
-          </button>
-        </div>
-      ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
     </Menu>
   );
 }

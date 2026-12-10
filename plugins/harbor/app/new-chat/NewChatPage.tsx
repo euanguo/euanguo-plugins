@@ -319,6 +319,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       <WorkspaceTabStrip
         tabs={tabs}
         activeThreadId={null}
+        activeFamily={{ kind: "none" }}
         scopeKey={workspace?.key ?? targetFeatureId ?? environmentId ?? null}
         untitled
         newChatLabel={
@@ -328,6 +329,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
         }
         onNewChat={spawn.requestFocus}
         onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
+        onOpenThread={(id) => navigate.toThread(id)}
         onCloseTab={(tab) => {
           if (!tab.thread.isPinned && shelves.canPark(tab.thread)) {
             settle(tab.thread.id);

@@ -4,6 +4,7 @@ import {
   WorkspaceCompactTabBar,
   WorkspaceTabSwitcher,
 } from "@/components/header/workspace-compact-tab-chip";
+import { WorkspaceFamilySubbar } from "@/components/header/workspace-family-subbar";
 import {
   ACTIVE_TAB_CLASS,
   CLOSE_CLASS,
@@ -17,7 +18,10 @@ import { useNarrowPane } from "@/hooks/use-narrow-pane";
 import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
 import { ScrollStrip } from "@/components/ui/scroll-strip";
-import type { WorkspaceTab } from "@/lib/domain/workspace-tabs";
+import type {
+  ActiveFamilyContext,
+  WorkspaceTab,
+} from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
 
 /**
@@ -26,6 +30,8 @@ import { cn } from "@/lib/ui/utils";
 export function WorkspaceTabStrip({
   tabs,
   activeThreadId,
+  activeTabId = null,
+  activeFamily = { kind: "none" },
   scopeKey = null,
   untitled,
   newChatLabel = "New conversation in this workspace",
@@ -37,11 +43,14 @@ export function WorkspaceTabStrip({
   onSnooze,
   onCloseTabs,
   onBatchSettleIdle,
+  onOpenThread,
   canParkTab,
   trailing,
 }: {
   tabs: readonly WorkspaceTab[];
   activeThreadId: string | null;
+  activeTabId?: string | null;
+  activeFamily?: ActiveFamilyContext;
   scopeKey?: string | null;
   untitled: boolean;
   newChatLabel?: string;
@@ -53,6 +62,7 @@ export function WorkspaceTabStrip({
   onSnooze?(tab: WorkspaceTab): void;
   onCloseTabs?(tabs: readonly WorkspaceTab[]): void;
   onBatchSettleIdle?(threadIds: readonly string[]): void;
+  onOpenThread?(threadId: string): void;
   canParkTab?(tab: WorkspaceTab): boolean;
   trailing?: ReactNode;
 }) {
@@ -99,7 +109,17 @@ export function WorkspaceTabStrip({
     return () => clearTimeout(timer);
   }, [optimisticThreadId]);
 
-  const effectiveActiveId = untitled ? "__untitled__" : (optimisticThreadId ?? activeThreadId);
+  const effectiveActiveId = untitled
+    ? "__untitled__"
+    : (optimisticThreadId ?? activeTabId ?? activeThreadId);
+
+  const activeRootId = activeTabId ?? activeThreadId;
+  const hasDesktopSubbar =
+    !compact &&
+    (activeFamily.kind === "attached"
+      ? activeFamily.rootTab.childCount > 0
+      : activeFamily.kind === "orphan-child" &&
+        activeFamily.externalParent !== null);
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -143,13 +163,17 @@ export function WorkspaceTabStrip({
     handleOpenTab === undefined ? null : (
       <WorkspaceTabSwitcher
         tabs={tabs}
-        activeThreadId={effectiveActiveId}
+        activeThreadId={untitled ? "__untitled__" : activeThreadId}
+        activeRootId={activeRootId}
+        activeFamily={activeFamily}
         untitled={untitled}
         compact={compact}
         touchSized={compactViewport}
+        providerInfoById={providerInfoById}
         closable={closable}
         canParkTab={canParkTab}
         onOpenTab={handleOpenTab}
+        onOpenThread={onOpenThread}
         onCloseTab={onCloseTab}
         onSnooze={onSnooze}
         onTogglePin={onTogglePin}
@@ -163,12 +187,14 @@ export function WorkspaceTabStrip({
       tab={tab}
       tabs={tabs}
       active={tab.thread.id === effectiveActiveId}
+      activeThreadId={activeThreadId}
       activeRef={activeRef}
       closable={closable}
       singleScrollingTab={singleScrollingTab}
       providerInfoById={providerInfoById}
       canParkTab={canParkTab}
       onOpenTab={handleOpenTab}
+      onOpenThread={onOpenThread}
       onCloseTab={onCloseTab}
       onTogglePin={onTogglePin}
       onSnooze={onSnooze}
@@ -177,24 +203,28 @@ export function WorkspaceTabStrip({
   );
 
   return (
-    <div
-      ref={stripRef}
-      data-harbor-workspace-tabs=""
-      data-compact={compact ? "true" : undefined}
-      className={cn(
-        "relative flex shrink-0 items-center border-b border-border-hairline px-2",
-        compactViewport
-          ? "h-12 gap-1.5"
-          : "h-9 gap-1 [@media(pointer:coarse)]:h-10",
-      )}
-    >
-      {compact ? (
+    <div data-harbor-workspace-header="" className="flex shrink-0 flex-col">
+      <div
+        ref={stripRef}
+        data-harbor-workspace-tabs=""
+        data-compact={compact ? "true" : undefined}
+        data-has-subbar={hasDesktopSubbar ? "true" : undefined}
+        className={cn(
+          "relative flex shrink-0 items-center border-b border-border-hairline",
+          compactViewport
+            ? "min-h-12 gap-1 px-1.5 py-1"
+            : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10",
+        )}
+      >
+        {compact ? (
         <WorkspaceCompactTabBar
           newChatLabel={newChatLabel}
           switcher={switcher}
           trailing={trailing}
+          activeFamily={activeFamily}
           touchSized={compactViewport}
           onNewChat={onNewChat}
+          onOpenThread={onOpenThread}
         />
       ) : (
         <>
@@ -265,6 +295,15 @@ export function WorkspaceTabStrip({
             </div>
           )}
         </>
+      )}
+      </div>
+      {compact ? null : (
+        <WorkspaceFamilySubbar
+          compact={false}
+          activeFamily={activeFamily}
+          providerInfoById={providerInfoById}
+          onOpenThread={(threadId) => onOpenThread?.(threadId)}
+        />
       )}
     </div>
   );

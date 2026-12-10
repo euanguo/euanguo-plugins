@@ -89,6 +89,37 @@ tab clicks launch optimistic compositor-only Web Animations API keyframes
 immediately and hand off `document.timeline` `startTime` plus per-workspace
 scroll offset across host header remounts.
 
+The header is a family tree, never a flat duplicate list. The main desktop strip
+locks to root tabs: a child in the same workspace resolves to its root, and a
+read on any descendant keeps that root fresh in MRU order. A status-tinted
+`Workflow N` pill opens the whole tree as a native BB menu, while the active
+family gets a 32px contextual sub-bar directly beneath the strip; the tab-shape
+hook measures only the 36px tab row, so the cutout still blends into the
+sub-bar's `bg-background` surface. The sub-bar pins a compact `Main` pill
+outside its scrolling strip and adds an `All N` overflow trigger for families
+with five or more children. An orphan child whose root is archived, missing, or
+in another workspace appears as a temporary tab with a direct **Back to
+parent** affordance and is never pinnable. Compact panes and phones keep one
+`h-9`/`min-h-12` bar: the left control uses `@bb-ui/button` (`variant="ghost" size="icon"`)
+so `+` and monochrome **Back** match the rest of the host header's square icon chrome,
+and a split pill offers the full workspace switcher plus a 48×40px `Workflow N`
+trigger. On phones both halves of the split pill drive one shared touch bottom
+drawer (`AllConversationsMenu`) with single-sheet drill-down: Level 1 stays a
+clean root list (with one muted `↳` active-child line under the active family and
+a lightweight `⑂ N ›` drill control), while tapping `⑂ N ›` or the right
+`Workflow N` half switches that same sheet in place to Level 2
+(`FamilyDrilldownBody`) — a `‹ All conversations` back header, a framed `Main`
+parent card, a dedicated `Children (N)` list using pure Tailwind depth classes
+(`pl-2`–`pl-11`) because compact drawer rows strip inline styles, and a family
+search box above eight children. Global search in Level 1 covers roots and
+children using the total live thread count and groups matching children in a
+tinted nested block under each matched root. Whenever Harbor's workspace header strip is visible
+for the active thread, Harbor's composer-row `FamilySegment` automatically
+yields so the screen never shows duplicate Harbor family chips; it reappears
+only when the header strip is disabled or unavailable. `Alt+ArrowUp` /
+`Alt+ArrowLeft` / `Alt+ArrowRight` move through the family only when focus is
+outside inputs and overlays.
+
 **Feature Hub** is the single multi-repo orchestration workbench with three
 focused tabs: **Threads** (feature thread board with urgent `Needs you` and
 `Draft decisions` banners, compact status filters, **Status / Repo** lane

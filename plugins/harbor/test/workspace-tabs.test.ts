@@ -10,13 +10,22 @@ import type { WorkspaceEnvironmentDescriptor } from "../lib/domain/workspace.ts"
 import {
   WORKSPACE_TAB_STRIP_COLLAPSE_WIDTH,
   WORKSPACE_TAB_STRIP_EXPAND_WIDTH,
+  countWorkspaceThreads,
   deferSettleUntilOpen,
   familyDescendants,
   featureTitle,
+  filterFamilyChildren,
+  filterWorkspaceTabFamilies,
   filterWorkspaceTabs,
   findDiffTabKey,
+  idleSettleableTabIds,
+  isWorkspaceHeaderVisible,
+  nextFamilyMember,
   nextWorkspaceTabStripCompact,
+  resolveActiveFamily,
+  resolveRootInWorkspace,
   shouldShowWorkspaceSearch,
+  summarizeFamilyChildren,
   siblingWorkspaces,
   tabAfterBulkClose,
   tabAfterClose,
@@ -106,6 +115,19 @@ function thread(
   } as unknown as PluginSidebarThread;
 }
 
+function childEntry(
+  id: string,
+  parentId: string,
+  kind: Parameters<typeof familyStatusPresentation>[0] = "inactive",
+  overrides: Partial<PluginSidebarThread> = {},
+) {
+  return {
+    thread: thread(id, "env_a", { parentThreadId: parentId, ...overrides }),
+    status: familyStatusPresentation(kind),
+    depth: 1,
+  };
+}
+
 const FEATURE: Feature = {
   id: "f1",
   name: "Feature One",
@@ -177,10 +199,10 @@ describe("workspaceChats", () => {
     );
   });
 
-  it("keeps the open thread as a tab when it is a subagent or hidden", () => {
+  it("locks the root tab when the open thread is a child or hidden side chat", () => {
     assert.deepEqual(
       workspaceChats(threads, keyA, "subagent", index).map((chat) => chat.id),
-      ["first", "subagent", "later"],
+      ["first", "later"],
     );
     assert.ok(
       workspaceChats(threads, keyA, "side-chat", index).some(
@@ -241,6 +263,237 @@ describe("family status and child counts on a tab", () => {
       familyStatusPresentation("needs-you").label,
       "Needs you",
     );
+  });
+});
+
+describe("family-aware workspace tabs", () => {
+  const threads = [
+    thread("root", "env_a", { createdAt: 1, displayTitle: "Feature root" }),
+    thread("child", "env_a", {
+      parentThreadId: "root",
+      createdAt: 2,
+      displayTitle: "Worker",
+    }),
+    thread("grandchild", "env_a", {
+      parentThreadId: "child",
+      createdAt: 3,
+      displayTitle: "Design note",
+    }),
+    thread("later-root", "env_a", { createdAt: 4 }),
+  ];
+
+  it("never gives a same-workspace child a second flat tab", () => {
+    assert.deepEqual(
+      workspaceChats(threads, keyA, "child", index).map((chat) => chat.id),
+      ["root", "later-root"],
+    );
+    const tabs = workspaceTabs(threads, keyA, "child", index, NOW);
+    assert.deepEqual(
+      tabs.map((tab) => tab.thread.id),
+      ["later-root", "root"],
+    );
+    const root = tabs.find((tab) => tab.thread.id === "root");
+    assert.ok(root);
+    assert.equal(root.childCount, 2);
+    assert.deepEqual(
+      root.children.map((child) => [child.thread.id, child.depth]),
+      [
+        ["child", 1],
+        ["grandchild", 2],
+      ],
+    );
+  });
+
+  it("resolves a deep child to the root and its immediate parent", () => {
+    assert.equal(
+      resolveRootInWorkspace(threads, keyA, "grandchild", index)?.id,
+      "root",
+    );
+    const tabs = workspaceTabs(threads, keyA, "grandchild", index, NOW);
+    const active = resolveActiveFamily(tabs, threads, "grandchild");
+    assert.equal(active.kind, "attached");
+    if (active.kind !== "attached") return;
+    assert.equal(active.rootTab.thread.id, "root");
+    assert.equal(active.activeThread.id, "grandchild");
+    assert.equal(active.isChild, true);
+    assert.equal(active.parentThread?.id, "child");
+    assert.deepEqual(
+      active.members.map((member) => member.id),
+      ["root", "child", "grandchild"],
+    );
+  });
+
+  it("keeps self, children and aggregated status distinct", () => {
+    const statusThreads = [
+      thread("quiet-root", "env_a", { isUnread: true, createdAt: 1 }),
+      thread("waiting-child", "env_a", {
+        parentThreadId: "quiet-root",
+        hasPendingInteraction: true,
+        createdAt: 2,
+      }),
+      thread("working-grandchild", "env_a", {
+        parentThreadId: "waiting-child",
+        indicator: "runtime",
+        createdAt: 3,
+      }),
+    ];
+    const tab = workspaceTabs(statusThreads, keyA, "", index, NOW).find(
+      (entry) => entry.thread.id === "quiet-root",
+    );
+    assert.ok(tab);
+    assert.equal(tab.selfStatus.kind, "unread");
+    assert.equal(tab.childrenStatus?.kind, "needs-you");
+    assert.equal(tab.status.kind, "needs-you");
+    assert.equal(tab.children[1]?.status.kind, "working");
+  });
+
+  it("elevates a root when one of its children was read most recently", () => {
+    const mruThreads = [
+      thread("old-root", "env_a", { createdAt: 1, lastReadAt: 10 }),
+      thread("mru-child", "env_a", {
+        parentThreadId: "old-root",
+        createdAt: 2,
+        lastReadAt: 90,
+      }),
+      thread("middle-root", "env_a", { createdAt: 3, lastReadAt: 50 }),
+    ];
+    assert.deepEqual(
+      workspaceTabs(mruThreads, keyA, "old-root", index, NOW).map(
+        (tab) => tab.thread.id,
+      ),
+      ["old-root", "middle-root"],
+    );
+  });
+
+  it("matches child titles and force-expands ancestors in family search", () => {
+    const tabs = workspaceTabs(threads, keyA, "", index, NOW);
+    const matches = filterWorkspaceTabFamilies(tabs, "design note");
+    assert.deepEqual(
+      matches.map((match) => match.tab.thread.id),
+      ["root"],
+    );
+    assert.equal(matches[0]?.matchedSelf, false);
+    assert.equal(matches[0]?.forceExpand, true);
+    assert.deepEqual(
+      matches[0]?.visibleChildren.map((child) => child.thread.id),
+      ["child", "grandchild"],
+    );
+    const rootMatches = filterWorkspaceTabFamilies(tabs, "feature root");
+    assert.equal(rootMatches[0]?.matchedSelf, true);
+    assert.equal(rootMatches[0]?.visibleChildren.length, 2);
+
+    // Sibling subtree isolation: matching grandB must NOT pull in unrelated childA.
+    const multiBranch = [
+      thread("root-branch", "env_a", { createdAt: 1, displayTitle: "Root" }),
+      thread("child-a", "env_a", { parentThreadId: "root-branch", createdAt: 2, displayTitle: "Alpha" }),
+      thread("grand-a", "env_a", { parentThreadId: "child-a", createdAt: 3, displayTitle: "Alpha leaf" }),
+      thread("child-b", "env_a", { parentThreadId: "root-branch", createdAt: 4, displayTitle: "Beta" }),
+      thread("grand-b", "env_a", { parentThreadId: "child-b", createdAt: 5, displayTitle: "Target needle" }),
+    ];
+    const branchTabs = workspaceTabs(multiBranch, keyA, "", index, NOW);
+    const branchMatches = filterWorkspaceTabFamilies(branchTabs, "target needle");
+    assert.deepEqual(
+      branchMatches[0]?.visibleChildren.map((child) => child.thread.id),
+      ["child-b", "grand-b"],
+    );
+  });
+
+  it("protects the parent root of the active child from batch settle", () => {
+    const settleThreads = [
+      thread("family-root", "env_a", { createdAt: 1 }),
+      thread("family-child", "env_a", {
+        parentThreadId: "family-root",
+        createdAt: 2,
+      }),
+      thread("other-idle", "env_a", { createdAt: 3 }),
+      thread("pinned-idle", "env_a", {
+        createdAt: 4,
+        isPinned: true,
+        pinnedAt: 1,
+      }),
+    ];
+    const tabs = workspaceTabs(settleThreads, keyA, "family-root", index, NOW);
+    assert.deepEqual(
+      idleSettleableTabIds(tabs, "family-child"),
+      ["other-idle"],
+    );
+    assert.deepEqual(
+      idleSettleableTabIds(tabs, "family-root"),
+      ["other-idle"],
+    );
+  });
+
+  it("cycles through family members in both directions", () => {
+    const members = [
+      thread("first-member", "env_a"),
+      thread("second-member", "env_a"),
+      thread("third-member", "env_a"),
+    ];
+    assert.equal(
+      nextFamilyMember(members, "second-member", "next")?.id,
+      "third-member",
+    );
+    assert.equal(
+      nextFamilyMember(members, "third-member", "next")?.id,
+      "first-member",
+    );
+    assert.equal(
+      nextFamilyMember(members, "first-member", "prev")?.id,
+      "third-member",
+    );
+    assert.equal(nextFamilyMember([], "first-member", "next"), null);
+  });
+});
+
+describe("orphan child tabs", () => {
+  it("falls back to the child with an external parent for a cross-workspace family", () => {
+    const threads = [
+      thread("external-parent", "env_b", { createdAt: 1 }),
+      thread("cross-child", "env_a", {
+        parentThreadId: "external-parent",
+        createdAt: 2,
+      }),
+    ];
+    const tabs = workspaceTabs(threads, keyA, "cross-child", index, NOW);
+    const tab = tabs.find((entry) => entry.thread.id === "cross-child");
+    assert.ok(tab);
+    assert.equal(tab.isOrphanFallback, true);
+    const family = resolveActiveFamily(tabs, threads, "cross-child");
+    assert.equal(family.kind, "orphan-child");
+    if (family.kind !== "orphan-child") return;
+    assert.equal(family.externalParent?.id, "external-parent");
+    assert.equal(family.reason, "cross-workspace");
+  });
+
+  it("names archived and missing parents accurately", () => {
+    const threads = [
+      thread("archived-parent", "env_a", { isArchived: true }),
+      thread("archived-child", "env_a", { parentThreadId: "archived-parent" }),
+      thread("missing-child", "env_a", { parentThreadId: "gone" }),
+    ];
+    const archivedTabs = workspaceTabs(threads, keyA, "archived-child", index, NOW);
+    const archived = resolveActiveFamily(
+      archivedTabs,
+      threads,
+      "archived-child",
+    );
+    assert.equal(archived.kind, "orphan-child");
+    if (archived.kind === "orphan-child") {
+      assert.equal(archived.externalParent?.id, "archived-parent");
+      assert.equal(archived.reason, "archived");
+    }
+
+    const missingTabs = workspaceTabs(threads, keyA, "missing-child", index, NOW);
+    const missing = resolveActiveFamily(
+      missingTabs,
+      threads,
+      "missing-child",
+    );
+    assert.equal(missing.kind, "orphan-child");
+    if (missing.kind === "orphan-child") {
+      assert.equal(missing.externalParent, null);
+      assert.equal(missing.reason, "missing");
+    }
   });
 });
 
@@ -581,5 +834,102 @@ describe("nextWorkspaceTabStripCompact", () => {
     assert.equal(compact, true);
     compact = nextWorkspaceTabStripCompact(compact, 640);
     assert.equal(compact, false);
+  });
+});
+
+describe("isWorkspaceHeaderVisible", () => {
+  it("gates header visibility and composer family-segment fallback consistently", () => {
+    assert.equal(
+      isWorkspaceHeaderVisible({
+        headerTabsMode: "auto",
+        sidebarMode: "workspaces",
+        hasWorkspace: true,
+      }),
+      true,
+    );
+    assert.equal(
+      isWorkspaceHeaderVisible({
+        headerTabsMode: "auto",
+        sidebarMode: "threads",
+        hasWorkspace: true,
+      }),
+      false,
+    );
+    assert.equal(
+      isWorkspaceHeaderVisible({
+        headerTabsMode: "always",
+        sidebarMode: "threads",
+        hasWorkspace: true,
+      }),
+      true,
+    );
+    assert.equal(
+      isWorkspaceHeaderVisible({
+        headerTabsMode: "off",
+        sidebarMode: "workspaces",
+        hasWorkspace: true,
+      }),
+      false,
+    );
+    assert.equal(
+      isWorkspaceHeaderVisible({
+        headerTabsMode: "always",
+        sidebarMode: "workspaces",
+        hasWorkspace: false,
+      }),
+      false,
+    );
+  });
+});
+
+describe("large family menu helpers", () => {
+  it("summarizes only the alert and working descendants", () => {
+    const children = [
+      childEntry("c1", "root", "failed"),
+      childEntry("c2", "root", "needs-you"),
+      childEntry("c3", "root", "working"),
+      childEntry("c4", "root", "unread"),
+      childEntry("c5", "root", "working"),
+      childEntry("c6", "root", "stale"),
+    ];
+    assert.deepEqual(summarizeFamilyChildren(children), {
+      failed: 1,
+      needsYou: 1,
+      working: 2,
+      unread: 1,
+    });
+    assert.deepEqual(summarizeFamilyChildren([]), {
+      failed: 0,
+      needsYou: 0,
+      working: 0,
+      unread: 0,
+    });
+  });
+
+  it("counts children as workspace threads for the search threshold", () => {
+    const tabs = [
+      { childCount: 30 },
+      { childCount: 0 },
+    ] as unknown as Parameters<typeof countWorkspaceThreads>[0];
+    assert.equal(countWorkspaceThreads(tabs), 32);
+    assert.equal(shouldShowWorkspaceSearch(countWorkspaceThreads(tabs)), true);
+    assert.equal(countWorkspaceThreads([]), 0);
+  });
+
+  it("filters a family by title without leaking a sibling subtree", () => {
+    const children = [
+      childEntry("child-a", "root", "inactive", { displayTitle: "Alpha" }),
+      childEntry("grand-a", "child-a", "inactive", { displayTitle: "Alpha leaf" }),
+      childEntry("child-b", "root", "inactive", { displayTitle: "Beta" }),
+      childEntry("grand-b", "child-b", "inactive", { displayTitle: "Target needle" }),
+    ];
+    assert.deepEqual(
+      filterFamilyChildren(children, "  TARGET needle ").map(
+        (child) => child.thread.id,
+      ),
+      ["child-b", "grand-b"],
+    );
+    assert.equal(filterFamilyChildren(children, "").length, 4);
+    assert.equal(filterFamilyChildren(children, "nothing").length, 0);
   });
 });

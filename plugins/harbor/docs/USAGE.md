@@ -388,6 +388,45 @@ workspace: the row stays under its project. Pinned conversations instead lead
 that workspace's tab strip, in bb's pin order, and the strip's pin is the way to
 set and clear one.
 
+### Workspace header tab families
+
+The header strip shows one tab per root conversation, never a second flat pill
+for a child that lives under that root. On desktop, every root with descendants
+carries a clickable `Workflow N` pill tinted by the family's state; clicking it
+opens the root, children, and deeper descendants as one BB menu. Opening any
+member of that family adds a 32px sub-bar under the strip: a pinned `Main`
+button stays visible on the left, every member gets a pill in the scrolling
+strip with the active one highlighted, and families with five or more children
+add an `All N` trigger on the right. The tab cutout keeps measuring only the
+36px tab row, so the active tab flows into the sub-bar without a seam.
+
+A child with no reachable root in this workspace — because its parent is
+archived, missing, or in another workspace — appears as a temporary tab instead.
+It shows a quiet `Workflow` marker, cannot be pinned, and offers **Back to
+parent** on its sub-bar when the parent still exists.
+
+Phones and narrow panes keep a single bar. The left `+` becomes a monochrome
+`←` ghost icon button while you are inside a child, and the conversation chip
+splits into a workspace switcher and a 48×40px `Workflow N` trigger. Inside a
+child, the switcher label shows the child above a muted `↑ Parent` line. Both
+halves of the mobile split pill drive one shared bottom sheet with in-place
+drill-down: **All (N)** opens at Level 1 as a clean list of root conversations
+(showing the active child on one muted line under its root instead of
+auto-expanding all descendants), and tapping `⑂ N ›` — or tapping `Workflow N`
+directly from the bar — switches that same sheet to Level 2 with a **‹ All
+conversations** back header, a framed **Main** parent card, and a dedicated
+**Children (N)** tree. During global search, matching descendants appear in a
+nested block under their root; the search box appears when the workspace has
+more than eight live threads including children, and any family with more than
+eight children also gets its own search box and compact
+`failed / waiting / running / unread` summary.
+With focus outside inputs, menus, dialogs, and the sidebar, `Alt+ArrowUp`
+returns to the parent and `Alt+ArrowLeft/Right` cycles family members. While
+Harbor's workspace header strip is visible, Harbor automatically hides its
+composer-row family discs so the same screen does not show duplicate subthread
+controls; if you turn the header strip off or switch to Threads mode with
+`auto`, the composer-row chips return as a fallback.
+
 ### Projects and parked shelves
 
 - **Projects** — drag an existing project header to sort projects, or focus the

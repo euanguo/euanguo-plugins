@@ -1,11 +1,13 @@
 import { ThreadTitle } from "@get-bb/plugin-sdk/app";
-import type { Ref } from "react";
+import type { MouseEvent, PointerEvent, Ref } from "react";
 
 import {
   FamilyStatusIcon,
   familyStatusNeedsIcon,
   StatusDot,
+  familyStatusColor,
 } from "@/components/inbox/family-status";
+import { WorkspaceFamilyMenu } from "@/components/header/workspace-family-menu";
 import { ProviderGlyph, type ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import { RowMenu, type RowMenuItem } from "@/components/inbox/row-context-menu";
 import { Icon } from "@bb-ui/icon";
@@ -33,7 +35,7 @@ const IDLE_TAB_CLASS =
   "text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50";
 
 const CHILD_BADGE_CLASS =
-  "shrink-0 rounded-full bg-current/10 px-1 text-[10px] leading-4 tabular-nums text-muted-foreground";
+  "pointer-events-auto relative z-10 inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-current/15 bg-current/10 px-1.5 text-2xs font-medium leading-none tabular-nums text-muted-foreground transition-colors hover:border-current/30 hover:bg-current/15 hover:text-foreground active:bg-current/20 data-[state=open]:border-current/35 data-[state=open]:bg-current/20 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-7 [@media(pointer:coarse)]:px-2";
 const TRAILING_SLOT_CLASS =
   "pointer-events-none relative flex size-4 shrink-0 items-center justify-center";
 const TRAILING_STATUS_CLASS =
@@ -66,7 +68,7 @@ function buildTabMenuItems({
 }): RowMenuItem[] {
   const parkable = canParkTab ? canParkTab(tab) : true;
   const items: RowMenuItem[] = [];
-  if (onTogglePin !== undefined) {
+  if (onTogglePin !== undefined && tab.isOrphanFallback !== true) {
     items.push({
       key: "pin",
       icon: tab.thread.isPinned ? "PinOff" : "Pin",
@@ -149,12 +151,14 @@ export function WorkspaceTabItem({
   tab,
   tabs,
   active,
+  activeThreadId = null,
   activeRef,
   closable,
   singleScrollingTab,
   providerInfoById,
   canParkTab,
   onOpenTab,
+  onOpenThread,
   onCloseTab,
   onTogglePin,
   onSnooze,
@@ -163,12 +167,14 @@ export function WorkspaceTabItem({
   tab: WorkspaceTab;
   tabs: readonly WorkspaceTab[];
   active: boolean;
+  activeThreadId?: string | null;
   activeRef?: Ref<HTMLDivElement>;
   closable: boolean;
   singleScrollingTab: boolean;
   providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
   canParkTab?: (tab: WorkspaceTab) => boolean;
   onOpenTab?: (tab: WorkspaceTab) => void;
+  onOpenThread?: (threadId: string) => void;
   onCloseTab?: (tab: WorkspaceTab) => void;
   onTogglePin?: (tab: WorkspaceTab) => void;
   onSnooze?: (tab: WorkspaceTab) => void;
@@ -177,6 +183,51 @@ export function WorkspaceTabItem({
   const parkable = canParkTab ? canParkTab(tab) : true;
   const closeable = closable && onCloseTab !== undefined && !tab.thread.isPinned && parkable;
   const flexibleFloor = !tab.thread.isPinned && !singleScrollingTab;
+  const childrenStatus = tab.childrenStatus ?? null;
+  const familyTab: WorkspaceTab = {
+    ...tab,
+    children: tab.children ?? [],
+    selfStatus: tab.selfStatus ?? tab.status,
+    childrenStatus,
+  };
+  const badgeTinted =
+    childrenStatus !== null &&
+    (childrenStatus.kind === "failed" ||
+      childrenStatus.kind === "needs-you" ||
+      childrenStatus.kind === "working" ||
+      childrenStatus.kind === "unread");
+  const stopFamilyTrigger = {
+    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation(),
+    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation(),
+    onClick: (event: MouseEvent<HTMLButtonElement>) => event.stopPropagation(),
+  };
+  const workflowBadge =
+    tab.childCount === 0 ? null : (
+      <WorkspaceFamilyMenu
+        tab={familyTab}
+        activeThreadId={activeThreadId}
+        providerInfoById={providerInfoById}
+        onOpenThread={(threadId) => onOpenThread?.(threadId)}
+        align="end"
+        trigger={
+          <button
+            type="button"
+            aria-label={`Show workflow with ${tab.childCount} ${tab.childCount === 1 ? "child thread" : "child threads"} for ${tab.thread.displayTitle}`}
+            title={`${tab.childCount} ${tab.childCount === 1 ? "child thread" : "child threads"}`}
+            className={CHILD_BADGE_CLASS}
+            style={
+              badgeTinted && childrenStatus !== null
+                ? { color: familyStatusColor(childrenStatus) }
+                : undefined
+            }
+            {...stopFamilyTrigger}
+          >
+            <Icon name="Workflow" className="size-2.5 shrink-0" aria-hidden />
+            {tab.childCount}
+          </button>
+        }
+      />
+    );
 
   return (
     <RowMenu
@@ -240,7 +291,7 @@ export function WorkspaceTabItem({
               interactive={false}
             />
           </span>
-          {onTogglePin === undefined ? null : (
+          {onTogglePin === undefined || tab.isOrphanFallback === true ? null : (
             <button
               type="button"
               aria-label={`${tab.thread.isPinned ? "Unpin" : "Pin"} ${tab.thread.displayTitle}`}
@@ -270,14 +321,15 @@ export function WorkspaceTabItem({
             <ThreadTitle threadId={tab.thread.id} />
           </span>
         )}
-        {tab.childCount === 0 ? null : (
+        {workflowBadge}
+        {tab.isOrphanFallback === true && tab.childCount === 0 ? (
           <span
             className={CHILD_BADGE_CLASS}
-            title={`${tab.childCount} ${tab.childCount === 1 ? "child thread" : "child threads"}`}
+            title="Temporary conversation outside this workspace"
           >
-            {tab.childCount}
+            <Icon name="Workflow" className="size-2.5 shrink-0" aria-hidden />
           </span>
-        )}
+        ) : null}
         <span className={TRAILING_SLOT_CLASS}>
           <span
             className={

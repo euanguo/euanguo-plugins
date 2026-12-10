@@ -1,6 +1,7 @@
 import {
   type ExperimentalThreadHeaderRowProps,
   experimental_useAppPanel as useAppPanel,
+  type PluginSidebarThread,
   useBbNavigate,
   experimental_usePanelTabs as usePanelTabs,
   useRpc,
@@ -30,6 +31,10 @@ import { formatLineCount } from "@/lib/domain/workspace";
 import {
   deferSettleUntilOpen,
   findDiffTabKey,
+  isWorkspaceHeaderVisible,
+  nextFamilyMember,
+  resolveActiveFamily,
+  resolveRootInWorkspace,
   tabAfterBulkClose,
   tabAfterClose,
   takePendingSettle,
@@ -85,9 +90,19 @@ export function WorkspaceTabs({
     workspace?.canonicalEnvironmentId ?? environmentId,
   );
 
+  const activeRootId =
+    workspaceKey === null
+      ? null
+      : (resolveRootInWorkspace(
+          threads,
+          workspaceKey,
+          threadId,
+          index,
+        )?.id ?? null);
+
   useEffect(() => {
-    if (workspaceKey !== null) recordLastActive(workspaceKey, threadId);
-  }, [threadId, workspaceKey]);
+    if (workspaceKey !== null) recordLastActive(workspaceKey, activeRootId ?? threadId);
+  }, [activeRootId, threadId, workspaceKey]);
 
   const rawTabs = useMemo(
     () =>
@@ -99,10 +114,72 @@ export function WorkspaceTabs({
   const tabs = useMemo(
     () =>
       rawTabs.filter(
-        (tab) => tab.thread.id === threadId || shelves.shelfFor(tab.thread) === "active",
+        (tab) =>
+          tab.thread.id === threadId ||
+          tab.thread.id === activeRootId ||
+          shelves.shelfFor(tab.thread) === "active",
       ),
-    [rawTabs, shelves, threadId],
+    [activeRootId, rawTabs, shelves, threadId],
   );
+  const activeFamily = resolveActiveFamily(tabs, threads, threadId);
+  const stripVisible =
+    isWorkspaceHeaderVisible({
+      headerTabsMode,
+      sidebarMode: mode,
+      hasWorkspace: workspace !== undefined,
+    }) && tabs.length > 0;
+
+  useEffect(() => {
+    if (!stripVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        event.key !== "ArrowUp" &&
+        event.key !== "ArrowLeft" &&
+        event.key !== "ArrowRight"
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
+      if (
+        target instanceof Element &&
+        target.closest(
+          "INPUT, TEXTAREA, SELECT, [contenteditable='true'], [role='menu'], [role='dialog'], [data-harbor-overlay], [data-harbor-sidebar], [data-harbor-inbox], aside, nav",
+        ) !== null
+      ) {
+        return;
+      }
+      let nextThread: PluginSidebarThread | null = null;
+      if (event.key === "ArrowUp") {
+        nextThread =
+          activeFamily.kind === "attached" && activeFamily.isChild
+            ? activeFamily.parentThread
+            : activeFamily.kind === "orphan-child"
+              ? activeFamily.externalParent
+              : null;
+      } else if (activeFamily.kind === "attached") {
+        nextThread = nextFamilyMember(
+          activeFamily.members,
+          threadId,
+          event.key === "ArrowLeft" ? "prev" : "next",
+        );
+      }
+      if (nextThread === null || nextThread.id === threadId) return;
+      event.preventDefault();
+      navigate.toThread(nextThread.id);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeFamily, navigate, stripVisible, threadId]);
 
   // The neighbour is open now, so the conversation the close named can go.
   useEffect(() => {
@@ -111,11 +188,9 @@ export function WorkspaceTabs({
     }
   }, [settle, tabs, threadId]);
 
-  if (headerTabsMode === "off") return null;
-  if (headerTabsMode === "auto" && mode !== "workspaces") return null;
-  if (workspace === undefined) return null;
-  if (tabs.length === 0) return null;
+  if (!stripVisible || workspace === undefined) return null;
 
+  const activeTabThreadId = activeRootId ?? threadId;
   const chats = tabs.map((tab) => tab.thread);
   const diffTabKey = findDiffTabKey(panelTabs.tabs);
   const targetEnvironmentId =
@@ -141,13 +216,13 @@ export function WorkspaceTabs({
     const allowed = list.filter((tab) => !tab.thread.isPinned && shelves.canPark(tab.thread));
     if (allowed.length === 0 || allowed.length >= tabs.length) return;
     const closingIds = new Set(allowed.map((tab) => tab.thread.id));
-    const next = tabAfterBulkClose(chats, closingIds, threadId);
+    const next = tabAfterBulkClose(chats, closingIds, activeTabThreadId);
     if (next !== null) {
-      deferSettleUntilOpen(threadId, next.id);
+      deferSettleUntilOpen(activeTabThreadId, next.id);
       navigate.toThread(next.id);
     }
     for (const tab of allowed) {
-      if (next !== null && tab.thread.id === threadId) continue;
+      if (next !== null && tab.thread.id === activeTabThreadId) continue;
       settle(tab.thread.id);
     }
   };
@@ -161,7 +236,7 @@ export function WorkspaceTabs({
       return;
     }
     const next = tabAfterClose(chats, tab.thread.id);
-    if (tab.thread.id === threadId && next !== null) {
+    if (tab.thread.id === activeTabThreadId && next !== null) {
       deferSettleUntilOpen(tab.thread.id, next.id);
       navigate.toThread(next.id);
       return;
@@ -174,6 +249,8 @@ export function WorkspaceTabs({
       <WorkspaceTabStrip
         tabs={tabs}
         activeThreadId={threadId}
+        activeTabId={activeRootId ?? threadId}
+        activeFamily={activeFamily}
         scopeKey={workspace.key}
         untitled={false}
         canParkTab={(tab) => shelves.canPark(tab.thread)}
@@ -184,6 +261,7 @@ export function WorkspaceTabs({
         }
         onCloseTab={closeTab}
         onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
+        onOpenThread={(id) => navigate.toThread(id)}
         onTogglePin={togglePin}
         onSnooze={(tab) => snoozeUntilTomorrow(tab.thread.id)}
         onCloseTabs={closeTabs}
@@ -212,7 +290,7 @@ export function WorkspaceTabs({
                 type="button"
                 title="Open Feature Hub"
                 aria-label="Open Feature Hub"
-                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
                 onClick={() =>
                   panel.openTab({
                     tab: FEATURE_HUB_TAB_REF,
@@ -229,7 +307,7 @@ export function WorkspaceTabs({
                 type="button"
                 title="All changes"
                 aria-label="All changes"
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
                 onClick={() => panel.selectTab(diffTabKey)}
               >
                 <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />

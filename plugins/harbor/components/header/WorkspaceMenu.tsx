@@ -44,7 +44,7 @@ export function WorkspaceMenu({
           type="button"
           aria-label="Workspace actions"
           title="Workspace actions"
-          className="inline-flex size-7 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:rounded-md"
         >
           <Icon name="MoreHorizontal" className="size-4 [@media(pointer:coarse)]:size-5" />
         </button>
