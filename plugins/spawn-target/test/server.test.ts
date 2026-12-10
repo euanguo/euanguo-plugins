@@ -7,6 +7,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { decodeSpawnTargetItemId, encodeSpawnTargetItemId } from "../lib/target-spec.ts";
+import { createCatalogService } from "../server/catalog.ts";
 import plugin from "../server.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "..");
@@ -369,6 +370,135 @@ describe("spawn-target server plugin", () => {
     };
     expect(cleared.recents).toEqual([]);
 
+    await harness.lifecycle.dispose();
+  });
+
+  it("shares host-scoped providers across environments, fetches workspace incrementally, and runs SWR + KV persistence", async () => {
+    const modelCalls: Array<{ providerId: string; environmentId?: string }> = [];
+    let agyModelName = "Gemini 4 Neon";
+    let shouldFailAgy = false;
+
+    const baseStubs = createSdkStubs();
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "spawn-target",
+      agentSkillIds: ["spawn-target"],
+      sdk: {
+        ...baseStubs,
+        environments: {
+          get: async ({ environmentId }: { environmentId: string }) => ({
+            id: environmentId,
+            hostId: "host_primary",
+          }),
+        },
+        providers: {
+          ...baseStubs.providers,
+          models: async (args: {
+            providerId?: string;
+            environmentId?: string;
+          }) => {
+            modelCalls.push({
+              providerId: String(args.providerId ?? ""),
+              ...(args.environmentId ? { environmentId: args.environmentId } : {}),
+            });
+            if (args.providerId === "antigravity-pro") {
+              if (shouldFailAgy) {
+                throw new Error("transient host probe error");
+              }
+              const res = await baseStubs.providers.models(args);
+              return {
+                ...res,
+                models: res.models.map((m) => ({
+                  ...m,
+                  displayName: agyModelName,
+                })),
+              };
+            }
+            return baseStubs.providers.models(args);
+          },
+        },
+      } as never,
+    });
+
+    let fakeNow = 1_000_000;
+    const updates: Array<{ scopeKey: string; fetchedAt: string }> = [];
+    const catalog1 = createCatalogService(bb, {
+      softTtlMs: 100,
+      hardTtlMs: 1_000,
+      now: () => fakeNow,
+      onCatalogUpdated: (evt) => updates.push(evt),
+    });
+
+    // 1. First load in env_a probes both host-scoped (antigravity-pro) and workspace-scoped (codex).
+    const resA1 = await catalog1.getCatalog({ environmentId: "env_a" });
+    expect(resA1.providers.map((p) => p.id)).toEqual(["codex", "antigravity-pro"]);
+    expect(resA1.stale).toBe(false);
+    expect(modelCalls).toHaveLength(2);
+
+    // 2. Switching to env_b on the same host only increments workspace-scoped codex; host antigravity-pro is reused!
+    modelCalls.length = 0;
+    const resB1 = await catalog1.getCatalog({ environmentId: "env_b" });
+    expect(resB1.providers).toHaveLength(2);
+    expect(modelCalls).toEqual([{ providerId: "codex", environmentId: "env_b" }]);
+
+    // 3. Re-querying env_a within softTtl makes 0 model calls.
+    modelCalls.length = 0;
+    const resA2 = await catalog1.getCatalog({ environmentId: "env_a" });
+    expect(resA2.stale).toBe(false);
+    expect(modelCalls).toEqual([]);
+
+    // 4. Advance past softTtl with changed upstream model: SWR returns cached immediately and updates in background.
+    fakeNow += 200;
+    agyModelName = "Gemini 4 Neon v2";
+    const resAStale = await catalog1.getCatalog({ environmentId: "env_a" });
+    expect(resAStale.stale).toBe(true);
+    expect(
+      resAStale.providers.find((p) => p.id === "antigravity-pro")?.models[0]
+        ?.displayName,
+    ).toBe("Gemini 4 Neon");
+
+    // Wait for background SWR revalidation to finish and notify fingerprint delta.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.scopeKey).toBe("env:env_a");
+
+    const resAFresh = await catalog1.getCatalog({ environmentId: "env_a" });
+    expect(resAFresh.stale).toBe(false);
+    expect(
+      resAFresh.providers.find((p) => p.id === "antigravity-pro")?.models[0]
+        ?.displayName,
+    ).toBe("Gemini 4 Neon v2");
+
+    // 5. Force refresh when a provider throws preserves its previously cached usable models.
+    shouldFailAgy = true;
+    const resAfterFail = await catalog1.getCatalog({
+      environmentId: "env_a",
+      forceRefresh: true,
+    });
+    const agyAfterFail = resAfterFail.providers.find(
+      (p) => p.id === "antigravity-pro",
+    );
+    expect(agyAfterFail?.models).toHaveLength(1);
+    expect(agyAfterFail?.models[0]?.displayName).toBe("Gemini 4 Neon v2");
+    expect(agyAfterFail?.modelLoadError).toContain("transient host probe error");
+
+    // 6. Wait for debounced KV persistence, then spin up a new CatalogService instance (simulated restart)
+    // and verify KV cold-start recovery restores providers without probing models upfront.
+    await new Promise((r) => setTimeout(r, 250));
+    catalog1.dispose();
+
+    modelCalls.length = 0;
+    const catalog2 = createCatalogService(bb, {
+      softTtlMs: 100,
+      hardTtlMs: 1_000,
+      now: () => fakeNow,
+    });
+    const warmed = await catalog2.warmFromKv();
+    expect(warmed).toBe(true);
+    const resRestarted = await catalog2.getCatalog({ environmentId: "env_a" });
+    expect(resRestarted.providers).toHaveLength(2);
+    expect(modelCalls).toEqual([]);
+
+    catalog2.dispose();
     await harness.lifecycle.dispose();
   });
 });

@@ -99,7 +99,25 @@ export default async function plugin(bb: BbPluginApi) {
     bb.realtime.publish("state-changed", null);
   });
 
-  const catalog = createCatalogService(bb);
+  const catalog = createCatalogService(bb, {
+    onCatalogUpdated: ({ scopeKey, fetchedAt }) => {
+      bb.rpc.experimental_invalidate(["spawn-target-catalog"]);
+      bb.realtime.publish("catalog-updated", { scopeKey, fetchedAt });
+    },
+  });
+
+  await catalog.warmFromKv();
+
+  let startupWarmTimer: ReturnType<typeof setTimeout> | null = null;
+  if (!catalog.hasCachedPrimary()) {
+    startupWarmTimer = setTimeout(() => {
+      startupWarmTimer = null;
+      void catalog.getCatalog().catch(() => undefined);
+    }, 800);
+    if (typeof startupWarmTimer.unref === "function") {
+      startupWarmTimer.unref();
+    }
+  }
 
   bb.rpc.register(spawnTargetRpcContract, {
     state_get: async () => {
@@ -202,7 +220,11 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.onDispose(() => {
-    catalog.invalidate();
+    if (startupWarmTimer !== null) {
+      clearTimeout(startupWarmTimer);
+      startupWarmTimer = null;
+    }
+    catalog.dispose();
   });
 
   bb.log.info("spawn-target plugin loaded");

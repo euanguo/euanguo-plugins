@@ -69,6 +69,7 @@ const TEST_PROVIDERS: CatalogProviderEntry[] = [
 
 describe("spawn-target frontend app", () => {
   afterEach(() => {
+    window.localStorage.clear();
     vi.restoreAllMocks();
     cleanup();
   });
@@ -821,5 +822,117 @@ describe("spawn-target frontend app", () => {
       "max-h-[calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-2rem-var(--bb-safe-area-bottom,env(safe-area-inset-bottom,0px)))]",
     );
     slotPadded.lifecycle.unmount();
+  });
+
+  it("renders cached catalog instantly across thread switches without loading flash and merges realtime updates", async () => {
+    const app = await loadPluginApp(() => import("../app.tsx"));
+    const popupReg = app.composerCustomizations[0]!.experimental_popups![0]!;
+
+    const baseState: SpawnTargetStateSnapshot = {
+      presets: [],
+      recents: [],
+      settings: {
+        mentionTrigger: "!",
+        enableSpawnTool: true,
+        defaultToolPermissionMode: "inherit",
+        enforceStrictChildSpawn: true,
+      },
+    };
+
+    // 1. Open popup on Thread 1 (env_1) to populate persistent client cache.
+    const slot1 = renderSlot(
+      { component: popupReg.component },
+      {},
+      {
+        pluginId: "spawn-target",
+        context: { projectId: "proj_acme", threadId: "thr_1" },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_1",
+            projectId: "proj_acme",
+            environmentId: "env_1",
+          },
+          selection: { providerId: "codex" },
+        },
+        rpc: {
+          state_get: async () => baseState,
+          catalog_get: async () => ({
+            providers: TEST_PROVIDERS,
+            fetchedAt: "2026-01-01T00:00:00.000Z",
+            scopeKey: "env:env_1",
+          }),
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("GPT-6.1 Sol")).toBeTruthy();
+    });
+    slot1.lifecycle.unmount();
+
+    // 2. Switch to Thread 2 (env_2) with a slow backend RPC returning an updated model.
+    let currentCatalogModel = "GPT-6.2 Sol";
+    const slot2 = renderSlot(
+      { component: popupReg.component },
+      {},
+      {
+        pluginId: "spawn-target",
+        context: { projectId: "proj_acme", threadId: "thr_2" },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_2",
+            projectId: "proj_acme",
+            environmentId: "env_2",
+          },
+          selection: { providerId: "codex" },
+        },
+        rpc: {
+          state_get: async () => baseState,
+          catalog_get: async () => {
+            await new Promise((r) => setTimeout(r, 40));
+            return {
+              providers: TEST_PROVIDERS.map((p) =>
+                p.id === "codex"
+                  ? {
+                      ...p,
+                      models: p.models.map((m) => ({
+                        ...m,
+                        displayName: currentCatalogModel,
+                      })),
+                    }
+                  : p,
+              ),
+              fetchedAt: "2026-01-01T00:01:00.000Z",
+              scopeKey: "env:env_2",
+            };
+          },
+        },
+      },
+    );
+
+    // Must render cached models synchronously on frame 1 with ZERO loading screen!
+    expect(screen.queryByText("正在加载可用供应商与模型目录...")).toBeNull();
+    expect(screen.getByText("GPT-6.1 Sol")).toBeTruthy();
+
+    // Background catalog_get merges updated model cleanly.
+    await waitFor(() => {
+      expect(screen.getByText("GPT-6.2 Sol")).toBeTruthy();
+    });
+
+    // 3. Backend realtime `catalog-updated` refreshes silently without showing loading state.
+    currentCatalogModel = "GPT-6.3 Sol";
+    await slot2.behavior.emitRealtime("catalog-updated", {
+      scopeKey: "env:env_2",
+      fetchedAt: "2026-01-01T00:02:00.000Z",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("GPT-6.3 Sol")).toBeTruthy();
+    });
+    expect(screen.queryByText("正在加载可用供应商与模型目录...")).toBeNull();
+
+    slot2.lifecycle.unmount();
   });
 });

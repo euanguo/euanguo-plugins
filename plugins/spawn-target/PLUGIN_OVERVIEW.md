@@ -10,7 +10,7 @@ Pick a child-thread provider, model, reasoning level, and service tier directly 
 
 ## How it works
 
-The plugin reads your host/environment-scoped provider and model catalogs via `bb.sdk.providers.list` and `bb.sdk.providers.models`, stores pinned presets and LRU recents in `bb.storage.kv`, and keeps the parent thread's own execution selection untouched.
+The plugin reads your host/environment-scoped provider and model catalogs via `bb.sdk.providers.list` and `bb.sdk.providers.models` using a split `host` + `workspace` SWR cache (persisted in `bb.storage.kv` alongside pinned presets and LRU recents, plus client `localStorage` snapshots for instant cross-thread opens), and keeps the parent thread's own execution selection untouched.
 
 ## For agents
 

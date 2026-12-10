@@ -99,7 +99,19 @@ export const spawnTargetRpcContract = defineRpcContract({
       providers: z.array(catalogProviderEntrySchema),
       fetchedAt: z.string(),
       scopeKey: z.string(),
+      stale: z.boolean().optional(),
     }),
+    tags: (input: {
+      projectId?: string | null;
+      environmentId?: string | null;
+    }) => [
+      "spawn-target-catalog",
+      input.environmentId
+        ? `spawn-target-catalog:env:${input.environmentId}`
+        : input.projectId
+          ? `spawn-target-catalog:proj:${input.projectId}`
+          : "spawn-target-catalog:default",
+    ],
   },
   record_recent: {
     input: z.object({
