@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-spawn-target",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pick a child-thread provider, model, reasoning level, and service tier right in the composer via shortcut popup or ! mention, and inject a verified BB spawn contract.",
   "license": "MIT",
   "author": "euanguo",

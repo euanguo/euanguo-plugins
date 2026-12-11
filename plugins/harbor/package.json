@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-harbor",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, thread orchestration, decoupled projects, and cross-repo delivery matrix.",
   "license": "MIT",
   "author": "euanguo (derived from Harbor and Dockside by Mateo Cerquetella)",

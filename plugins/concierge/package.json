@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-concierge",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Run a team of personal AI assistants in BB with L0–L3 approvals, quiet routines, isolated #channels, machine pinning, and curated memory.",
   "license": "MIT",
   "author": "euanguo",
