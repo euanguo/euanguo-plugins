@@ -134,6 +134,7 @@ export const hostSummarySchema = z.object({
   phase: z.string(),
   routeLabel: z.string(),
   isLocal: z.boolean(),
+  icon: z.string().optional(),
 });
 export type HostSummaryDto = z.infer<typeof hostSummarySchema>;
 

@@ -85,6 +85,9 @@ export function toThreadWireRow(
     typeof hostEntry === "string" ? undefined : hostEntry?.icon;
   return {
     ...toThreadWireFields(thread),
+    ...(thread.workEnvironmentIds && thread.workEnvironmentIds.length > 0
+      ? { workEnvironmentIds: [...thread.workEnvironmentIds] }
+      : {}),
     environment:
       thread.environmentId === null
         ? null

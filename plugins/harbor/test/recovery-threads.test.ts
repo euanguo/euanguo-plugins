@@ -86,6 +86,16 @@ describe("toRecoveryThread", () => {
     assert.equal(recovered.host, null);
   });
 
+  it("preserves experimental_workEnvironmentIds when recovery rows carry workEnvironmentIds", () => {
+    const recovered = toRecoveryThread(
+      row({ workEnvironmentIds: ["env_work_1", "env_work_2"] }),
+    );
+    assert.deepEqual(recovered.experimental_workEnvironmentIds, [
+      "env_work_1",
+      "env_work_2",
+    ]);
+  });
+
   /**
    * The wire carries the workspace kind as a plain string so a bb release that
    * adds one cannot fail the read. An unknown value has to degrade to an

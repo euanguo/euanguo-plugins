@@ -687,6 +687,13 @@ test("channel topology runs orchestrate multi-step teamwork without leaking into
     };
     assert.equal(a1Detail.chatEntries.length, 0);
     assert.equal(a2Detail.chatEntries.length, 0);
+
+    // Verify enrolled host summaries carry SDK-derived machine icon names
+    const { hosts } = (await h.rpc.listHosts()) as {
+      hosts: Array<{ id: string; icon?: string }>;
+    };
+    assert.ok(hosts.length > 0);
+    assert.ok(hosts.every((host) => typeof host.icon === "string" && host.icon.length > 0));
   } finally {
     h.db.close();
   }

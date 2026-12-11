@@ -1,4 +1,7 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  experimental_machineIconName,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 import { shouldRollContext } from "../lib/domain/context-seed.ts";
 import { resolveLocale } from "../lib/domain/i18n.ts";
 import {
@@ -113,6 +116,41 @@ export function createConciergeService(args: {
           | { kind?: string | null; displayName?: string | null }
           | null
           | undefined;
+        const kindRaw = record.kind;
+        const kind =
+          kindRaw === "cloud" ||
+          kindRaw === "desktop" ||
+          kindRaw === "laptop" ||
+          kindRaw === "server"
+            ? kindRaw
+            : null;
+        const osRaw = record.os as
+          | {
+              family?: unknown;
+              id?: unknown;
+              idLike?: unknown;
+            }
+          | null
+          | undefined;
+        const osFamily: "linux" | "macos" | "other" | "windows" | null =
+          osRaw?.family === "linux" ||
+          osRaw?.family === "macos" ||
+          osRaw?.family === "other" ||
+          osRaw?.family === "windows"
+            ? osRaw.family
+            : null;
+        const os =
+          osFamily !== null
+            ? {
+                family: osFamily,
+                id: typeof osRaw?.id === "string" ? osRaw.id : null,
+                idLike: Array.isArray(osRaw?.idLike)
+                  ? osRaw.idLike.filter(
+                      (item): item is string => typeof item === "string",
+                    )
+                  : [],
+              }
+            : null;
         return {
           id: String(record.id ?? h.id),
           name: String(record.name ?? record.id ?? h.id),
@@ -120,6 +158,7 @@ export function createConciergeService(args: {
           phase,
           routeLabel: formatHostRouteLabel(route),
           isLocal: !route,
+          icon: experimental_machineIconName({ kind, os }),
         } satisfies HostSummaryDto;
       });
       cachedHosts = mapped;

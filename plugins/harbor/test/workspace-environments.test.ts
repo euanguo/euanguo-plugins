@@ -591,4 +591,28 @@ describe("a row launches from the record bb agrees about", () => {
       ["env_aaa", "env_zzz"],
     );
   });
+
+  it("places server-placed threads (environment === null) into their first experimental_workEnvironmentIds workspace", () => {
+    const work = descriptor("env_work", "p1", "/work/repo", {
+      isWorktree: false,
+      branchName: "main",
+      workspaceDisplayKind: "other",
+    });
+    const serverPlaced = thread("thr_serverless", "p1", null, 5_000);
+    serverPlaced.experimental_workEnvironmentIds = ["env_work"];
+
+    const nodes = tree(
+      [group("p1", [{ root: serverPlaced, children: [] }])],
+      descriptorMap(work),
+      projectMap({ projectId: "p1", sourcePath: "/work/repo", sourceHostId: "host_1" }),
+      "manual",
+    );
+
+    const workspaces = nodes.flatMap((node) =>
+      node.projects.flatMap((project) => project.workspaces),
+    );
+    assert.equal(workspaces.length, 1);
+    assert.equal(workspaces[0]?.ref.environmentId, "env_work");
+    assert.equal(workspaces[0]?.families[0]?.root.id, "thr_serverless");
+  });
 });

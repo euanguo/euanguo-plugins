@@ -268,6 +268,13 @@ packaging around a strict backend/frontend split:
   so `zod` and server modules stay completely out of `dist/app.js` and its
   chunks, while non-initial surfaces (`Settings`, `Studio`, `FeatureHub`,
   `NewChat`, dialogs) load as lazy ES chunks.
+- **Server-placed & machine-aware workspace resolution**: Threads lacking a
+  direct `environment` (such as server-placed `bb harness` sessions) fall back
+  to `experimental_workEnvironmentIds` across `workspaceRefOf`,
+  `ownerProjectIdForThread`, `workspaceOfThread`, `activeWorkspaceConflictIds`,
+  and `feature-thread-board` memberships; backend recovery/archive reads
+  derive machine icons via `experimental_machineIconName` and forward
+  `workEnvironmentIds` on `RecoveryThreadRow`.
 - **Permanent regression firewall**: Historical fixes and architectural
   invariants are locked in five automated suites covering DOM/CSS overlay and
   pointer-event contracts (`test/regression-dom-and-css.test.ts`), BB shared-UI

@@ -321,6 +321,7 @@ export const recoveryThreadRowSchema = threadRowSchema.extend({
       experimental_icon: z.string().optional(),
     })
     .nullable(),
+  workEnvironmentIds: z.array(z.string()).optional(),
 });
 export type RecoveryThreadRow = z.infer<typeof recoveryThreadRowSchema>;
 

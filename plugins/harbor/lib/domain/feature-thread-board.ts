@@ -270,7 +270,10 @@ export function buildFeatureThreadBoard(
     adoptions,
     threadLinks,
     threads: threads.map((thread) => {
-      const envId = thread.environment?.id ?? null;
+      const envId =
+        thread.environment?.id ??
+        thread.experimental_workEnvironmentIds?.[0] ??
+        null;
       const envPath =
         thread.environment?.path ??
         (envId !== null ? (workspacePaths[envId]?.path ?? null) : null);
@@ -311,7 +314,10 @@ export function buildFeatureThreadBoard(
   for (const [threadId, membership] of memberships) {
     const thread = threadById.get(threadId);
     if (thread === undefined) continue;
-    const envId = thread.environment?.id ?? null;
+    const envId =
+      thread.environment?.id ??
+      thread.experimental_workEnvironmentIds?.[0] ??
+      null;
     const parent =
       thread.parentThreadId !== null
         ? (threadById.get(thread.parentThreadId) ?? null)
@@ -397,7 +403,10 @@ export function buildFeatureThreadBoard(
   >();
   for (const item of allItems) {
     if (item.origin !== "linked" && item.origin !== "adopted") continue;
-    const envId = item.thread.environment?.id ?? null;
+    const envId =
+      item.thread.environment?.id ??
+      item.thread.experimental_workEnvironmentIds?.[0] ??
+      null;
     if (envId === null) continue;
     const envPath =
       item.thread.environment?.path ?? workspacePaths[envId]?.path ?? null;
@@ -473,7 +482,11 @@ export function buildFeatureThreadBoard(
   ): { readonly insertions: number; readonly deletions: number } | null => {
     const envIds = new Set<string>();
     for (const item of laneItems) {
-      if (item.thread.environment?.id) envIds.add(item.thread.environment.id);
+      const envId =
+        item.thread.environment?.id ??
+        item.thread.experimental_workEnvironmentIds?.[0] ??
+        null;
+      if (envId !== null) envIds.add(envId);
     }
     if (envIds.size !== 1) return null;
     const onlyEnvId = [...envIds][0];

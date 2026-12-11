@@ -97,7 +97,7 @@ export function toRecoveryThread(row: RecoveryThreadRow): PluginSidebarThread {
     lastReadAt: row.lastReadAt,
     latestAttentionAt: row.latestAttentionAt,
     experimental_statusChangedAt: row.updatedAt,
-    experimental_workEnvironmentIds: [],
+    experimental_workEnvironmentIds: row.workEnvironmentIds ?? [],
   };
 }
 

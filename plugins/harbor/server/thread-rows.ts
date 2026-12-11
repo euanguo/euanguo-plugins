@@ -101,6 +101,7 @@ export interface RecoverySdkThreadRow {
     | "managed-worktree"
     | "unmanaged-worktree"
     | "other";
+  workEnvironmentIds?: readonly string[];
   lastReadAt: number | null;
   latestAttentionAt: number;
   createdAt: number;

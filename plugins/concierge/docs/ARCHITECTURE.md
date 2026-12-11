@@ -53,7 +53,7 @@ plugins/concierge/
 │   ├── db.ts                      # 26 SQLite tables across 6 CONCIERGE_MIGRATIONS + SAVEPOINT transaction wrapper
 │   ├── store.ts                   # Repository methods with optimistic revision, sync caches, watermark usage deltas, channels, topology runs, memory review cursors & lesson proposals
 │   ├── contract.ts                # Zod-typed RPC contract (workspace, hosts, host switching, chat, workers, exchanges, interview, policy, routines, sources, briefings, quick-hire/team-packs, tasks inbox, usage, channels, topology runs, message forwarding, lessons, memory review)
-│   ├── service.ts                 # Cached enrolled host hydration, shared host+provider dispatch resolver, hidden thread spawn, 128K & machine-switch continuity rollover + root chat handler
+│   ├── service.ts                 # Cached enrolled host hydration (w/ experimental_machineIconName icons), shared host+provider dispatch resolver, hidden thread spawn, 128K & machine-switch continuity rollover + root chat handler
 │   ├── memory-review.ts           # Dual-trigger background reflection (>=20 turns or >=15m idle w/ >=3 turns) distilling non-sensitive rules into pending lesson proposals
 │   ├── orchestrator.ts            # Concurrent worker pool, FIFO queue drain, rate-limit failover, settlement hooks, quietWhenOk suppression & stale watchdog
 │   ├── exchange-service.ts        # Bounded inter-agent ask/reply lifecycle & human escalation

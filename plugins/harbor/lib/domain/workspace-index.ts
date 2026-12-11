@@ -615,7 +615,10 @@ export function buildWorkspaceIndex(input: WorkspaceIndexInput): WorkspaceIndex 
     childrenOf: (key) =>
       (children.get(key) ?? []).flatMap((child) => byKey.get(child) ?? []),
     workspaceOfThread: (thread) => {
-      const environmentId = thread.environment?.id ?? null;
+      const environmentId =
+        thread.environment?.id ??
+        thread.experimental_workEnvironmentIds?.[0] ??
+        null;
       if (environmentId === null) return null;
       const key = byEnvironmentId.get(environmentId);
       if (key === undefined || key === NO_WORKSPACE_KEY) return null;

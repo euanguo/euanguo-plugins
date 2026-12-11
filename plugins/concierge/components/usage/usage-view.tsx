@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_Icon as BbIcon,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@bb-ui/card";
 import { Icon } from "@bb-ui/icon";
@@ -328,6 +331,12 @@ export function UsageView() {
                               online ? "bg-emerald-500" : "bg-amber-500"
                             }`}
                           />
+                          {host.icon ? (
+                            <BbIcon
+                              name={host.icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                          ) : null}
                           <span className="truncate font-medium">
                             {host.name}
                           </span>

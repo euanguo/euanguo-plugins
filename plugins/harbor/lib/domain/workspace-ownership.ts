@@ -370,10 +370,12 @@ export function ownerProjectIdForThread(
   thread: {
     readonly projectId: string;
     readonly environment: { readonly id: string | null } | null;
+    readonly experimental_workEnvironmentIds?: readonly string[];
   },
   ownership: WorkspaceOwnershipMap | undefined,
 ): string {
-  const environmentId = thread.environment?.id;
+  const environmentId =
+    thread.environment?.id ?? thread.experimental_workEnvironmentIds?.[0];
   if (environmentId === null || environmentId === undefined) {
     return thread.projectId;
   }

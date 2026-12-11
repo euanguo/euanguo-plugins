@@ -184,7 +184,10 @@ export function activeWorkspaceConflictIds(
   const workingCountByEnv = new Map<string, number>();
   for (const thread of threads) {
     if (thread.isArchived || thread.isHidden) continue;
-    const envId = thread.environment?.id ?? null;
+    const envId =
+      thread.environment?.id ??
+      thread.experimental_workEnvironmentIds?.[0] ??
+      null;
     if (envId === null) continue;
     if (!threadIsWorking(thread) && !thread.hasPendingInteraction) continue;
     workingCountByEnv.set(envId, (workingCountByEnv.get(envId) ?? 0) + 1);

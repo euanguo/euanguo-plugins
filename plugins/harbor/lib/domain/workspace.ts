@@ -209,7 +209,33 @@ export function workspaceRefOf(
   ownership: WorkspaceOwnershipMap | undefined = undefined,
 ): WorkspaceRef {
   const environment = thread.environment;
-  if (environment === null) return NO_WORKSPACE_REF;
+  if (environment === null) {
+    const workEnvId = thread.experimental_workEnvironmentIds?.[0] ?? null;
+    if (workEnvId === null) return NO_WORKSPACE_REF;
+    const workDescriptor = environments.get(workEnvId);
+    if (workDescriptor !== undefined) {
+      return (
+        workspaceRefOfEnvironment(workDescriptor, projects, ownership) ??
+        NO_WORKSPACE_REF
+      );
+    }
+    return {
+      kind: "unresolved",
+      key: environmentWorkspaceKey(workEnvId),
+      label: labelFor("unresolved", null, null, null, workEnvId),
+      alias: null,
+      branch: null,
+      environmentId: workEnvId,
+      environmentIds: [workEnvId],
+      path: null,
+      hostId: thread.host?.id ?? null,
+      diagnostic: "Environment metadata is unavailable.",
+      managed: false,
+      createdAt: null,
+      dangling: false,
+      lastActiveAt: null,
+    };
+  }
 
   const descriptor = environment.id === null ? undefined : environments.get(environment.id);
   if (descriptor === undefined) {
