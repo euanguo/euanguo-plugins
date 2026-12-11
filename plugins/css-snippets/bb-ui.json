@@ -1,0 +1,16 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "confirm-delete-dialog",
+    "dialog",
+    "empty-state",
+    "icon",
+    "input",
+    "settings-section",
+    "switch",
+    "textarea"
+  ]
+}

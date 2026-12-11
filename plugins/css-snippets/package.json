@@ -1,0 +1,70 @@
+{
+  "name": "bb-plugin-css-snippets",
+  "version": "0.1.0",
+  "description": "Named CSS snippets for BB: paste your own styles, order them, and switch each one on or off.",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "css",
+    "customize",
+    "snippets",
+    "layout"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252"
+  },
+  "bb": {
+    "name": "CSS Snippets",
+    "description": "Manage your own CSS in BB: named snippets with an order, an enable switch each, and one master switch.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "themes-and-appearance"
+  },
+  "files": [
+    "dist/",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "lib/",
+    "server/",
+    "test/",
+    "docs/",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json"
+  ],
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.2.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.252",
+    "@radix-ui/react-dialog": "^1.3.2",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  }
+}
