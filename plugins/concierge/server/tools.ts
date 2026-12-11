@@ -77,6 +77,7 @@ export function registerConciergeTools(args: {
 
   bb.agents.registerTool({
     name: "concierge_task_start",
+    experimental_alwaysListed: true,
     description:
       "Delegate a background worker thread under this Concierge assistant (up to 3 concurrent; additional tasks queue cleanly).",
     parameters: z.object({
@@ -177,6 +178,7 @@ export function registerConciergeTools(args: {
 
   bb.agents.registerTool({
     name: "concierge_task_read",
+    experimental_alwaysListed: true,
     description:
       "Read live status and latest output of one worker task, or list recent worker tasks for this assistant.",
     parameters: z.object({
@@ -289,6 +291,7 @@ export function registerConciergeTools(args: {
 
   bb.agents.registerTool({
     name: "concierge_human_task_create",
+    experimental_alwaysListed: true,
     description:
       "Create an actionable Human Task on Today (and inline chat card) when a step requires human login, payment, consent, physical action, or configuring local environment variable names (never store secret values).",
     parameters: z.object({
@@ -340,6 +343,7 @@ export function registerConciergeTools(args: {
 
   bb.agents.registerTool({
     name: "concierge_approval_request",
+    experimental_alwaysListed: true,
     description:
       "Request explicit human approval before performing an external write, outward communication, destructive delete, or L2/L3 action.",
     parameters: z.object({

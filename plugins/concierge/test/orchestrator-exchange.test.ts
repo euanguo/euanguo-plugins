@@ -11,6 +11,7 @@ import register from "../server.ts";
 
 interface RegisteredToolRecord {
   name: string;
+  experimental_alwaysListed?: boolean;
   parameters: { parse: (input: unknown) => unknown };
   execute: (
     params: unknown,
@@ -570,6 +571,16 @@ test("native ThreadChat user dispatch syncs sidebar activity/history and dedupli
         "Follow-up directly in ThreadChat",
       ),
     );
+
+    // 3. Core delegation and human-escalation tools stay alwaysListed under deferBridgeTools
+    for (const toolName of [
+      "concierge_task_start",
+      "concierge_task_read",
+      "concierge_human_task_create",
+      "concierge_approval_request",
+    ]) {
+      assert.equal(h.tools.get(toolName)?.experimental_alwaysListed, true);
+    }
   } finally {
     h.db.close();
   }

@@ -245,4 +245,40 @@ describe("thread reader", () => {
     assert.equal(row.id, "thr_main");
     assert.equal(row.providerId, "codex");
   });
+
+  it("derives experimental_icon from sdk hosts.list() via hostsById()", async () => {
+    const bb = {
+      sdk: {
+        threads: { async list() { return []; } },
+        hosts: {
+          async list() {
+            return [
+              {
+                id: "host_mac",
+                name: "MacBook Pro",
+                kind: "laptop",
+                os: { family: "macos", id: "darwin", idLike: [] },
+              },
+            ];
+          },
+        },
+      },
+    } as unknown as BbPluginApi;
+
+    const hosts = await createThreadReader(bb).hostsById();
+    const resolved = hosts.get("host_mac");
+    assert.ok(resolved);
+    assert.equal(resolved.name, "MacBook Pro");
+    assert.ok(typeof resolved.icon === "string" && resolved.icon.length > 0);
+
+    const row = toThreadWireRow(
+      threadRow({ environmentHostId: "host_mac" }),
+      hosts,
+    );
+    assert.deepEqual(row.host, {
+      id: "host_mac",
+      name: "MacBook Pro",
+      experimental_icon: resolved.icon,
+    });
+  });
 });

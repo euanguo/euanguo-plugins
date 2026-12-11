@@ -27,7 +27,7 @@
 
 ```text
 plugins/concierge/
-├── app.tsx                        # Plugin UI registration (navPanel, settings, command palette)
+├── app.tsx                        # Plugin UI registration (navPanel w/ experimental_lazy Workbench & Settings, command palette)
 ├── server.ts                      # Thin server entry (DB migrate, seed, tools, configure, hooks, events, schedules, usage, RPC, CLI)
 ├── THIRD_PARTY_NOTICES.md         # MIT & CC0 notices (open-bot-avatar, DiceBear 11.x, boring-avatars)
 ├── bb-ui.json & bb-ui/            # Synced mirror of root packages/bb-ui (never hand-edit)
@@ -64,7 +64,7 @@ plugins/concierge/
 │   ├── channel-service.ts         # Isolated channel_projections lifecycle, @mention/Lead dispatch, message forwarding, Sequential/Review/Debate topology workflows, structured handoff tasks & zero-DM-leak isolation
 │   ├── usage.ts                   # Thread watermark token/cost collector + non-blocking 60s-cached BB usageLimits reader (strips accountEmail)
 │   ├── lessons.ts                 # Approval-denial auto-draft + manual lesson proposal lifecycle -> transactional Soul append / Memory block upsert
-│   ├── tools.ts                   # 10 native agent tools (concierge_task_*, ask_agent, remember, human_task_create, approval_request, lesson_propose, create_agent)
+│   ├── tools.ts                   # 10 native agent tools (concierge_task_start/read, human_task_create, approval_request marked experimental_alwaysListed; plus ask_agent, remember, lesson_propose, create_agent)
 │   └── sources/                   # 4+1 read-only personal adapters (rss, calendar, email [Keep unread], knowledge, mcp-cli) + manager
 └── test/                          # 13 unit test suites (bb-ui-sync, hooks, navigation-ia, avatar, v3-features, v4-features, permission-routing, autonomy-policy, db-store, orchestrator-exchange, governance-routines, sources-briefings, markdown-inline)
 ```

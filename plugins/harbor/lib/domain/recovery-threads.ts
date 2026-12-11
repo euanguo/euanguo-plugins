@@ -87,7 +87,11 @@ export function toRecoveryThread(row: RecoveryThreadRow): PluginSidebarThread {
     host:
       row.host === null
         ? null
-        : { ...row.host, experimental_icon: "Monitor" },
+        : {
+            id: row.host.id,
+            name: row.host.name,
+            experimental_icon: row.host.experimental_icon ?? "Monitor",
+          },
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     lastReadAt: row.lastReadAt,

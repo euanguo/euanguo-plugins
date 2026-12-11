@@ -47,17 +47,11 @@ import {
 import {
   ARTIFACTS_TAB_REF,
   type ArtifactsTabSection,
-  useAntigravityThreadState,
   useAntigravityThreadTelemetry,
 } from "./ui-telemetry-hooks.ts";
 import { TelemetryToneBadge } from "./ui-telemetry-primitives.tsx";
 
 const VIRTUAL_PLAN_ID = "__plan__";
-
-export function useArtifactsTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
-  const { isAntigravity } = useAntigravityThreadState(threadId);
-  return isAntigravity;
-}
 
 function artifactKindLabel(kind: ArtifactEntry["kind"]): string {
   switch (kind) {

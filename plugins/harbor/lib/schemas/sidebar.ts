@@ -314,7 +314,13 @@ export type RecoveryThreadEnvironment = z.infer<
 
 export const recoveryThreadRowSchema = threadRowSchema.extend({
   environment: recoveryThreadEnvironmentSchema.nullable(),
-  host: z.object({ id: z.string(), name: z.string() }).nullable(),
+  host: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      experimental_icon: z.string().optional(),
+    })
+    .nullable(),
 });
 export type RecoveryThreadRow = z.infer<typeof recoveryThreadRowSchema>;
 

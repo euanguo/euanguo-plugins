@@ -79,6 +79,8 @@ describe("spawn-target frontend app", () => {
     expect(app.composerCommands.map((c) => c.id)).toContain(
       "open-spawn-picker",
     );
+    expect(app.composerCommands[0]?.scopes).toContain("threads");
+    expect(app.composerCustomizations[0]?.scopes).toContain("threads");
     expect(app.composerCustomizations[0]?.experimental_popups?.[0]?.id).toBe(
       "spawn-target-picker",
     );
@@ -86,6 +88,61 @@ describe("spawn-target frontend app", () => {
       "open-spawn-target-picker",
     );
     expect(app.settingsSections[0]?.id).toBe("spawn-target-settings");
+  });
+
+  it("resolves catalog scope cleanly in multi-thread FollowUpComposer ('threads' scope)", async () => {
+    const app = await loadPluginApp(() => import("../app.tsx"));
+    const popupReg = app.composerCustomizations[0]!.experimental_popups![0]!;
+    const catalogCalls: Array<Record<string, unknown>> = [];
+
+    const slot = renderSlot(
+      { component: popupReg.component },
+      {},
+      {
+        pluginId: "spawn-target",
+        context: { projectId: "proj_acme", threadId: "thr_a" },
+        composer: {
+          scope: {
+            kind: "threads",
+            threadIds: ["thr_a", "thr_b"],
+            projectId: "proj_acme",
+            environmentId: "env_shared",
+          },
+          selection: { providerId: "codex" },
+        },
+        rpc: {
+          state_get: async () => ({
+            presets: [],
+            recents: [],
+            settings: {
+              mentionTrigger: "!",
+              enableSpawnTool: true,
+              defaultToolPermissionMode: "inherit",
+              enforceStrictChildSpawn: true,
+            },
+          }),
+          catalog_get: async (args: unknown) => {
+            catalogCalls.push(args as Record<string, unknown>);
+            return {
+              providers: TEST_PROVIDERS,
+              fetchedAt: "2026-01-01T00:00:00.000Z",
+              scopeKey: "env:env_shared",
+            };
+          },
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(catalogCalls.length).toBeGreaterThan(0);
+    });
+    expect(catalogCalls[0]).toEqual({
+      threadId: "thr_a",
+      projectId: "proj_acme",
+      environmentId: "env_shared",
+      forceRefresh: false,
+    });
+    slot.lifecycle.unmount();
   });
 
   it("supports cascade selection, cross-provider search, continuous insert, and IME safety", async () => {

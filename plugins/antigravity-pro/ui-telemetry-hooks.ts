@@ -7,6 +7,7 @@ import {
   type ExperimentalFixedTabTargetContract,
   type ExperimentalPanelController,
   type ExperimentalTabReference,
+  type ExperimentalThreadTabProps,
   type JsonValue,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
@@ -189,3 +190,8 @@ export function useAntigravityBadgeBatch(
 }
 
 export type TelemetryTone = "neutral" | "active" | "good" | "warn" | "error";
+
+export function useArtifactsTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
+  const { isAntigravity } = useAntigravityThreadState(threadId);
+  return isAntigravity;
+}

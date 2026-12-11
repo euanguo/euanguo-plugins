@@ -219,13 +219,13 @@ export function sidebarHandlers(
     },
 
     async listThreadsForRecovery() {
-      const [rows, projectList, hostNameById] = await Promise.all([
+      const [rows, projectList, hostsById] = await Promise.all([
         threads.listVisibleThreadRows(),
         bb.sdk.projects.list({ includePersonal: true }),
-        threads.hostNamesById(),
+        threads.hostsById(),
       ]);
       return {
-        threads: rows.rows.map((thread) => toThreadWireRow(thread, hostNameById)),
+        threads: rows.rows.map((thread) => toThreadWireRow(thread, hostsById)),
         projects: projectList.map((project) => ({
           id: project.id,
           name: project.name,
@@ -244,7 +244,7 @@ export function sidebarHandlers(
     }) {
       const actualProjectIds = [...new Set(projectIds ?? [projectId])];
       const ownedEnvironmentIds = new Set(environmentIds ?? []);
-      const [projectRows, hostNameById] = await Promise.all([
+      const [projectRows, hostsById] = await Promise.all([
         Promise.all(
           actualProjectIds.map((actualProjectId) =>
             threads.listThreadRows({
@@ -253,7 +253,7 @@ export function sidebarHandlers(
             }),
           ),
         ),
-        threads.hostNamesById(),
+        threads.hostsById(),
       ]);
       const rows = projectRows.flatMap((page) => page.rows);
       const filtered = rows.filter((row) => {
@@ -269,7 +269,7 @@ export function sidebarHandlers(
         .slice(0, limit);
       return {
         ...(projectRows.some((page) => page.truncated) ? { truncated: true } : {}),
-        threads: newest.map((thread) => toThreadWireRow(thread, hostNameById)),
+        threads: newest.map((thread) => toThreadWireRow(thread, hostsById)),
       };
     },
   };

@@ -1,4 +1,7 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  experimental_machineIconName,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 
 import type {
   AuthoritativeThreadRow,
@@ -22,6 +25,11 @@ export interface ThreadPage {
   readonly truncated: boolean;
 }
 
+export interface ResolvedHostSummary {
+  readonly name: string;
+  readonly icon: string;
+}
+
 export interface ThreadReader {
   listArchivedThreads(): Promise<ThreadPage>;
   listThreadRows(
@@ -34,6 +42,7 @@ export interface ThreadReader {
   listVisibleThreadRows(): Promise<ThreadPage>;
   readThreadRow(threadId: string): Promise<AuthoritativeThreadRow | null>;
   hostNamesById(): Promise<Map<string, string>>;
+  hostsById(): Promise<Map<string, ResolvedHostSummary>>;
 }
 
 /** Fields shared by every thread row this backend sends to the frontend. */
@@ -66,10 +75,14 @@ export function toThreadWireFields(thread: RecoverySdkThreadRow) {
 
 export function toThreadWireRow(
   thread: RecoverySdkThreadRow,
-  hostNameById: ReadonlyMap<string, string>,
+  hostsById: ReadonlyMap<string, string | ResolvedHostSummary>,
 ): RecoveryThreadWireRow {
   const hostId = thread.environmentHostId;
-  const hostName = hostId === null ? undefined : hostNameById.get(hostId);
+  const hostEntry = hostId === null ? undefined : hostsById.get(hostId);
+  const hostName =
+    typeof hostEntry === "string" ? hostEntry : hostEntry?.name;
+  const hostIcon =
+    typeof hostEntry === "string" ? undefined : hostEntry?.icon;
   return {
     ...toThreadWireFields(thread),
     environment:
@@ -85,7 +98,11 @@ export function toThreadWireRow(
     host:
       hostId === null || hostName === undefined
         ? null
-        : { id: hostId, name: hostName },
+        : {
+            id: hostId,
+            name: hostName,
+            ...(hostIcon === undefined ? {} : { experimental_icon: hostIcon }),
+          },
   };
 }
 
@@ -217,6 +234,22 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
     return new Map(hosts.map((host) => [host.id, host.name]));
   };
 
+  const hostsById = async (): Promise<Map<string, ResolvedHostSummary>> => {
+    const hosts = await bb.sdk.hosts.list();
+    return new Map(
+      hosts.map((host) => [
+        host.id,
+        {
+          name: host.name,
+          icon: experimental_machineIconName({
+            kind: host.kind,
+            os: host.os,
+          }),
+        },
+      ]),
+    );
+  };
+
   return {
     listArchivedThreads,
     listThreadRows,
@@ -224,5 +257,6 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
     listVisibleThreadRows,
     readThreadRow,
     hostNamesById,
+    hostsById,
   };
 }

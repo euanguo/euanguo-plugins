@@ -207,6 +207,7 @@ test("compiled dist/app.js registers all P0/P1/P2 BB plugin slots cleanly", asyn
       experimental_ImageLightbox: noopComponent,
       experimental_SourceCode: noopComponent,
       experimental_ThreadContextCardRow: noopComponent,
+      experimental_lazy: (loader) => loader,
       experimental_useAppPanel: noopHook,
       experimental_useConversationOutline: noopHook,
       experimental_useFixedTabTarget: noopHook,

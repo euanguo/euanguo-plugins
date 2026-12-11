@@ -1,19 +1,29 @@
 import {
   type PluginNavPanelProps,
   definePluginApp,
+  experimental_lazy,
 } from "@get-bb/plugin-sdk/app";
 import "./components/ui/semantic-tones.css";
-import { ConciergeSettingsSection } from "./components/settings/concierge-settings.tsx";
 import { ConciergeSidebar } from "./components/sidebar/concierge-sidebar.tsx";
 import { ConciergeMarkGlyph } from "./components/ui/concierge-icon.tsx";
 import { registerConciergeIcons } from "./components/ui/concierge-icons.tsx";
-import { ConciergeWorkbenchPage } from "./components/workbench/concierge-workbench-page.tsx";
 import { useConciergeWorkspace } from "./hooks/use-concierge-data.ts";
 import { createTranslator, resolveLocale } from "./lib/domain/i18n.ts";
 import {
   CONCIERGE_PANEL_PATH,
   parseConciergeSubPath,
 } from "./lib/ui/subpath.ts";
+
+const ConciergeWorkbenchPage = experimental_lazy(() =>
+  import("./components/workbench/concierge-workbench-page.tsx").then((m) => ({
+    default: m.ConciergeWorkbenchPage,
+  })),
+);
+const ConciergeSettingsSection = experimental_lazy(() =>
+  import("./components/settings/concierge-settings.tsx").then((m) => ({
+    default: m.ConciergeSettingsSection,
+  })),
+);
 
 const CONCIERGE_ICON_NAME = "concierge-mark";
 

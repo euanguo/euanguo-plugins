@@ -139,6 +139,13 @@ export function SpawnTargetPopup() {
         environmentId: composer.scope.environmentId,
       };
     }
+    if (composer.scope.kind === "threads") {
+      return {
+        threadId: composer.scope.threadIds[0] ?? null,
+        projectId: composer.scope.projectId,
+        environmentId: composer.scope.environmentId,
+      };
+    }
     return {
       threadId: null,
       projectId: composer.scope.projectId,

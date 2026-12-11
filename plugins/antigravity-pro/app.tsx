@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Markdown,
   definePluginApp,
+  experimental_lazy,
   experimental_useAppPanel,
   experimental_useRpcQuery,
   experimental_useSidebarThreads,
@@ -33,13 +34,10 @@ import {
   ANTIGRAVITY_PROVIDER_ID,
   createThreadErrorRowStatusController,
 } from "./thread-error-status.ts";
-import { ARTIFACTS_TAB_REF } from "./ui-telemetry-hooks.ts";
-import { AntigravityPlanBanner } from "./ui-plan-card.tsx";
 import {
-  AntigravityArtifactsTab,
+  ARTIFACTS_TAB_REF,
   useArtifactsTabVisible,
-} from "./ui-artifacts-tab.tsx";
-import { AntigravityToolRenderer } from "./ui-tool-renderer.tsx";
+} from "./ui-telemetry-hooks.ts";
 import {
   AntigravityAttentionDetails,
   AntigravityAttentionSummary,
@@ -54,6 +52,22 @@ import {
   useAttentionSegmentVisible,
   useRuntimeSegmentVisible,
 } from "./ui-telemetry-slots.tsx";
+
+const AntigravityPlanBanner = experimental_lazy(() =>
+  import("./ui-plan-card.tsx").then((m) => ({
+    default: m.AntigravityPlanBanner,
+  })),
+);
+const AntigravityArtifactsTab = experimental_lazy(() =>
+  import("./ui-artifacts-tab.tsx").then((m) => ({
+    default: m.AntigravityArtifactsTab,
+  })),
+);
+const AntigravityToolRenderer = experimental_lazy(() =>
+  import("./ui-tool-renderer.tsx").then((m) => ({
+    default: m.AntigravityToolRenderer,
+  })),
+);
 
 const errorRowStatusController = createThreadErrorRowStatusController(ANTIGRAVITY_PROVIDER_ID);
 
