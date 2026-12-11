@@ -72,6 +72,7 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
     status,
     recovering,
     recoveryError,
+    page,
     recover,
     viewNotice,
     projects,
@@ -492,6 +493,7 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
                     activeThreadId,
                     now,
                   }}
+                  page={page}
                 />
                 <NestMigrationTip
                   preview={nestMigration.preview}

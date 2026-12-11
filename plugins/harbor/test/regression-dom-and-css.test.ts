@@ -37,6 +37,7 @@ const STUBBED_PACKAGES = new Set([
   "@bb-ui/dialog",
   "@bb-ui/hover-card",
   "@bb-ui/input",
+  "@bb-ui/label",
   "@bb-ui/hooks/use-compact-viewport",
   "sonner",
 ]);
@@ -72,6 +73,7 @@ function compileHarnessModules(): void {
         path.join(pluginRoot, "components/inbox/features-switch.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-lines.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-link.tsx"),
+        path.join(pluginRoot, "components/inbox/thread-menu-items.tsx"),
         path.join(pluginRoot, "components/inbox/row-metadata.tsx"),
         path.join(pluginRoot, "components/header/workspace-tab-item.tsx"),
         path.join(pluginRoot, "components/header/workspace-family-menu.tsx"),
@@ -192,6 +194,30 @@ export function UrlLink({ href, children, ...rest }) {
 export function experimental_ProviderIcon({ provider, providerKind: _pk, className, ...rest }) {
   return createElement("span", { "data-provider-icon": provider?.id ?? "unknown", className, ...rest });
 }
+export function experimental_Icon({ name, fallback: _fallback, className, ...rest }) {
+  return createElement("svg", { "data-bb-icon": name, className, ...rest });
+}
+export const experimental_THREAD_ACTION_GROUPS = {
+  open: "1_open",
+  state: "1_state",
+  organize: "2_organize",
+  settings: "3_settings",
+  lifecycle: "4_lifecycle",
+};
+export function experimental_ThreadActionsContextMenu({ thread, inline, experimental_bulkThreads, children }) {
+  return createElement(
+    "div",
+    {
+      "data-host-thread-context-menu": thread.id,
+      "data-inline-keys": (inline ?? []).map((item) => item.key).join(","),
+      "data-bulk-count": experimental_bulkThreads?.length ?? 0,
+    },
+    children,
+  );
+}
+export function experimental_ThreadActionsMenu({ thread, trigger }) {
+  return trigger({ "data-host-thread-menu": thread.id });
+}
 export function useRpc() {
   return { call: async () => ({}) };
 }
@@ -245,6 +271,14 @@ import { createElement, forwardRef } from "react";
 export const Input = forwardRef(function Input(props, ref) {
   return createElement("input", { ref, ...props });
 });
+`;
+  }
+  if (id === "@bb-ui/label") {
+    return `
+import { createElement } from "react";
+export function Label({ children, ...rest }) {
+  return createElement("span", { "data-bb-label": "", ...rest }, children);
+}
 `;
   }
   if (id === "@bb-ui/icon") {
@@ -372,6 +406,7 @@ const [
   { ThreadRowLines },
   { FeaturesSwitch },
   { ThreadRowLink },
+  { buildHarborInlineThreadActions, ThreadRowMenu },
   { SettingsTabs },
   { ChangeCounts, HostDeviceBadge, WorkspaceConflictBadge },
   {
@@ -395,6 +430,7 @@ const [
   compiledImport("components/inbox/thread-row-lines.js"),
   compiledImport("components/inbox/features-switch.js"),
   compiledImport("components/inbox/thread-row-link.js"),
+  compiledImport("components/inbox/thread-menu-items.js"),
   compiledImport("components/settings/settings-tabs.js"),
   compiledImport("components/inbox/row-metadata.js"),
   compiledImport("components/header/workspace-tab-item.js"),
@@ -846,6 +882,24 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(hostHtml, /data-harbor-host-badge="remote"/);
     assert.match(hostHtml, /<svg\b/);
     assert.match(hostHtml, /Remote host:/);
+
+    const hostSdkIconHtml = renderToStaticMarkup(
+      createElement(HostDeviceBadge, {
+        hostName: "studio",
+        hostIcon: "MonitorApple",
+        remote: false,
+      }),
+    );
+    assert.match(hostSdkIconHtml, /data-bb-icon="MonitorApple"/);
+
+    const hostMetaIconHtml = renderToStaticMarkup(
+      createElement(HostDeviceBadge, {
+        hostName: "cloud-vm",
+        hostMeta: { id: "host_cloud", name: "cloud-vm", icon: "CloudUbuntu" },
+        remote: true,
+      }),
+    );
+    assert.match(hostMetaIconHtml, /data-bb-icon="CloudUbuntu"/);
 
     const conflictHtml = renderToStaticMarkup(createElement(WorkspaceConflictBadge));
     assert.match(conflictHtml, /data-harbor-workspace-conflict=""/);
@@ -1374,5 +1428,70 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(mobileSoloHtml, /data-bb-icon="Plus"/);
     assert.doesNotMatch(mobileSoloHtml, /Show workflow with/);
     assert.match(mobileSoloHtml, /rounded-full border border-border\/80/);
+  });
+
+  it("delegates thread context menus to host experimental_ThreadActionsContextMenu with Harbor inline items and bulk mode", () => {
+    const copied: string[] = [];
+    let linkedTarget: string | null | undefined;
+    const inline = buildHarborInlineThreadActions({
+      thread: { id: "thr_example_1", isArchived: false, projectId: "proj_example_1" },
+      canToggleChildren: true,
+      childCount: 2,
+      expanded: false,
+      canPark: true,
+      copyThreadId: (id: string) => copied.push(id),
+      treeActions: {
+        adoptableFeatures: [{ id: "feat_1", name: "Payments" } as never],
+        threadFeatureLink: () => null,
+        onLinkThreadToFeature: (_threadId: string, featureId: string | null) => {
+          linkedTarget = featureId;
+        },
+        onOpenFeatureHub: () => {},
+      },
+    }) as ReadonlyArray<{
+      key: string;
+      action: { run: (input: { value?: string; requestRename: (id: string) => void }) => void };
+    }>;
+    assert.deepEqual(
+      inline.map((item) => item.key),
+      [
+        "harbor-toggle-children",
+        "harbor-copy-id",
+        "harbor-link-to-feature",
+        "harbor-snooze-tomorrow",
+        "harbor-settle",
+      ],
+    );
+    inline.find((item) => item.key === "harbor-copy-id")?.action.run({
+      requestRename: () => {},
+    });
+    assert.deepEqual(copied, ["thr_example_1"]);
+    inline.find((item) => item.key === "harbor-link-to-feature")?.action.run({
+      value: "feat_1",
+      requestRename: () => {},
+    });
+    assert.equal(linkedTarget, "feat_1");
+
+    const bulkInline = buildHarborInlineThreadActions({
+      thread: { id: "thr_example_1", isArchived: false, projectId: "proj_example_1" },
+      canPark: true,
+      bulkThreadIds: ["thr_example_1", "thr_example_2"],
+    });
+    assert.deepEqual(bulkInline, []);
+
+    const menuHtml = renderToStaticMarkup(
+      createElement(
+        ThreadRowMenu,
+        {
+          thread: makeThread(),
+          canPark: true,
+          bulkThreadIds: ["thr_example_1", "thr_example_2"],
+        },
+        createElement("div", null, "Row"),
+      ),
+    );
+    assert.match(menuHtml, /data-host-thread-context-menu="thr_example_1"/);
+    assert.match(menuHtml, /data-bulk-count="2"/);
+    assert.match(menuHtml, /data-inline-keys=""/);
   });
 });

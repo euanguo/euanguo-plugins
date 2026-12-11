@@ -92,6 +92,7 @@ export function ThreadLocation({
         <HostDeviceBadge
           hostName={hostName}
           hostMeta={hostMeta}
+          hostIcon={thread.host?.experimental_icon}
           remote={remoteHost}
         />
       ) : null}

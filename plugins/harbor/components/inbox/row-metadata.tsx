@@ -1,4 +1,4 @@
-import { UrlLink } from "@get-bb/plugin-sdk/app";
+import { UrlLink, experimental_Icon as HostIcon } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-ui/icon";
 import { HarborTooltip } from "@/components/ui/tooltip";
 import { semanticStateToneClass } from "@/lib/domain/attention-state";
@@ -190,21 +190,29 @@ export function HostDeviceIcon({
   );
 }
 
-/** Compact machine indicator pill showing device icon and optional short hostname. */
+/** Compact machine indicator pill showing OS+device icon and optional short hostname. */
 export function HostDeviceBadge({
   hostName,
   hostMeta,
+  hostIcon,
   remote = false,
   compact = false,
   className,
 }: {
   readonly hostName: string;
   readonly hostMeta?: HostSummary | null;
+  readonly hostIcon?: string | null;
   readonly remote?: boolean;
   readonly compact?: boolean;
   readonly className?: string;
 }) {
   const kind = classifyHostDeviceKind({ name: hostName, hostMeta });
+  const resolvedIcon =
+    hostIcon !== undefined && hostIcon !== null && hostIcon.length > 0
+      ? hostIcon
+      : hostMeta?.icon !== undefined && hostMeta.icon.length > 0
+        ? hostMeta.icon
+        : null;
   const disconnected = hostMeta?.status === "disconnected";
   const statusSuffix = disconnected ? " (disconnected)" : "";
   const title = `${remote ? "Remote host" : "Host"}: ${hostName}${statusSuffix}`;
@@ -224,7 +232,15 @@ export function HostDeviceBadge({
         className,
       )}
     >
-      <HostDeviceIcon kind={kind} className="size-2.5 opacity-85" />
+      {resolvedIcon !== null ? (
+        <HostIcon
+          name={resolvedIcon}
+          className="size-2.5 shrink-0 opacity-85"
+          aria-hidden
+        />
+      ) : (
+        <HostDeviceIcon kind={kind} className="size-2.5 opacity-85" />
+      )}
       {compact ? (
         <span className="sr-only">{title}</span>
       ) : (

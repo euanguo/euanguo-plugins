@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { experimental_ThreadActionsMenu as ThreadActionsMenu } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-ui/icon";
 import type { ThreadSemanticSummary } from "@/components/feature-hub/use-thread-summaries";
 import type { FeatureThreadCardModel } from "@/lib/domain/feature-thread-board";
@@ -34,6 +36,7 @@ export function FeatureThreadCard({
   readonly onSettle?: () => void;
   readonly onUnlink?: () => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const title = threadDisplayTitle(card.thread);
   const prView = card.pullRequest ? pullRequestPresentation(card.pullRequest) : null;
   const relTime = relativeTimeLabel(card.thread.updatedAt, now);
@@ -42,7 +45,7 @@ export function FeatureThreadCard({
   const canSettle =
     card.status !== "settled" && card.status !== "working" && onSettle !== undefined;
   const canUnlink = card.isLinked && onUnlink !== undefined;
-  const hasQuickActions = canStop || canSettle || canUnlink;
+  const hasQuickActions = true;
 
   const statusIcon = (() => {
     switch (card.status) {
@@ -133,6 +136,7 @@ export function FeatureThreadCard({
             className={cn(
               "shrink-0 text-[10px] tabular-nums text-muted-foreground transition-opacity",
               hasQuickActions && "group-hover:opacity-0 group-focus-within:opacity-0",
+              menuOpen && "opacity-0",
             )}
           >
             {relTime}
@@ -142,7 +146,12 @@ export function FeatureThreadCard({
 
       {/* Floating hover/focus quick actions (zero resting layout space) */}
       {hasQuickActions ? (
-        <div className="absolute right-1.5 top-1.5 z-[2] flex items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 opacity-0 shadow-xs ring-1 ring-border/70 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+        <div
+          className={cn(
+            "absolute right-1.5 top-1.5 z-[2] flex items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 shadow-xs ring-1 ring-border/70 transition-opacity focus-within:opacity-100 group-hover:opacity-100",
+            menuOpen ? "opacity-100" : "opacity-0",
+          )}
+        >
           {canStop ? (
             <button
               type="button"
@@ -181,6 +190,30 @@ export function FeatureThreadCard({
               <Icon name="CircleX" className="size-3" aria-hidden />
             </button>
           ) : null}
+          <ThreadActionsMenu
+            thread={{ id: card.thread.id }}
+            align="end"
+            onOpenChange={setMenuOpen}
+            trigger={(triggerProps) => (
+              <button
+                type="button"
+                {...triggerProps}
+                aria-label={`More actions for ${title}`}
+                title="More actions"
+                disabled={actionBusy || triggerProps.disabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerProps.onClick?.(e);
+                }}
+                className={cn(
+                  "inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50",
+                  triggerProps.className,
+                )}
+              >
+                <Icon name="MoreHorizontal" className="size-3" aria-hidden />
+              </button>
+            )}
+          />
         </div>
       ) : null}
 

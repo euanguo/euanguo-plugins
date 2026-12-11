@@ -408,6 +408,7 @@ export const ThreadCard = memo(function ThreadCard({
         <HostDeviceBadge
           hostName={resolvedHostName}
           hostMeta={hostMeta}
+          hostIcon={thread.host?.experimental_icon}
           remote={isRemoteHost}
           compact={compactHostBadge}
         />
@@ -545,6 +546,11 @@ export const ThreadCard = memo(function ThreadCard({
       onSnooze={onSnooze}
       canPark={canPark}
       splitAvailable={isAvailable}
+      bulkThreadIds={
+        selectionMode && selected && selectedRootIds.size >= 2
+          ? [...selectedRootIds]
+          : undefined
+      }
     >
       <li
         className="list-none"

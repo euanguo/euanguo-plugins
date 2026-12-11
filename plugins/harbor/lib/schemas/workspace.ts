@@ -65,6 +65,7 @@ export const workspaceHostDescriptorSchema = z.object({
   type: z.enum(["persistent", "ephemeral"]).optional(),
   status: z.enum(["connected", "disconnected"]).optional(),
   machineProviderId: z.string().nullable().optional(),
+  icon: z.string().optional(),
 });
 
 export type WorkspaceHostDescriptor = Readonly<

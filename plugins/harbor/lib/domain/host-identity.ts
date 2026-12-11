@@ -21,6 +21,7 @@ export interface HostSummary {
   readonly type?: "persistent" | "ephemeral";
   readonly status?: "connected" | "disconnected";
   readonly machineProviderId?: string | null;
+  readonly icon?: string;
 }
 
 const LAPTOP_HINTS = ["macbook", "laptop", "air", "notebook", "thinkpad", "xps"];

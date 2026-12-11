@@ -237,6 +237,26 @@ than a parallel custom UI kit:
   git-installed plugins compile standalone while preserving host and
   third-party theme selectors (`data-radix-*`, `[data-tab-pill]`,
   `ResponsiveDrawerShell`).
+- Host-delegated thread menus and machine glyphs:
+  - Sidebar thread rows (`ThreadRowMenu` in
+    `components/inbox/thread-menu-items.tsx`) wrap host
+    `experimental_ThreadActionsContextMenu` (preserving built-in Open, Split,
+    Copy link, Mark read, Pin, Rename, Archive, Delete, third-party
+    `threadActions`, and multi-row `experimental_bulkThreads` bulk menus) while
+    attaching Harbor-only items (`Toggle children`, `Copy thread ID`, Feature
+    Hub link/unlink, `Snooze`, `Settle`, `Unarchive`) via `inline` and keeping
+    `overlayCoordinator` mutual exclusion + Harbor's `RenameDialog`. Feature Hub
+    thread cards (`FeatureThreadCard`) add a `⋯` button powered by
+    `experimental_ThreadActionsMenu`.
+  - Host device pills (`HostDeviceBadge` in `components/inbox/row-metadata.tsx`)
+    render `experimental_Icon` using `thread.host.experimental_icon` or
+    `WorkspaceHostDescriptor.icon` (derived server-side in
+    `server/sidebar-index-service.ts` via `experimental_machineIconName`),
+    falling back to `HostDeviceIcon` when unavailable.
+  - Main sidebar live threads (`hooks/use-thread-view.ts` and
+    `components/inbox/inbox-tree-panel.tsx`) subscribe with
+    `experimental_paginateActive: true` and expose an explicit `"Show more
+    threads"` pagination control (`experimental_page.fetchNextPage`).
 - Thin Harbor adapters in `components/ui/{modal,popover,menu,hover-card,tooltip}.tsx`
   and `components/inbox/row-context-menu.tsx` connect `@bb-ui/*` overlays to
   `overlayCoordinator` mutual exclusion and strict z-index tiers

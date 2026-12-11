@@ -156,12 +156,16 @@ describe("sidebar index host discovery", () => {
                   id: "host_local",
                   name: "studio",
                   type: "persistent",
+                  kind: "desktop",
+                  os: { family: "macos", id: null, idLike: [], name: null, version: null },
                   machineProviderId: null,
                 },
                 {
                   id: "host_cloud",
                   name: "cloud-vm",
                   type: "ephemeral",
+                  kind: "cloud",
+                  os: { family: "linux", id: "ubuntu", idLike: ["debian"], name: null, version: null },
                   machineProviderId: "cloud-vm",
                 },
               ];
@@ -194,6 +198,11 @@ describe("sidebar index host discovery", () => {
         "host_local",
       ]);
       assert.equal(descriptors.hosts.host_cloud?.type, "ephemeral");
+      assert.equal(typeof descriptors.hosts.host_local?.icon, "string");
+      assert.ok((descriptors.hosts.host_local?.icon?.length ?? 0) > 0);
+      assert.equal(typeof descriptors.hosts.host_cloud?.icon, "string");
+      assert.ok((descriptors.hosts.host_cloud?.icon?.length ?? 0) > 0);
+      assert.notEqual(descriptors.hosts.host_local?.icon, descriptors.hosts.host_cloud?.icon);
     } finally {
       db.close();
     }

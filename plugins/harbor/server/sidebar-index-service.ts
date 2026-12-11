@@ -1,5 +1,8 @@
 import { hostname } from "node:os";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  experimental_machineIconName,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 
 import { MAX_FACTS_PATHS } from "../host/contract.ts";
 import type {
@@ -90,6 +93,10 @@ export function createSidebarIndexService(input: {
         type: host.type,
         status: host.status,
         machineProviderId: host.machineProviderId ?? null,
+        icon: experimental_machineIconName({
+          kind: host.kind ?? null,
+          os: host.os ?? null,
+        }),
       };
     }
     const localHostId = detectLocalHostId(rawHosts);

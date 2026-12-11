@@ -262,12 +262,14 @@ function decodeHost(raw: unknown): WorkspaceHostDescriptor | null {
   if (raw.type !== undefined && raw.type !== "persistent" && raw.type !== "ephemeral") return null;
   if (raw.status !== undefined && raw.status !== "connected" && raw.status !== "disconnected") return null;
   if (raw.machineProviderId !== undefined && !isStringOrNull(raw.machineProviderId)) return null;
+  if (raw.icon !== undefined && typeof raw.icon !== "string") return null;
   return {
     id: raw.id,
     name: raw.name,
     ...(raw.type === undefined ? {} : { type: raw.type }),
     ...(raw.status === undefined ? {} : { status: raw.status }),
     ...(raw.machineProviderId === undefined ? {} : { machineProviderId: raw.machineProviderId }),
+    ...(raw.icon === undefined ? {} : { icon: raw.icon }),
   };
 }
 
