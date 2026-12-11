@@ -395,9 +395,11 @@ for a child that lives under that root. On desktop, every root with descendants
 carries a clickable `Workflow N` pill tinted by the family's state; clicking it
 opens the root, children, and deeper descendants as one BB menu. Opening any
 member of that family adds a 32px sub-bar under the strip: a pinned `Main`
-button stays visible on the left, every member gets a pill in the scrolling
-strip with the active one highlighted, and families with five or more children
-add an `All N` trigger on the right. The tab cutout keeps measuring only the
+button stays visible on the left, every member gets a pill in a wheel-scrollable
+horizontal strip (ordered newest first within each branch so newly spawned
+subthreads appear up front instead of off-screen) with the active one
+highlighted, and families with five or more children add a pinned `All N`
+trigger on the right. The tab cutout keeps measuring only the
 36px tab row, so the active tab flows into the sub-bar without a seam.
 
 A child with no reachable root in this workspace — because its parent is

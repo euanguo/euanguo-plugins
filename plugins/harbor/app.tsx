@@ -3,16 +3,9 @@
 // place, so activity changes state without moving the user's navigation.
 import {
   definePluginApp,
-  type ExperimentalAppOverlayProps,
-  type ExperimentalThreadContextCardProps,
-  type ExperimentalThreadInfoProps,
-  type ExperimentalThreadTabProps,
-  type PluginNavPanelProps,
-  type PluginPendingInteractionProps,
-  type PluginSettingsSectionProps,
+  experimental_lazy,
 } from "@get-bb/plugin-sdk/app";
 import "@/components/ui/semantic-tones.css";
-import { lazySlot } from "@/components/ui/lazy-slot";
 import { ThreadInbox } from "@/components/inbox/thread-inbox";
 import {
   FamilySegment,
@@ -30,40 +23,40 @@ import { mountHarborRowStatus } from "@/lib/ui/row-status-mount";
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import { useFeatureHubVisible } from "@/components/feature-hub/use-thread-feature";
 
-const NewChatPage = lazySlot<PluginNavPanelProps>(() =>
+const NewChatPage = experimental_lazy(() =>
   import("@/app/new-chat/NewChatPage").then((m) => ({ default: m.NewChatPage })),
 );
-const SidebarStudioPage = lazySlot<PluginNavPanelProps>(() =>
+const SidebarStudioPage = experimental_lazy(() =>
   import("@/app/studio/SidebarStudioPage").then((m) => ({
     default: m.SidebarStudioPage,
   })),
 );
-const HarborSettingsSection = lazySlot<PluginSettingsSectionProps>(() =>
+const HarborSettingsSection = experimental_lazy(() =>
   import("@/components/settings/harbor-settings").then((m) => ({
     default: m.HarborSettingsSection,
   })),
 );
-const FeatureHubPanel = lazySlot<ExperimentalThreadTabProps>(() =>
+const FeatureHubPanel = experimental_lazy(() =>
   import("@/components/feature-hub/feature-hub-panel").then((m) => ({
     default: m.FeatureHubPanel,
   })),
 );
-const TitleAttention = lazySlot<ExperimentalAppOverlayProps>(() =>
+const TitleAttention = experimental_lazy(() =>
   import("@/components/title-attention").then((m) => ({
     default: m.TitleAttention,
   })),
 );
-const UnarchiveRetryPrompt = lazySlot<PluginPendingInteractionProps>(() =>
+const UnarchiveRetryPrompt = experimental_lazy(() =>
   import("@/components/inbox/unarchive-retry-prompt").then((m) => ({
     default: m.UnarchiveRetryPrompt,
   })),
 );
-const FeatureContextCardSummaryRow = lazySlot<ExperimentalThreadContextCardProps>(() =>
+const FeatureContextCardSummaryRow = experimental_lazy(() =>
   import("@/components/thread-context/feature-context-card").then((m) => ({
     default: m.FeatureContextCardSummaryRow,
   })),
 );
-const FeatureInfoSummaryRow = lazySlot<ExperimentalThreadInfoProps>(() =>
+const FeatureInfoSummaryRow = experimental_lazy(() =>
   import("@/components/thread-context/feature-context-card").then((m) => ({
     default: m.FeatureInfoSummaryRow,
   })),

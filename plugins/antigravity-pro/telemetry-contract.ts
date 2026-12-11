@@ -443,153 +443,22 @@ export function emptyThreadTelemetrySnapshot(
   };
 }
 
-export function normalizePlanStepStatus(rawStatus: unknown): PlanStepStatus {
-  if (typeof rawStatus !== "string") return "pending";
-  const normalized = rawStatus.trim().toLowerCase();
-  switch (normalized) {
-    case "in_progress":
-    case "active":
-      return "in_progress";
-    case "done":
-    case "completed":
-      return "done";
-    case "skipped":
-      return "skipped";
-    case "failed":
-      return "failed";
-    case "pending":
-    default:
-      return "pending";
-  }
-}
-
-/**
- * Parses `update_steps` step inputs from either an array or a JSON-encoded string.
- */
-export function parsePlanStepsInput(rawSteps: unknown): PlanStep[] {
-  let candidate: unknown = rawSteps;
-  if (typeof rawSteps === "string") {
-    const trimmed = rawSteps.trim();
-    if (!trimmed) return [];
-    try {
-      candidate = JSON.parse(trimmed);
-    } catch {
-      return [];
-    }
-  }
-  if (!Array.isArray(candidate)) return [];
-  const steps: PlanStep[] = [];
-  for (const item of candidate) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    const rawTitle =
-      typeof obj.title === "string"
-        ? obj.title
-        : typeof obj.step === "string"
-          ? obj.step
-          : "";
-    const title = rawTitle.trim();
-    if (!title) continue;
-    steps.push({
-      title,
-      status: normalizePlanStepStatus(obj.status),
-    });
-  }
-  return steps;
-}
-
-export function summarizePlanSteps(
-  steps: readonly PlanStep[],
-): Pick<
-  ThreadPlanSnapshot,
-  | "revisionKey"
-  | "steps"
-  | "total"
-  | "doneCount"
-  | "inProgressCount"
-  | "skippedCount"
-  | "failedCount"
-  | "pendingCount"
-  | "activeStepTitle"
-> {
-  let doneCount = 0;
-  let inProgressCount = 0;
-  let skippedCount = 0;
-  let failedCount = 0;
-  let pendingCount = 0;
-  let activeStepTitle: string | null = null;
-  let firstPendingTitle: string | null = null;
-  let firstFailedTitle: string | null = null;
-
-  for (const step of steps) {
-    switch (step.status) {
-      case "done":
-        doneCount += 1;
-        break;
-      case "in_progress":
-        inProgressCount += 1;
-        if (activeStepTitle === null) activeStepTitle = step.title;
-        break;
-      case "skipped":
-        skippedCount += 1;
-        break;
-      case "failed":
-        failedCount += 1;
-        if (firstFailedTitle === null) firstFailedTitle = step.title;
-        break;
-      case "pending":
-        pendingCount += 1;
-        if (firstPendingTitle === null) firstPendingTitle = step.title;
-        break;
-      default: {
-        const _exhaustive: never = step.status;
-        return _exhaustive;
-      }
-    }
-  }
-
-  const normalizedSteps = steps.map((s) => ({ title: s.title, status: s.status }));
-  const revisionKey =
-    normalizedSteps.length > 0
-      ? normalizedSteps.map((s) => `${s.status}:${s.title}`).join("|")
-      : null;
-
-  return {
-    revisionKey,
-    steps: normalizedSteps,
-    total: normalizedSteps.length,
-    doneCount,
-    inProgressCount,
-    skippedCount,
-    failedCount,
-    pendingCount,
-    activeStepTitle: activeStepTitle ?? firstFailedTitle ?? firstPendingTitle,
-  };
-}
-
-export function extractPlanSummaryLine(planMarkdown: string | null): string | null {
-  if (!planMarkdown) return null;
-  for (const line of planMarkdown.split(/\r?\n/)) {
-    const cleaned = line
-      .replace(/^#+\s*/, "")
-      .replace(/^\*\*|\*\*$/g, "")
-      .trim();
-    if (!cleaned || /^[-=]{3,}$/.test(cleaned)) continue;
-    return cleaned.length > 140 ? `${cleaned.slice(0, 137)}...` : cleaned;
-  }
-  return null;
-}
-
-export function isNativeSubagentKilled(sub: NativeSubagentEntry): boolean {
-  return sub.killed || sub.state === "SUBAGENT_STATE_KILLED" || sub.state === "KILLED";
-}
-
-export function isNativeSubagentActive(sub: NativeSubagentEntry): boolean {
-  if (isNativeSubagentKilled(sub)) return false;
-  if (sub.notFullyIdle) return true;
-  if (sub.stepCount !== null) return false;
-  return sub.state === "SUBAGENT_STATE_ALIVE";
-}
+import {
+  extractPlanSummaryLine,
+  isNativeSubagentActive,
+  isNativeSubagentKilled,
+  normalizePlanStepStatus,
+  parsePlanStepsInput,
+  summarizePlanSteps,
+} from "./ui-rpc-contracts.ts";
+export {
+  extractPlanSummaryLine,
+  isNativeSubagentActive,
+  isNativeSubagentKilled,
+  normalizePlanStepStatus,
+  parsePlanStepsInput,
+  summarizePlanSteps,
+};
 
 export function toThreadBadgeSummary(
   snapshot: ThreadTelemetrySnapshot,

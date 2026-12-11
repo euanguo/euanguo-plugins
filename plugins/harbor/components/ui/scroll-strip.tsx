@@ -34,6 +34,12 @@ const EMPTY_METRICS: ScrollMetrics = {
  * `wheel` passively at the root, where `preventDefault` is ignored, and
  * swallowing the gesture is what keeps the page from scrolling underneath.
  */
+function wheelDeltaPx(event: WheelEvent, pageSize: number): number {
+  if (event.deltaMode === 1) return event.deltaY * 16;
+  if (event.deltaMode === 2) return event.deltaY * pageSize;
+  return event.deltaY;
+}
+
 export function ScrollStrip({
   className,
   style,
@@ -104,11 +110,15 @@ export function ScrollStrip({
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       const overflow = element.scrollWidth - element.clientWidth;
       if (overflow <= 1) return;
+      const delta = wheelDeltaPx(event, element.clientWidth);
       const before = element.scrollLeft;
-      element.scrollLeft = before + event.deltaY;
+      const target = Math.max(0, Math.min(overflow, before + delta));
+      element.scrollLeft = target;
       // Only swallow the gesture when it actually moved something, so wheel
       // scrolling still chains to the page at either end of the strip.
-      if (element.scrollLeft !== before) event.preventDefault();
+      if (element.scrollLeft !== before || Math.abs(target - before) > 0.5) {
+        event.preventDefault();
+      }
     };
 
     element.addEventListener("wheel", onWheel, { passive: false });
@@ -136,7 +146,7 @@ export function ScrollStrip({
       ref={innerRef}
       onScroll={handleScroll}
       style={{ ...style, ...scrollFadeStyle(metrics) }}
-      className={cn("no-scrollbar", className)}
+      className={cn("overflow-x-auto no-scrollbar", className)}
       data-harbor-scroll-strip=""
     >
       {children}

@@ -651,8 +651,17 @@ export function NewAgentDialog({
                     const online = isHostOnline(host);
                     return (
                       <SelectItem key={host.id} value={host.id}>
-                        {host.name} ·{" "}
-                        {online ? host.routeLabel : "offline"}
+                        <span className="inline-flex items-center gap-1.5">
+                          {host.icon ? (
+                            <Icon
+                              name={host.icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                          ) : null}
+                          <span>
+                            {host.name} · {online ? host.routeLabel : "offline"}
+                          </span>
+                        </span>
                       </SelectItem>
                     );
                   })}

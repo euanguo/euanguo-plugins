@@ -41,7 +41,6 @@ export interface ThreadReader {
   }): Promise<ThreadPage>;
   listVisibleThreadRows(): Promise<ThreadPage>;
   readThreadRow(threadId: string): Promise<AuthoritativeThreadRow | null>;
-  hostNamesById(): Promise<Map<string, string>>;
   hostsById(): Promise<Map<string, ResolvedHostSummary>>;
 }
 
@@ -232,11 +231,6 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
     };
   };
 
-  const hostNamesById = async (): Promise<Map<string, string>> => {
-    const hosts = await bb.sdk.hosts.list();
-    return new Map(hosts.map((host) => [host.id, host.name]));
-  };
-
   const hostsById = async (): Promise<Map<string, ResolvedHostSummary>> => {
     const hosts = await bb.sdk.hosts.list();
     return new Map(
@@ -245,8 +239,8 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
         {
           name: host.name,
           icon: experimental_machineIconName({
-            kind: host.kind,
-            os: host.os,
+            kind: host.kind ?? null,
+            os: host.os ?? null,
           }),
         },
       ]),
@@ -259,7 +253,6 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
     listBothArchiveStates,
     listVisibleThreadRows,
     readThreadRow,
-    hostNamesById,
     hostsById,
   };
 }

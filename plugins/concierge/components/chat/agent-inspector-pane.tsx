@@ -1205,6 +1205,12 @@ export function AgentInspectorPane({
                               online ? "bg-emerald-500" : "bg-amber-500"
                             }`}
                           />
+                          {host.icon ? (
+                            <Icon
+                              name={host.icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                          ) : null}
                           <span className="truncate">{host.name}</span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">
                             ({online ? host.routeLabel : "offline"})

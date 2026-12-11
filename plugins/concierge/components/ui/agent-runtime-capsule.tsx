@@ -166,6 +166,12 @@ export function AgentRuntimeCapsule({
         />
         {!compact ? (
           <>
+            {pinnedHost?.icon ? (
+              <Icon
+                name={pinnedHost.icon}
+                className="size-3 shrink-0 text-muted-foreground"
+              />
+            ) : null}
             <span className="max-w-[76px] shrink-0 truncate text-muted-foreground">
               {compactDesktopMachineLabel}
             </span>
@@ -282,6 +288,12 @@ export function AgentRuntimeCapsule({
                             online ? "bg-emerald-500" : "bg-amber-500"
                           }`}
                         />
+                        {host.icon ? (
+                          <Icon
+                            name={host.icon}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        ) : null}
                         <span className="truncate">{host.name}</span>
                         <span className="shrink-0 text-[11px] text-muted-foreground">
                           ({online ? host.routeLabel : "offline"})

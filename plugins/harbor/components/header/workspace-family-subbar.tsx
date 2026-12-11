@@ -16,7 +16,7 @@ import type { ActiveFamilyContext } from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
 
 const BAR_CLASS =
-  "flex min-h-8 shrink-0 items-center gap-1.5 border-b border-border-hairline bg-background px-2 [@media(pointer:coarse)]:min-h-10";
+  "flex min-h-8 w-full min-w-0 shrink-0 items-center gap-1.5 border-b border-border-hairline bg-background px-2 [@media(pointer:coarse)]:min-h-10";
 
 const PILL_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-transparent px-2 text-xs leading-none text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-8 [@media(pointer:coarse)]:px-2.5";
@@ -118,7 +118,7 @@ export function WorkspaceFamilySubbar({
         <FamilyStatusMarker status={rootTab.selfStatus} className="size-3.5" />
       </button>
       <span aria-hidden className="h-3.5 w-px shrink-0 bg-border-hairline" />
-      <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 px-0.5 py-0.5">
+      <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 py-0.5 [scroll-padding-inline:8px]">
         {rootTab.children.map((child) => {
           const childActive = child.thread.id === activeThread.id;
           return (

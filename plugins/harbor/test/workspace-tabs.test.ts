@@ -251,10 +251,36 @@ describe("family status and child counts on a tab", () => {
     assert.equal(byId.get("quiet-root")?.status.kind, "inactive");
   });
 
-  it("finds descendants through nested parents", () => {
+  it("finds descendants through nested parents, putting newest siblings first", () => {
     assert.deepEqual(
       familyDescendants(threads, "needs-you-root").map((entry) => entry.id),
       ["working-child", "raised-hand"],
+    );
+
+    const multiWave = [
+      thread("wave-root", "env_a", { createdAt: 1 }),
+      thread("wave-0a", "env_a", { parentThreadId: "wave-root", createdAt: 10 }),
+      thread("wave-0b", "env_a", { parentThreadId: "wave-root", createdAt: 20 }),
+      thread("wave-1a", "env_a", { parentThreadId: "wave-root", createdAt: 30 }),
+      thread("wave-0a-leaf-old", "env_a", { parentThreadId: "wave-0a", createdAt: 35 }),
+      thread("wave-0a-leaf-new", "env_a", { parentThreadId: "wave-0a", createdAt: 40 }),
+    ];
+    assert.deepEqual(
+      familyDescendants(multiWave, "wave-root").map((entry) => entry.id),
+      ["wave-1a", "wave-0b", "wave-0a", "wave-0a-leaf-new", "wave-0a-leaf-old"],
+    );
+    const waveTab = workspaceTabs(multiWave, keyA, "wave-root", index, NOW).find(
+      (tab) => tab.thread.id === "wave-root",
+    );
+    assert.deepEqual(
+      waveTab?.children.map((child) => [child.thread.id, child.depth]),
+      [
+        ["wave-1a", 1],
+        ["wave-0b", 1],
+        ["wave-0a", 1],
+        ["wave-0a-leaf-new", 2],
+        ["wave-0a-leaf-old", 2],
+      ],
     );
   });
 

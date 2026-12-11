@@ -11,7 +11,8 @@ import {
   type JsonValue,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { telemetryRpcContract, type ThreadTelemetrySnapshot } from "./telemetry-contract.ts";
+import type { ThreadTelemetrySnapshot } from "./telemetry-contract.ts";
+import { telemetryClientRpcContract } from "./ui-rpc-contracts.ts";
 import { ANTIGRAVITY_PROVIDER_ID } from "./thread-error-status.ts";
 
 export type ArtifactsTabSection = "artifacts" | "metrics" | "coop";
@@ -130,7 +131,7 @@ export function useAntigravityThreadTelemetry(
   const queryEnabled = Boolean(threadId) && isAntigravity && enabled;
 
   const query = experimental_useRpcQuery({
-    contract: telemetryRpcContract,
+    contract: telemetryClientRpcContract,
     method: "getThreadTelemetry",
     input: { threadId: threadId && threadId.length > 0 ? threadId : "_none_" },
     enabled: queryEnabled,
@@ -182,7 +183,7 @@ export function useAntigravityBadgeBatch(
   );
 
   return experimental_useRpcKeyedQuery({
-    contract: telemetryRpcContract,
+    contract: telemetryClientRpcContract,
     method: "listThreadsBadgeTelemetry",
     keys,
     enabled: enabled && keys.length > 0,

@@ -5,6 +5,7 @@ import type {
 
 import type { HeaderWorkspaceTabsMode } from "./constants.ts";
 import { familyStatus, type FamilyStatusPresentation } from "./family-status.ts";
+import { sortByCreatedAtDescending } from "./inbox.ts";
 import type {
   PartialWorkspaceIndex,
   Workspace,
@@ -184,10 +185,7 @@ function visitDescendants(
 ): void {
   const seen = new Set<string>([rootId]);
   const visit = (parentId: string, depth: number) => {
-    const siblings = [...(byParent.get(parentId) ?? [])].sort(
-      (left, right) =>
-        left.createdAt - right.createdAt || left.id.localeCompare(right.id),
-    );
+    const siblings = sortByCreatedAtDescending(byParent.get(parentId) ?? []);
     for (const child of siblings) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
@@ -200,8 +198,9 @@ function visitDescendants(
 
 /**
  * Every live descendant of one root in depth-first tree order: a child comes
- * before its own children, and siblings stay oldest first. A cycle in bb's
- * parent links cannot make the walk recurse forever.
+ * before its own children, and siblings stay newest first so recently spawned
+ * subthreads remain visible at the front of the header sub-bar. A cycle in
+ * bb's parent links cannot make the walk recurse forever.
  */
 export function familyDescendants(
   threads: readonly PluginSidebarThread[],

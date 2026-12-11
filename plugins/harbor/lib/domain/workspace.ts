@@ -202,6 +202,20 @@ export function classifyWorkspace(
   return "external-directory";
 }
 
+/**
+ * Every environment ID a thread operates in: its direct `environment.id` when
+ * present, otherwise its attached `experimental_workEnvironmentIds` in host
+ * priority order.
+ */
+export function threadEnvironmentIds(thread: {
+  readonly environment: { readonly id: string | null } | null;
+  readonly experimental_workEnvironmentIds?: readonly string[];
+}): readonly string[] {
+  const direct = thread.environment?.id ?? null;
+  if (direct !== null) return [direct];
+  return thread.experimental_workEnvironmentIds ?? [];
+}
+
 export function workspaceRefOf(
   thread: PluginSidebarThread,
   environments: ReadonlyMap<string, WorkspaceEnvironmentDescriptor> = new Map(),
@@ -210,23 +224,26 @@ export function workspaceRefOf(
 ): WorkspaceRef {
   const environment = thread.environment;
   if (environment === null) {
-    const workEnvId = thread.experimental_workEnvironmentIds?.[0] ?? null;
-    if (workEnvId === null) return NO_WORKSPACE_REF;
-    const workDescriptor = environments.get(workEnvId);
-    if (workDescriptor !== undefined) {
-      return (
-        workspaceRefOfEnvironment(workDescriptor, projects, ownership) ??
-        NO_WORKSPACE_REF
-      );
+    const workEnvIds = thread.experimental_workEnvironmentIds ?? [];
+    const primaryWorkEnvId = workEnvIds[0] ?? null;
+    if (primaryWorkEnvId === null) return NO_WORKSPACE_REF;
+    for (const workEnvId of workEnvIds) {
+      const workDescriptor = environments.get(workEnvId);
+      if (workDescriptor !== undefined) {
+        return (
+          workspaceRefOfEnvironment(workDescriptor, projects, ownership) ??
+          NO_WORKSPACE_REF
+        );
+      }
     }
     return {
       kind: "unresolved",
-      key: environmentWorkspaceKey(workEnvId),
-      label: labelFor("unresolved", null, null, null, workEnvId),
+      key: environmentWorkspaceKey(primaryWorkEnvId),
+      label: labelFor("unresolved", null, null, null, primaryWorkEnvId),
       alias: null,
       branch: null,
-      environmentId: workEnvId,
-      environmentIds: [workEnvId],
+      environmentId: primaryWorkEnvId,
+      environmentIds: [...workEnvIds],
       path: null,
       hostId: thread.host?.id ?? null,
       diagnostic: "Environment metadata is unavailable.",

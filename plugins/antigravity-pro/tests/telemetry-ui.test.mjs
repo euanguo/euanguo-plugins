@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   emptyPlanSnapshot,
   emptyThreadTelemetrySnapshot,
   isNativeSubagentActive,
   isNativeSubagentKilled,
+  telemetryRpcContract,
 } from "../telemetry-contract.ts";
+import { swarmRpcContract } from "../swarm-contract.ts";
+import {
+  swarmClientRpcContract,
+  telemetryClientRpcContract,
+} from "../ui-rpc-contracts.ts";
 import {
   alignMilestonesToOutline,
   buildSidebarBadgePills,
@@ -263,4 +272,45 @@ test("compiled dist/app.js registers all P0/P1/P2 BB plugin slots cleanly", asyn
   assert.ok(captured.threadRowMetadata.some((item) => item.id === "antigravity-telemetry"));
   assert.ok(captured.messageMetadata.some((item) => item.id === "antigravity-telemetry"));
   assert.ok(captured.threadRails.some((item) => item.id === "antigravity-milestones"));
+});
+
+test("client RPC contracts match server contracts and keep zod out of compiled browser bundles", async () => {
+  assert.deepEqual(
+    Object.keys(swarmClientRpcContract).sort(),
+    Object.keys(swarmRpcContract).sort(),
+  );
+  assert.deepEqual(
+    Object.keys(telemetryClientRpcContract).sort(),
+    Object.keys(telemetryRpcContract).sort(),
+  );
+
+  const validThread = await telemetryClientRpcContract.getThreadTelemetry.input["~standard"].validate({
+    threadId: "thr_example",
+  });
+  assert.deepEqual(validThread, { value: { threadId: "thr_example" } });
+  const invalidThread = await telemetryClientRpcContract.getThreadTelemetry.input["~standard"].validate({
+    threadId: "",
+  });
+  assert.ok("issues" in invalidThread && invalidThread.issues.length > 0);
+  assert.deepEqual(
+    swarmClientRpcContract.getSwarmBoard.tags({ threadId: "thr_example" }),
+    swarmRpcContract.getSwarmBoard.tags({ threadId: "thr_example" }),
+  );
+  assert.deepEqual(
+    telemetryClientRpcContract.listThreadsBadgeTelemetry.keyTags("thr_example"),
+    telemetryRpcContract.listThreadsBadgeTelemetry.keyTags("thr_example"),
+  );
+
+  const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const distDir = path.join(pluginRoot, "dist");
+  const meta = JSON.parse(fs.readFileSync(path.join(distDir, "app.meta.json"), "utf8"));
+  const browserFiles = ["app.js", ...(meta.chunks ?? [])];
+  for (const rel of browserFiles) {
+    const content = fs.readFileSync(path.join(distDir, rel), "utf8");
+    assert.equal(
+      /ZodError|zod\/v4/.test(content),
+      false,
+      `Unexpected zod runtime bundle leaked into ${rel}`,
+    );
+  }
 });

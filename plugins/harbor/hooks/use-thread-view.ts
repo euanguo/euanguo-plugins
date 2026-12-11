@@ -27,13 +27,6 @@ import {
   type ThreadViewSnapshot,
 } from "@/lib/domain/thread-snapshot";
 
-export interface ThreadViewPage {
-  readonly hasNextPage: boolean;
-  readonly isFetchingNextPage: boolean;
-  readonly isFetchNextPageError: boolean;
-  fetchNextPage(): Promise<void>;
-}
-
 export interface ThreadViewApi {
   /** What to draw, and where it came from. */
   readonly view: ThreadView;
@@ -46,16 +39,15 @@ export interface ThreadViewApi {
   readonly recovering: boolean;
   /** The last recovery failure, so a retry that failed can say so. */
   readonly recoveryError: string | null;
-  /** Bounded active-root pagination state from `experimental_useSidebarThreads`. */
-  readonly page: ThreadViewPage | null;
   /** Read the live view from bb's SDK. Only useful while the host is failing. */
   recover(): void;
 }
 
 export function useThreadView(): ThreadViewApi {
-  const { status, threads, projects, experimental_page } = useSidebarThreads({
-    experimental_paginateActive: true,
-  });
+  // Share the host's single uncapped active subscription with every other
+  // Harbor surface (store, workspace index, tabs, Features, TitleAttention)
+  // so we neither maintain duplicate queries nor truncate Features/search.
+  const { status, threads, projects } = useSidebarThreads();
   const rpc = useRpc<typeof harborRpcContract>();
   const [recovered, setRecovered] = useState<ThreadViewSnapshot | null>(null);
   const [recovering, setRecovering] = useState(false);
@@ -129,7 +121,6 @@ export function useThreadView(): ThreadViewApi {
     status,
     recovering,
     recoveryError,
-    page: experimental_page ?? null,
     recover,
   };
 }

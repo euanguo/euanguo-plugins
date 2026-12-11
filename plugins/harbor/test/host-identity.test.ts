@@ -193,6 +193,23 @@ describe("host identity & conflict detection", () => {
     assert.equal(conflicts.has("env_single"), false);
   });
 
+  it("detects conflicts across secondary experimental_workEnvironmentIds without self-conflicting", () => {
+    const conflicts = activeWorkspaceConflictIds([
+      thread("server_a", {
+        indicator: "runtime",
+        environment: null,
+        experimental_workEnvironmentIds: ["env_primary", "env_secondary", "env_primary"],
+      }),
+      thread("worker_b", {
+        indicator: "runtime",
+        environment: { id: "env_secondary" } as PluginSidebarThread["environment"],
+      }),
+    ]);
+
+    assert.equal(conflicts.has("env_secondary"), true);
+    assert.equal(conflicts.has("env_primary"), false);
+  });
+
   it("formats short host labels without leaking domain suffix", () => {
     assert.equal(shortHostLabel("studio"), "studio");
     assert.equal(shortHostLabel("example-host.local"), "example-host");

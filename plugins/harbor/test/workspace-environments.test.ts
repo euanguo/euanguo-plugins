@@ -615,4 +615,28 @@ describe("a row launches from the record bb agrees about", () => {
     assert.equal(workspaces[0]?.ref.environmentId, "env_work");
     assert.equal(workspaces[0]?.families[0]?.root.id, "thr_serverless");
   });
+
+  it("falls through to the first resolvable workspace in experimental_workEnvironmentIds", () => {
+    const work = descriptor("env_work_2", "p1", "/work/repo", {
+      isWorktree: false,
+      branchName: "main",
+      workspaceDisplayKind: "other",
+    });
+    const serverPlaced = thread("thr_serverless_multi", "p1", null, 5_000);
+    serverPlaced.experimental_workEnvironmentIds = ["env_missing_1", "env_work_2"];
+
+    const nodes = tree(
+      [group("p1", [{ root: serverPlaced, children: [] }])],
+      descriptorMap(work),
+      projectMap({ projectId: "p1", sourcePath: "/work/repo", sourceHostId: "host_1" }),
+      "manual",
+    );
+
+    const workspaces = nodes.flatMap((node) =>
+      node.projects.flatMap((project) => project.workspaces),
+    );
+    assert.equal(workspaces.length, 1);
+    assert.equal(workspaces[0]?.ref.environmentId, "env_work_2");
+    assert.equal(workspaces[0]?.families[0]?.root.id, "thr_serverless_multi");
+  });
 });

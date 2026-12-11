@@ -1,4 +1,4 @@
-import { type DragEvent, memo, useRef } from "react";
+import { type DragEvent, memo, useRef, useState } from "react";
 import { experimental_useSidebarThreadSplit as useSidebarThreadSplit } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
@@ -43,6 +43,7 @@ import {
   type RootSelectionIntent,
   bulkEligibility,
 } from "@/lib/domain/thread-management";
+import { threadEnvironmentIds } from "@/lib/domain/workspace";
 import { cn } from "@/lib/ui/utils";
 import { changeCountFor } from "@/lib/ui/workspace-change-counts";
 
@@ -103,10 +104,12 @@ export const ThreadCard = memo(function ThreadCard({
   const selectionDisabledReason = eligibility.eligible
     ? null
     : BULK_PROTECTION_LABELS[eligibility.reason];
-  const envId = thread.environment?.id ?? null;
-  const pullRequest = envId === null ? null : (pullRequests.get(envId) ?? null);
-  const changes = envId === null ? null : changeCountFor(workspaceChanges, [envId]);
-  const hasConflict = envId !== null && activeConflictEnvIds.has(envId);
+  const envIds = threadEnvironmentIds(thread);
+  const pullRequest =
+    envIds.map((id) => pullRequests.get(id)).find((pr) => pr !== undefined) ?? null;
+  const changes = envIds.length === 0 ? null : changeCountFor(workspaceChanges, envIds);
+  const hasConflict = envIds.some((id) => activeConflictEnvIds.has(id));
+  const [isDragging, setIsDragging] = useState(false);
   const projectIdentity = projectById?.get(projectId);
   const resolvedHostName =
     thread.host?.name ??
@@ -121,10 +124,18 @@ export const ThreadCard = memo(function ThreadCard({
       ? onPinnedKeyboardMove(thread.id, direction)
       : onKeyboardMove(projectId, thread.id, direction);
   const onReorderDragStart = (event: DragEvent<HTMLSpanElement>) => {
+    setIsDragging(true);
     event.dataTransfer.effectAllowed = "move";
-    window.addEventListener("dragend", () => clearDropIndicator("family"), {
-      once: true,
-    });
+    window.addEventListener(
+      "dragend",
+      () => {
+        setIsDragging(false);
+        clearDropIndicator("family");
+      },
+      {
+        once: true,
+      },
+    );
     if (pinned) {
       event.dataTransfer.setData(PINNED_DRAG_TYPE, encodeDraggedPinned(thread.id));
       return;
@@ -165,7 +176,7 @@ export const ThreadCard = memo(function ThreadCard({
 
   const title = threadDisplayTitle(thread);
   const reveal = useRowReveal<HTMLDivElement>();
-  const { isAvailable, layout } = useSidebarThreadSplit(thread.id);
+  const { layout } = useSidebarThreadSplit(thread.id);
   const model = useThreadCardModel({
     thread,
     childThreads,
@@ -545,7 +556,7 @@ export const ThreadCard = memo(function ThreadCard({
       onSettle={onSettle}
       onSnooze={onSnooze}
       canPark={canPark}
-      splitAvailable={isAvailable}
+      dragging={isDragging}
       bulkThreadIds={
         selectionMode && selected && selectedRootIds.size >= 2
           ? [...selectedRootIds]

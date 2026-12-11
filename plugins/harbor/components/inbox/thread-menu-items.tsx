@@ -185,7 +185,7 @@ export function buildHarborInlineThreadActions({
       key: "harbor-unarchive",
       group: experimental_THREAD_ACTION_GROUPS.lifecycle,
       action: {
-        label: "Unarchive",
+        label: "Un-settle thread",
         icon: "ArchiveRestore",
         run: onUnarchive,
       },
@@ -212,7 +212,7 @@ export function ThreadRowMenu({
   onSnooze,
   canPark = false,
   onUnarchive,
-  splitAvailable: _splitAvailable = false,
+  dragging = false,
   bulkThreadIds,
   children,
 }: {
@@ -225,7 +225,7 @@ export function ThreadRowMenu({
   onSnooze?: (snoozedUntil: number) => void;
   canPark?: boolean;
   onUnarchive?: () => void;
-  splitAvailable?: boolean;
+  dragging?: boolean;
   bulkThreadIds?: readonly string[];
   children: ReactNode;
 }) {
@@ -260,6 +260,7 @@ export function ThreadRowMenu({
       <ThreadActionsContextMenu
         thread={{ id: thread.id }}
         inline={inline}
+        dragging={dragging}
         experimental_bulkThreads={bulkThreads}
         requestRename={() => setRenaming(true)}
         onOpenChange={(next) =>

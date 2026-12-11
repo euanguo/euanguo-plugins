@@ -27,7 +27,7 @@
 
 ```text
 plugins/concierge/
-├── app.tsx                        # Plugin UI registration (navPanel w/ experimental_lazy Workbench & Settings, command palette)
+├── app.tsx                        # Plugin UI registration (navPanel w/ experimental_lazy Sidebar, Workbench & Settings, command palette)
 ├── server.ts                      # Thin server entry (DB migrate, seed, tools, configure, hooks, events, schedules, usage, RPC, CLI)
 ├── THIRD_PARTY_NOTICES.md         # MIT & CC0 notices (open-bot-avatar, DiceBear 11.x, boring-avatars)
 ├── bb-ui.json & bb-ui/            # Synced mirror of root packages/bb-ui (never hand-edit)

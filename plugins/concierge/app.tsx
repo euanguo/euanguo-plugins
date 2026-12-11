@@ -4,7 +4,6 @@ import {
   experimental_lazy,
 } from "@get-bb/plugin-sdk/app";
 import "./components/ui/semantic-tones.css";
-import { ConciergeSidebar } from "./components/sidebar/concierge-sidebar.tsx";
 import { ConciergeMarkGlyph } from "./components/ui/concierge-icon.tsx";
 import { registerConciergeIcons } from "./components/ui/concierge-icons.tsx";
 import { useConciergeWorkspace } from "./hooks/use-concierge-data.ts";
@@ -14,6 +13,11 @@ import {
   parseConciergeSubPath,
 } from "./lib/ui/subpath.ts";
 
+const ConciergeSidebar = experimental_lazy(() =>
+  import("./components/sidebar/concierge-sidebar.tsx").then((m) => ({
+    default: m.ConciergeSidebar,
+  })),
+);
 const ConciergeWorkbenchPage = experimental_lazy(() =>
   import("./components/workbench/concierge-workbench-page.tsx").then((m) => ({
     default: m.ConciergeWorkbenchPage,

@@ -48,7 +48,6 @@ export interface InboxSources {
   readonly status: ReturnType<typeof useThreadView>["status"];
   readonly recovering: boolean;
   readonly recoveryError: string | null;
-  readonly page: ReturnType<typeof useThreadView>["page"];
   readonly recover: () => void;
   readonly viewNotice: string | null;
   readonly pullRequests: ReturnType<typeof useWorkspacePullRequests>;
@@ -85,7 +84,7 @@ export function useInboxSources(input: {
   readonly now: number;
   readonly onNavigate: () => void;
 }): InboxSources {
-  const { view, status, recovering, recoveryError, page, recover } = useThreadView();
+  const { view, status, recovering, recoveryError, recover } = useThreadView();
   const hostThreads = view.threads;
   const projects = view.projects;
   const { providers } = useProviders();
@@ -111,9 +110,9 @@ export function useInboxSources(input: {
     () => [
       ...new Set(
         hostThreads.flatMap((thread) =>
-          thread.environment?.id === undefined || thread.environment?.id === null
-            ? []
-            : [thread.environment.id],
+          thread.environment?.id !== undefined && thread.environment?.id !== null
+            ? [thread.environment.id]
+            : (thread.experimental_workEnvironmentIds ?? []),
         ),
       ),
     ],
@@ -158,7 +157,6 @@ export function useInboxSources(input: {
       status,
       recovering,
       recoveryError,
-      page,
       recover,
       viewNotice: threadViewNotice(view.source),
       pullRequests,
@@ -195,7 +193,6 @@ export function useInboxSources(input: {
       status,
       recovering,
       recoveryError,
-      page,
       recover,
       pullRequests,
       hostThreads,

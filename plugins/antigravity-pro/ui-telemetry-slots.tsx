@@ -27,13 +27,15 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@bb-ui/tooltip";
+import type {
+  MilestoneEntry,
+  ThreadBadgeSummary,
+  ThreadTelemetrySnapshot,
+} from "./telemetry-contract.ts";
 import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
-  type MilestoneEntry,
-  type ThreadBadgeSummary,
-  type ThreadTelemetrySnapshot,
-} from "./telemetry-contract.ts";
+} from "./ui-rpc-contracts.ts";
 import {
   alignMilestonesToOutline,
   buildSidebarBadgePills,

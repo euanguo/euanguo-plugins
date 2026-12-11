@@ -281,4 +281,23 @@ describe("thread reader", () => {
       experimental_icon: resolved.icon,
     });
   });
+
+  it("guards undefined kind and os in hostsById() without throwing", async () => {
+    const bb = {
+      sdk: {
+        threads: { async list() { return []; } },
+        hosts: {
+          async list() {
+            return [{ id: "host_legacy", name: "legacy-box" }];
+          },
+        },
+      },
+    } as unknown as BbPluginApi;
+
+    const hosts = await createThreadReader(bb).hostsById();
+    const resolved = hosts.get("host_legacy");
+    assert.ok(resolved);
+    assert.equal(resolved.name, "legacy-box");
+    assert.equal(resolved.icon, "machine:unknown");
+  });
 });

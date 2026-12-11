@@ -30,13 +30,15 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@bb-ui/tooltip";
+import type {
+  ArtifactEntry,
+  ArtifactPreviewResult,
+  telemetryRpcContract,
+} from "./telemetry-contract.ts";
 import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
-  telemetryRpcContract,
-  type ArtifactEntry,
-  type ArtifactPreviewResult,
-} from "./telemetry-contract.ts";
+} from "./ui-rpc-contracts.ts";
 import {
   countActiveBackgroundItems,
   formatCacheRate,

@@ -18,7 +18,7 @@
   "engines": {
     "node": ">=22.16",
     "bb": ">=0.51",
-    "bbPluginSdk": ">=0.6.216"
+    "bbPluginSdk": ">=0.6.252"
   },
   "bb": {
     "name": "Spawn Target",
@@ -46,10 +46,10 @@
     "lib/",
     "server/",
     "skills/",
-    "dist/*.js",
-    "dist/*.css",
-    "dist/*.meta.json",
-    "!dist/*.map",
+    "dist/**/*.js",
+    "dist/**/*.css",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
     "app.tsx",
     "server.ts",
     "tsconfig.json",

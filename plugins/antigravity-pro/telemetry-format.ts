@@ -1,14 +1,16 @@
+import type {
+  MilestoneEntry,
+  PlanStep,
+  ThreadBadgeSummary,
+  ThreadPlanSnapshot,
+  ThreadTelemetrySnapshot,
+} from "./telemetry-contract.ts";
 import {
   extractPlanSummaryLine,
   isNativeSubagentActive,
   parsePlanStepsInput,
   summarizePlanSteps,
-  type MilestoneEntry,
-  type PlanStep,
-  type ThreadBadgeSummary,
-  type ThreadPlanSnapshot,
-  type ThreadTelemetrySnapshot,
-} from "./telemetry-contract.ts";
+} from "./ui-rpc-contracts.ts";
 
 export function formatCompactNumber(value: number): string {
   if (!Number.isFinite(value) || value < 0) return "0";

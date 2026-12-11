@@ -96,8 +96,11 @@ read on any descendant keeps that root fresh in MRU order. A status-tinted
 family gets a 32px contextual sub-bar directly beneath the strip; the tab-shape
 hook measures only the 36px tab row, so the cutout still blends into the
 sub-bar's `bg-background` surface. The sub-bar pins a compact `Main` pill
-outside its scrolling strip and adds an `All N` overflow trigger for families
-with five or more children. An orphan child whose root is archived, missing, or
+outside its horizontally scrollable (including vertical-wheel-to-horizontal
+translation) `ScrollStrip`, orders sibling descendants newest-first in DFS tree
+order so newly spawned subthreads stay visible up front, and adds an `All N`
+overflow trigger pinned on the right for families with five or more children. An
+orphan child whose root is archived, missing, or
 in another workspace appears as a temporary tab with a direct **Back to
 parent** affordance and is never pinnable. Compact panes and phones keep one
 `h-9`/`min-h-12` bar: the left control uses `@bb-ui/button` (`variant="ghost" size="icon"`)
@@ -244,19 +247,21 @@ than a parallel custom UI kit:
     Copy link, Mark read, Pin, Rename, Archive, Delete, third-party
     `threadActions`, and multi-row `experimental_bulkThreads` bulk menus) while
     attaching Harbor-only items (`Toggle children`, `Copy thread ID`, Feature
-    Hub link/unlink, `Snooze`, `Settle`, `Unarchive`) via `inline` and keeping
-    `overlayCoordinator` mutual exclusion + Harbor's `RenameDialog`. Feature Hub
-    thread cards (`FeatureThreadCard`) add a `⋯` button powered by
-    `experimental_ThreadActionsMenu`.
+    Hub link/unlink, `Snooze`, `Settle`, `Un-settle thread`) via `inline` and keeping
+    `overlayCoordinator` mutual exclusion, `dragging` suppression, and Harbor's
+    `RenameDialog`. Feature Hub thread cards (`FeatureThreadCard`) add a `⋯`
+    button powered by `experimental_ThreadActionsMenu` (pointer-events-disabled
+    when hidden on desktop; inline-visible on coarse touch devices).
   - Host device pills (`HostDeviceBadge` in `components/inbox/row-metadata.tsx`)
     render `experimental_Icon` using `thread.host.experimental_icon` or
     `WorkspaceHostDescriptor.icon` (derived server-side in
     `server/sidebar-index-service.ts` via `experimental_machineIconName`),
     falling back to `HostDeviceIcon` when unavailable.
-  - Main sidebar live threads (`hooks/use-thread-view.ts` and
-    `components/inbox/inbox-tree-panel.tsx`) subscribe with
-    `experimental_paginateActive: true` and expose an explicit `"Show more
-    threads"` pagination control (`experimental_page.fetchNextPage`).
+  - Main sidebar live threads (`hooks/use-thread-view.ts`) share BB's single
+    uncapped `experimental_useSidebarThreads()` subscription with every other
+    Harbor surface (`useHarborStore`, `WorkspaceTabs`, `Features`,
+    `TitleAttention`) so the client never maintains duplicate queries or
+    truncates Features/search/attention views.
 - Thin Harbor adapters in `components/ui/{modal,popover,menu,hover-card,tooltip}.tsx`
   and `components/inbox/row-context-menu.tsx` connect `@bb-ui/*` overlays to
   `overlayCoordinator` mutual exclusion and strict z-index tiers
@@ -287,14 +292,17 @@ packaging around a strict backend/frontend split:
   snapshots with pure runtime codecs (`lib/persistence/store-persistence.ts`)
   so `zod` and server modules stay completely out of `dist/app.js` and its
   chunks, while non-initial surfaces (`Settings`, `Studio`, `FeatureHub`,
-  `NewChat`, dialogs) load as lazy ES chunks.
+  `NewChat`, `TitleAttention`, info/context rows) load via SDK
+  `experimental_lazy` chunks so BB prefetches them after startup settles.
 - **Server-placed & machine-aware workspace resolution**: Threads lacking a
-  direct `environment` (such as server-placed `bb harness` sessions) fall back
-  to `experimental_workEnvironmentIds` across `workspaceRefOf`,
-  `ownerProjectIdForThread`, `workspaceOfThread`, `activeWorkspaceConflictIds`,
-  and `feature-thread-board` memberships; backend recovery/archive reads
-  derive machine icons via `experimental_machineIconName` and forward
-  `workEnvironmentIds` on `RecoveryThreadRow`.
+  direct `environment` (such as server-placed `bb harness` sessions) resolve
+  across all attached `experimental_workEnvironmentIds` (via shared
+  `threadEnvironmentIds`) in `workspaceRefOf`, `ownerProjectIdForThread`,
+  `workspaceOfThread`, `activeWorkspaceConflictIds`, `ThreadCard`,
+  `useInboxSources`, and `feature-thread-board` memberships; backend
+  recovery/archive reads defensively derive machine icons via
+  `experimental_machineIconName({ kind: host.kind ?? null, os: host.os ?? null })`
+  and forward `workEnvironmentIds` on `RecoveryThreadRow`.
 - **Permanent regression firewall**: Historical fixes and architectural
   invariants are locked in five automated suites covering DOM/CSS overlay and
   pointer-event contracts (`test/regression-dom-and-css.test.ts`), BB shared-UI

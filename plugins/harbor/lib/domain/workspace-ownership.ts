@@ -374,12 +374,16 @@ export function ownerProjectIdForThread(
   },
   ownership: WorkspaceOwnershipMap | undefined,
 ): string {
-  const environmentId =
-    thread.environment?.id ?? thread.experimental_workEnvironmentIds?.[0];
-  if (environmentId === null || environmentId === undefined) {
-    return thread.projectId;
+  if (ownership === undefined) return thread.projectId;
+  const candidates =
+    thread.environment?.id !== undefined && thread.environment?.id !== null
+      ? [thread.environment.id]
+      : (thread.experimental_workEnvironmentIds ?? []);
+  for (const environmentId of candidates) {
+    const owner = ownership[environmentId]?.ownerProjectId;
+    if (owner !== undefined && owner !== null) return owner;
   }
-  return ownership?.[environmentId]?.ownerProjectId ?? thread.projectId;
+  return thread.projectId;
 }
 
 /** The physical rows a project owns, independent of which project claimed them. */

@@ -203,14 +203,14 @@ export function WorkspaceTabStrip({
   );
 
   return (
-    <div data-harbor-workspace-header="" className="flex shrink-0 flex-col">
+    <div data-harbor-workspace-header="" className="flex w-full min-w-0 max-w-full shrink-0 flex-col">
       <div
         ref={stripRef}
         data-harbor-workspace-tabs=""
         data-compact={compact ? "true" : undefined}
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
         className={cn(
-          "relative flex shrink-0 items-center border-b border-border-hairline",
+          "relative flex w-full min-w-0 shrink-0 items-center border-b border-border-hairline",
           compactViewport
             ? "min-h-12 gap-1 px-1.5 py-1"
             : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10",

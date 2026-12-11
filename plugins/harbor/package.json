@@ -20,7 +20,7 @@
   "engines": {
     "node": ">=22.6",
     "bb": ">=0.51",
-    "bbPluginSdk": ">=0.6.216"
+    "bbPluginSdk": ">=0.6.252"
   },
   "bb": {
     "name": "Harbor",

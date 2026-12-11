@@ -183,6 +183,10 @@ export interface ThreadMembershipCandidate {
   readonly parentThreadId: string | null;
   readonly environmentId: string | null;
   readonly environmentPath: string | null;
+  readonly extraEnvironments?: readonly {
+    readonly environmentId: string;
+    readonly environmentPath: string | null;
+  }[];
   readonly isHidden?: boolean;
 }
 
@@ -210,19 +214,54 @@ export function resolveFeatureThreadMemberships(input: {
   const featureMembers = members.filter((m) => m.featureId === feature.id);
   const memberships = new Map<string, ResolvedFeatureThreadMembership>();
 
-  // Pass 1: direct matches (path -> adoption -> explicit link).
+  // Pass 1: direct matches (path -> adoption -> explicit link), checking every
+  // attached work environment before falling back to explicit thread links.
   for (const thread of threads) {
     if (thread.isHidden) continue;
-    const match = resolveThreadFeatureMembership({
-      threadId: thread.id,
-      environmentId: thread.environmentId,
-      environmentPath: thread.environmentPath,
-      features: featureSlice,
-      members: featureMembers,
-      adoptions,
-      threadLinks,
-      includeArchived: true,
-    });
+    const candidates =
+      thread.extraEnvironments && thread.extraEnvironments.length > 0
+        ? [
+            {
+              environmentId: thread.environmentId,
+              environmentPath: thread.environmentPath,
+            },
+            ...thread.extraEnvironments,
+          ]
+        : [
+            {
+              environmentId: thread.environmentId,
+              environmentPath: thread.environmentPath,
+            },
+          ];
+    let match: ReturnType<typeof resolveThreadFeatureMembership> = null;
+    for (const candidate of candidates) {
+      const resolved = resolveThreadFeatureMembership({
+        threadId: thread.id,
+        environmentId: candidate.environmentId,
+        environmentPath: candidate.environmentPath,
+        features: featureSlice,
+        members: featureMembers,
+        adoptions,
+        threadLinks: undefined,
+        includeArchived: true,
+      });
+      if (resolved !== null) {
+        match = resolved;
+        break;
+      }
+    }
+    if (match === null) {
+      match = resolveThreadFeatureMembership({
+        threadId: thread.id,
+        environmentId: null,
+        environmentPath: null,
+        features: featureSlice,
+        members: featureMembers,
+        adoptions,
+        threadLinks,
+        includeArchived: true,
+      });
+    }
     if (match !== null) {
       memberships.set(thread.id, {
         origin: match.origin,

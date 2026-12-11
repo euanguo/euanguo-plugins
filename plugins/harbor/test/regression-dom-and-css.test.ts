@@ -80,6 +80,7 @@ function compileHarnessModules(): void {
         path.join(pluginRoot, "components/header/workspace-family-subbar.tsx"),
         path.join(pluginRoot, "components/header/workspace-compact-tab-chip.tsx"),
         path.join(pluginRoot, "components/header/AllConversationsMenu.tsx"),
+        path.join(pluginRoot, "components/ui/scroll-strip.tsx"),
         path.join(pluginRoot, "components/ui/menu.tsx"),
         path.join(pluginRoot, "components/ui/popover.tsx"),
         path.join(pluginRoot, "components/ui/tooltip.tsx"),
@@ -417,6 +418,7 @@ const [
   { WorkspaceFamilySubbar },
   { WorkspaceFamilyMenu },
   { AllConversationsMenu, MobileRowActionBar },
+  { ScrollStrip },
   { WorkspaceCompactTabBar, WorkspaceTabSwitcher },
   { OVERLAY_Z_VALUES, Z_DIALOG, Z_DIALOG_POPOVER, Z_HOVER, Z_MENU, Z_SUBMENU, Z_TOOLTIP },
   { Menu, MENU_CONTENT_CLASS, MENU_SUBMENU_CLASS },
@@ -437,6 +439,7 @@ const [
   compiledImport("components/header/workspace-family-subbar.js"),
   compiledImport("components/header/workspace-family-menu.js"),
   compiledImport("components/header/AllConversationsMenu.js"),
+  compiledImport("components/ui/scroll-strip.js"),
   compiledImport("components/header/workspace-compact-tab-chip.js"),
   compiledImport("components/ui/overlay-layers.js"),
   compiledImport("components/ui/menu.js"),
@@ -996,7 +999,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(tabHtml, /h-\[18px\][^"]*cursor-pointer/);
     assert.match(tabHtml, /data-\[state=open\]:bg-current\/20/);
 
-    // Desktop subbar renders Main + children, marks active child, and stays empty when compact.
+    // Desktop subbar renders Main + newest-first children inside an overflowing ScrollStrip, marks active child, and stays empty when compact.
     const desktopSubbarHtml = renderToStaticMarkup(
       createElement(WorkspaceFamilySubbar, {
         compact: false,
@@ -1006,7 +1009,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       }),
     );
     assert.match(desktopSubbarHtml, /data-harbor-family-subbar=""/);
-    assert.match(desktopSubbarHtml, /min-h-8 shrink-0 items-center gap-1\.5/);
+    assert.match(desktopSubbarHtml, /min-h-8 w-full min-w-0 shrink-0 items-center gap-1\.5/);
+    assert.match(desktopSubbarHtml, /overflow-x-auto[^"]*\[scroll-padding-inline:8px\]/);
     assert.match(desktopSubbarHtml, /aria-label="Main thread: Main feature thread"/);
     assert.match(desktopSubbarHtml, /title="Main feature thread"/);
     assert.doesNotMatch(desktopSubbarHtml, /data-thread-title="thr_root"/);
@@ -1428,6 +1432,156 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(mobileSoloHtml, /data-bb-icon="Plus"/);
     assert.doesNotMatch(mobileSoloHtml, /Show workflow with/);
     assert.match(mobileSoloHtml, /rounded-full border border-border\/80/);
+  });
+
+  it("translates vertical wheel deltas (pixel and line deltaMode) into horizontal ScrollStrip scrolling", async () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        ScrollStrip,
+        { className: "flex min-w-0 flex-1 items-center gap-1" },
+        createElement("span", null, "Child"),
+      ),
+    );
+    assert.match(html, /\boverflow-x-auto\b/);
+    assert.match(html, /\bno-scrollbar\b/);
+
+    const stripSource = readFileSync(
+      path.join(pluginRoot, "components/header/WorkspaceTabStrip.tsx"),
+      "utf8",
+    );
+    assert.match(stripSource, /data-harbor-workspace-header="" className="flex w-full min-w-0 max-w-full shrink-0 flex-col"/);
+
+    const globals = globalThis as {
+      IS_REACT_ACT_ENVIRONMENT?: boolean;
+      document?: Document;
+      window?: unknown;
+      ResizeObserver?: unknown;
+      MutationObserver?: unknown;
+      requestAnimationFrame?: (cb: () => void) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    const prevAct = globals.IS_REACT_ACT_ENVIRONMENT;
+    const prevDoc = globals.document;
+    const prevWindow = globals.window;
+    const prevResize = globals.ResizeObserver;
+    const prevMut = globals.MutationObserver;
+    const prevRaf = globals.requestAnimationFrame;
+    const prevCaf = globals.cancelAnimationFrame;
+    const doc = createMiniDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
+    globals.document = doc;
+    globals.window = { HTMLIFrameElement: class {} };
+    globals.ResizeObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    globals.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    globals.requestAnimationFrame = () => 1;
+    globals.cancelAnimationFrame = () => {};
+
+    const origCreateElement = doc.createElement.bind(doc);
+    const wheelListeners = new Map<unknown, { cb: (event: WheelEvent) => void; passive?: boolean }[]>();
+    doc.createElement = ((tag: string) => {
+      const node = origCreateElement(tag) as unknown as HTMLElement & MiniNode & {
+        scrollLeft: number;
+        scrollWidth: number;
+        clientWidth: number;
+      };
+      node.scrollLeft = 0;
+      node.scrollWidth = 800;
+      node.clientWidth = 300;
+      node.addEventListener = (type: string, cb: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+        if (type === "wheel" && typeof cb === "function") {
+          const list = wheelListeners.get(node) ?? [];
+          list.push({
+            cb: cb as (event: WheelEvent) => void,
+            passive: typeof opts === "object" ? opts.passive : undefined,
+          });
+          wheelListeners.set(node, list);
+        }
+      };
+      node.removeEventListener = (type: string, cb: EventListenerOrEventListenerObject) => {
+        if (type === "wheel" && typeof cb === "function") {
+          const list = wheelListeners.get(node) ?? [];
+          wheelListeners.set(node, list.filter((entry) => entry.cb !== cb));
+        }
+      };
+      return node;
+    }) as typeof doc.createElement;
+
+    const clientRoot = createRoot(container);
+    try {
+      await act(async () => {
+        clientRoot.render(
+          createElement(
+            ScrollStrip,
+            { className: "flex min-w-0 flex-1 items-center gap-1" },
+            createElement("span", null, "Wave 1"),
+          ),
+        );
+      });
+      const stripEl = collectElements(
+        container as unknown as MiniNode,
+        (el) => "data-harbor-scroll-strip" in el.attributes,
+      )[0] as unknown as HTMLElement & {
+        scrollLeft: number;
+        scrollWidth: number;
+        clientWidth: number;
+      };
+      const entries = wheelListeners.get(stripEl) ?? [];
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]?.passive, false);
+      const fireWheel = (patch: Partial<WheelEvent>) => {
+        let prevented = false;
+        entries[0]?.cb({
+          deltaX: 0,
+          deltaY: 0,
+          deltaMode: 0,
+          preventDefault() {
+            prevented = true;
+          },
+          ...patch,
+        } as WheelEvent);
+        return prevented;
+      };
+
+      // At start scrolling backwards does not prevent default page scroll.
+      assert.equal(fireWheel({ deltaY: -60 }), false);
+      assert.equal(stripEl.scrollLeft, 0);
+
+      // Vertical pixel wheel scrolls sideways and consumes the event.
+      assert.equal(fireWheel({ deltaY: 120, deltaMode: 0 }), true);
+      assert.equal(stripEl.scrollLeft, 120);
+
+      // Line-mode mouse wheel scales by 16px per line.
+      assert.equal(fireWheel({ deltaY: 3, deltaMode: 1 }), true);
+      assert.equal(stripEl.scrollLeft, 168);
+
+      // Dominant horizontal trackpad swipe is left to native scrolling.
+      assert.equal(fireWheel({ deltaX: 50, deltaY: 10 }), false);
+      assert.equal(stripEl.scrollLeft, 168);
+
+      // Clamps at overflow max without overshooting, then chains once flush.
+      assert.equal(fireWheel({ deltaY: 500, deltaMode: 0 }), true);
+      assert.equal(stripEl.scrollLeft, 500);
+      assert.equal(fireWheel({ deltaY: 50, deltaMode: 0 }), false);
+    } finally {
+      act(() => {
+        clientRoot.unmount();
+      });
+      globals.IS_REACT_ACT_ENVIRONMENT = prevAct;
+      globals.document = prevDoc;
+      globals.window = prevWindow;
+      globals.ResizeObserver = prevResize;
+      globals.MutationObserver = prevMut;
+      globals.requestAnimationFrame = prevRaf;
+      globals.cancelAnimationFrame = prevCaf;
+    }
   });
 
   it("delegates thread context menus to host experimental_ThreadActionsContextMenu with Harbor inline items and bulk mode", () => {

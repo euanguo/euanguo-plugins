@@ -13,7 +13,7 @@
   "type": "module",
   "engines": {
     "bb": ">=0.51",
-    "bbPluginSdk": ">=0.6.216"
+    "bbPluginSdk": ">=0.6.252"
   },
   "bb": {
     "name": "ChatGPT Skin",
@@ -42,6 +42,7 @@
   },
   "files": [
     "dist/",
+    "!dist/**/*.map",
     "themes/",
     "assets/",
     "bb-ui/",

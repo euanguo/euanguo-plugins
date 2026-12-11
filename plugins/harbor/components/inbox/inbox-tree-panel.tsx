@@ -28,8 +28,6 @@ import type { ThreadFilterPreset } from "@/lib/domain/thread-management";
 import type { GroupNode } from "@/lib/domain/tree";
 import type { ThreadViewSource } from "@/lib/domain/thread-snapshot";
 import type { SidebarSurface } from "@/lib/ui/view-state";
-import type { ThreadViewPage } from "@/hooks/use-thread-view";
-import { cn } from "@/lib/ui/utils";
 
 export interface InboxTreePanelProps {
   readonly panelId: string;
@@ -101,7 +99,6 @@ export interface InboxTreePanelProps {
     readonly activeThreadId: string | null;
     readonly now: number;
   };
-  readonly page?: ThreadViewPage | null;
 }
 
 export function InboxTreePanel({
@@ -117,7 +114,6 @@ export function InboxTreePanel({
   afterSections,
   tree,
   shelves,
-  page = null,
 }: InboxTreePanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const attachTreeAutoAnimateRef = useListAutoAnimate<HTMLDivElement>();
@@ -154,22 +150,17 @@ export function InboxTreePanel({
           />
         ) : null
       ) : !empty.lifecycleReady ? null : empty.nothingToShow ? (
-        <>
-          <div role="status" className="px-2 py-6 text-center text-xs text-muted-foreground">
-            {isFeaturesSurface
-              ? empty.searching
-                ? "No features found"
-                : "No features match this filter"
-              : empty.searching
-                ? "No threads found"
-                : empty.filter === "all" && empty.projectCount === 0
-                  ? "No projects yet"
-                  : "No threads match this filter"}
-          </div>
-          {!isFeaturesSurface && page?.hasNextPage ? (
-            <LoadMoreActiveThreadsButton page={page} />
-          ) : null}
-        </>
+        <div role="status" className="px-2 py-6 text-center text-xs text-muted-foreground">
+          {isFeaturesSurface
+            ? empty.searching
+              ? "No features found"
+              : "No features match this filter"
+            : empty.searching
+              ? "No threads found"
+              : empty.filter === "all" && empty.projectCount === 0
+                ? "No projects yet"
+                : "No threads match this filter"}
+        </div>
       ) : (
         <div key={isFeaturesSurface ? "features" : "projects"} ref={attachTreeAutoAnimateRef}>
           {beforeSections}
@@ -224,40 +215,9 @@ export function InboxTreePanel({
               />
             ))
           )}
-          {!isFeaturesSurface && page?.hasNextPage ? (
-            <LoadMoreActiveThreadsButton page={page} />
-          ) : null}
           {afterSections}
         </div>
       )}
-    </div>
-  );
-}
-
-function LoadMoreActiveThreadsButton({ page }: { readonly page: ThreadViewPage }) {
-  const label = page.isFetchingNextPage
-    ? "Loading more threads…"
-    : page.isFetchNextPageError
-      ? "Could not load more threads — retry"
-      : "Show more threads";
-
-  return (
-    <div className="px-2 py-1.5">
-      <button
-        type="button"
-        data-harbor-load-more-threads=""
-        disabled={page.isFetchingNextPage}
-        onClick={() => void page.fetchNextPage()}
-        className={cn(
-          "flex w-full items-center justify-center rounded-md px-2 py-1 text-2xs font-medium",
-          "text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground",
-          "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          "disabled:cursor-not-allowed disabled:opacity-60",
-          page.isFetchNextPageError && "text-destructive hover:text-destructive",
-        )}
-      >
-        {label}
-      </button>
     </div>
   );
 }

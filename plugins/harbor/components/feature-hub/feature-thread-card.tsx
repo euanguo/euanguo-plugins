@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { experimental_ThreadActionsMenu as ThreadActionsMenu } from "@get-bb/plugin-sdk/app";
+import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-ui/icon";
 import type { ThreadSemanticSummary } from "@/components/feature-hub/use-thread-summaries";
 import type { FeatureThreadCardModel } from "@/lib/domain/feature-thread-board";
@@ -37,6 +38,7 @@ export function FeatureThreadCard({
   readonly onUnlink?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const coarse = usePointerCoarse();
   const title = threadDisplayTitle(card.thread);
   const prView = card.pullRequest ? pullRequestPresentation(card.pullRequest) : null;
   const relTime = relativeTimeLabel(card.thread.updatedAt, now);
@@ -100,6 +102,82 @@ export function FeatureThreadCard({
     }
   })();
 
+  const quickActionsContent = (
+    <>
+      {canStop ? (
+        <button
+          type="button"
+          disabled={actionBusy}
+          title="Stop running turn"
+          aria-label="Stop running turn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onStop?.();
+          }}
+          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+        >
+          <span className="size-2 rounded-[1px] bg-current" aria-hidden="true" />
+          <span>Stop</span>
+        </button>
+      ) : null}
+      {canSettle ? (
+        <button
+          type="button"
+          disabled={actionBusy}
+          title="Settle thread"
+          aria-label="Settle thread"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSettle?.();
+          }}
+          className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[10px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+        >
+          <Icon name="Check" className="size-3" aria-hidden />
+          <span>Settle</span>
+        </button>
+      ) : null}
+      {canUnlink ? (
+        <button
+          type="button"
+          disabled={actionBusy}
+          title="Unlink from feature (keeps thread in its project)"
+          aria-label="Unlink from feature"
+          onClick={(e) => {
+            e.stopPropagation();
+            onUnlink?.();
+          }}
+          className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+        >
+          <Icon name="CircleX" className="size-3" aria-hidden />
+        </button>
+      ) : null}
+      <ThreadActionsMenu
+        thread={{ id: card.thread.id }}
+        align="end"
+        onOpenChange={setMenuOpen}
+        trigger={(triggerProps) => (
+          <button
+            type="button"
+            {...triggerProps}
+            aria-label={`More actions for ${title}`}
+            title="More actions"
+            disabled={actionBusy || triggerProps.disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerProps.onClick?.(e);
+            }}
+            className={cn(
+              "inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50",
+              triggerProps.className,
+            )}
+          >
+            <Icon name="MoreHorizontal" className="size-3" aria-hidden />
+          </button>
+        )}
+      />
+    </>
+  );
+
   return (
     <li
       data-harbor-feature-thread={card.thread.id}
@@ -118,7 +196,7 @@ export function FeatureThreadCard({
         className="absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       />
 
-      {/* Row 1: status + title + timestamp */}
+      {/* Row 1: status + title + timestamp (or inline actions on touch devices) */}
       <div className="pointer-events-none relative flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {statusIcon}
@@ -131,7 +209,11 @@ export function FeatureThreadCard({
             </span>
           ) : null}
         </div>
-        {relTime ? (
+        {coarse ? (
+          <div className="pointer-events-auto relative z-[2] flex shrink-0 items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 ring-1 ring-border/70">
+            {quickActionsContent}
+          </div>
+        ) : relTime ? (
           <span
             className={cn(
               "shrink-0 text-[10px] tabular-nums text-muted-foreground transition-opacity",
@@ -144,76 +226,15 @@ export function FeatureThreadCard({
         ) : null}
       </div>
 
-      {/* Floating hover/focus quick actions (zero resting layout space) */}
-      {hasQuickActions ? (
+      {/* Desktop floating hover/focus quick actions (zero resting layout space; pointer-events disabled while hidden) */}
+      {!coarse && hasQuickActions ? (
         <div
           className={cn(
-            "absolute right-1.5 top-1.5 z-[2] flex items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 shadow-xs ring-1 ring-border/70 transition-opacity focus-within:opacity-100 group-hover:opacity-100",
-            menuOpen ? "opacity-100" : "opacity-0",
+            "absolute right-1.5 top-1.5 z-[2] flex items-center gap-0.5 rounded-md bg-background/95 px-1 py-0.5 shadow-xs ring-1 ring-border/70 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
+            menuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
           )}
         >
-          {canStop ? (
-            <button
-              type="button"
-              disabled={actionBusy}
-              title="Stop running turn"
-              aria-label="Stop running turn"
-              onClick={onStop}
-              className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
-            >
-              <span className="size-2 rounded-[1px] bg-current" aria-hidden="true" />
-              <span>Stop</span>
-            </button>
-          ) : null}
-          {canSettle ? (
-            <button
-              type="button"
-              disabled={actionBusy}
-              title="Settle thread"
-              aria-label="Settle thread"
-              onClick={onSettle}
-              className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[10px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-            >
-              <Icon name="Check" className="size-3" aria-hidden />
-              <span>Settle</span>
-            </button>
-          ) : null}
-          {canUnlink ? (
-            <button
-              type="button"
-              disabled={actionBusy}
-              title="Unlink from feature (keeps thread in its project)"
-              aria-label="Unlink from feature"
-              onClick={onUnlink}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-            >
-              <Icon name="CircleX" className="size-3" aria-hidden />
-            </button>
-          ) : null}
-          <ThreadActionsMenu
-            thread={{ id: card.thread.id }}
-            align="end"
-            onOpenChange={setMenuOpen}
-            trigger={(triggerProps) => (
-              <button
-                type="button"
-                {...triggerProps}
-                aria-label={`More actions for ${title}`}
-                title="More actions"
-                disabled={actionBusy || triggerProps.disabled}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  triggerProps.onClick?.(e);
-                }}
-                className={cn(
-                  "inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50",
-                  triggerProps.className,
-                )}
-              >
-                <Icon name="MoreHorizontal" className="size-3" aria-hidden />
-              </button>
-            )}
-          />
+          {quickActionsContent}
         </div>
       ) : null}
 
@@ -288,6 +309,10 @@ export function FeatureThreadCard({
           <span className="tabular-nums">
             {card.childCount} {card.childCount === 1 ? "child" : "children"}
           </span>
+        ) : null}
+
+        {coarse && relTime ? (
+          <span className="ml-auto shrink-0 tabular-nums">{relTime}</span>
         ) : null}
       </div>
     </li>

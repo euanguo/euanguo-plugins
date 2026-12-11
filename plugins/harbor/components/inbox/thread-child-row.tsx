@@ -65,7 +65,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
   preferences: HarborPreferences;
 }) {
   const title = threadDisplayTitle(thread);
-  const { isAvailable, layout } = useSidebarThreadSplit(thread.id);
+  const { layout } = useSidebarThreadSplit(thread.id);
   const viewState = useHarborViewState();
   const attachNestedListAutoAnimateRef =
     useListAutoAnimate<HTMLUListElement>();
@@ -125,7 +125,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
   const needsYouRowTint = needsYou && !isActive && layout === null;
 
   return (
-    <ThreadRowMenu thread={thread} splitAvailable={isAvailable}>
+    <ThreadRowMenu thread={thread}>
       <li className="relative list-none py-px">
         <span
           aria-hidden

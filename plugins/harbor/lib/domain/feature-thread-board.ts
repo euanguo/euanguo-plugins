@@ -26,6 +26,7 @@ import {
 } from "./features.ts";
 import { threadDisplayTitle, threadIsWorking } from "./inbox.ts";
 import type { WorkspacePullRequest } from "./pull-request.ts";
+import { threadEnvironmentIds } from "./workspace.ts";
 
 export {
   resolveDefaultHubSection,
@@ -270,18 +271,24 @@ export function buildFeatureThreadBoard(
     adoptions,
     threadLinks,
     threads: threads.map((thread) => {
-      const envId =
-        thread.environment?.id ??
-        thread.experimental_workEnvironmentIds?.[0] ??
-        null;
+      const envIds = threadEnvironmentIds(thread);
+      const envId = envIds[0] ?? null;
       const envPath =
         thread.environment?.path ??
         (envId !== null ? (workspacePaths[envId]?.path ?? null) : null);
+      const extraEnvironments =
+        envIds.length > 1
+          ? envIds.slice(1).map((extraId) => ({
+              environmentId: extraId,
+              environmentPath: workspacePaths[extraId]?.path ?? null,
+            }))
+          : undefined;
       return {
         id: thread.id,
         parentThreadId: thread.parentThreadId,
         environmentId: envId,
         environmentPath: envPath,
+        ...(extraEnvironments === undefined ? {} : { extraEnvironments }),
         isHidden: thread.isHidden,
       };
     }),
@@ -314,10 +321,7 @@ export function buildFeatureThreadBoard(
   for (const [threadId, membership] of memberships) {
     const thread = threadById.get(threadId);
     if (thread === undefined) continue;
-    const envId =
-      thread.environment?.id ??
-      thread.experimental_workEnvironmentIds?.[0] ??
-      null;
+    const envIds = threadEnvironmentIds(thread);
     const parent =
       thread.parentThreadId !== null
         ? (threadById.get(thread.parentThreadId) ?? null)
@@ -326,6 +330,10 @@ export function buildFeatureThreadBoard(
       thread,
       settledThreadIds.has(thread.id),
     );
+    const pullRequest =
+      envIds
+        .map((id) => workspacePullRequests.get(id))
+        .find((pr) => pr !== undefined) ?? null;
     allItems.push({
       thread,
       status,
@@ -343,7 +351,7 @@ export function buildFeatureThreadBoard(
       parentTitle: parent ? threadDisplayTitle(parent) : null,
       childCount: childCountByParent.get(thread.id) ?? 0,
       depth: depthOf(thread.id),
-      pullRequest: envId !== null ? (workspacePullRequests.get(envId) ?? null) : null,
+      pullRequest,
       isLinked: membership.isLinked,
     });
   }
@@ -403,39 +411,41 @@ export function buildFeatureThreadBoard(
   >();
   for (const item of allItems) {
     if (item.origin !== "linked" && item.origin !== "adopted") continue;
-    const envId =
-      item.thread.environment?.id ??
-      item.thread.experimental_workEnvironmentIds?.[0] ??
-      null;
-    if (envId === null) continue;
-    const envPath =
-      item.thread.environment?.path ?? workspacePaths[envId]?.path ?? null;
-    if (
-      envPath !== null &&
-      memberRepoPaths.has(normalizeFeaturePath(envPath))
-    ) {
-      continue;
-    }
-    const existing = linkedWorkspaceBuckets.get(envId);
-    if (existing !== undefined) {
-      existing.items.push(item);
-      if (item.origin === "adopted") existing.origin = "adopted";
-      if (existing.branchName === null && item.branchName !== null) {
-        existing.branchName = item.branchName;
+    const envIds = threadEnvironmentIds(item.thread);
+    for (const envId of envIds) {
+      const envPath =
+        (item.thread.environment?.id === envId
+          ? item.thread.environment.path
+          : null) ??
+        workspacePaths[envId]?.path ??
+        null;
+      if (
+        envPath !== null &&
+        memberRepoPaths.has(normalizeFeaturePath(envPath))
+      ) {
+        continue;
       }
-    } else {
-      linkedWorkspaceBuckets.set(envId, {
-        environmentId: envId,
-        projectId: item.thread.projectId,
-        projectName:
-          item.projectName ??
-          item.thread.environment?.name ??
-          item.locationLabel,
-        branchName: item.branchName,
-        path: envPath,
-        origin: item.origin,
-        items: [item],
-      });
+      const existing = linkedWorkspaceBuckets.get(envId);
+      if (existing !== undefined) {
+        existing.items.push(item);
+        if (item.origin === "adopted") existing.origin = "adopted";
+        if (existing.branchName === null && item.branchName !== null) {
+          existing.branchName = item.branchName;
+        }
+      } else {
+        linkedWorkspaceBuckets.set(envId, {
+          environmentId: envId,
+          projectId: item.thread.projectId,
+          projectName:
+            item.projectName ??
+            item.thread.environment?.name ??
+            item.locationLabel,
+          branchName: item.branchName,
+          path: envPath,
+          origin: item.origin,
+          items: [item],
+        });
+      }
     }
   }
   const linkedWorkspaces: FeatureLinkedWorkspaceSummary[] = [
@@ -482,11 +492,9 @@ export function buildFeatureThreadBoard(
   ): { readonly insertions: number; readonly deletions: number } | null => {
     const envIds = new Set<string>();
     for (const item of laneItems) {
-      const envId =
-        item.thread.environment?.id ??
-        item.thread.experimental_workEnvironmentIds?.[0] ??
-        null;
-      if (envId !== null) envIds.add(envId);
+      for (const envId of threadEnvironmentIds(item.thread)) {
+        envIds.add(envId);
+      }
     }
     if (envIds.size !== 1) return null;
     const onlyEnvId = [...envIds][0];
