@@ -230,6 +230,7 @@ export function registerEvolveToolsAndCli(
 ): void {
   bb.agents.registerTool({
     name: "evolve_recall",
+    experimental_alwaysListed: true,
     description:
       "Search Evolve's zero-intrusion external project knowledge: tiered MemoryStore (hot/warm/fuzzy/deep), Markdown Wiki, Rule Overlays, and sandboxed CodeGraph symbols. Supports reading a specific memory (tracking usage & promoting tiers), listing active topic clusters, and drilling into a fuzzy cluster via withinFuzzyId.",
     parameters: z.object({

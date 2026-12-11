@@ -244,7 +244,7 @@ describe("personal workspaces unified with normal workspaces", () => {
     const workspaceIndex = testWorkspaceIndex({ environments: paths.environments });
     const t1 = thread("thr_1", 10, {
       projectId: "proj_personal",
-      host: { id: "host_a", name: "Local" },
+      host: { id: "host_a", name: "Local", experimental_icon: "Monitor" },
       environment: {
         id: "env_p1",
         name: null,
@@ -255,7 +255,7 @@ describe("personal workspaces unified with normal workspaces", () => {
     });
     const t2 = thread("thr_2", 20, {
       projectId: "proj_personal",
-      host: { id: "host_a", name: "Local" },
+      host: { id: "host_a", name: "Local", experimental_icon: "Monitor" },
       environment: {
         id: "env_p2",
         name: null,

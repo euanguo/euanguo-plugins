@@ -1,17 +1,30 @@
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import "./components/ui/semantic-tones.css";
-import { EvolveSettingsSection } from "./components/settings/evolve-settings.tsx";
 import { EvolveSidebar } from "./components/sidebar/evolve-sidebar.tsx";
 import {
   EvolveContextCardRow,
   EvolveInfoSummaryRow,
 } from "./components/thread-context/evolve-context-card-row.tsx";
-import { EvolveThreadTab } from "./components/thread-tab/evolve-thread-tab.tsx";
 import { EVOLVE_THREAD_TAB_REF } from "./components/thread-tab/tab-ref.ts";
 import { EvolveMarkGlyph } from "./components/ui/evolve-icon.tsx";
-import { EvolveWorkbenchPage } from "./components/workbench/evolve-workbench-page.tsx";
 import { useEvolveDashboard } from "./hooks/use-evolve-data.ts";
 import { EVOLVE_PANEL_PATH } from "./lib/ui/subpath.ts";
+
+const EvolveSettingsSection = experimental_lazy(() =>
+  import("./components/settings/evolve-settings.tsx").then((m) => ({
+    default: m.EvolveSettingsSection,
+  })),
+);
+const EvolveThreadTab = experimental_lazy(() =>
+  import("./components/thread-tab/evolve-thread-tab.tsx").then((m) => ({
+    default: m.EvolveThreadTab,
+  })),
+);
+const EvolveWorkbenchPage = experimental_lazy(() =>
+  import("./components/workbench/evolve-workbench-page.tsx").then((m) => ({
+    default: m.EvolveWorkbenchPage,
+  })),
+);
 
 const EVOLVE_ICON_NAME = "evolve-mark";
 

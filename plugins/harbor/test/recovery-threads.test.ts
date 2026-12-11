@@ -73,7 +73,11 @@ describe("toRecoveryThread", () => {
       providerId: "managed-worktree",
       workspaceDisplayKind: "managed-worktree",
     });
-    assert.deepEqual(recovered.host, { id: "host_1", name: "studio" });
+    assert.deepEqual(recovered.host, {
+      id: "host_1",
+      name: "studio",
+      experimental_icon: "Monitor",
+    });
   });
 
   it("leaves a thread with no environment without one", () => {

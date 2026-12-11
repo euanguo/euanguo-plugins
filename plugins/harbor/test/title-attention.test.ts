@@ -59,6 +59,7 @@ function thread(
     lastReadAt: null,
     latestAttentionAt: NOW - 60_000,
     experimental_statusChangedAt: NOW - 60_000,
+    experimental_workEnvironmentIds: [],
     ...overrides,
   };
 }

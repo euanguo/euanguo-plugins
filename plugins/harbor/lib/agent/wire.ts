@@ -71,26 +71,28 @@ export function wireAgentTools(input: {
       };
     }
 
+    const env = context.environment;
     const located = features.locateForThread
       ? features.locateForThread({
           threadId: context.thread.id,
-          environmentId: context.environment.id,
-          path: context.environment.path,
+          environmentId: env?.id ?? null,
+          path: env?.path ?? null,
         })
-      : features.locate(context.environment.path);
+      : features.locate(env?.path ?? null);
     const insideFeature = located !== null;
     rememberThreadContext(context.thread.id, {
-      environmentId: context.environment.id,
+      environmentId: env?.id ?? null,
       insideFeature,
     });
 
     const visibleTools = [...toolsForAccessTier(tier, { insideFeature })];
-    const workspace = insideFeature
-      ? null
-      : workspaceInstructions({
-          projectName: context.project.name,
-          environment: context.environment,
-        });
+    const workspace =
+      insideFeature || env === null
+        ? null
+        : workspaceInstructions({
+            projectName: context.project.name,
+            environment: env,
+          });
 
     return {
       tools: visibleTools,

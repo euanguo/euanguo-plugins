@@ -730,4 +730,29 @@ describe("wireAgentTools tier synchronization and prompt budget", () => {
       }
     }
   });
+
+  it("handles server-placed workspace-less threads (environment === null, host === null) safely", () => {
+    const fake = makeFakeBb();
+    wireAgentTools({
+      bb: fake.bb,
+      getTier: () => "read-only",
+      deps: stubDeps(sampleIndex()),
+      features: stubFeatures(false),
+      spawn: stubSpawn(),
+    });
+
+    const cfg = fake.configure({
+      thread: { id: "thr_serverless", title: null, parentThreadId: null, sourceThreadId: null },
+      project: { id: "proj_main", kind: "standard", name: "acme-web", gitRemoteUrl: null },
+      environment: null,
+      host: null,
+      provider: { id: "p", model: "m", capabilities: { supportsNativeUserQuestion: true } },
+      origin: { kind: null, pluginId: null },
+      pluginMetadata: {},
+    });
+
+    assert.deepEqual(cfg.tools, [...toolsForAccessTier("read-only", { insideFeature: false })]);
+    assert.deepEqual(cfg.skills, []);
+    assert.equal("instructions" in cfg, false);
+  });
 });

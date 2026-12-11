@@ -8,10 +8,15 @@
 //      ChatGPT Skin, offering all 29 ChatGPT desktop presets, 8 ChatGPT accents,
 //      full custom token editing, saved custom themes, and `codex-theme-v1:`
 //      import/export.
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { ChatgptSkinSettings } from "./components/ChatgptSkinSettings.tsx";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { ThemeRuntimeOverlay } from "./components/ThemeRuntimeOverlay.tsx";
 import { applySkinConfigToDom, readCachedSkinConfig } from "./lib/runtime-dom.ts";
+
+const ChatgptSkinSettings = experimental_lazy(() =>
+  import("./components/ChatgptSkinSettings.tsx").then((m) => ({
+    default: m.ChatgptSkinSettings,
+  })),
+);
 
 // Apply cached overrides synchronously as soon as the plugin bundle loads so
 // page reloads avoid flashing stock colors before React mounts.

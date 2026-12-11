@@ -117,12 +117,12 @@ flowchart TB
 
 **解决痛点**：上游 CLI 通过 `evolve install` 向业务仓写入 `AGENTS.md` / `.claude/hooks.json` / `skills/`，并通过 IDE hook 在每回合拉起提炼。BB 插件全面用 SDK 生命周期能力“无形接管”；同时支持按项目维度显式启停与多仓联邦注入，未开启工作区返回 `{ tools: [], skills: [] }` 且跳过 Closeout 与侧栏展示。
 
-1. **同步缓存驱动 `bb.agents.configure`（含分层记忆过滤与两层联邦预算装配）**：
-   - BB 的 `contributeInstructions(ctx)` 是**同步回调**（严禁异步 I/O，且单次贡献总长度上限为 **32,768 chars**），由 `ProjectSyncIndexCache` 提供 O(1) 同步快照（通过分页拉取全量活跃记忆并按 `hot > fuzzy > warm` 优先级排序，彻底剔除 `deep` 折叠细节）；`projectKeyByBbProject` 仅索引纯 `single-repo` 项目，彻底杜绝容器目录冷启动串台。
+1. **同步缓存驱动 `bb.agents.configure`（含分层记忆过滤、无工作区线程兼容与两层联邦预算装配）**：
+   - BB 的 `contributeInstructions(ctx)` 是**同步回调**（严禁异步 I/O，且单次贡献总长度上限为 **32,768 chars**），由 `ProjectSyncIndexCache` 提供 O(1) 同步快照（通过分页拉取全量活跃记忆并按 `hot > fuzzy > warm` 优先级排序，彻底剔除 `deep` 折叠细节）；`projectKeyByBbProject` 仅索引纯 `single-repo` 项目，彻底杜绝容器目录冷启动串台；适配 `bb` `0.52` server-placed / 无工作区线程（`ctx.environment` / `ctx.host` 可为 `null`）。
    - 在注入上下文正文时，`formatMemoryInjectionLine` 对 `fuzzy` 簇渲染 compact `[FUZZY · N folded | topic:...]` 摘要及 `evolve_recall(withinFuzzyId: "...")` 钻取指引；对 `composite-workspace` 继续按 **~70% primary / ~30% workspace** 拆分预算。
 2. **原生 Agent Tools 联邦化（`bb.agents.registerTool`）与 CLI**：
    - `evolve_recall`、`evolve_record`、`evolve_wiki`、`evolve_code` 均支持可选 `repo` 联邦参数（`"all" | "workspace" | <dirName>`）：
-     - `evolve_recall` 新增 `action: "search" | "read" | "topics"` 与 `tier` / `recordKind` / `topic` / `tag` / `withinFuzzyId` / `expandFuzzy` 过滤（携带记忆级过滤条件时自动跳过 CodeGraph 噪声；`action="read"` 会记录阅读遥测并触发自动层级晋升）；
+     - `evolve_recall` 声明 `experimental_alwaysListed: true`（在 `deferBridgeTools` 模式下常驻工具列表），并新增 `action: "search" | "read" | "topics"` 与 `tier` / `recordKind` / `topic` / `tag` / `withinFuzzyId` / `expandFuzzy` 过滤（携带记忆级过滤条件时自动跳过 CodeGraph 噪声；`action="read"` 会记录阅读遥测并触发自动层级晋升）；
      - `evolve_record` 新增 `action: "record" | "feedback" | "consolidate" | "reclassify" | "set_tier"`，支持写前 `classifyMemoryDynamic` 自动分类、写入后轻量 `maybeAutoConsolidate`、正向/负向成效反馈及跨层晋升/血缘记录；
      - `evolve_code` 新增 `action: "overview"` 暴露宿主机 `CodeGraph.getOverview()` 架构枢纽摘要，多仓场景支持多成员合并聚合；
      - CLI 新增 `bb evolve topics <projectKey>`、`bb evolve consolidate <projectKey>` 与增强版 `bb evolve recall`（支持 `--tier` / `--topic` / `--fuzzy`）。

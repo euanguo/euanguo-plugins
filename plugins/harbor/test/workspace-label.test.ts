@@ -63,12 +63,13 @@ function thread(environment: FixtureEnvironment | null): PluginSidebarThread {
             isWorktree: null,
             ...environment,
           },
-    host: { id: "host_fixture", name: "Fixture host" },
+    host: { id: "host_fixture", name: "Fixture host", experimental_icon: "Monitor" },
     createdAt: 0,
     updatedAt: 0,
     lastReadAt: null,
     latestAttentionAt: 0,
     experimental_statusChangedAt: 0,
+    experimental_workEnvironmentIds: [],
   };
 }
 

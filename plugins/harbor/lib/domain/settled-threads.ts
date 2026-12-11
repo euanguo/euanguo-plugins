@@ -91,6 +91,7 @@ export function toSidebarThread(row: SettledThreadRow): PluginSidebarThread {
     lastReadAt: row.lastReadAt,
     latestAttentionAt: row.latestAttentionAt,
     experimental_statusChangedAt: row.updatedAt,
+    experimental_workEnvironmentIds: [],
   };
 }
 

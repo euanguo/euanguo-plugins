@@ -176,6 +176,15 @@ describe("spawn-target server plugin", () => {
         onSpawn: (args) => spawnedCalls.push(args),
       }) as never,
     });
+    const registeredTools: Array<{ name: string; experimental_alwaysListed?: boolean }> = [];
+    const originalRegisterTool = bb.agents.registerTool.bind(bb.agents);
+    bb.agents.registerTool = ((def: Parameters<typeof bb.agents.registerTool>[0]) => {
+      registeredTools.push({
+        name: def.name,
+        experimental_alwaysListed: def.experimental_alwaysListed,
+      });
+      return originalRegisterTool(def);
+    }) as typeof bb.agents.registerTool;
     await plugin(bb);
 
     expect(harness.inspection.registrations.rpcMethods).toEqual(
@@ -192,6 +201,10 @@ describe("spawn-target server plugin", () => {
     expect(
       harness.inspection.registrations.agentTools.map((t) => t.name),
     ).toContain("spawn_configured_thread");
+    const spawnToolReg = registeredTools.find(
+      (t) => t.name === "spawn_configured_thread",
+    );
+    expect(spawnToolReg?.experimental_alwaysListed).toBe(true);
     expect(harness.inspection.registrations.cli?.name).toBe("spawn-target");
 
     const mentionProvider = harness.inspection.registrations.mentionProviders.find(

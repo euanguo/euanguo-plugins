@@ -159,6 +159,7 @@ function makeThread(
     lastReadAt: NOW,
     latestAttentionAt: 0,
     experimental_statusChangedAt: NOW - 1_000,
+    experimental_workEnvironmentIds: [],
     ...overrides,
   };
 }

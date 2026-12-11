@@ -297,7 +297,7 @@ describe("bb-plugin-default-full-access", () => {
     assert.equal(delayedTrack.userOptedOut, true);
   });
 
-  it("policy ignores existing threads, unsupported providers, and ceiling clamps", () => {
+  it("policy ignores existing threads, multi-thread follow-up composers, unsupported providers, and ceiling clamps", () => {
     const threadTrack = createComposerTrackState();
     assert.equal(
       evaluateNewThreadDefault({
@@ -310,6 +310,22 @@ describe("bb-plugin-default-full-access", () => {
         pluginEnabled: true,
         persistedAutoOptOut: false,
         track: threadTrack,
+      }).action,
+      "skip",
+    );
+
+    const followUpTrack = createComposerTrackState();
+    assert.equal(
+      evaluateNewThreadDefault({
+        scopeKind: "threads",
+        projectId: "proj_1",
+        providerId: "antigravity-pro",
+        permissionMode: "auto",
+        providersReady: true,
+        supportedModes: ["accept-edits", "auto", "full"],
+        pluginEnabled: true,
+        persistedAutoOptOut: false,
+        track: followUpTrack,
       }).action,
       "skip",
     );

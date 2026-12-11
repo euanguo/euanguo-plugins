@@ -13,6 +13,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { parse as parseYaml } from "yaml";
+import { registerEvolveToolsAndCli } from "../server/tools-and-cli.ts";
 import {
   createBbHiddenThreadLlmClient,
   deterministicSignalsFromTranscript,
@@ -486,5 +487,26 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     assert.equal(bundle.capabilities.knowledgeLint, true);
     assert.equal(bundle.capabilities.closeout, false);
     assert.equal(bundle.capabilities.workflowRuntime, false);
+  });
+
+  it("registers evolve_recall with experimental_alwaysListed: true for deferBridgeTools agents", () => {
+    const registered: Array<{ name: string; experimental_alwaysListed?: boolean }> = [];
+    const fakeBb = {
+      agents: {
+        registerTool(def: { name: string; experimental_alwaysListed?: boolean }) {
+          registered.push({
+            name: def.name,
+            experimental_alwaysListed: def.experimental_alwaysListed,
+          });
+        },
+      },
+      cli: {
+        register() {},
+      },
+    };
+    registerEvolveToolsAndCli(fakeBb as never, {} as never);
+    const recall = registered.find((tool) => tool.name === "evolve_recall");
+    assert.ok(recall);
+    assert.equal(recall.experimental_alwaysListed, true);
   });
 });

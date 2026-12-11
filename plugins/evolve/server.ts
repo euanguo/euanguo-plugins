@@ -61,13 +61,18 @@ export default function register(bb: BbPluginApi): void {
       };
     }
 
+    const env = ctx.environment;
+    const hostId = ctx.host?.id ?? null;
+    const environmentPath = env?.path ?? null;
+    const workspaceProvisionType = env?.workspaceProvisionType ?? null;
+
     const match = service.syncCache.lookupSync({
       bbProjectId: ctx.project.id,
       bbProjectName: ctx.project.name,
       bbProjectKind: ctx.project.kind,
-      workspaceProvisionType: ctx.environment.workspaceProvisionType,
+      workspaceProvisionType,
       gitRemoteUrl: ctx.project.gitRemoteUrl,
-      environmentPath: ctx.environment.path,
+      environmentPath,
     });
 
     const settings = service.getSettings();
@@ -77,27 +82,27 @@ export default function register(bb: BbPluginApi): void {
         bbProjectId: ctx.project.id,
         bbProjectName: ctx.project.name,
         bbProjectKind: ctx.project.kind,
-        workspaceProvisionType: ctx.environment.workspaceProvisionType,
+        workspaceProvisionType,
         bbProjectRemote: ctx.project.gitRemoteUrl,
-        environmentPath: ctx.environment.path,
+        environmentPath,
       }).projectKey;
 
-    const envAlias = ctx.environment.name?.trim() || null;
+    const envAlias = env?.name?.trim() || null;
     if (!service.isEffectiveProjectEnabled(candidateKey, settings)) {
-      if (!match.snapshot) {
+      if (!match.snapshot && env !== null && hostId !== null) {
         queueMicrotask(() => {
           void service
             .ensureProjectRegistered({
               bbProjectId: ctx.project.id,
               bbProjectName: ctx.project.name,
               bbProjectKind: ctx.project.kind,
-              workspaceProvisionType: ctx.environment.workspaceProvisionType,
+              workspaceProvisionType,
               bbProjectRemote: ctx.project.gitRemoteUrl,
-              environmentId: ctx.environment.id,
-              environmentPath: ctx.environment.path,
-              branchName: ctx.environment.branchName,
+              environmentId: env.id,
+              environmentPath,
+              branchName: env.branchName,
               worktreeAlias: envAlias,
-              hostId: ctx.host.id,
+              hostId,
             })
             .catch(() => {});
         });
@@ -115,8 +120,8 @@ export default function register(bb: BbPluginApi): void {
     const { instructions } = buildEvolveDynamicInstructions({
       snapshot: match.snapshot,
       projectName: ctx.project.name,
-      environmentPath: ctx.environment.path,
-      branchName: ctx.environment.branchName ?? match.worktree?.branch ?? null,
+      environmentPath,
+      branchName: env?.branchName ?? match.worktree?.branch ?? null,
       worktreeAlias: envAlias ?? match.worktree?.alias ?? null,
       budgetChars: settings.contextBudgetChars,
       maxMemories: settings.maxInjectedMemories,
@@ -129,16 +134,17 @@ export default function register(bb: BbPluginApi): void {
       queueMicrotask(() => {
         try {
           if (
+            env !== null &&
             match.worktree &&
             ((match.worktree.alias ?? null) !== envAlias ||
-              (ctx.environment.branchName &&
-                ctx.environment.branchName !== match.worktree.branch) ||
-              (!match.worktree.environmentId && ctx.environment.id))
+              (env.branchName &&
+                env.branchName !== match.worktree.branch) ||
+              (!match.worktree.environmentId && env.id))
           ) {
             const nextBranch =
-              ctx.environment.branchName ?? match.worktree.branch;
+              env.branchName ?? match.worktree.branch;
             const nextEnvId =
-              match.worktree.environmentId ?? ctx.environment.id;
+              match.worktree.environmentId ?? env.id;
             service.store.upsertWorktree({
               worktreeKey: match.worktree.worktreeKey,
               projectKey: match.worktree.projectKey,
@@ -160,15 +166,15 @@ export default function register(bb: BbPluginApi): void {
             threadId: ctx.thread.id,
             projectKey: matchedSnapshot.projectKey,
             worktreeKey: match.worktree?.worktreeKey ?? null,
-            worktreePath: ctx.environment.path,
-            branch: ctx.environment.branchName ?? match.worktree?.branch ?? null,
+            worktreePath: environmentPath,
+            branch: env?.branchName ?? match.worktree?.branch ?? null,
             lastInjectedChars: instructions.length,
           });
         } catch {
           // Ignore DB close on plugin unload
         }
       });
-    } else {
+    } else if (env !== null && hostId !== null) {
       // Cold-start background project registration for next turn / UI view.
       queueMicrotask(() => {
         void service
@@ -176,13 +182,13 @@ export default function register(bb: BbPluginApi): void {
             bbProjectId: ctx.project.id,
             bbProjectName: ctx.project.name,
             bbProjectKind: ctx.project.kind,
-            workspaceProvisionType: ctx.environment.workspaceProvisionType,
+            workspaceProvisionType,
             bbProjectRemote: ctx.project.gitRemoteUrl,
-            environmentId: ctx.environment.id,
-            environmentPath: ctx.environment.path,
-            branchName: ctx.environment.branchName,
+            environmentId: env.id,
+            environmentPath,
+            branchName: env.branchName,
             worktreeAlias: envAlias,
-            hostId: ctx.host.id,
+            hostId,
           })
           .catch(() => {});
       });

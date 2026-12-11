@@ -56,6 +56,7 @@ export function registerSpawnTargetAgentSurface(input: {
 
   bb.agents.registerTool({
     name: SPAWN_TARGET_TOOL_NAME,
+    experimental_alwaysListed: true,
     description:
       "Spawn a BB child thread under the current thread with explicit providerId, model, reasoningLevel, and serviceTier coordinates.",
     instructions:

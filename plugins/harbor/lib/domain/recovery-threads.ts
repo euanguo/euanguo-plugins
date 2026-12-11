@@ -84,12 +84,16 @@ export function toRecoveryThread(row: RecoveryThreadRow): PluginSidebarThread {
               row.environment.workspaceDisplayKind,
             ),
           },
-    host: row.host,
+    host:
+      row.host === null
+        ? null
+        : { ...row.host, experimental_icon: "Monitor" },
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     lastReadAt: row.lastReadAt,
     latestAttentionAt: row.latestAttentionAt,
     experimental_statusChangedAt: row.updatedAt,
+    experimental_workEnvironmentIds: [],
   };
 }
 

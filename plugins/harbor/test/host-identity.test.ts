@@ -50,6 +50,7 @@ function thread(
     lastReadAt: null,
     latestAttentionAt: 0,
     experimental_statusChangedAt: 0,
+    experimental_workEnvironmentIds: [],
     ...overrides,
   };
 }
@@ -90,11 +91,11 @@ describe("host identity & conflict detection", () => {
       },
     };
     const threads = [
-      thread("t1", { host: { id: "host_laptop", name: "laptop" } }),
-      thread("t2", { host: { id: "host_laptop", name: "laptop" } }),
-      thread("t3", { host: { id: "host_cloud", name: "cloud-vm" } }),
-      thread("t4", { host: { id: "host_cloud", name: "cloud-vm" } }),
-      thread("t5", { host: { id: "host_cloud", name: "cloud-vm" } }),
+      thread("t1", { host: { id: "host_laptop", name: "laptop", experimental_icon: "Laptop" } }),
+      thread("t2", { host: { id: "host_laptop", name: "laptop", experimental_icon: "Laptop" } }),
+      thread("t3", { host: { id: "host_cloud", name: "cloud-vm", experimental_icon: "Cloud" } }),
+      thread("t4", { host: { id: "host_cloud", name: "cloud-vm", experimental_icon: "Cloud" } }),
+      thread("t5", { host: { id: "host_cloud", name: "cloud-vm", experimental_icon: "Cloud" } }),
     ];
 
     const fromServer = inferPrimaryHostId({
