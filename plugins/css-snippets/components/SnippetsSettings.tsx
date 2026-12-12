@@ -63,7 +63,7 @@ const EXAMPLE_SNIPPET = {
   align-items: stretch !important;
 }
 [data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message > div > div:first-child {
-  background: color-mix(in oklab, var(--primary) 16%, transparent) !important;
+  background: color-mix(in oklab, var(--primary) 12%, transparent) !important;
   border: none !important;
   box-shadow: none !important;
 }
