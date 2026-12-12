@@ -49,18 +49,23 @@ import type { cssSnippetsRpcContract } from "../server/contract.ts";
 type SaveStatus = "loading" | "idle" | "saving" | "saved" | "error";
 
 const EXAMPLE_SNIPPET = {
-  name: "用户消息与 AI 同宽",
-  css: `/* 让用户消息和 AI 回复同宽、同左边缘 */
-[data-message-column]:not([data-message-column="assistant"]) > .group\\/message {
+  name: "用户消息：全宽 + 主题色块",
+  css: `/* 用户消息与 AI 同宽；滚动时用大面积主题色块一眼区分 */
+[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message {
   margin-left: 0 !important;
   width: 100% !important;
   max-width: 100% !important;
   align-items: stretch !important;
 }
-[data-message-column]:not([data-message-column="assistant"]) > .group\\/message > div {
+[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message > div {
   width: 100% !important;
   max-width: 100% !important;
   align-items: stretch !important;
+}
+[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message > div > div:first-child {
+  background: color-mix(in oklab, var(--primary) 16%, transparent) !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 `,
 };
