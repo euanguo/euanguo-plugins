@@ -1,0 +1,19 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "collapsible",
+    "dialog",
+    "icon",
+    "input",
+    "label",
+    "separator",
+    "slider",
+    "switch",
+    "tabs",
+    "textarea",
+    "tooltip"
+  ]
+}

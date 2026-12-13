@@ -1,0 +1,107 @@
+{
+  "name": "bb-plugin-atmosphere",
+  "version": "0.2.0",
+  "description": "Unified Theme Hub, T3/GitHub/BB marketplace browser, and opt-in visual FX compositor runtime for BB.",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "theme",
+    "atmosphere",
+    "fx",
+    "particles",
+    "shader",
+    "t3-themes"
+  ],
+  "license": "MIT",
+  "author": "euanguo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "labs/atmosphere"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/labs/atmosphere#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.16",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252"
+  },
+  "bb": {
+    "name": "Atmosphere",
+    "description": "Theme-agnostic visual atmosphere and FX runtime for BB: declarative scene packs, T3 Code theme import, GLSL/SVG/texture backdrops, frosted glass, Agent-reactive frame feedback, and generic composer particle/micro-scene FX.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "themes-and-appearance"
+  },
+  "files": [
+    "dist/",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "docs/",
+    "lib/",
+    "server/",
+    "test/",
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@csstools/css-parser-algorithms": "4.0.3",
+    "@csstools/css-tokenizer": "4.0.3",
+    "@radix-ui/react-collapsible": "^1.1.4",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-separator": "^1.1.3",
+    "@radix-ui/react-slider": "^1.3.5",
+    "@radix-ui/react-slot": "^1.3.3",
+    "@radix-ui/react-switch": "^1.1.4",
+    "@radix-ui/react-tabs": "^1.1.12",
+    "culori": "^4.0.2",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-dialog": "^1.1.14",
+    "@radix-ui/react-tooltip": "^1.2.7",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/culori": "^4.0.1",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "dependency-cruiser": "^17.3.1",
+    "knip": "^5.66.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^3.3.1",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "build": "bb plugin build .",
+    "dev": "bb plugin dev .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "lint:boundaries": "depcruise --config .dependency-cruiser.cjs app.tsx server.ts lib server components",
+    "lint:knip": "knip --config knip.json",
+    "lint:licenses": "node scripts/check-licenses.mjs",
+    "check:ui": "node ../../scripts/sync-bb-ui.mjs --check",
+    "check:sanitize": "cd ../.. && node scripts/check-sanitization.mjs",
+    "check": "npm run typecheck && npm run test && npm run lint:boundaries && npm run lint:knip && npm run lint:licenses && npm run build",
+    "check:all": "npm run check && npm run check:ui && npm run check:sanitize"
+  }
+}

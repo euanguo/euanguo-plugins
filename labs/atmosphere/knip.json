@@ -1,0 +1,43 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "app.tsx",
+    "server.ts",
+    "scripts/*.mjs",
+    "test/*.test.ts"
+  ],
+  "project": [
+    "lib/**/*.ts",
+    "server/**/*.ts",
+    "components/**/*.tsx",
+    "scripts/**/*.mjs",
+    "test/**/*.ts"
+  ],
+  "ignoreBinaries": [
+    "bb"
+  ],
+  "ignoreDependencies": [
+    "@radix-ui/react-collapsible",
+    "@radix-ui/react-dialog",
+    "@radix-ui/react-label",
+    "@radix-ui/react-separator",
+    "@radix-ui/react-slider",
+    "@radix-ui/react-slot",
+    "@radix-ui/react-switch",
+    "@radix-ui/react-tabs",
+    "@radix-ui/react-tooltip",
+    "class-variance-authority",
+    "clsx",
+    "tailwind-merge"
+  ],
+  "rules": {
+    "unresolved": "error",
+    "unlisted": "error",
+    "binaries": "error",
+    "files": "warn",
+    "exports": "warn",
+    "types": "warn",
+    "dependencies": "warn",
+    "devDependencies": "warn"
+  }
+}

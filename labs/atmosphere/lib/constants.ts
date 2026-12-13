@@ -1,0 +1,13 @@
+export const ATMOSPHERE_PLUGIN_ID = "atmosphere";
+export const ATMOSPHERE_CONFIG_CHANNEL = "atmosphere:config";
+export const ATMOSPHERE_LOCAL_STORAGE_KEY = "bb.plugin.atmosphere.config.v1";
+export const ATMOSPHERE_STATE_EVENT = "bb-atmosphere-config-changed";
+export const ATMOSPHERE_AGENT_EVENT = "bb-atmosphere-agent-changed";
+export const ATMOSPHERE_MANAGED_THEME_ID = "Atmosphere-Pack";
+export const ATMOSPHERE_SHARE_PREFIX = "atmosphere-pack-v1:";
+export const HOST_THEME_STYLE_ID = "bb-app-theme";
+export const MAX_SAVED_PACKS = 40;
+export const MAX_PACK_BYTES = 256 * 1024;
+export const MAX_GLSL_BYTES = 32 * 1024;
+export const MAX_TRANSLATED_CSS_BYTES = 160 * 1024;
+export const MAX_FRAME_DT_SECONDS = 0.05;

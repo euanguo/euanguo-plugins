@@ -1,0 +1,78 @@
+schema_version: 2
+project: atmosphere
+mode: greenfield
+archetype: multi-archetype
+secondary_archetypes: [interactive-app, cli-sdk-service]
+lifecycle_mode: standard
+primary_platform: web-app
+secondary_platforms: [mobile-app]
+spec_dir: plugins/atmosphere/docs/z2o
+research_dir: .local-research/z2o/atmosphere
+updated_at: "2026-12-08T01:24:00Z"
+
+gates:
+  G1_constitution:
+    skill: z2o-constitution
+    status: passed
+    artifact: plugins/atmosphere/docs/z2o/CONSTITUTION.md
+    signed_off_by: human
+    signed_off_at: "2026-12-07T14:25:29Z"
+    waiver_reason: null
+    waiver_expires: null
+  G2_design_lock:
+    skill: z2o-design-lock
+    status: passed
+    artifact: plugins/atmosphere/docs/z2o/DESIGN.md
+    sandbox_artifact: .local-research/z2o/atmosphere/sandbox-comparison.html
+    signed_off_by: human
+    signed_off_at: "2026-12-07T14:30:46Z"
+    waiver_reason: null
+  G3_arch_guardrails:
+    skill: z2o-arch-guardrails
+    status: passed
+    artifact: plugins/atmosphere/docs/z2o/ARCHITECTURE.md
+    guardrails_proven: true
+    invariants_contract_signed: true
+    signed_off_by: human
+    signed_off_at: "2026-12-07T15:35:20Z"
+    waiver_reason: null
+  G4_slice_delivery:
+    skill: z2o-slice-delivery
+    status: passed
+    living_specs_dir: plugins/atmosphere/docs/z2o/specs
+    completed_slices:
+      - pack-protocol-and-t3-import
+      - backdrop-frost-and-frame
+      - universal-ingestion-and-composer-particles
+  G5_verify_compound:
+    skill: z2o-verify-compound
+    status: passed
+    artifact: plugins/atmosphere/docs/z2o/VERIFICATION.md
+    encoded_rules:
+      - veil-single-layer-sidebar-frost
+      - veil-mobile-composer-rim-guard
+      - pack-url-traversal-and-ssrf-guard
+      - composer-particles-single-input-guard
+    carriers:
+      bb_web_desktop:
+        verdict: passed
+        build_mode: release-artifact
+        runtime_launched: true
+        dimensions:
+          wiring_reachability: verified
+          steady_state_and_craft: verified
+          lifecycle_resilience: verified
+          security_and_isolation: verified
+          fault_concurrency_upgrade: verified
+          release_parity_artifact: verified
+      bb_mobile_coarse:
+        verdict: passed
+        build_mode: release-artifact
+        runtime_launched: true
+        dimensions:
+          wiring_reachability: verified
+          steady_state_and_craft: verified
+          lifecycle_resilience: verified
+          security_and_isolation: verified
+          fault_concurrency_upgrade: verified
+          release_parity_artifact: verified
