@@ -42,4 +42,4 @@ jobs:
           grep ' gitleaks_8.30.1_linux_x64.tar.gz$' gitleaks_8.30.1_checksums.txt | sha256sum --check --strict
           tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
       - name: Scan git history without printing secret values
-        run: '"${{ runner.temp }}/gitleaks" git --redact --no-banner --log-opts="--all" .'
+        run: '"${{ runner.temp }}/gitleaks" git --config .gitleaks.toml --redact --verbose --no-banner --log-opts="--all" .'

@@ -1,0 +1,11 @@
+title = "euanguo-plugins gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Verified synthetic test fixture tokens used exclusively to assert secret-rejection guards"
+regexes = [
+  '''sk-live-secret1234567890abcdef1234567890''', # sanitization-ignore-line
+  '''sk-1234567890abcdef1234567890abcdef''', # sanitization-ignore-line
+]
