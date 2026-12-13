@@ -1,0 +1,95 @@
+{
+  "name": "bb-plugin-inline-mentions",
+  "version": "0.1.0",
+  "description": "Style @mentions and /skills like ChatGPT: borderless inline text, type-aware colors, and matching icons across chat and composer.",
+  "license": "MIT",
+  "author": "euanguo",
+  "type": "module",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "mentions",
+    "pills",
+    "icons",
+    "inline",
+    "chatgpt",
+    "appearance"
+  ],
+  "engines": {
+    "node": ">=22",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252 <0.7"
+  },
+  "bb": {
+    "name": "Inline Mentions",
+    "description": "Style @mentions and /skills like ChatGPT: borderless inline text, type-aware colors, and matching icons across chat and composer.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "themes-and-appearance",
+    "secondaryCategories": [
+      "thread-content"
+    ]
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.css",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "lib/",
+    "server/",
+    "test/",
+    "docs/",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE",
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json"
+  ],
+  "dependencies": {
+    "@radix-ui/react-label": "^2.1.7",
+    "@radix-ui/react-separator": "^1.1.7",
+    "@radix-ui/react-slot": "^1.2.3",
+    "@radix-ui/react-tabs": "^1.1.12",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jsdom": "^26.1.0",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "plugins/inline-mentions"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/inline-mentions#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  }
+}

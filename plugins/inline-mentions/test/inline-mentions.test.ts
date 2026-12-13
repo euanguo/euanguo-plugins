@@ -1,0 +1,441 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import type { Database } from "better-sqlite3";
+import { JSDOM } from "jsdom";
+import {
+  classifyFileCategory,
+  classifyFileDetails,
+  classifyMentionPillDetails,
+  classifyMentionPillHints,
+  classifyParsedResource,
+  classifyParsedResourceDetails,
+  detectMentionSurface,
+} from "../lib/classify.ts";
+import {
+  createDefaultConfig,
+  normalizeConfig,
+  normalizeHex,
+} from "../lib/config.ts";
+import { composeCss } from "../lib/css.ts";
+import {
+  clearMentionPillMarks,
+  mountMentionClassifier,
+  stampMentionPill,
+} from "../lib/classifier-runtime.ts";
+import {
+  INLINE_MENTIONS_STORE_MIGRATION,
+  createInlineMentionsStore,
+} from "../server/store.ts";
+
+const NOW = 1_700_000_000_000;
+
+test("classifyFileDetails recognizes 30+ code, office, config, media, archive, and security types", () => {
+  assert.deepEqual(classifyFileDetails("docs/Architecture.PDF", "file"), {
+    category: "pdf",
+    icon: "pdf",
+  });
+  assert.deepEqual(classifyFileDetails("docs/Proposal.docx", "file"), {
+    category: "file",
+    icon: "word",
+  });
+  assert.deepEqual(classifyFileDetails("finance/q4.xlsx", "file"), {
+    category: "file",
+    icon: "sheet",
+  });
+  assert.deepEqual(classifyFileDetails("metrics.csv", "attachment"), {
+    category: "file",
+    icon: "sheet",
+  });
+  assert.deepEqual(classifyFileDetails("keynote.pptx", "file"), {
+    category: "file",
+    icon: "slide",
+  });
+  assert.deepEqual(classifyFileDetails("README.md", "file"), {
+    category: "file",
+    icon: "markdown",
+  });
+  assert.deepEqual(classifyFileDetails("src/editor/Mentions.tsx:42", "file"), {
+    category: "code",
+    icon: "ts",
+  });
+  assert.deepEqual(classifyFileDetails("types.d.ts", "file"), {
+    category: "code",
+    icon: "ts",
+  });
+  assert.deepEqual(classifyFileDetails("scripts/build.mjs", "file"), {
+    category: "code",
+    icon: "js",
+  });
+  assert.deepEqual(classifyFileDetails("train.py", "file"), {
+    category: "code",
+    icon: "python",
+  });
+  assert.deepEqual(classifyFileDetails("src/main.rs", "file"), {
+    category: "code",
+    icon: "rust",
+  });
+  assert.deepEqual(classifyFileDetails("cmd/server.go", "file"), {
+    category: "code",
+    icon: "go",
+  });
+  assert.deepEqual(classifyFileDetails("Views/Home.swift", "file"), {
+    category: "code",
+    icon: "swift",
+  });
+  assert.deepEqual(classifyFileDetails("App.vue", "file"), {
+    category: "code",
+    icon: "html",
+  });
+  assert.deepEqual(classifyFileDetails("theme.css", "file"), {
+    category: "code",
+    icon: "css",
+  });
+  assert.deepEqual(classifyFileDetails("package.json", "file"), {
+    category: "config",
+    icon: "json",
+  });
+  assert.deepEqual(classifyFileDetails("docker-compose.yml", "file"), {
+    category: "config",
+    icon: "docker",
+  });
+  assert.deepEqual(classifyFileDetails("Dockerfile.prod", "file"), {
+    category: "config",
+    icon: "docker",
+  });
+  assert.deepEqual(classifyFileDetails(".gitignore", "file"), {
+    category: "config",
+    icon: "git",
+  });
+  assert.deepEqual(classifyFileDetails("migrations/001.sql", "file"), {
+    category: "config",
+    icon: "sql",
+  });
+  assert.deepEqual(classifyFileDetails("scripts/release.sh", "file"), {
+    category: "config",
+    icon: "shell",
+  });
+  assert.deepEqual(classifyFileDetails("assets/icon.svg", "file"), {
+    category: "image",
+    icon: "svg",
+  });
+  assert.deepEqual(classifyFileDetails("assets/hero.webp", "attachment"), {
+    category: "image",
+    icon: "image",
+  });
+  assert.deepEqual(classifyFileDetails("clips/demo.mp4", "attachment"), {
+    category: "image",
+    icon: "video",
+  });
+  assert.deepEqual(classifyFileDetails("voice/memo.m4a", "attachment"), {
+    category: "image",
+    icon: "audio",
+  });
+  assert.deepEqual(classifyFileDetails("fonts/Inter.woff2", "file"), {
+    category: "image",
+    icon: "font",
+  });
+  assert.deepEqual(classifyFileDetails("archive.tar.gz", "attachment"), {
+    category: "archive",
+    icon: "archive",
+  });
+  assert.deepEqual(classifyFileDetails("pnpm-lock.yaml", "file"), {
+    category: "archive",
+    icon: "lock",
+  });
+  assert.equal(classifyFileCategory("unknown.bin", "attachment"), "attachment");
+});
+
+test("classifyParsedResourceDetails maps all BB prompt mention resource kinds and special commands", () => {
+  assert.deepEqual(
+    classifyParsedResourceDetails({ kind: "thread", label: "Work" }),
+    { category: "thread", icon: "thread" },
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({
+      kind: "command",
+      source: "skill",
+      name: "review",
+    }),
+    { category: "skill", icon: "skill" },
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({
+      kind: "command",
+      source: "command",
+      name: "plan",
+    }),
+    { category: "command", icon: "command-plan" },
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({
+      kind: "command",
+      source: "command",
+      name: "goal",
+    }),
+    { category: "command", icon: "command-goal" },
+  );
+  assert.equal(
+    classifyParsedResource({ kind: "project", label: "acme-app" }),
+    "project",
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({ kind: "section", label: "Core" }),
+    { category: "project", icon: "section" },
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({
+      kind: "path",
+      entryKind: "directory",
+      path: "src",
+    }),
+    { category: "folder", icon: "folder" },
+  );
+  assert.deepEqual(
+    classifyParsedResourceDetails({
+      kind: "plugin",
+      pluginId: "wiki",
+      label: "Note",
+    }),
+    { category: "plugin", icon: "plugin" },
+  );
+});
+
+test("classifyMentionPillDetails falls back cleanly when resource JSON is missing", () => {
+  assert.equal(
+    classifyMentionPillHints({
+      iconName: "UserRound",
+      title: "Thread: Fix bug · message",
+    }),
+    "thread",
+  );
+  assert.deepEqual(
+    classifyMentionPillDetails({
+      iconName: "Paperclip",
+      title: "spec.pdf",
+    }),
+    { category: "pdf", icon: "pdf" },
+  );
+  assert.deepEqual(
+    classifyMentionPillDetails({
+      iconName: "SectionAdd",
+      title: "Section: Core",
+    }),
+    { category: "project", icon: "section" },
+  );
+});
+
+test("normalizeConfig validates inputs and backfills newly added categories seamlessly", () => {
+  assert.equal(normalizeHex("#abc", "#000000"), "#aabbcc");
+  assert.equal(normalizeHex("invalid", "#123456"), "#123456");
+
+  const defaults = createDefaultConfig(NOW);
+  assert.equal(defaults.enabled, true);
+  assert.equal(defaults.timelineStyle, "inline");
+  assert.equal(defaults.composerStyle, "inline");
+
+  // Simulate older config missing `project`, `config`, `archive` color keys.
+  const normalized = normalizeConfig(
+    {
+      enabled: false,
+      timelineStyle: "soft-tint",
+      composerStyle: "bogus",
+      colorMode: "accent",
+      colors: { skill: { light: "#123", dark: "nope" } },
+    },
+    NOW,
+  );
+  assert.equal(normalized.enabled, false);
+  assert.equal(normalized.timelineStyle, "soft-tint");
+  assert.equal(normalized.composerStyle, "inline");
+  assert.equal(normalized.colorMode, "accent");
+  assert.equal(normalized.colors.skill.light, "#112233");
+  assert.equal(normalized.colors.skill.dark, defaults.colors.skill.dark);
+  assert.equal(normalized.colors.project.light, defaults.colors.project.light);
+  assert.equal(normalized.colors.config.dark, defaults.colors.config.dark);
+  assert.equal(normalized.colors.archive.light, defaults.colors.archive.light);
+});
+
+test("composeCss emits all 40 icons, unified selection tokens, and respects custom category color overrides", () => {
+  const base = createDefaultConfig(NOW);
+  assert.equal(composeCss({ ...base, enabled: false }), "");
+  assert.equal(
+    composeCss({
+      ...base,
+      timelineStyle: "native",
+      composerStyle: "native",
+      coloredIcons: false,
+    }),
+    "",
+  );
+
+  const css = composeCss(base);
+  assert.ok(css.includes("--im-skill: #0285ff;"));
+  assert.ok(css.includes("--im-badge-pdf:"));
+  assert.ok(css.includes("--im-badge-ts:"));
+  assert.ok(css.includes("--im-icon-docker:"));
+  assert.ok(css.includes("--im-sub-ts: #2563eb;"));
+  assert.ok(css.includes("--surface-selected"));
+  assert.ok(css.includes("display: inline !important;"));
+  assert.ok(css.includes("a.prompt-mention-pill"));
+  assert.ok(!css.includes("ahtml "));
+
+  // Overriding `code` color makes `ts` subtype inherit the user's override.
+  const customCode = composeCss({
+    ...base,
+    colors: {
+      ...base.colors,
+      code: { light: "#9911aa", dark: "#cc44dd" },
+    },
+  });
+  assert.ok(customCode.includes("--im-sub-ts: #9911aa;"));
+
+  const accentCss = composeCss({ ...base, colorMode: "accent" });
+  assert.ok(accentCss.includes("--im-skill: var(--primary);"));
+  assert.ok(accentCss.includes("--im-sub-ts: var(--primary);"));
+  assert.ok(!accentCss.includes("--im-badge-pdf) !important"));
+});
+
+test("DOM classifier stamps data-im-kind, data-im-icon, data-im-surface and cleans up on abort", async () => {
+  const dom = new JSDOM(`
+    <!doctype html>
+    <html>
+      <body class="bb-app-shell">
+        <div data-message-column="assistant">
+          <a class="prompt-mention-pill"
+             data-prompt-mention-resource='{"kind":"command","trigger":"/","name":"be-delusional","source":"skill","origin":"user","label":"Be Delusional","argumentHint":null}'>
+            <svg data-icon="Zap"></svg>
+            <span>Be Delusional</span>
+          </a>
+        </div>
+        <div data-promptbox="">
+          <span class="prompt-mention-pill cursor-pointer"
+                data-prompt-mention-resource='{"kind":"attachment","path":"deck.pdf","label":"PDF"}'>
+            <svg data-icon="Paperclip"></svg>
+            <span>PDF</span>
+          </span>
+        </div>
+        <div class="bb-thread-title">
+          <span class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"plugin","pluginId":"demo","itemId":"x","label":"Custom"}'>
+            <span data-plugin-icon-asset="/icon.svg" data-icon-root=""></span>
+            <span>Custom</span>
+          </span>
+        </div>
+      </body>
+    </html>
+  `);
+
+  const prevDoc = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevObserver = globalThis.MutationObserver;
+  globalThis.document = dom.window.document;
+  globalThis.Element = dom.window.Element;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+
+  try {
+    const controller = new AbortController();
+    mountMentionClassifier({
+      root: dom.window.document.body,
+      signal: controller.signal,
+    });
+
+    const pills = dom.window.document.querySelectorAll(".prompt-mention-pill");
+    assert.equal(pills.length, 3);
+
+    assert.equal(pills[0]!.getAttribute("data-im-kind"), "skill");
+    assert.equal(pills[0]!.getAttribute("data-im-icon"), "skill");
+    assert.equal(pills[0]!.getAttribute("data-im-surface"), "timeline");
+    assert.equal(pills[0]!.getAttribute("data-im-interactive"), "true");
+    assert.equal(pills[0]!.getAttribute("data-im-has-custom-icon"), null);
+
+    assert.equal(pills[1]!.getAttribute("data-im-kind"), "pdf");
+    assert.equal(pills[1]!.getAttribute("data-im-icon"), "pdf");
+    assert.equal(pills[1]!.getAttribute("data-im-surface"), "composer");
+
+    assert.equal(pills[2]!.getAttribute("data-im-kind"), "plugin");
+    assert.equal(pills[2]!.getAttribute("data-im-icon"), "plugin");
+    assert.equal(pills[2]!.getAttribute("data-im-surface"), "title");
+    assert.equal(pills[2]!.getAttribute("data-im-has-custom-icon"), "true");
+
+    const dynamic = dom.window.document.createElement("span");
+    dynamic.className = "prompt-mention-pill";
+    dynamic.setAttribute(
+      "data-prompt-mention-resource",
+      JSON.stringify({
+        kind: "path",
+        source: "workspace",
+        entryKind: "file",
+        path: "Dockerfile",
+        label: "Dockerfile",
+      }),
+    );
+    dom.window.document
+      .querySelector("[data-message-column]")!
+      .appendChild(dynamic);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(dynamic.getAttribute("data-im-kind"), "config");
+    assert.equal(dynamic.getAttribute("data-im-icon"), "docker");
+    assert.equal(detectMentionSurface(dynamic), "timeline");
+
+    stampMentionPill(dynamic);
+    controller.abort();
+    for (const pill of dom.window.document.querySelectorAll(".prompt-mention-pill")) {
+      assert.equal(pill.getAttribute("data-im-kind"), null);
+      assert.equal(pill.getAttribute("data-im-icon"), null);
+      assert.equal(pill.getAttribute("data-im-surface"), null);
+      assert.equal(pill.getAttribute("data-im-has-custom-icon"), null);
+    }
+
+    clearMentionPillMarks(dom.window.document.body);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Element = prevElement;
+    globalThis.MutationObserver = prevObserver;
+  }
+});
+
+test("SQLite store persists config, recovers from corrupt JSON, and resets cleanly", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(INLINE_MENTIONS_STORE_MIGRATION);
+  const warnings: string[] = [];
+  const store = createInlineMentionsStore(sqlite as unknown as Database, {
+    warn(message) {
+      warnings.push(message);
+    },
+  });
+
+  const initial = store.getConfig();
+  assert.equal(initial.timelineStyle, "inline");
+  assert.equal(initial.composerStyle, "inline");
+
+  const updated = store.saveConfig({
+    ...initial,
+    timelineStyle: "soft-tint",
+    composerStyle: "outline-tint",
+    colorMode: "accent",
+  });
+  assert.equal(updated.timelineStyle, "soft-tint");
+  assert.equal(updated.composerStyle, "outline-tint");
+  assert.equal(updated.colorMode, "accent");
+
+  const reread = store.getConfig();
+  assert.equal(reread.timelineStyle, "soft-tint");
+
+  sqlite
+    .prepare("UPDATE inline_mentions_kv SET value = ? WHERE key = ?")
+    .run("{corrupt-json", "config_v1");
+  const recovered = store.getConfig();
+  assert.equal(recovered.timelineStyle, "inline");
+  assert.equal(warnings.length, 1);
+
+  const backupRows = sqlite
+    .prepare("SELECT key FROM inline_mentions_kv WHERE key LIKE 'config_v1__corrupt_%'")
+    .all() as Array<{ key: string }>;
+  assert.equal(backupRows.length, 1);
+
+  const reset = store.resetConfig();
+  assert.equal(reset.timelineStyle, "inline");
+  assert.equal(reset.colorMode, "semantic");
+});

@@ -1,0 +1,15 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "icon",
+    "input",
+    "label",
+    "separator",
+    "settings-section",
+    "switch",
+    "tabs"
+  ]
+}
