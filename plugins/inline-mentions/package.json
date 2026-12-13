@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-inline-mentions",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Style @mentions and /skills like ChatGPT: borderless inline text, type-aware colors, and matching icons across chat and composer.",
   "license": "MIT",
   "author": "euanguo",
