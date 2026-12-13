@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSwarmBoard } from "../swarm-board.ts";
-import { swarmMentionPattern } from "../swarm-contract.ts";
+import { readSwarmBoard } from "../lib/swarm-board.ts";
+import { swarmMentionPattern } from "../lib/swarm-contract.ts";
 
 const VALID_ID = "1665e07b-1a7f-4ab3-a2df-52beefe0097f";
 

@@ -31,7 +31,7 @@ import type {
   MilestoneEntry,
   ThreadBadgeSummary,
   ThreadTelemetrySnapshot,
-} from "./telemetry-contract.ts";
+} from "../lib/telemetry-contract.ts";
 import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
@@ -43,8 +43,8 @@ import {
   formatCacheRate,
   formatCompactNumber,
   formatShortModelName,
-} from "./telemetry-format.ts";
-import { ANTIGRAVITY_PROVIDER_ID } from "./thread-error-status.ts";
+} from "../lib/telemetry-format.ts";
+import { ANTIGRAVITY_PROVIDER_ID } from "../lib/thread-error-status.ts";
 import {
   openArtifactsTab,
   useAntigravityBadgeBatch,

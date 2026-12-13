@@ -28,7 +28,7 @@ export const swarmMessageSchema = z
 
 export type SwarmMessage = z.infer<typeof swarmMessageSchema>;
 
-export { swarmMentionPattern } from "./ui-rpc-contracts.ts";
+export { swarmMentionPattern } from "../components/ui-rpc-contracts.ts";
 
 export const swarmPlanThreadSchema = z
   .object({

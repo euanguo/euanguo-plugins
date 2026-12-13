@@ -11,7 +11,7 @@ import {
   providerInstallationStatusSchema,
 } from '@get-bb/plugin-sdk/provider-bridge';
 import { findEmptyLocalImageError } from '../host.ts';
-import { BB_SUBAGENT_DELEGATION_INSTRUCTIONS } from '../subagents.ts';
+import { BB_SUBAGENT_DELEGATION_INSTRUCTIONS } from '../lib/subagents.ts';
 import { sessionParams, setupFakeAgy, withHost } from './host-bridge-fixture.mjs';
 
 const recorder = fileURLToPath(new URL('./fake-acp-recorder.mjs', import.meta.url));

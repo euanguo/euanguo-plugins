@@ -1,5 +1,5 @@
 import type { PluginRpcContract, StandardSchemaV1 } from "@get-bb/plugin-sdk";
-import type { SwarmBoardSnapshot } from "./swarm-contract.ts";
+import type { SwarmBoardSnapshot } from "../lib/swarm-contract.ts";
 import type {
   ArtifactPreviewResult,
   NativeSubagentEntry,
@@ -8,7 +8,7 @@ import type {
   ThreadBadgeSummary,
   ThreadPlanSnapshot,
   ThreadTelemetrySnapshot,
-} from "./telemetry-contract.ts";
+} from "../lib/telemetry-contract.ts";
 
 function clientSchema<T>(
   validate: (value: unknown) => { readonly value: T } | { readonly issues: readonly { readonly message: string }[] },

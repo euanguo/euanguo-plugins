@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAntigravityPluginSkillRoots } from '../native-roots.ts';
+import { resolveAntigravityPluginSkillRoots } from '../lib/native-roots.ts';
 
 test('discovers enabled user and ancestor workspace plugin skill roots and skips disabled ones', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'agy-native-roots-'));

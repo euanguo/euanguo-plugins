@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../server.ts';
-import { mapPromptMode } from '../prompt-mode.ts';
+import { mapPromptMode } from '../lib/prompt-mode.ts';
 
 test('enable setting adds and removes the provider without reload', async () => {
   let change;

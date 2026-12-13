@@ -34,7 +34,7 @@ import type {
   ArtifactEntry,
   ArtifactPreviewResult,
   telemetryRpcContract,
-} from "./telemetry-contract.ts";
+} from "../lib/telemetry-contract.ts";
 import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
@@ -45,7 +45,7 @@ import {
   formatCompactNumber,
   formatRelativeAge,
   formatShortModelName,
-} from "./telemetry-format.ts";
+} from "../lib/telemetry-format.ts";
 import {
   ARTIFACTS_TAB_REF,
   type ArtifactsTabSection,

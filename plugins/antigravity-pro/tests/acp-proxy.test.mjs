@@ -21,8 +21,8 @@ import {
   repointBridgeMcpServers,
   touchProxyHostCopy,
   withSystemPrompt,
-} from '../acp-proxy.ts';
-import { resolveAntigravityLaunchSpec } from '../cli.ts';
+} from '../lib/acp-proxy.ts';
+import { resolveAntigravityLaunchSpec } from '../lib/cli.ts';
 import { sessionParams, setupFakeAgy, withHost } from './host-bridge-fixture.mjs';
 
 const BLOCK = '<system_instructions>\nUse bb rules.\n</system_instructions>';
@@ -331,7 +331,7 @@ test('reports a chat reply to /compact as a failed compaction, and leaves real c
 });
 
 test('prunes only old instructions for deleted conversations in the current profile', async () => {
-  const { pruneInstructionStore } = await import('../acp-proxy.ts');
+  const { pruneInstructionStore } = await import('../lib/acp-proxy.ts');
   const { mkdirSync, utimesSync, writeFileSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'agy-proxy-prune-'));
   const store = join(root, 'store');
@@ -420,7 +420,7 @@ test('propagates deterministic thread id env identically on thread/resume and tu
 });
 
 test('prunes orphaned pending instruction files older than one hour and skips staging when proxy is disabled', async () => {
-  const { pruneInstructionStore } = await import('../acp-proxy.ts');
+  const { pruneInstructionStore } = await import('../lib/acp-proxy.ts');
   const { utimesSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'agy-proxy-pending-prune-'));
   const store = join(root, 'store');

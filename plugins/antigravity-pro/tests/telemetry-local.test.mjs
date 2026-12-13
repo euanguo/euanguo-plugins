@@ -7,8 +7,8 @@ import {
   clearTelemetryLocalCache,
   readThreadArtifactPreview,
   readThreadLocalTelemetry,
-} from "../telemetry-local.ts";
-import { isNativeSubagentActive, isNativeSubagentKilled } from "../telemetry-contract.ts";
+} from "../lib/telemetry-local.ts";
+import { isNativeSubagentActive, isNativeSubagentKilled } from "../lib/telemetry-contract.ts";
 
 function setupTempAgyRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "agy-telemetry-local-"));

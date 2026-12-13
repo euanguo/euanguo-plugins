@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { authStatusFromUsage, createHealthChecker } from '../health.ts';
+import { authStatusFromUsage, createHealthChecker } from '../lib/health.ts';
 
 const exists = async () => '/usr/local/bin/agy';
 const okExec = async (_cmd, args) => ({

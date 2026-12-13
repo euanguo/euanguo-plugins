@@ -11,9 +11,9 @@ import {
   type JsonValue,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import type { ThreadTelemetrySnapshot } from "./telemetry-contract.ts";
+import type { ThreadTelemetrySnapshot } from "../lib/telemetry-contract.ts";
 import { telemetryClientRpcContract } from "./ui-rpc-contracts.ts";
-import { ANTIGRAVITY_PROVIDER_ID } from "./thread-error-status.ts";
+import { ANTIGRAVITY_PROVIDER_ID } from "../lib/thread-error-status.ts";
 
 export type ArtifactsTabSection = "artifacts" | "metrics" | "coop";
 

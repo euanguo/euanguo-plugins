@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classifyToolCall, inferAntigravityToolName } from "../dialect.ts";
-import { createTelemetryBridgeEnricher } from "../telemetry-bridge.ts";
+import { classifyToolCall, inferAntigravityToolName } from "../lib/dialect.ts";
+import { createTelemetryBridgeEnricher } from "../lib/telemetry-bridge.ts";
 
 test("dialect recognizes update_steps, enter_plan_mode, and exit_plan_mode structurally and presents them cleanly", () => {
   assert.equal(

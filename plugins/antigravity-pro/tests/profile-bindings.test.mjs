@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createProfileBindings } from '../profile-bindings.ts';
+import { createProfileBindings } from '../lib/profile-bindings.ts';
 import { sessionParams, setupFakeAgy, withHost } from './host-bridge-fixture.mjs';
 const agentFixture = fileURLToPath(new URL('./fake-acp-recorder.mjs', import.meta.url));
 

@@ -1,11 +1,11 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { BoundedMap } from "./runtime-primitives.ts";
-import { registerAntigravityAuthReload } from "./auth-reload.ts";
-import { ANTIGRAVITY_ACP_DIALECT_ID } from "./dialect.ts";
-import { emptySwarmBoardSnapshot, hostContract, swarmRpcContract } from "./swarm-contract.ts";
-import { telemetryHostContract, telemetryRpcContract } from "./telemetry-contract.ts";
-import { createTelemetryService, type HostTelemetryBridge } from "./telemetry-db.ts";
-import { registerAntigravityUsageSource } from "./usage.ts";
+import { BoundedMap } from "./lib/runtime-primitives.ts";
+import { registerAntigravityAuthReload } from "./lib/auth-reload.ts";
+import { ANTIGRAVITY_ACP_DIALECT_ID } from "./lib/dialect.ts";
+import { emptySwarmBoardSnapshot, hostContract, swarmRpcContract } from "./lib/swarm-contract.ts";
+import { telemetryHostContract, telemetryRpcContract } from "./lib/telemetry-contract.ts";
+import { createTelemetryService, type HostTelemetryBridge } from "./lib/telemetry-db.ts";
+import { registerAntigravityUsageSource } from "./lib/usage.ts";
 
 export { swarmRpcContract, telemetryRpcContract };
 

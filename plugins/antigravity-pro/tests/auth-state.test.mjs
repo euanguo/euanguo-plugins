@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readAgyAuthStateStamp } from '../auth-state.ts';
+import { readAgyAuthStateStamp } from '../lib/auth-state.ts';
 
 test('readAgyAuthStateStamp tracks acp-auth-state.json metadata without reading contents', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-auth-state-'));

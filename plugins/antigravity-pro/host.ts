@@ -5,44 +5,44 @@ import {
   experimental_nativeRootsHostContract,
 } from "@get-bb/plugin-sdk/host";
 import { threadStartParamsSchema, threadResumeParamsSchema, turnStartParamsSchema } from "@get-bb/plugin-sdk/provider-bridge";
-import { createAutoCompactionTracker } from "./auto-compaction.ts";
-import { createBackgroundTaskTracker, defaultBackgroundTaskStatePath } from "./background-tasks.ts";
+import { createAutoCompactionTracker } from "./lib/auto-compaction.ts";
+import { createBackgroundTaskTracker, defaultBackgroundTaskStatePath } from "./lib/background-tasks.ts";
 import {
   ANTIGRAVITY_ACP_DIALECT_ID,
   applyThreadCommandDescriptionMessage,
   onToolUpdate,
   registerAntigravityAcpDialect,
-} from "./dialect.ts";
-import { jsonlOutput, presentModeControlMessage } from "./mode-controls.ts";
-import { mapPromptMode } from "./prompt-mode.ts";
-import { createProfileBindings } from "./profile-bindings.ts";
-import { createSubagentController } from "./subagents.ts";
-import { BoundedSet, sanitizeSubprocessEnv } from "./runtime-primitives.ts";
-import { readSwarmBoard } from "./swarm-board.ts";
-import { hostContract } from "./swarm-contract.ts";
-import { createTelemetryBridgeEnricher } from "./telemetry-bridge.ts";
-import { telemetryHostContract } from "./telemetry-contract.ts";
-import { readThreadArtifactPreview, readThreadLocalTelemetry } from "./telemetry-local.ts";
-import { readAntigravityProviderUsage } from "./usage.ts";
-import { createQuotaLimitTracker } from "./quota-limit.ts";
+} from "./lib/dialect.ts";
+import { jsonlOutput, presentModeControlMessage } from "./lib/mode-controls.ts";
+import { mapPromptMode } from "./lib/prompt-mode.ts";
+import { createProfileBindings } from "./lib/profile-bindings.ts";
+import { createSubagentController } from "./lib/subagents.ts";
+import { BoundedSet, sanitizeSubprocessEnv } from "./lib/runtime-primitives.ts";
+import { readSwarmBoard } from "./lib/swarm-board.ts";
+import { hostContract } from "./lib/swarm-contract.ts";
+import { createTelemetryBridgeEnricher } from "./lib/telemetry-bridge.ts";
+import { telemetryHostContract } from "./lib/telemetry-contract.ts";
+import { readThreadArtifactPreview, readThreadLocalTelemetry } from "./lib/telemetry-local.ts";
+import { readAntigravityProviderUsage } from "./lib/usage.ts";
+import { createQuotaLimitTracker } from "./lib/quota-limit.ts";
 import {
   AGY_LOGIN_COMMAND,
   MINIMUM_SUPPORTED_AGY_VERSION,
   planAntigravityInstallationRun,
   readAntigravityHealth,
   readAntigravityInstallationStatus,
-} from "./maintenance.ts";
+} from "./lib/maintenance.ts";
 import {
   ensureStableProxyHostFile,
   resolveAntigravityCommand,
   resolveAntigravityLaunchProfile,
   resolveAntigravityLaunchSpec,
   resolveAntigravityProfileArgs,
-} from "./cli.ts";
-import { AGY_ACP_PROXY_FLAG, createSessionInstructionsCoordinator, runAgyAcpProxy } from "./acp-proxy.ts";
-import { resolveAgyAppDataDir } from "./agy-paths.ts";
-import { readAgyAuthStateStamp } from "./auth-state.ts";
-import { resolveAntigravityPluginSkillRoots } from "./native-roots.ts";
+} from "./lib/cli.ts";
+import { AGY_ACP_PROXY_FLAG, createSessionInstructionsCoordinator, runAgyAcpProxy } from "./lib/acp-proxy.ts";
+import { resolveAgyAppDataDir } from "./lib/agy-paths.ts";
+import { readAgyAuthStateStamp } from "./lib/auth-state.ts";
+import { resolveAntigravityPluginSkillRoots } from "./lib/native-roots.ts";
 import { statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

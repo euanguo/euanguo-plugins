@@ -17,7 +17,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@bb-ui/tooltip";
-import type { SwarmMember, SwarmMessage } from "./swarm-contract.ts";
+import type { SwarmMember, SwarmMessage } from "../lib/swarm-contract.ts";
 import {
   swarmClientRpcContract,
   swarmMentionPattern,

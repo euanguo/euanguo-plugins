@@ -1,6 +1,6 @@
 # Releasing Antigravity Pro
 
-This plugin is distributed directly from the public GitHub repository `euanguo/euanguo-plugins` under `plugins/antigravity-pro` (self-discovered by the BB Community catalog via the `bb-plugin` repository topic and `antigravity-pro/vX.Y.Z` tags).
+This plugin is distributed directly from the public GitHub repository `euanguo/agent-addons` under `plugins/antigravity-pro` (self-discovered by the BB Community catalog via the `bb-plugin` repository topic and `antigravity-pro/vX.Y.Z` tags).
 
 ## 1. Local verification before tagging
 

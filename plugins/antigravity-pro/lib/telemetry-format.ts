@@ -10,7 +10,7 @@ import {
   isNativeSubagentActive,
   parsePlanStepsInput,
   summarizePlanSteps,
-} from "./ui-rpc-contracts.ts";
+} from "../components/ui-rpc-contracts.ts";
 
 export function formatCompactNumber(value: number): string {
   if (!Number.isFinite(value) || value < 0) return "0";

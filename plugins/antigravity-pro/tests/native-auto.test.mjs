@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { mapPromptMode } from '../prompt-mode.ts';
+import { mapPromptMode } from '../lib/prompt-mode.ts';
 import { sessionParams, setupFakeAgy, withHost } from './host-bridge-fixture.mjs';
 
 const agentFixture = fileURLToPath(new URL('./fake-acp-modes.mjs', import.meta.url));

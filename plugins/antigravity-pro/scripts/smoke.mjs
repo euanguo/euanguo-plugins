@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { experimental_execHostFile } from '@get-bb/plugin-sdk/process';
 import { providerUsageResultSchema } from '@get-bb/plugin-sdk/provider-bridge';
-import { parseAgyVersion } from '../acp-proxy.ts';
-import { resolveAntigravityCommand } from '../cli.ts';
-import { readAntigravityProviderUsage } from '../usage.ts';
+import { parseAgyVersion } from '../lib/acp-proxy.ts';
+import { resolveAntigravityCommand } from '../lib/cli.ts';
+import { readAntigravityProviderUsage } from '../lib/usage.ts';
 import manifest from '../package.json' with { type: 'json' };
 
 const command = resolveAntigravityCommand('agy');

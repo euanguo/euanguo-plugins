@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAutoCompactionTracker } from "../auto-compaction.ts";
+import { createAutoCompactionTracker } from "../lib/auto-compaction.ts";
 
 const VALID_UUID = "9a6a33d2-0afa-4caa-9e67-30de71f632d5";
 

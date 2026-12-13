@@ -10,7 +10,7 @@ Run your official Antigravity CLI sign-in inside BB with native ACP session cont
 
 ## Upstream attribution
 
-Maintained in [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/antigravity-pro), building upon MIT-licensed upstream work from [tymshe/bb-plugin-antigravity-plus](https://github.com/tymshe/bb-plugin-antigravity-plus), [dionis-d/bb-plugin-antigravity](https://github.com/dionis-d/bb-plugin-antigravity), [vidurb/bb-plugin-antigravity-native](https://github.com/vidurb/bb-plugin-antigravity-native), and [get-bb/bb](https://github.com/get-bb/bb).
+Maintained in [euanguo/agent-addons](https://github.com/euanguo/agent-addons/tree/main/plugins/antigravity-pro), building upon MIT-licensed upstream work from [tymshe/bb-plugin-antigravity-plus](https://github.com/tymshe/bb-plugin-antigravity-plus), [dionis-d/bb-plugin-antigravity](https://github.com/dionis-d/bb-plugin-antigravity), [vidurb/bb-plugin-antigravity-native](https://github.com/vidurb/bb-plugin-antigravity-native), and [get-bb/bb](https://github.com/get-bb/bb).
 
 ## Requirements
 

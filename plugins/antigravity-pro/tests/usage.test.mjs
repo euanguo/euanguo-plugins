@@ -6,7 +6,7 @@ import {
   normalizeAntigravityUsageOutput,
   readAntigravityProviderUsage,
   registerAntigravityUsageSource,
-} from '../usage.ts';
+} from '../lib/usage.ts';
 import { experimental_providerBridge } from '../host.ts';
 import { providerUsageResultSchema } from '@get-bb/plugin-sdk/provider-bridge';
 

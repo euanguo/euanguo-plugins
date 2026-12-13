@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAntigravityCommand, resolveAntigravityLaunchSpec } from '../cli.ts';
-import { readAntigravityProviderUsage } from '../usage.ts';
+import { resolveAntigravityCommand, resolveAntigravityLaunchSpec } from '../lib/cli.ts';
+import { readAntigravityProviderUsage } from '../lib/usage.ts';
 
 test('Windows installer location works without agy on PATH for launch and usage', { skip: process.platform !== 'win32' }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-resolution-'));

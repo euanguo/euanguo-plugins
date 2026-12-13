@@ -19,8 +19,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@bb-ui/tooltip";
-import { formatToolCallForTimeline, type FormattedToolCard } from "./telemetry-format.ts";
-import { ANTIGRAVITY_PROVIDER_ID } from "./thread-error-status.ts";
+import { formatToolCallForTimeline, type FormattedToolCard } from "../lib/telemetry-format.ts";
+import { ANTIGRAVITY_PROVIDER_ID } from "../lib/thread-error-status.ts";
 import { openArtifactsTab } from "./ui-telemetry-hooks.ts";
 import { PlanStepStatusIcon, TelemetryToneBadge } from "./ui-telemetry-primitives.tsx";
 

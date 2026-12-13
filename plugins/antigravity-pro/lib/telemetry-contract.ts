@@ -450,7 +450,7 @@ import {
   normalizePlanStepStatus,
   parsePlanStepsInput,
   summarizePlanSteps,
-} from "./ui-rpc-contracts.ts";
+} from "../components/ui-rpc-contracts.ts";
 export {
   extractPlanSummaryLine,
   isNativeSubagentActive,

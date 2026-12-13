@@ -20,12 +20,12 @@ import {
 import {
   ANTIGRAVITY_PROVIDER_ID,
   createThreadErrorRowStatusController,
-} from "./thread-error-status.ts";
-import { swarmClientRpcContract } from "./ui-rpc-contracts.ts";
+} from "./lib/thread-error-status.ts";
+import { swarmClientRpcContract } from "./components/ui-rpc-contracts.ts";
 import {
   ARTIFACTS_TAB_REF,
   useArtifactsTabVisible,
-} from "./ui-telemetry-hooks.ts";
+} from "./components/ui-telemetry-hooks.ts";
 import {
   AntigravityAttentionDetails,
   AntigravityAttentionSummary,
@@ -39,25 +39,25 @@ import {
   useAntigravityRowMetadata,
   useAttentionSegmentVisible,
   useRuntimeSegmentVisible,
-} from "./ui-telemetry-slots.tsx";
+} from "./components/ui-telemetry-slots.tsx";
 
 const SwarmBoardTab = experimental_lazy(() =>
-  import("./ui-swarm-tab.tsx").then((m) => ({
+  import("./components/ui-swarm-tab.tsx").then((m) => ({
     default: m.SwarmBoardTab,
   })),
 );
 const AntigravityPlanBanner = experimental_lazy(() =>
-  import("./ui-plan-card.tsx").then((m) => ({
+  import("./components/ui-plan-card.tsx").then((m) => ({
     default: m.AntigravityPlanBanner,
   })),
 );
 const AntigravityArtifactsTab = experimental_lazy(() =>
-  import("./ui-artifacts-tab.tsx").then((m) => ({
+  import("./components/ui-artifacts-tab.tsx").then((m) => ({
     default: m.AntigravityArtifactsTab,
   })),
 );
 const AntigravityToolRenderer = experimental_lazy(() =>
-  import("./ui-tool-renderer.tsx").then((m) => ({
+  import("./components/ui-tool-renderer.tsx").then((m) => ({
     default: m.AntigravityToolRenderer,
   })),
 );

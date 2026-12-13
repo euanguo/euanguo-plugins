@@ -4,7 +4,7 @@ import {
   ANTIGRAVITY_THREAD_ERROR_STATUS,
   createThreadErrorRowStatusController,
   isFailedProviderThread,
-} from '../thread-error-status.ts';
+} from '../lib/thread-error-status.ts';
 
 test('isFailedProviderThread matches only visible, active-lifecycle error threads for the target provider', () => {
   assert.equal(

@@ -1,6 +1,6 @@
 import { Badge } from "@bb-ui/badge";
 import { Icon } from "@bb-ui/icon";
-import type { PlanStepStatus } from "./telemetry-contract.ts";
+import type { PlanStepStatus } from "../lib/telemetry-contract.ts";
 import type { TelemetryTone } from "./ui-telemetry-hooks.ts";
 
 const TONE_PILL_CLASSES: Record<TelemetryTone, string> = {

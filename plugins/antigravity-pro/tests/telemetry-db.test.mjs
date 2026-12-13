@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../server.ts";
-import { createTelemetryService } from "../telemetry-db.ts";
-import { emptyLocalThreadTelemetry, isNativeSubagentActive } from "../telemetry-contract.ts";
+import { createTelemetryService } from "../lib/telemetry-db.ts";
+import { emptyLocalThreadTelemetry, isNativeSubagentActive } from "../lib/telemetry-contract.ts";
 
 function makeEvent(seq, type, data, extra = {}) {
   return {

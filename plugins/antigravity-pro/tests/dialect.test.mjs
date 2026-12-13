@@ -19,7 +19,7 @@ import {
   getCommandDescriptionsEnabled,
   setCommandDescriptionsEnabled,
   applyThreadCommandDescriptions,
-} from '../dialect.ts';
+} from '../lib/dialect.ts';
 
 test('exports the correct dialect id and registers idempotently', () => {
   assert.equal(ANTIGRAVITY_ACP_DIALECT_ID, 'antigravity-pro');

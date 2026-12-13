@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 const pluginRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const uiFiles = [
   "app.tsx",
-  "ui-plan-card.tsx",
-  "ui-tool-renderer.tsx",
-  "ui-artifacts-tab.tsx",
-  "ui-telemetry-primitives.tsx",
-  "ui-telemetry-slots.tsx",
+  "components/ui-plan-card.tsx",
+  "components/ui-tool-renderer.tsx",
+  "components/ui-artifacts-tab.tsx",
+  "components/ui-telemetry-primitives.tsx",
+  "components/ui-telemetry-slots.tsx",
 ];
 
 test("antigravity-pro UI modules subscribe to @bb-ui/* and avoid raw native controls", () => {

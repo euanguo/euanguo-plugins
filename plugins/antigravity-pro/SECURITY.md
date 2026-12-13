@@ -8,7 +8,7 @@ The plugin stores its enable, request-sandbox, and automatic-approval booleans i
 
 Antigravity's normal approval checks stay enabled in Accept edits mode by default. The opt-in automatic approval setting answers ACP permission requests without manual review, including commands requesting execution outside the CLI sandbox. It preserves the selected permission mode and direct ACP filesystem restrictions and does not override a host policy denying escalation. Full access also makes BB's shared bridge approve ACP permission requests automatically. Plan mode is a native CLI behavior, not enforced read-only access. These checks are not an operating-system sandbox. Only open trusted workspaces. Dependency and upstream bridge security remain part of this plugin's trust boundary.
 
-Do not post credentials or raw private session logs in public issues. Report a suspected issue privately to the repository maintainer through GitHub's private security reporting on [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugins).
+Do not post credentials or raw private session logs in public issues. Report a suspected issue privately to the repository maintainer through GitHub's private security reporting on [euanguo/agent-addons](https://github.com/euanguo/agent-addons).
 
 ## Local task state
 
@@ -20,7 +20,7 @@ Before committing, review `git diff --cached` and `git diff --cached --name-only
 
 Use your GitHub-provided `noreply` commit email if you want email privacy, and verify it with `git var GIT_AUTHOR_IDENT` before committing. Never put credentials in issues, PR descriptions, workflow files, or agent instructions.
 
-Pull requests run typechecks, tests, a dependency audit, and a redacted Gitleaks history scan on GitHub-hosted runners. They do not run signed-in CLI smoke tests. Keep workflow permissions read-only, pin Actions to full commit hashes, and never run untrusted PR code with secrets or on a personal/self-hosted runner. Keep secret scanning, push protection, and private vulnerability reporting enabled in repository settings.
+Repository CI runs typechecks, tests, a dependency audit, and a redacted Gitleaks history scan on GitHub-hosted runners. They do not run signed-in CLI smoke tests. Keep workflow permissions read-only, pin Actions to full commit hashes, and never run untrusted PR code with secrets or on a personal/self-hosted runner. Keep secret scanning, push protection, and private vulnerability reporting enabled in repository settings.
 
 Before releasing, build and inspect `npm pack --dry-run` and review screenshots. Confirm the package excludes source maps, environment files, runtime state, and private diagnostics. Run signed-in smoke tests separately on a trusted machine.
 

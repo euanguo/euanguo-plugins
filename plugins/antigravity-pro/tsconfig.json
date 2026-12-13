@@ -15,5 +15,13 @@
     "noImplicitReturns": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "*.tsx", "bb-ui/**/*.ts", "bb-ui/**/*.tsx"]
+  "include": [
+    "*.ts",
+    "*.tsx",
+    "lib/**/*.ts",
+    "components/**/*.ts",
+    "components/**/*.tsx",
+    "bb-ui/**/*.ts",
+    "bb-ui/**/*.tsx"
+  ]
 }

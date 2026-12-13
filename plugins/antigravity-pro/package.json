@@ -21,41 +21,9 @@
     "server.ts",
     "host.ts",
     "app.tsx",
-    "cli.ts",
-    "acp-proxy.ts",
-    "agy-paths.ts",
-    "auth-reload.ts",
-    "auth-state.ts",
-    "auto-compaction.ts",
-    "background-tasks.ts",
-    "subagents.ts",
-    "dialect.ts",
-    "prompt-mode.ts",
-    "mode-controls.ts",
-    "usage.ts",
-    "health.ts",
-    "maintenance.ts",
-    "native-roots.ts",
-    "profile-bindings.ts",
-    "quota-limit.ts",
-    "swarm-contract.ts",
-    "swarm-board.ts",
-    "telemetry-contract.ts",
-    "telemetry-local.ts",
-    "telemetry-db.ts",
-    "telemetry-bridge.ts",
-    "telemetry-format.ts",
-    "thread-error-status.ts",
-    "ui-rpc-contracts.ts",
-    "ui-swarm-tab.tsx",
-    "ui-telemetry-hooks.ts",
-    "ui-telemetry-primitives.tsx",
-    "ui-plan-card.tsx",
-    "ui-tool-renderer.tsx",
-    "ui-artifacts-tab.tsx",
-    "ui-telemetry-slots.tsx",
-    "runtime-primitives.ts",
-    "bb-ui",
+    "lib/",
+    "components/",
+    "bb-ui/",
     "bb-ui.json",
     "dist/**/*.js",
     "dist/**/*.css",
@@ -65,9 +33,9 @@
     "LICENSE",
     "PLUGIN_OVERVIEW.md",
     "SECURITY.md",
-    "docs",
-    "assets",
-    "skills"
+    "docs/",
+    "assets/",
+    "skills/"
   ],
   "engines": {
     "bb": ">=0.51",
@@ -95,9 +63,11 @@
     ]
   },
   "scripts": {
-    "build": "bb plugin build",
-    "check": "tsc --noEmit",
+    "build": "bb plugin build .",
+    "dev": "bb plugin dev .",
+    "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "check": "npm run typecheck && npm test && npm run build",
     "smoke": "node --experimental-strip-types scripts/smoke.mjs"
   },
   "dependencies": {
@@ -122,7 +92,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "url": "https://github.com/euanguo/agent-addons.git",
     "directory": "plugins/antigravity-pro"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/antigravity-pro#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }

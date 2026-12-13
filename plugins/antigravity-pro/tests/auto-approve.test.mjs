@@ -2,7 +2,7 @@ import './isolate-state.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rememberApprovalSetting, interceptApproval } from '../host.ts';
-import { rememberSubagentSetting } from '../subagents.ts';
+import { rememberSubagentSetting } from '../lib/subagents.ts';
 
 const options = (autoApprove, permissionEscalation = 'ask', extraProviderOptions = {}) => ({
   permissionMode: 'accept-edits', permissionScope: 'workspace', approvalReviewer: 'user', permissionEscalation,

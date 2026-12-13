@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { presentModeControls, modeControlOutput, jsonlOutput } from '../mode-controls.ts';
-import { mapPromptMode } from '../prompt-mode.ts';
+import { presentModeControls, modeControlOutput, jsonlOutput } from '../lib/mode-controls.ts';
+import { mapPromptMode } from '../lib/prompt-mode.ts';
 
 const mode = {
   id: 'mode',

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createQuotaLimitTracker, parseQuotaNotice } from '../quota-limit.ts';
+import { createQuotaLimitTracker, parseQuotaNotice } from '../lib/quota-limit.ts';
 import { sessionParams, setupFakeAgy, withHost } from './host-bridge-fixture.mjs';
 
 const agentFixture = fileURLToPath(new URL('./fake-acp.mjs', import.meta.url));

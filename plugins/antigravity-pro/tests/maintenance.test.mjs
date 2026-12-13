@@ -5,7 +5,7 @@ import {
   planAntigravityInstallationRun,
   readAntigravityHealth,
   readAntigravityInstallationStatus,
-} from '../maintenance.ts';
+} from '../lib/maintenance.ts';
 
 test('reports not_installed health and platform-appropriate install command when agy is missing', async () => {
   const status = await readAntigravityInstallationStatus({

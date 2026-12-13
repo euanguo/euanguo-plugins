@@ -14,7 +14,7 @@ import {
 } from "@bb-ui/collapsible";
 import { Icon } from "@bb-ui/icon";
 import { Separator } from "@bb-ui/separator";
-import { formatPlanCardHeader, hasPlanCardContent } from "./telemetry-format.ts";
+import { formatPlanCardHeader, hasPlanCardContent } from "../lib/telemetry-format.ts";
 import { openArtifactsTab, useAntigravityThreadTelemetry } from "./ui-telemetry-hooks.ts";
 import { PlanStepStatusIcon } from "./ui-telemetry-primitives.tsx";
 

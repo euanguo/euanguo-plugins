@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, lutimesSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atomicWriteFile, BoundedMap, BoundedSet, sanitizeSubprocessEnv, withFileLock } from '../runtime-primitives.ts';
+import { atomicWriteFile, BoundedMap, BoundedSet, sanitizeSubprocessEnv, withFileLock } from '../lib/runtime-primitives.ts';
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-runtime-'));

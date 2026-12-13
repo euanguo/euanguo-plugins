@@ -9,12 +9,12 @@ import {
   isNativeSubagentActive,
   isNativeSubagentKilled,
   telemetryRpcContract,
-} from "../telemetry-contract.ts";
-import { swarmRpcContract } from "../swarm-contract.ts";
+} from "../lib/telemetry-contract.ts";
+import { swarmRpcContract } from "../lib/swarm-contract.ts";
 import {
   swarmClientRpcContract,
   telemetryClientRpcContract,
-} from "../ui-rpc-contracts.ts";
+} from "../components/ui-rpc-contracts.ts";
 import {
   alignMilestonesToOutline,
   buildSidebarBadgePills,
@@ -24,8 +24,8 @@ import {
   formatPlanCardHeader,
   formatShortModelName,
   formatToolCallForTimeline,
-} from "../telemetry-format.ts";
-import { ARTIFACTS_TAB_REF } from "../ui-telemetry-hooks.ts";
+} from "../lib/telemetry-format.ts";
+import { ARTIFACTS_TAB_REF } from "../components/ui-telemetry-hooks.ts";
 
 test("telemetry-format formats numbers, models, plans, tool cards, sidebar pills, and rail alignments cleanly", () => {
   assert.equal(formatCompactNumber(12500), "12.5k");
