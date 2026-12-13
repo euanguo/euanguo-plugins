@@ -1,0 +1,2 @@
+# False positive in historical icon-name table ("Linkedin01Icon" / "Linkedin02Icon")
+3b16ea020626bf7effea21b2522d5352fcb5bf4e:lib/group-icons.ts:linkedin-client-id:3051
