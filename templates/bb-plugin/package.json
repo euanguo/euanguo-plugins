@@ -1,0 +1,80 @@
+{
+  "name": "bb-plugin-__ID__",
+  "version": "0.1.0",
+  "description": "__NAME__ plugin for BB.",
+  "license": "MIT",
+  "author": "euanguo",
+  "type": "module",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "__ID__"
+  ],
+  "engines": {
+    "node": ">=22.16",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252"
+  },
+  "bb": {
+    "name": "__NAME__",
+    "description": "__NAME__ plugin for BB.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "utilities"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.css",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "lib/",
+    "server/",
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "__DIR__"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/__DIR__#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  }
+}

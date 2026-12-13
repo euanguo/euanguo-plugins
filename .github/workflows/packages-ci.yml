@@ -1,0 +1,85 @@
+name: Packages CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    name: Discover affected packages
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      has_packages: ${{ steps.select.outputs.has_packages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - id: select
+        name: Compute package matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node -e '
+            const cp = require("node:child_process");
+            const fs = require("node:fs");
+            const manifest = JSON.parse(
+              cp.execFileSync(process.execPath, ["scripts/check-repo.mjs", "--json"], { encoding: "utf8" })
+            );
+            const all = manifest.packages;
+            let selected = all;
+            const base = process.env.BASE_SHA;
+            if (process.env.EVENT_NAME !== "workflow_dispatch" && base && !/^0+$/.test(base)) {
+              try {
+                const diff = cp.execFileSync("git", ["diff", "--name-only", `${base}...HEAD`], { encoding: "utf8" })
+                  .split(/\r?\n/).filter(Boolean);
+                const runAll = diff.some((f) =>
+                  f.startsWith("scripts/") ||
+                  f.startsWith("packages/bb-ui/") ||
+                  f === "package.json" ||
+                  f === ".github/workflows/packages-ci.yml"
+                );
+                if (!runAll) {
+                  selected = all.filter((p) => diff.some((f) => f.startsWith(`${p.dir}/`)));
+                }
+              } catch {
+                selected = all;
+              }
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `matrix=${JSON.stringify({ pkg: selected })}\n`);
+            fs.appendFileSync(out, `has_packages=${selected.length > 0 ? "true" : "false"}\n`);
+            console.log(`Selected ${selected.length} package(s): ${selected.map((p) => p.dir).join(", ") || "(none)"}`);
+          '
+
+  check:
+    name: ${{ matrix.pkg.dir }}
+    needs: discover
+    if: needs.discover.outputs.has_packages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install package dependencies
+        if: matrix.pkg.hasLockfile
+        working-directory: ${{ matrix.pkg.dir }}
+        run: npm ci
+      - name: Run package source checks (typecheck / lint / test)
+        run: node scripts/run-packages.mjs --only "${{ matrix.pkg.dir }}" --ci
+      - name: Verify runtime SPDX licenses
+        run: node scripts/check-licenses.mjs --package "${{ matrix.pkg.dir }}"

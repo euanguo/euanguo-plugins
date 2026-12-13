@@ -1,0 +1,30 @@
+{
+  "name": "agent-addons",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Personal multi-harness collection of BB plugins, Hermes Desktop plugins, Pi extensions, and shared UI primitives.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
+    "check:sanitize": "node scripts/check-sanitization.mjs",
+    "check:ui": "node scripts/sync-bb-ui.mjs --check",
+    "sync:bb-ui": "node scripts/sync-bb-ui.mjs --sync-plugins",
+    "check:repo": "node scripts/check-repo.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs --all",
+    "check:packages": "node scripts/run-packages.mjs --all --ci",
+    "check:changed": "node scripts/run-packages.mjs --changed --ci",
+    "check": "npm run check:sanitize && npm run check:ui && npm run check:repo && npm run check:licenses",
+    "scaffold": "node scripts/scaffold.mjs"
+  }
+}

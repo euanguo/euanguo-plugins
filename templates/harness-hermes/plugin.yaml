@@ -1,0 +1,13 @@
+name: __ID__
+version: 0.1.0
+description: "__NAME__ plugin for Hermes Desktop."
+author: euanguo
+kind: standalone
+requires_hermes: ">=0.22.0"
+platforms:
+  - macos
+  - linux
+  - windows
+provides_tools: []
+provides_hooks: []
+provides_middleware: []

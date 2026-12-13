@@ -26,6 +26,7 @@ const BB_UI_MANIFEST_PATH = path.join(BB_UI_ROOT, "manifest.json");
 const BB_UI_PACKAGE_JSON_PATH = path.join(BB_UI_ROOT, "package.json");
 const BB_UI_SRC_DIR = path.join(BB_UI_ROOT, "src");
 const PLUGINS_DIR = path.join(REPO_ROOT, "plugins");
+const LABS_DIR = path.join(REPO_ROOT, "labs");
 
 const BB_REGISTRY_PREFIX = "@bb/";
 
@@ -33,6 +34,7 @@ function parseArgs(argv) {
   const args = {
     check: false,
     syncPlugins: false,
+    includeLabs: false,
     ref: null,
     bbDir: null,
   };
@@ -42,6 +44,8 @@ function parseArgs(argv) {
       args.check = true;
     } else if (token === "--sync-plugins") {
       args.syncPlugins = true;
+    } else if (token === "--include-labs") {
+      args.includeLabs = true;
     } else if (token === "--ref") {
       args.ref = argv[++i] ?? null;
       if (!args.ref) throw new Error("--ref requires a git ref or commit SHA");
@@ -57,6 +61,7 @@ function parseArgs(argv) {
           "  --ref <ref>      Fetch a specific git ref or commit SHA from upstream",
           "  --bb-dir <path>  Read registry JSONs from a local get-bb/bb checkout",
           "  --sync-plugins   Mirror packages/bb-ui/src to plugins/*/bb-ui.json offline",
+          "  --include-labs   Also include labs/*/bb-ui.json when syncing or checking",
           "  --check          Verify packages/bb-ui/src and plugin mirrors have zero drift",
         ].join("\n"),
       );
@@ -312,28 +317,33 @@ async function syncFromUpstream(config, options) {
   }
 }
 
-async function discoverPluginConfigs() {
-  if (!existsSync(PLUGINS_DIR)) return [];
-  const entries = await readdir(PLUGINS_DIR, { withFileTypes: true });
+async function discoverPluginConfigs({ includeLabs = false } = {}) {
+  const roots = [{ baseDir: PLUGINS_DIR, rootPrefix: "plugins" }];
+  if (includeLabs) roots.push({ baseDir: LABS_DIR, rootPrefix: "labs" });
   const found = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const configPath = path.join(PLUGINS_DIR, entry.name, "bb-ui.json");
-    if (!existsSync(configPath)) continue;
-    const raw = await readJson(configPath);
-    if (!Array.isArray(raw.items)) {
-      throw new Error(`${configPath}: "items" must be an array`);
+  for (const { baseDir, rootPrefix } of roots) {
+    if (!existsSync(baseDir)) continue;
+    const entries = await readdir(baseDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const configPath = path.join(baseDir, entry.name, "bb-ui.json");
+      if (!existsSync(configPath)) continue;
+      const raw = await readJson(configPath);
+      if (!Array.isArray(raw.items)) {
+        throw new Error(`${configPath}: "items" must be an array`);
+      }
+      const outDirRel = normalizePosix(raw.outDir ?? "bb-ui");
+      found.push({
+        pluginName: entry.name,
+        relDir: `${rootPrefix}/${entry.name}`,
+        pluginDir: path.join(baseDir, entry.name),
+        outDir: path.join(baseDir, entry.name, outDirRel),
+        outDirRel,
+        items: raw.items,
+      });
     }
-    const outDirRel = normalizePosix(raw.outDir ?? "bb-ui");
-    found.push({
-      pluginName: entry.name,
-      pluginDir: path.join(PLUGINS_DIR, entry.name),
-      outDir: path.join(PLUGINS_DIR, entry.name, outDirRel),
-      outDirRel,
-      items: raw.items,
-    });
   }
-  return found.sort((a, b) => a.pluginName.localeCompare(b.pluginName));
+  return found.sort((a, b) => a.relDir.localeCompare(b.relDir));
 }
 
 function expandManifestClosure(manifest, seedItems, contextLabel) {
@@ -402,7 +412,7 @@ async function mirrorOrCheckPlugin(manifest, pluginCfg, { checkOnly }) {
   const closure = expandManifestClosure(
     manifest,
     pluginCfg.items,
-    `plugins/${pluginCfg.pluginName}/bb-ui.json`,
+    `${pluginCfg.relDir}/bb-ui.json`,
   );
 
   if (checkOnly) {
@@ -415,7 +425,7 @@ async function mirrorOrCheckPlugin(manifest, pluginCfg, { checkOnly }) {
       const srcPath = path.join(BB_UI_SRC_DIR, target);
       const dstPath = path.join(pluginCfg.outDir, target);
       if (!actualSet.has(target) || !existsSync(dstPath)) {
-        errors.push(`plugins/${pluginCfg.pluginName}/${pluginCfg.outDirRel}/${target}: missing`);
+        errors.push(`${pluginCfg.relDir}/${pluginCfg.outDirRel}/${target}: missing`);
         continue;
       }
       const [srcBuf, dstBuf] = await Promise.all([
@@ -424,14 +434,14 @@ async function mirrorOrCheckPlugin(manifest, pluginCfg, { checkOnly }) {
       ]);
       if (!srcBuf.equals(dstBuf)) {
         errors.push(
-          `plugins/${pluginCfg.pluginName}/${pluginCfg.outDirRel}/${target}: differs from packages/bb-ui/src/${target}`,
+          `${pluginCfg.relDir}/${pluginCfg.outDirRel}/${target}: differs from packages/bb-ui/src/${target}`,
         );
       }
     }
     for (const actual of actualFiles) {
       if (!expectedSet.has(actual)) {
         errors.push(
-          `plugins/${pluginCfg.pluginName}/${pluginCfg.outDirRel}/${actual}: unexpected extra file`,
+          `${pluginCfg.relDir}/${pluginCfg.outDirRel}/${actual}: unexpected extra file`,
         );
       }
     }
@@ -446,7 +456,7 @@ async function mirrorOrCheckPlugin(manifest, pluginCfg, { checkOnly }) {
     await writeFile(dstPath, await readFile(srcPath));
   }
   console.log(
-    `[bb-ui] Mirrored ${closure.targets.length} files (${closure.items.length} items) -> plugins/${pluginCfg.pluginName}/${pluginCfg.outDirRel}/`,
+    `[bb-ui] Mirrored ${closure.targets.length} files (${closure.items.length} items) -> ${pluginCfg.relDir}/${pluginCfg.outDirRel}/`,
   );
   console.log(
     `[bb-ui] External npm packages in closure: ${closure.dependencies.join(", ") || "(none)"}`,
@@ -465,7 +475,7 @@ async function main() {
     }
     manifest = await readJson(BB_UI_MANIFEST_PATH);
     const rootErrors = await checkRootMatchesManifest(manifest);
-    const pluginConfigs = await discoverPluginConfigs();
+    const pluginConfigs = await discoverPluginConfigs({ includeLabs: args.includeLabs });
     const pluginErrors = [];
     for (const pluginCfg of pluginConfigs) {
       const { errors } = await mirrorOrCheckPlugin(manifest, pluginCfg, {
@@ -494,7 +504,7 @@ async function main() {
     manifest = await syncFromUpstream(config, args);
   }
 
-  const pluginConfigs = await discoverPluginConfigs();
+  const pluginConfigs = await discoverPluginConfigs({ includeLabs: args.includeLabs });
   for (const pluginCfg of pluginConfigs) {
     await mirrorOrCheckPlugin(manifest, pluginCfg, { checkOnly: false });
   }

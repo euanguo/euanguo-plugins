@@ -1,116 +1,157 @@
-# euanguo-plugins
+# agent-addons
 
-My [BB](https://getbb.app), Hermes Desktop, and Pi plugins in one repository.
+Personal multi-harness collection of plugins, themes, guards, and shared UI primitives for [BB](https://getbb.app), Hermes Desktop, and Pi.
 
-- BB plugins live under `plugins/<id>/` as ordinary plugin packages, indexed as
-  a collection in `.bb/plugins.json`.
-- Shared BB base UI primitives live at [`packages/bb-ui`](packages/bb-ui)
-  (synced from `get-bb/bb`'s `packages/plugin-registry/r` via
-  `node scripts/sync-bb-ui.mjs`), and subscribed plugins mirror their declared
-  closure cleanly into `<plugin>/bb-ui/` (`--check` verified).
-- Hermes Desktop plugins live under `hermes-plugins/<id>/`, each carrying a
-  `plugin.yaml` manifest plus the `desktop/` half the app loads. That layout is
-  what both `hermes plugins validate` and the desktop plugin installer accept.
-- Pi extensions live under `pi-extensions/<id>/`, each packaged with a
-  `"pi": { "extensions": [...] }` manifest for symlink or `pi install` usage.
+> Formerly `euanguo/euanguo-plugins`. Existing GitHub links and `bb plugin install` commands pointing at the old slug continue to work via GitHub redirects.
+
+## Repository Map
+
+| Directory | Purpose |
+| --- | --- |
+| [`plugins/`](plugins) | Active, self-contained BB plugins indexed in [`.bb/plugins.json`](.bb/plugins.json). |
+| [`harnesses/`](harnesses) | Active addons for non-BB agent harnesses, grouped by host (`harnesses/hermes/`, `harnesses/pi/`, and future hosts). |
+| [`labs/`](labs) | Experimental WIP prototypes and shelved/archived addons kept outside `.bb/plugins.json` and blocking CI (still enforced by sanitization checks). |
+| [`packages/bb-ui/`](packages/bb-ui) | Canonical mirror of `get-bb/bb`'s shared UI primitives (`packages/plugin-registry/r`), distributed cleanly into subscribing BB plugins via `npm run sync:bb-ui`. |
+| [`templates/`](templates) | Starter scaffolds for adding compliant BB plugins or harness extensions (`npm run scaffold`). |
+| [`docs/`](docs) | Repository-level [architecture](docs/ARCHITECTURE.md), [onboarding](docs/ADDING_PACKAGES.md), and [release](docs/RELEASING.md) guides. |
+| [`scripts/`](scripts) | Zero-dependency governance, sanitization, license audit, UI sync, and cross-package test runners. |
+
+---
+
+## BB Plugins (`plugins/`)
+
+### Workbenches & Orchestration
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
-| Antigravity Pro | [`plugins/antigravity-pro`](plugins/antigravity-pro) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, sticky plan progress, cache metrics, tip fork, `/compact`, live `/swarm` board, background task tracking, and extended async quiet hold. |
-| ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | A BB palette that reproduces the ChatGPT desktop app's surfaces, typography, and component states. |
-| Concierge | [`plugins/concierge`](plugins/concierge) | Calm Personal Agent command desk for BB ([README](plugins/concierge/README.md)): clean-room fusion built on [`denya/bb-plugin-agents`](https://github.com/denya/bb-plugin-agents) orchestration invariants and [`serjdrej/bb-pals`](https://github.com/serjdrej/bb-pals) relational governance, featuring balanced 4-Tab Desktop/Mobile UX (`Chats`, `Inbox`, `Routines`, `Console`), L0–L3 autonomy, machine pinning, live avatars, `#Channels`, and `@bb-ui`. |
-| CSS Snippets | [`plugins/css-snippets`](plugins/css-snippets) | Theme-independent CSS manager: named snippets with an order, a switch each, a master switch, structural validation and JSON import/export. |
+| Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout, and sandboxed CodeGraph across Git worktrees without touching repo files. |
+| Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (`Threads` / `Delivery` / `Brief`), decoupled projects/workspaces, and agent access control. |
+
+### Agent & Composer Workflows
+
+| Plugin | Directory | What it does |
+| --- | --- | --- |
+| Antigravity Pro | [`plugins/antigravity-pro`](plugins/antigravity-pro) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, sticky plan progress, cache metrics, tip fork, `/compact`, live `/swarm` board, and background task tracking. |
 | Default Full Access | [`plugins/default-full-access`](plugins/default-full-access) | Lightweight helper that automatically selects **Full Access** on New Thread composers across providers while keeping Accept Edits and Approve for me selectable. |
-| Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout & sandboxed CodeGraph across all Git worktrees without touching repo files. |
-| Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (Threads / Delivery / Brief), decoupled projects/workspaces, and agent access control. |
-| Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
-| Nest *(deprecated)* | [`plugins/nested-sidebar`](plugins/nested-sidebar) | Deprecated group-first sidebar (removed from `.bb/plugins.json`; superseded by Harbor with one-click migration). |
-| Pi Bash Guard | [`pi-extensions/pi-bash-guard`](pi-extensions/pi-bash-guard) | Zero-dependency Pi runtime guard that injects finite `bash` timeouts (300s / 900s / 1800s max) and blocks hang-prone shell anti-patterns (`find /`, missing GNU `timeout`, `>=60s` `sleep` polling). |
+| Spawn Target | [`plugins/spawn-target`](plugins/spawn-target) | Composer popup (`Mod+Shift+M`) and `!` mention picker for child-thread `providerId`, `model`, `reasoningLevel`, and `serviceTier`, resolving into verified BB child-thread spawn contracts. |
+
+### Themes, Visuals & Rendering
+
+| Plugin | Directory | What it does |
+| --- | --- | --- |
+| ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | BB palette reproducing the ChatGPT desktop app's surfaces, typography, 29 official presets, 8 accents, and live custom theme studio. |
+| CSS Snippets | [`plugins/css-snippets`](plugins/css-snippets) | Theme-independent CSS manager: named snippets with cascade order, per-snippet switches, master switch, structural validation, and JSON import/export. |
+| Inline Mentions | [`plugins/inline-mentions`](plugins/inline-mentions) | ChatGPT-style inline mention rendering across messages and composers: borderless equal-size typography, natural line wrapping, switchable presets, and category-aware colored icons. |
+
+---
+
+## Harnesses (`harnesses/`)
+
+| Addon | Host | Directory | What it does |
+| --- | --- | --- | --- |
+| Hermes ChatGPT Skin | Hermes Desktop | [`harnesses/hermes/hermes-chatgpt-skin`](harnesses/hermes/hermes-chatgpt-skin) | The ChatGPT desktop visual language packaged as a standalone Hermes Desktop theme plugin (`plugin.yaml` + `desktop/`). |
+| Pi Bash Guard | Pi Agent | [`harnesses/pi/pi-bash-guard`](harnesses/pi/pi-bash-guard) | Zero-dependency Pi runtime guard injecting finite `bash` timeouts (300s / 900s / 1800s max) and blocking hang-prone shell anti-patterns (`find /`, missing GNU `timeout`, `>=60s` `sleep` polling). |
+
+---
+
+## Labs & Archived (`labs/`)
+
+Work-in-progress experiments and shelved addons live under `labs/`. They are excluded from `.bb/plugins.json` and blocking CI until graduated into `plugins/` or `harnesses/`, while remaining covered by repository sanitization checks.
+
+| Addon | Status | Directory | Notes |
+| --- | --- | --- | --- |
+| Atmosphere | Archived | [`labs/atmosphere`](labs/atmosphere) | Theme Hub, T3/GitHub/BB theme browser, and opt-in visual FX compositor prototype (`bb-fx-pack-v1`, 3-dialect GLSL sandbox, composer particles). Preserved for reference. |
+| Concierge | Shelved | [`labs/concierge`](labs/concierge) | Personal Agent command desk (`Chats` / `Inbox` / `Routines` / `Console`, L0–L3 autonomy, machine pinning, `#Channels`). Historical releases tagged through `concierge/v0.1.4`. |
+
+---
 
 ## Install
 
-Install Harbor or other BB plugins from the BB Plugin Marketplace or directly from this repository:
+### BB Plugins
+
+Install from the BB Plugin Marketplace (where listed) or directly from this repository:
 
 ```sh
 bb plugin install harbor
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin antigravity-pro
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin concierge
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin antigravity-pro
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin chatgpt-skin
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin css-snippets
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin default-full-access
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin evolve
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin harbor
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin inline-mentions
+bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin spawn-target
 ```
 
-Or pin a semver range over that plugin's release tags:
+Or pin a semver range over a plugin's release tags:
 
 ```sh
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git@^0.1.1 \
+bb plugin install git:https://github.com/euanguo/agent-addons.git@^0.4.0 \
   --subdirectory plugins/harbor --tag-prefix harbor/
 ```
 
-Install the Hermes theme by linking its desktop half into the desktop plugin
-folder:
+### Hermes Desktop
+
+Link the plugin's `desktop/` directory into Hermes Desktop's plugin folder (see [`harnesses/hermes/hermes-chatgpt-skin/CATALOG.md`](harnesses/hermes/hermes-chatgpt-skin/CATALOG.md) for upstream catalog submission):
 
 ```sh
 mkdir -p "$HOME/.hermes/desktop-plugins"
-ln -s "$PWD/hermes-plugins/hermes-chatgpt-skin/desktop" \
+ln -s "$PWD/harnesses/hermes/hermes-chatgpt-skin/desktop" \
   "$HOME/.hermes/desktop-plugins/hermes-chatgpt-skin"
 ```
 
-Install a Pi extension either by symlinking into Pi's extensions folder or as
-a local Pi package:
+### Pi Agent
+
+Symlink into Pi's extensions folder or install as a local Pi package:
 
 ```sh
 mkdir -p "$HOME/.pi/agent/extensions"
-ln -s "$PWD/pi-extensions/pi-bash-guard/extensions/bash-guard.ts" \
+ln -s "$PWD/harnesses/pi/pi-bash-guard/extensions/bash-guard.ts" \
   "$HOME/.pi/agent/extensions/bash-guard.ts"
-# or: pi install "$PWD/pi-extensions/pi-bash-guard"
+# or: pi install "$PWD/harnesses/pi/pi-bash-guard"
 ```
 
-## Releases
+---
 
-Each plugin is versioned and tagged on its own as `<id>/vX.Y.Z` (for example
-`harbor/v0.2.0` or `concierge/v0.1.0`). Bump the plugin's `package.json`
-version, commit, then tag that commit with the matching prefix.
+## Development, Governance & Adding Addons
 
-## Submitting a Hermes plugin to the catalog
+Each package directory is **self-contained** (no root `node_modules` hoisting), so standalone installs build cleanly in isolation. Root [`package.json`](package.json) provides zero-dependency orchestration and governance scripts:
 
-The Hermes plugin catalog is human-reviewed and merged upstream, so listing is
-a PR to `NousResearch/hermes-agent`, not a local step.
-`hermes-plugins/hermes-chatgpt-skin/CATALOG.md` records the exact procedure and
-the admission rules that apply to a theme plugin.
+```sh
+# Enable repository git hooks once per clone (pre-commit + commit-msg sanitization)
+npm run prepare
 
-## Development
+# Run full repository governance checks (sanitization, bb-ui parity, catalog/metadata, SPDX licenses)
+npm run check
 
-Each plugin directory is self-contained. The Hermes theme needs no install or
-build. For BB plugins, run `npm install` inside the directory, then
-`npm run build` (or the scripts its `package.json` defines). See each plugin's
-README for details.
+# Run source checks (typecheck / lint / test) across changed or all packages
+npm run check:changed
+npm run check:packages
+
+# Re-mirror packages/bb-ui/src into subscribing BB plugins
+npm run sync:bb-ui
+
+# Scaffold a new active BB plugin, Pi extension, Hermes plugin, or WIP lab experiment
+npm run scaffold -- bb my-plugin
+npm run scaffold -- pi pi-my-guard
+npm run scaffold -- hermes hermes-my-theme
+npm run scaffold -- lab my-experiment
+```
+
+For full engineering standards, see:
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Multi-harness layout, BB self-contained packaging invariant, and CI model
+- [`docs/ADDING_PACKAGES.md`](docs/ADDING_PACKAGES.md) — Step-by-step onboarding checklist for new addons
+- [`docs/RELEASING.md`](docs/RELEASING.md) — Per-package tagging (`<id>/vX.Y.Z`) and release verification
+- [`AGENTS.md`](AGENTS.md) — Public-repo sanitization policy and living-doc rules
 
 ## Privacy & Sanitization
 
-Because this repository is public, real company repositories, internal group
-names, real requirement titles, personal home paths, and non-public git remotes
-are prohibited in tracked files. See [AGENTS.md](AGENTS.md) for the full policy
-and neutral placeholder rules.
-
-Enable the repository pre-commit guard once per clone:
-
-```sh
-git config core.hooksPath .githooks
-node scripts/check-sanitization.mjs
-```
-
-On work machines, create a gitignored `.sanitization-blocklist.local` file at the
-repository root with any employer-specific keywords or regex patterns you want
-blocked locally before commit.
+Because this repository is public, real company repositories, internal identifiers, live BB environment/thread/project IDs, personal home paths, credentials, and non-public git remotes are prohibited in tracked files and commit messages. See [`AGENTS.md`](AGENTS.md) for `.sanitization-blocklist.local` setup and placeholder conventions.
 
 ## History
 
-The two BB plugins were previously published from their own repositories
-(`bb-plugin-chatgpt-skin` and `bb-plugin-nested-sidebar`). Their full commit
-history was merged into this repository with `git subtree`.
+This repository began as `euanguo/euanguo-plugins` when `bb-plugin-chatgpt-skin` and `bb-plugin-nested-sidebar` were merged via `git subtree`, and later grew to host additional BB plugins, Hermes Desktop plugins, Pi extensions, and shared UI primitives. The deprecated `nested-sidebar` (Nest) plugin has been removed from the active tree and superseded by [`plugins/harbor`](plugins/harbor) (with one-click migration); its complete commit history remains available at tag `nested-sidebar/v0.7.1`.
 
 ## License
 
-Each plugin carries its own MIT license under its directory.
+Each package carries its own MIT license under its directory.

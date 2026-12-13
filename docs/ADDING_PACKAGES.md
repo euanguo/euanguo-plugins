@@ -1,0 +1,71 @@
+# Adding New Packages & Extensions
+
+Follow this guide whenever adding a new BB plugin, harness extension, or future host integration to `euanguo/agent-addons`.
+
+---
+
+## 1. Pick the Right Location
+
+| Type | Path | Manifest / Registry |
+| --- | --- | --- |
+| BB Plugin (Active) | `plugins/<id>/` | Register alphabetically in `.bb/plugins.json` |
+| Hermes Desktop Plugin | `harnesses/hermes/<id>/` | `plugin.yaml` + `desktop/plugin.js` + `desktop/LICENSE` |
+| Pi Agent Extension | `harnesses/pi/<id>/` | `package.json` with `"pi": { "extensions": [...] }` |
+| WIP Experiment / Lab | `labs/<id>/` | Excluded from `.bb/plugins.json` & blocking CI; graduate to `plugins/` or `harnesses/` once ready |
+| New Non-BB Host | `harnesses/<host>/<id>/` | Add host conventions to `scripts/check-repo.mjs` if needed |
+
+---
+
+## 2. Scaffold from Template
+
+Use the built-in zero-dependency scaffolder:
+
+```sh
+# BB plugin
+npm run scaffold -- bb my-plugin
+
+# Pi extension
+npm run scaffold -- pi pi-my-guard
+
+# Hermes Desktop plugin
+npm run scaffold -- hermes hermes-my-theme
+
+# WIP experiment / prototype (stays outside .bb/plugins.json)
+npm run scaffold -- lab my-experiment
+```
+
+The scaffolder generates a compliant directory with `package.json`, `LICENSE`, `README.md`, tests, and standard `repository` metadata pointing to `euanguo/agent-addons`.
+
+---
+
+## 3. Standard Package Contract
+
+Every package checked into `plugins/*` or `harnesses/*/*` must satisfy `node scripts/check-repo.mjs`:
+
+1. **Metadata**:
+   - `package.json` defines `repository.url` (`https://github.com/euanguo/agent-addons.git`), exact `repository.directory`, `homepage`, and `bugs`.
+   - `package.json` defines `scripts.test` and `scripts.check` (plus `scripts.typecheck` for TypeScript packages).
+   - Runtime dependencies use permissive SPDX licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `CC0-1.0`).
+2. **Documentation & Licensing**:
+   - `README.md` and `LICENSE` (`desktop/LICENSE` for Hermes).
+   - For BB plugins: `PLUGIN_OVERVIEW.md` and `bb.branding.icon` SVG asset.
+   - Add the new package to root [`README.md`](../README.md) (catalog table + install snippet).
+3. **BB Shared UI (`@bb-ui/*`)** (for BB plugins with UI):
+   - Declare required primitives in `bb-ui.json`, then run `npm run sync:bb-ui`.
+   - Never hand-edit mirrored files under `bb-ui/`.
+4. **No inner `.github/`**:
+   - Do not create `.github/` inside a package directory; root [`.github/workflows/packages-ci.yml`](../.github/workflows/packages-ci.yml) automatically picks up your package.
+
+---
+
+## 4. Verify Before Committing
+
+```sh
+# Inside your new package directory
+npm install          # skip for zero-dependency packages
+npm run check
+
+# From repository root
+npm run check        # sanitization + bb-ui parity + repo governance + runtime licenses
+npm run check:changed
+```

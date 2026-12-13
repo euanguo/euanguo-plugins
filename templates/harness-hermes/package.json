@@ -1,0 +1,22 @@
+{
+  "name": "__ID__",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "euanguo",
+  "description": "__NAME__ plugin for Hermes Desktop.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "__DIR__"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/__DIR__#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  }
+}

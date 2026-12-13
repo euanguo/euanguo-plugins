@@ -11,9 +11,12 @@ node_modules/
 # Agent process workspace (screenshots, notes) — never shipped.
 .oil-ui/
 
-# Superseded by hermes-plugins/hermes-chatgpt-skin (the desktop/ layout that
+# Superseded by harnesses/hermes/hermes-chatgpt-skin (the desktop/ layout that
 # `hermes plugins validate` and the catalog installer both accept).
 plugins/hermes-chatgpt-skin/
 
 # Machine-local company/internal keyword blocklist for scripts/check-sanitization.mjs.
 .sanitization-blocklist.local
+
+# Local zero-to-one research, raw screenshots, and throwaway spikes (never shipped).
+.local-research/

@@ -6,6 +6,7 @@ import { extname } from "node:path";
 
 const REPO_ROOT = process.cwd();
 const LOCAL_BLOCKLIST_PATH = ".sanitization-blocklist.local";
+const INLINE_EXEMPT_MARKER = "sanitization-ignore-line";
 
 const SAFE_HOME_USERS = new Set([
   "example",
@@ -33,17 +34,37 @@ const SAFE_REMOTE_PREFIXES = [
   "your-org/",
   "acme/",
   "sample/",
+  "euanguo/agent-addons",
   "euanguo/euanguo-plugins",
   "euanguo/bb-plugin-",
   "nousresearch/",
   "get-bb/",
   "ols-md/",
   "catlog22/self-evolving-workflow",
+  "denya/bb-plugin-agents",
+  "serjdrej/bb-pals",
+  "tymshe/",
+  "dionis-d/",
+  "vidurb/",
+];
+
+const SYNTHETIC_BB_ID_PREFIXES = [
+  "abc",
+  "test",
+  "demo",
+  "sample",
+  "example",
+  "fake",
+  "mock",
+  "stub",
+  "0000",
+  "1234",
 ];
 
 const IGNORED_PATH_PREFIXES = [
   ".git/",
   ".oil-ui/",
+  ".local-research/",
   "node_modules/",
   "dist/",
 ];
@@ -58,18 +79,55 @@ const IGNORED_EXACT_PATHS = new Set([
 const TEXT_EXTENSIONS = new Set([
   ".ts",
   ".tsx",
+  ".mts",
+  ".cts",
   ".js",
+  ".jsx",
   ".mjs",
   ".cjs",
   ".json",
+  ".jsonc",
   ".md",
+  ".mdx",
   ".yaml",
   ".yml",
+  ".toml",
   ".css",
+  ".scss",
   ".txt",
   ".sh",
+  ".bash",
+  ".zsh",
+  ".ps1",
   ".html",
   ".svg",
+  ".xml",
+  ".py",
+  ".rs",
+  ".go",
+  ".sql",
+  ".ini",
+  ".conf",
+  ".cfg",
+  ".env",
+  ".example",
+  ".template",
+  ".properties",
+  ".graphql",
+  ".prisma",
+  ".tf",
+]);
+
+const SCANNED_EXTENSIONLESS_NAMES = new Set([
+  "pre-commit",
+  "commit-msg",
+  ".gitignore",
+  ".gitattributes",
+  ".editorconfig",
+  ".npmrc",
+  "Dockerfile",
+  "Makefile",
+  "Justfile",
 ]);
 
 function isScannedPath(filePath) {
@@ -81,8 +139,9 @@ function isScannedPath(filePath) {
   if (IGNORED_EXACT_PATHS.has(normalized) || IGNORED_EXACT_PATHS.has(base)) {
     return false;
   }
+  if (base.startsWith(".env")) return true;
   const ext = extname(base).toLowerCase();
-  return ext === "" ? base === "pre-commit" || base === ".gitignore" : TEXT_EXTENSIONS.has(ext);
+  return ext === "" ? SCANNED_EXTENSIONLESS_NAMES.has(base) : TEXT_EXTENSIONS.has(ext);
 }
 
 function listFiles(stagedOnly) {
@@ -154,46 +213,35 @@ const STRUCTURAL_RULES = [
   },
   {
     name: "credential-or-key",
-    regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/gu,
+    regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,})\b/gu,
     check() {
       return true;
     },
   },
+  {
+    name: "live-bb-id",
+    regex: /\b(?:env|thr|proj)_([a-z0-9]{10})\b/gu,
+    check(match) {
+      const suffix = match[1] ?? "";
+      if (!/[a-z]/u.test(suffix) || !/[0-9]/u.test(suffix)) return false;
+      return !SYNTHETIC_BB_ID_PREFIXES.some((prefix) => suffix.startsWith(prefix));
+    },
+  },
 ];
 
-function scan() {
-  const stagedOnly = process.argv.includes("--staged");
-  const files = listFiles(stagedOnly);
-  const localRules = loadLocalBlocklist();
-  const findings = [];
-
-  for (const filePath of files) {
-    const content = readContent(filePath, stagedOnly);
-    if (content === null || content.includes("\0")) continue;
-
-    const lines = content.split(/\r?\n/u);
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      for (const rule of STRUCTURAL_RULES) {
-        rule.regex.lastIndex = 0;
-        let m;
-        while ((m = rule.regex.exec(line)) !== null) {
-          if (rule.check(m)) {
-            findings.push({
-              file: filePath,
-              line: i + 1,
-              rule: rule.name,
-              snippet: m[0],
-            });
-          }
-        }
-      }
-      for (const rule of localRules) {
-        rule.regex.lastIndex = 0;
-        const m = rule.regex.exec(line);
-        if (m) {
+function scanText(label, content, localRules, findings, { ignoreComments = false } = {}) {
+  const lines = content.split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (ignoreComments && line.trimStart().startsWith("#")) continue;
+    if (line.includes(INLINE_EXEMPT_MARKER)) continue;
+    for (const rule of STRUCTURAL_RULES) {
+      rule.regex.lastIndex = 0;
+      let m;
+      while ((m = rule.regex.exec(line)) !== null) {
+        if (rule.check(m)) {
           findings.push({
-            file: filePath,
+            file: label,
             line: i + 1,
             rule: rule.name,
             snippet: m[0],
@@ -201,6 +249,52 @@ function scan() {
         }
       }
     }
+    for (const rule of localRules) {
+      rule.regex.lastIndex = 0;
+      const m = rule.regex.exec(line);
+      if (m) {
+        findings.push({
+          file: label,
+          line: i + 1,
+          rule: rule.name,
+          snippet: m[0],
+        });
+      }
+    }
+  }
+}
+
+function scan() {
+  const commitMsgIndex = process.argv.indexOf("--commit-msg");
+  const localRules = loadLocalBlocklist();
+  const findings = [];
+
+  if (commitMsgIndex !== -1) {
+    const msgPath = process.argv[commitMsgIndex + 1];
+    if (!msgPath) {
+      console.error("[sanitization] --commit-msg requires a path to the commit message file.");
+      process.exit(2);
+    }
+    const content = existsSync(msgPath) ? readFileSync(msgPath, "utf8") : "";
+    scanText("commit-msg", content, localRules, findings, { ignoreComments: true });
+    if (findings.length > 0) {
+      console.error(`\n[sanitization] Blocked commit message (${findings.length} potential sensitive reference(s)):`);
+      for (const f of findings) {
+        console.error(`  ${f.file}:${f.line} [${f.rule}] ${f.snippet}`);
+      }
+      console.error("\nSee AGENTS.md for public-repo sanitization rules.");
+      process.exit(1);
+    }
+    return;
+  }
+
+  const stagedOnly = process.argv.includes("--staged");
+  const files = listFiles(stagedOnly);
+
+  for (const filePath of files) {
+    const content = readContent(filePath, stagedOnly);
+    if (content === null || content.includes("\0")) continue;
+    scanText(filePath, content, localRules, findings);
   }
 
   if (findings.length > 0) {

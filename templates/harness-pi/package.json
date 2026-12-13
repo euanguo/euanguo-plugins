@@ -1,0 +1,36 @@
+{
+  "name": "__ID__",
+  "version": "0.1.0",
+  "description": "__NAME__ Pi extension.",
+  "license": "MIT",
+  "author": "euanguo",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "__ID__"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ]
+  },
+  "files": [
+    "extensions/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "__DIR__"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/__DIR__#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
+  }
+}
