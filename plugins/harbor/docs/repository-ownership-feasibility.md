@@ -608,8 +608,8 @@ Minimum SDK contract, `@get-bb/plugin-sdk` 0.5.8:
 Live-data evidence came from:
 
 ```text
-bb project show proj_4tdqxymyc8 --json
-bb environment list --project proj_4tdqxymyc8 --json
+bb project show proj_sample0001 --json
+bb environment list --project proj_sample0001 --json
 harbor_sidebar_map
 bb.db environments/projects/project_sources/threads tables
 git worktree list --porcelain

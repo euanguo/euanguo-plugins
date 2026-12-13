@@ -65,8 +65,8 @@ describe("reading git's own bookkeeping", () => {
   });
 
   it("reads a branch out of HEAD, and refuses to call a sha one", () => {
-    assert.deepEqual(parseHead("ref: refs/heads/bb/thr_zhuy7b6wzp\n"), {
-      branch: "bb/thr_zhuy7b6wzp",
+    assert.deepEqual(parseHead("ref: refs/heads/bb/thr_sample0001\n"), {
+      branch: "bb/thr_sample0001",
       head: null,
     });
     assert.deepEqual(parseHead("ref: refs/heads/main"), {

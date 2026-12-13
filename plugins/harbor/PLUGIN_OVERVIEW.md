@@ -30,4 +30,4 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 - **BB**: `0.51` or newer
 - **BB Plugin SDK**: `0.6.216` or newer
 
-[Source and documentation](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/harbor#readme)
+[Source and documentation](https://github.com/euanguo/agent-addons/tree/main/plugins/harbor#readme)
