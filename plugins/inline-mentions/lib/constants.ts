@@ -11,6 +11,7 @@ export const PLUGIN_ID = "inline-mentions";
 export const CONFIG_CHANNEL = "inline-mentions:config";
 export const STYLE_ELEMENT_ID = "bb-inline-mentions";
 export const LOCAL_STORAGE_KEY = "bb-inline-mentions:config:v1";
+export const SKILL_ICONS_STORAGE_KEY = "bb-inline-mentions:skill-icons:v1";
 export const SAVE_DEBOUNCE_MS = 400;
 
 export const MENTION_CATEGORY_IDS: readonly MentionCategoryId[] = [

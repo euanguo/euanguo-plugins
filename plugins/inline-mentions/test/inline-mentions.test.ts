@@ -6,11 +6,13 @@ import { JSDOM } from "jsdom";
 import {
   classifyFileCategory,
   classifyFileDetails,
+  classifyMentionMenuRowHints,
   classifyMentionPillDetails,
   classifyMentionPillHints,
   classifyParsedResource,
   classifyParsedResourceDetails,
   detectMentionSurface,
+  extractSkillNameFromPill,
 } from "../lib/classify.ts";
 import {
   createDefaultConfig,
@@ -19,10 +21,13 @@ import {
 } from "../lib/config.ts";
 import { composeCss } from "../lib/css.ts";
 import {
+  createSkillIconRegistry,
   clearMentionPillMarks,
   mountMentionClassifier,
+  stampMentionMenuRow,
   stampMentionPill,
 } from "../lib/classifier-runtime.ts";
+import { serializeSvgElementToMaskUrl, toSafeCssMaskUrl } from "../lib/icons.ts";
 import {
   INLINE_MENTIONS_STORE_MIGRATION,
   createInlineMentionsStore,
@@ -271,14 +276,19 @@ test("composeCss emits all 40 icons, unified selection tokens, and respects cust
 
   const css = composeCss(base);
   assert.ok(css.includes("--im-skill: #0285ff;"));
-  assert.ok(css.includes("--im-badge-pdf:"));
-  assert.ok(css.includes("--im-badge-ts:"));
-  assert.ok(css.includes("--im-icon-docker:"));
+  assert.ok(!css.includes("--im-icon-skill:"));
+  assert.ok(!css.includes("--im-badge-pdf:"));
   assert.ok(css.includes("--im-sub-ts: #2563eb;"));
   assert.ok(css.includes("--surface-selected"));
+  assert.ok(css.includes("var(--im-custom-icon, var(--im-icon))"));
+  assert.ok(css.includes('@container/mention-menu'));
+  assert.ok(css.includes('button[data-im-menu-icon="ts"]'));
   assert.ok(css.includes("display: inline !important;"));
-  assert.ok(css.includes("a.prompt-mention-pill"));
+  assert.ok(css.includes(":is(a, button,"));
   assert.ok(!css.includes("ahtml "));
+
+  const noCustomIconsCss = composeCss({ ...base, coloredIcons: false });
+  assert.ok(!noCustomIconsCss.includes("button[data-im-menu-kind]"));
 
   // Overriding `code` color makes `ts` subtype inherit the user's override.
   const customCode = composeCss({
@@ -290,10 +300,14 @@ test("composeCss emits all 40 icons, unified selection tokens, and respects cust
   });
   assert.ok(customCode.includes("--im-sub-ts: #9911aa;"));
 
+  // Category fallback rules stay wrapped in :where() so exact subtype icons (docker, markdown, java) always win.
+  assert.ok(css.includes(':where([data-im-kind="config"])'));
+  assert.ok(css.includes('[data-im-icon="docker"]'));
+
   const accentCss = composeCss({ ...base, colorMode: "accent" });
   assert.ok(accentCss.includes("--im-skill: var(--primary);"));
   assert.ok(accentCss.includes("--im-sub-ts: var(--primary);"));
-  assert.ok(!accentCss.includes("--im-badge-pdf) !important"));
+  assert.ok(!accentCss.includes("background-image: url"));
 });
 
 test("DOM classifier stamps data-im-kind, data-im-icon, data-im-surface and cleans up on abort", async () => {
@@ -438,4 +452,536 @@ test("SQLite store persists config, recovers from corrupt JSON, and resets clean
   const reset = store.resetConfig();
   assert.equal(reset.timelineStyle, "inline");
   assert.equal(reset.colorMode, "semantic");
+});
+
+test("classifyMentionMenuRowHints and SVG/URL helpers cover @ and / menus cleanly", () => {
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Skills",
+      primaryText: "antigravity-pro",
+      hasPluginAsset: true,
+    }),
+    {
+      category: "skill",
+      icon: "skill",
+      preserveIcon: true,
+      learnSkillName: "antigravity-pro",
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Skills",
+      primaryText: "automations",
+      iconName: "Repeat",
+      isSvg: true,
+    }),
+    {
+      category: "skill",
+      icon: "skill",
+      preserveIcon: true,
+      learnSkillName: "automations",
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Skills",
+      primaryText: "be-delusional",
+      iconName: "Zap",
+      isSvg: true,
+    }),
+    {
+      category: "skill",
+      icon: "skill",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Commands",
+      primaryText: "plan",
+      iconName: "ListTodo",
+      isSvg: true,
+    }),
+    {
+      category: "command",
+      icon: "command-plan",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Folder",
+      title: "File: src/components/Mentions.tsx",
+      primaryText: "Mentions.tsx",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "code",
+      icon: "ts",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  // Regression: BB Nightly labels all workspace path titles as `Folder: <path>`
+  // and distinguishes files vs directories via `<svg data-icon="File" | "Folder">`.
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Folder",
+      title: "Folder: plugins/harbor/app/studio/SidebarStudioPage.tsx",
+      primaryText: "SidebarStudioPage.tsx",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "code",
+      icon: "ts",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Folder",
+      title: "Folder: plugins/evolve/vendor/self-evolving-workflow/dist/mcp-app-server.d.ts",
+      primaryText: "mcp-app-server.d.ts",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "code",
+      icon: "ts",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Folder",
+      title: "Folder: labs/atmosphere/docs/z2o/specs/backdrop-frost-and-frame.md",
+      primaryText: "backdrop-frost-and-frame.md",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "file",
+      icon: "markdown",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Folder",
+      title: "Folder: plugins/harbor",
+      primaryText: "harbor",
+      iconName: "Folder",
+      isSvg: true,
+    }),
+    {
+      category: "folder",
+      icon: "folder",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Workspace",
+      title: "Workspace: src/main.py",
+      primaryText: "main.py",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "code",
+      icon: "python",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Thread storage",
+      title: "Thread storage: docs/Architecture.pdf",
+      primaryText: "Architecture.pdf",
+      iconName: "File",
+      isSvg: true,
+    }),
+    {
+      category: "pdf",
+      icon: "pdf",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Thread storage",
+      title: "Thread storage: shots",
+      primaryText: "shots",
+      iconName: "Folder",
+      isSvg: true,
+    }),
+    {
+      category: "folder",
+      icon: "folder",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Threads",
+      title: "Wave 2B · acme-web · Child",
+      iconName: "UserRound",
+      isSvg: true,
+    }),
+    {
+      category: "thread",
+      icon: "thread",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "",
+      primaryText: "plan",
+      iconName: "ListTodo",
+      isSvg: true,
+    }),
+    {
+      category: "command",
+      icon: "command-plan",
+      preserveIcon: false,
+      learnSkillName: null,
+    },
+  );
+
+  assert.equal(
+    toSafeCssMaskUrl("/api/v1/plugins/antigravity-pro/assets/icon?h=123"),
+    'url("/api/v1/plugins/antigravity-pro/assets/icon?h=123")',
+  );
+  assert.equal(toSafeCssMaskUrl("javascript:alert(1)"), null);
+
+  assert.equal(
+    extractSkillNameFromPill({
+      resourceJson: JSON.stringify({
+        kind: "command",
+        trigger: "/",
+        name: "antigravity-pro",
+        source: "skill",
+      }),
+    }),
+    "antigravity-pro",
+  );
+
+  const svgDom = new JSDOM(
+    `<!doctype html><html><body><svg viewBox="0 0 24 24" width="14" height="14" fill="none"><script>alert(1)</script><path d="M4 12H20" stroke="currentColor" stroke-width="2"/></svg></body></html>`,
+  );
+  const svgMask = serializeSvgElementToMaskUrl(
+    svgDom.window.document.querySelector("svg")!,
+  );
+  assert.ok(svgMask);
+  assert.ok(svgMask.includes("stroke%3D%22black%22") || svgMask.includes('stroke="black"') || svgMask.includes("stroke=%22black%22"));
+  assert.ok(!svgMask.includes("script"));
+});
+
+test("Menu observer syncs @ / popup icons, learns plugin skill icons onto pills, handles virtualized slot reuse, and cleans up", async () => {
+  const dom = new JSDOM(`
+    <!doctype html>
+    <html>
+      <body class="bb-app-shell">
+        <div data-message-column="user">
+          <span class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"command","trigger":"/","name":"antigravity-pro","source":"skill","origin":"user","label":"antigravity-pro","argumentHint":null}'>
+            <svg data-icon="Zap"></svg>
+            <span>antigravity-pro</span>
+          </span>
+          <span class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"command","trigger":"/","name":"bb-account","source":"skill","origin":"user","label":"bb-account","argumentHint":null}'>
+            <svg data-icon="Zap"></svg>
+            <span>bb-account</span>
+          </span>
+          <span class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"command","trigger":"/","name":"be-delusional","source":"skill","origin":"user","label":"be-delusional","argumentHint":null}'>
+            <svg data-icon="Zap"></svg>
+            <span>be-delusional</span>
+          </span>
+        </div>
+
+        <div class="@container/mention-menu flex flex-col">
+          <div class="overflow-y-auto">
+            <div class="pb-1">
+              <div>
+                <div class="sticky top-0"><span><span>Skills</span><span role="status"></span></span></div>
+                <div class="flex flex-col gap-px px-1">
+                  <button type="button" title="antigravity-pro desc">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span data-plugin-icon-asset="/api/v1/plugins/antigravity-pro/assets/icon?h=abc" data-icon-root=""></span>
+                      <span>antigravity-pro</span>
+                    </div>
+                  </button>
+                  <button type="button" title="bb-account desc">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <svg data-icon="UserRound" data-icon-root="" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.5"/></svg>
+                      <span>bb-account</span>
+                    </div>
+                  </button>
+                  <button type="button" title="be-delusional desc">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <svg data-icon="Zap" data-icon-root=""></svg>
+                      <span>be-delusional</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div class="sticky top-0"><span><span>Folder</span><span role="status"></span></span></div>
+                <div class="flex flex-col gap-px px-1">
+                  <button type="button" title="Folder: plugins/harbor" id="folder-dir-row">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <svg data-icon="Folder" data-icon-root=""></svg>
+                      <span>harbor</span>
+                    </div>
+                  </button>
+                  <button type="button" title="Folder: plugins/harbor/app/studio/SidebarStudioPage.tsx" id="folder-file-row">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <svg data-icon="File" data-icon-root=""></svg>
+                      <span>SidebarStudioPage.tsx</span>
+                    </div>
+                  </button>
+                </div>
+                <div class="relative">
+                  <div class="absolute inset-x-1 flex">
+                    <button type="button" title="Folder: README.md" id="virt-row">
+                      <div class="flex min-w-0 items-center gap-1.5">
+                        <svg data-icon="File" data-icon-root=""></svg>
+                        <span>README.md</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div data-im-preview-root="">
+          <div data-im-preview-surface="menu">
+            <button type="button" id="preview-btn" data-im-menu-kind="skill" data-im-menu-icon="skill" data-im-menu-preserve-icon="true">
+              <div><span data-icon-root=""></span><span>antigravity-pro</span></div>
+            </button>
+          </div>
+        </div>
+      </body>
+    </html>
+  `);
+
+  const prevDoc = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevObserver = globalThis.MutationObserver;
+  globalThis.document = dom.window.document;
+  globalThis.Element = dom.window.Element;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+
+  try {
+    const registry = createSkillIconRegistry({ persist: false });
+    const controller = new AbortController();
+    mountMentionClassifier({
+      root: dom.window.document.body,
+      signal: controller.signal,
+      skillRegistry: registry,
+    });
+
+    const buttons = dom.window.document.querySelectorAll(
+      '[class~="@container/mention-menu"] button[type="button"]',
+    );
+    assert.equal(buttons.length, 6);
+
+    assert.equal(buttons[0]!.getAttribute("data-im-menu-kind"), "skill");
+    assert.equal(buttons[0]!.getAttribute("data-im-menu-preserve-icon"), "true");
+
+    assert.equal(buttons[1]!.getAttribute("data-im-menu-kind"), "skill");
+    assert.equal(buttons[1]!.getAttribute("data-im-menu-preserve-icon"), "true");
+
+    assert.equal(buttons[2]!.getAttribute("data-im-menu-kind"), "skill");
+    assert.equal(buttons[2]!.getAttribute("data-im-menu-preserve-icon"), null);
+
+    assert.equal(buttons[3]!.getAttribute("data-im-menu-kind"), "folder");
+    assert.equal(buttons[3]!.getAttribute("data-im-menu-icon"), "folder");
+
+    assert.equal(buttons[4]!.getAttribute("data-im-menu-kind"), "code");
+    assert.equal(buttons[4]!.getAttribute("data-im-menu-icon"), "ts");
+
+    assert.equal(buttons[5]!.getAttribute("data-im-menu-kind"), "file");
+    assert.equal(buttons[5]!.getAttribute("data-im-menu-icon"), "markdown");
+
+    // Existing pills learned plugin icons from the open popup!
+    const pills = dom.window.document.querySelectorAll(".prompt-mention-pill");
+    assert.equal(pills[0]!.getAttribute("data-im-custom-skill-icon"), "true");
+    assert.equal(
+      (pills[0] as HTMLElement).style.getPropertyValue("--im-custom-icon"),
+      'url("/api/v1/plugins/antigravity-pro/assets/icon?h=abc")',
+    );
+    assert.equal(pills[1]!.getAttribute("data-im-custom-skill-icon"), "true");
+    assert.ok(
+      (pills[1] as HTMLElement).style
+        .getPropertyValue("--im-custom-icon")
+        .startsWith('url("data:image/svg+xml,'),
+    );
+    assert.equal(pills[2]!.getAttribute("data-im-custom-skill-icon"), null);
+
+    // Virtualized slot reuse updates icon in place when title changes.
+    const virtRow = dom.window.document.getElementById("virt-row")!;
+    virtRow.setAttribute("title", "Folder: train.py");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(virtRow.getAttribute("data-im-menu-kind"), "code");
+    assert.equal(virtRow.getAttribute("data-im-menu-icon"), "python");
+
+    // Preview root stays untouched by runtime observer & cleanup.
+    const previewBtn = dom.window.document.getElementById("preview-btn")!;
+    assert.equal(stampMentionMenuRow(previewBtn, registry), null);
+
+    // Dynamically mounted menu after startup attaches scoped observer cleanly.
+    const dynamicMenu = dom.window.document.createElement("div");
+    dynamicMenu.className = "@container/mention-menu flex flex-col";
+    dynamicMenu.innerHTML = `
+      <div>
+        <div class="sticky top-0"><span><span>Skills</span></span></div>
+        <div class="flex flex-col">
+          <button type="button" id="dyn-skill">
+            <div>
+              <span data-plugin-icon-asset="/api/v1/plugins/sample/assets/icon" data-icon-root=""></span>
+              <span>sample-skill</span>
+            </div>
+          </button>
+        </div>
+      </div>
+    `;
+    dom.window.document.body.appendChild(dynamicMenu);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const dynBtn = dom.window.document.getElementById("dyn-skill")!;
+    assert.equal(dynBtn.getAttribute("data-im-menu-kind"), "skill");
+    assert.equal(dynBtn.getAttribute("data-im-menu-preserve-icon"), "true");
+    assert.equal(
+      registry.get("sample-skill"),
+      'url("/api/v1/plugins/sample/assets/icon")',
+    );
+    dynamicMenu.remove();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Regression: virtualized >24-item Skills list wraps each row in `<div class="absolute inset-x-1 flex">`
+    // whose preceding sibling row contains nested `<span><span>desc</span></span>`.
+    // Previously row 1+ mistook the previous row's description as the group label and fell back to `plugin` pink.
+    const virtualizedMenu = dom.window.document.createElement("div");
+    virtualizedMenu.className = "@container/mention-menu flex flex-col";
+    const rowsHtml = [
+      {
+        name: "acp-provider",
+        desc: "Configure ACP agents",
+        iconHtml: '<span data-plugin-icon-asset="/api/v1/plugins/provider-acp/assets/icon" data-icon-root=""></span>',
+      },
+      {
+        name: "antigravity-pro",
+        desc: "Spawn Antigravity Pro threads",
+        iconHtml: '<span data-plugin-icon-asset="/api/v1/plugins/antigravity-pro/assets/icon" data-icon-root=""></span>',
+      },
+      {
+        name: "automations",
+        desc: "Schedule recurring jobs",
+        iconHtml: '<svg data-icon="Repeat" data-icon-root="" viewBox="0 0 24 24" fill="none"><path d="M4 12h16" stroke="currentColor" stroke-width="1.5"/></svg>',
+      },
+      {
+        name: "be-delusional",
+        desc: "Push targets 10x",
+        iconHtml: '<svg data-icon="Zap" data-icon-root=""></svg>',
+      },
+    ]
+      .map(
+        (item, idx) => `
+          <div class="absolute inset-x-1 flex" style="top: ${idx * 29}px">
+            <button type="button" data-virt-idx="${idx}" title="${item.desc}">
+              <div class="flex min-w-0 items-center gap-1.5">
+                ${item.iconHtml}
+                <span class="truncate text-foreground">${item.name}</span>
+                <span class="flex min-w-0 flex-1 items-center gap-1.5"><span class="truncate">${item.desc}</span></span>
+              </div>
+            </button>
+          </div>`,
+      )
+      .join("");
+    virtualizedMenu.innerHTML = `
+      <div class="overflow-y-auto">
+        <div class="pb-1">
+          <div>
+            <div class="sticky top-0 z-10 bg-background"><span><span>Skills</span><span role="status"></span></span></div>
+            <div class="relative" style="height: 900px">${rowsHtml}</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const localRegistry = createSkillIconRegistry({ persist: false });
+    const composerPill = dom.window.document.createElement("a");
+    composerPill.className = "prompt-mention-pill";
+    composerPill.setAttribute(
+      "data-prompt-mention-resource",
+      JSON.stringify({
+        kind: "command",
+        trigger: "/",
+        name: "antigravity-pro",
+        source: "skill",
+        origin: "user",
+        label: "antigravity-pro",
+        argumentHint: null,
+      }),
+    );
+    composerPill.innerHTML = '<svg data-icon="Zap"></svg><span>antigravity-pro</span>';
+
+    const localController = new AbortController();
+    const localHost = dom.window.document.createElement("div");
+    localHost.appendChild(virtualizedMenu);
+    localHost.appendChild(composerPill);
+    dom.window.document.body.appendChild(localHost);
+
+    mountMentionClassifier({
+      root: localHost,
+      signal: localController.signal,
+      skillRegistry: localRegistry,
+    });
+
+    for (let idx = 0; idx < 4; idx += 1) {
+      const btn = virtualizedMenu.querySelector(`button[data-virt-idx="${idx}"]`)!;
+      assert.equal(btn.getAttribute("data-im-menu-kind"), "skill");
+      assert.equal(btn.getAttribute("data-im-menu-icon"), "skill");
+      assert.equal(
+        btn.getAttribute("data-im-menu-preserve-icon"),
+        idx < 3 ? "true" : null,
+      );
+    }
+    assert.equal(
+      localRegistry.get("antigravity-pro"),
+      'url("/api/v1/plugins/antigravity-pro/assets/icon")',
+    );
+    assert.equal(composerPill.getAttribute("data-im-custom-skill-icon"), "true");
+
+    localController.abort();
+    localHost.remove();
+
+    controller.abort();
+    assert.equal(pills[0]!.getAttribute("data-im-custom-skill-icon"), null);
+    assert.equal(
+      (pills[0] as HTMLElement).style.getPropertyValue("--im-custom-icon"),
+      "",
+    );
+    assert.equal(buttons[0]!.getAttribute("data-im-menu-kind"), null);
+    assert.equal(previewBtn.getAttribute("data-im-menu-kind"), "skill");
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Element = prevElement;
+    globalThis.MutationObserver = prevObserver;
+  }
 });

@@ -14,49 +14,70 @@ import type {
   MentionStylePreset,
 } from "./types.ts";
 
-function buildSurfaceSelectors(
-  kind: "timeline" | "composer" | "title" | "compact",
-): string[] {
+type SurfaceKind = "timeline" | "composer" | "title" | "compact" | "swatch";
+
+function buildSurfaceSelectors(kind: SurfaceKind): string[] {
   switch (kind) {
     case "timeline":
       return [
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="timeline"]`,
-        `html body.bb-app-shell [data-message-column] .prompt-mention-pill`,
+        `body.bb-app-shell .prompt-mention-pill[data-im-surface="timeline"]`,
+        `body.bb-app-shell [data-message-column] .prompt-mention-pill`,
         `[data-im-preview-root] [data-im-preview-surface="timeline"] .prompt-mention-pill`,
       ];
     case "composer":
       return [
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="composer"]`,
-        `html body.bb-app-shell [data-promptbox] .prompt-mention-pill`,
+        `body.bb-app-shell .prompt-mention-pill[data-im-surface="composer"]`,
+        `body.bb-app-shell [data-promptbox] .prompt-mention-pill`,
         `[data-im-preview-root] [data-im-preview-surface="composer"] .prompt-mention-pill`,
       ];
     case "title":
       return [
-        `html body.bb-app-shell .bb-thread-title .prompt-mention-pill`,
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="title"]`,
+        `body.bb-app-shell .bb-thread-title .prompt-mention-pill`,
+        `body.bb-app-shell .prompt-mention-pill[data-im-surface="title"]`,
       ];
     case "compact":
       return [
-        `html body.bb-app-shell [data-promptbox-compact-content] .prompt-mention-pill`,
-        `html body.bb-app-shell [data-follow-up-composer] .prompt-mention-pill`,
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="compact"]`,
+        `body.bb-app-shell [data-promptbox-compact-content] .prompt-mention-pill`,
+        `body.bb-app-shell [data-follow-up-composer] .prompt-mention-pill`,
+        `body.bb-app-shell .prompt-mention-pill[data-im-surface="compact"]`,
+      ];
+    case "swatch":
+      return [
+        `[data-im-preview-root] [data-im-preview-surface="swatch"] .prompt-mention-pill`,
       ];
   }
 }
 
-const SWATCH_PREVIEW_SELECTORS = [
-  `[data-im-preview-root] [data-im-preview-surface="swatch"] .prompt-mention-pill`,
+const ALL_BB_PILL_SELECTORS = [
+  `body.bb-app-shell .prompt-mention-pill`,
+  `[data-im-preview-root] .prompt-mention-pill`,
 ] as const;
+
+const PILL_SCOPE_PREFIX = `:is(body.bb-app-shell, [data-im-preview-root])`;
+const MENU_SCOPE_PREFIX = `:is(body.bb-app-shell [class~="@container/mention-menu"], [data-im-preview-root] [data-im-preview-surface="menu"])`;
+
+const DEFAULT_ICON_CATEGORIES: Partial<Record<MentionIconId, MentionCategoryId>> = {
+  skill: "skill",
+  thread: "thread",
+  project: "project",
+  folder: "folder",
+  pdf: "pdf",
+  text: "file",
+  code: "code",
+  yaml: "config",
+  image: "image",
+  archive: "archive",
+  command: "command",
+  plugin: "plugin",
+  attachment: "attachment",
+};
 
 function buildInteractiveHoverSelectors(selectors: readonly string[]): string {
   return selectors
-    .flatMap((sel) => [
-      `${sel.replace(/\.prompt-mention-pill/gu, "a.prompt-mention-pill")}:hover`,
-      `${sel.replace(/\.prompt-mention-pill/gu, "button.prompt-mention-pill")}:hover`,
-      `${sel}[role="link"]:hover`,
-      `${sel}[role="button"]:hover`,
-      `${sel}[data-im-interactive="true"]:hover`,
-    ])
+    .map(
+      (sel) =>
+        `${sel}:is(a, button, [role="link"], [role="button"], [data-im-interactive="true"]):hover`,
+    )
     .join(",\n");
 }
 
@@ -89,7 +110,10 @@ function buildLegacyIconTintSelectors(selectors: readonly string[]): string {
 
 function buildCustomIconTintSelectors(selectors: readonly string[]): string {
   return selectors
-    .map((sel) => `${sel}[data-im-has-custom-icon="true"] > :is([data-icon-root], svg)`)
+    .map(
+      (sel) =>
+        `${sel}[data-im-has-custom-icon="true"] > :is([data-icon-root], svg)`,
+    )
     .join(",\n");
 }
 
@@ -97,31 +121,22 @@ function buildInnerSpanSelectors(selectors: readonly string[]): string {
   return selectors.map((sel) => `${sel} > span`).join(",\n");
 }
 
-function emitSurfaceStyleRules(
+function emitPresetRules(
+  preset: Exclude<MentionStylePreset, "native">,
   selectors: readonly string[],
-  preset: MentionStylePreset,
-  options: {
-    allowInlineWrap: boolean;
-    coloredIcons: boolean;
-    keepCompactFlex: boolean;
-  },
 ): string[] {
-  if (preset === "native") return [];
+  if (selectors.length === 0) return [];
   const joined = selectors.join(",\n");
-  const lines: string[] = [];
 
   if (preset === "inline") {
-    const paddingRule =
-      options.allowInlineWrap && !options.keepCompactFlex
-        ? "padding: 0.06em 0.26em !important;"
-        : "padding: 0.04em 0.32em !important;";
-    lines.push(`${joined} {
+    return [
+      `${joined} {
   color: var(--im-color, inherit) !important;
   background: transparent !important;
   border: 0 solid transparent !important;
   box-shadow: none !important;
   border-radius: 0.375rem !important;
-  ${paddingRule}
+  padding: 0.04em 0.32em !important;
   margin: 0 !important;
   font-size: inherit !important;
   line-height: inherit !important;
@@ -130,23 +145,23 @@ function emitSurfaceStyleRules(
   text-decoration: none !important;
   box-decoration-break: clone !important;
   -webkit-box-decoration-break: clone !important;
-  ${
-    options.allowInlineWrap && !options.keepCompactFlex
-      ? "display: inline !important;\n  max-width: none !important;"
-      : "display: inline-flex !important;\n  align-items: baseline !important;\n  gap: 0.28em !important;"
-  }
-}`);
-
-    lines.push(`${buildInteractiveHoverSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: baseline !important;
+  gap: 0.28em !important;
+}`,
+      `${buildInteractiveHoverSelectors(selectors)} {
   background: color-mix(in oklab, var(--im-color, var(--primary)) 12%, transparent) !important;
   text-decoration: none !important;
-}`);
-
-    lines.push(`${buildSelectedSelectors(selectors)} {
+}`,
+      `${buildSelectedSelectors(selectors)} {
   background: var(--surface-selected, color-mix(in oklab, var(--primary, currentColor) 16%, transparent)) !important;
-}`);
-  } else if (preset === "soft-tint") {
-    lines.push(`${joined} {
+}`,
+    ];
+  }
+
+  if (preset === "soft-tint") {
+    return [
+      `${joined} {
   color: var(--im-color, inherit) !important;
   background: color-mix(in oklab, var(--im-color, var(--primary)) 11%, transparent) !important;
   border: 0 solid transparent !important;
@@ -161,22 +176,21 @@ function emitSurfaceStyleRules(
   text-decoration: none !important;
   box-decoration-break: clone !important;
   -webkit-box-decoration-break: clone !important;
-  ${
-    options.allowInlineWrap && !options.keepCompactFlex
-      ? "display: inline !important;\n  max-width: none !important;"
-      : "display: inline-flex !important;\n  align-items: baseline !important;\n  gap: 0.28em !important;"
-  }
-}`);
-
-    lines.push(`${buildInteractiveHoverSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: baseline !important;
+  gap: 0.28em !important;
+}`,
+      `${buildInteractiveHoverSelectors(selectors)} {
   background: color-mix(in oklab, var(--im-color, var(--primary)) 18%, transparent) !important;
-}`);
-
-    lines.push(`${buildSelectedSelectors(selectors)} {
+}`,
+      `${buildSelectedSelectors(selectors)} {
   background: var(--surface-selected, color-mix(in oklab, var(--primary, currentColor) 18%, transparent)) !important;
-}`);
-  } else if (preset === "outline-tint") {
-    lines.push(`${joined} {
+}`,
+    ];
+  }
+
+  return [
+    `${joined} {
   color: var(--im-color, inherit) !important;
   background: color-mix(in oklab, var(--im-color, var(--primary)) 8%, transparent) !important;
   border: 1px solid color-mix(in oklab, var(--im-color, var(--primary)) 32%, transparent) !important;
@@ -189,137 +203,179 @@ function emitSurfaceStyleRules(
   font-weight: 500 !important;
   vertical-align: baseline !important;
   text-decoration: none !important;
-  ${
-    options.allowInlineWrap && !options.keepCompactFlex
-      ? "display: inline !important;\n  max-width: none !important;\n  box-decoration-break: clone !important;\n  -webkit-box-decoration-break: clone !important;"
-      : "display: inline-flex !important;\n  align-items: center !important;\n  gap: 0.28em !important;"
-  }
-}`);
-
-    lines.push(`${buildInteractiveHoverSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.28em !important;
+}`,
+    `${buildInteractiveHoverSelectors(selectors)} {
   background: color-mix(in oklab, var(--im-color, var(--primary)) 15%, transparent) !important;
   border-color: color-mix(in oklab, var(--im-color, var(--primary)) 46%, transparent) !important;
-}`);
-
-    lines.push(`${buildSelectedSelectors(selectors)} {
+}`,
+    `${buildSelectedSelectors(selectors)} {
   background: var(--surface-selected, color-mix(in oklab, var(--primary, currentColor) 16%, transparent)) !important;
   border-color: var(--surface-selected-border, color-mix(in oklab, var(--primary, currentColor) 38%, transparent)) !important;
-}`);
-  }
+}`,
+  ];
+}
 
-  if (options.allowInlineWrap && !options.keepCompactFlex) {
-    lines.push(`${buildInnerSpanSelectors(selectors)} {
+function emitInlineWrapLayoutRules(
+  selectors: readonly string[],
+  preset: Exclude<MentionStylePreset, "native">,
+  coloredIcons: boolean,
+): string[] {
+  if (selectors.length === 0) return [];
+  const rules: string[] = [
+    `${selectors.join(",\n")} {
+  display: inline !important;
+  max-width: none !important;
+  ${preset === "inline" ? "padding: 0.06em 0.26em !important;" : ""}
+  ${preset === "outline-tint" ? "box-decoration-break: clone !important;\n  -webkit-box-decoration-break: clone !important;" : ""}
+}`,
+    `${buildInnerSpanSelectors(selectors)} {
   display: inline !important;
   white-space: normal !important;
   overflow: visible !important;
   text-overflow: clip !important;
+}`,
+  ];
+
+  if (coloredIcons) {
+    rules.push(`${buildIconBeforeSelectors(selectors)} {
+  margin-right: 0.26em !important;
+  vertical-align: -0.17em !important;
+  align-self: initial !important;
+  transform: none !important;
 }`);
   }
 
-  if (options.coloredIcons) {
-    lines.push(`${buildLegacyIconHideSelectors(selectors)} {
+  return rules;
+}
+
+function emitPillIconRules(
+  allStyledSelectors: readonly string[],
+  nativeIconSelectors: readonly string[],
+  coloredIcons: boolean,
+): string[] {
+  const iconSelectors = [...allStyledSelectors, ...nativeIconSelectors];
+  if (iconSelectors.length === 0) return [];
+
+  if (!coloredIcons) {
+    return [
+      `${buildLegacyIconTintSelectors(allStyledSelectors)} {
+  color: var(--im-color, currentColor) !important;
+  width: 1em !important;
+  height: 1em !important;
+  margin-left: 0 !important;
+}`,
+    ];
+  }
+
+  return [
+    `${buildLegacyIconHideSelectors(iconSelectors)} {
   display: none !important;
-}`);
-    const marginRule =
-      options.allowInlineWrap && !options.keepCompactFlex
-        ? "margin-right: 0.26em !important;\n  vertical-align: -0.17em !important;"
-        : "margin-right: 0 !important;\n  align-self: center !important;\n  transform: translateY(0.03em) !important;";
-    lines.push(`${buildIconBeforeSelectors(selectors)} {
+}`,
+    `${buildIconBeforeSelectors(iconSelectors)} {
   content: "" !important;
   display: inline-block !important;
   width: 1.04em !important;
   height: 1.04em !important;
   flex: 0 0 auto !important;
-  ${marginRule}
+  margin-right: 0 !important;
+  align-self: center !important;
+  transform: translateY(0.03em) !important;
   background-color: var(--im-color, currentColor) !important;
-  -webkit-mask-image: var(--im-icon) !important;
-  mask-image: var(--im-icon) !important;
+  -webkit-mask-image: var(--im-custom-icon, var(--im-icon)) !important;
+  mask-image: var(--im-custom-icon, var(--im-icon)) !important;
   -webkit-mask-repeat: no-repeat !important;
   mask-repeat: no-repeat !important;
   -webkit-mask-position: center !important;
   mask-position: center !important;
   -webkit-mask-size: contain !important;
   mask-size: contain !important;
-}`);
-    lines.push(`${buildCustomIconTintSelectors(selectors)} {
+}`,
+    `${buildCustomIconTintSelectors(iconSelectors)} {
   color: var(--im-color, currentColor) !important;
   width: 1em !important;
   height: 1em !important;
   margin-left: 0 !important;
-}`);
-  } else {
-    lines.push(`${buildLegacyIconTintSelectors(selectors)} {
-  color: var(--im-color, currentColor) !important;
-  width: 1em !important;
-  height: 1em !important;
-  margin-left: 0 !important;
-}`);
-  }
-
-  return lines;
+}`,
+  ];
 }
 
-function buildCategoryFallbackSelectors(category: MentionCategoryId): string[] {
-  const base = (suffix: string) => [
-    `html body.bb-app-shell .prompt-mention-pill${suffix}`,
-    `[data-im-preview-root] .prompt-mention-pill${suffix}`,
+function emitMentionMenuRules(): string[] {
+  return [
+    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:not([data-im-menu-preserve-icon="true"]) > div > :is([data-icon-root], svg) {
+  display: none !important;
+}`,
+    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:not([data-im-menu-preserve-icon="true"]) > div::before {
+  content: "" !important;
+  display: inline-block !important;
+  width: 0.9375rem !important;
+  height: 0.9375rem !important;
+  flex: 0 0 auto !important;
+  background-color: var(--im-color, currentColor) !important;
+  -webkit-mask-image: var(--im-custom-icon, var(--im-icon)) !important;
+  mask-image: var(--im-custom-icon, var(--im-icon)) !important;
+  -webkit-mask-repeat: no-repeat !important;
+  mask-repeat: no-repeat !important;
+  -webkit-mask-position: center !important;
+  mask-position: center !important;
+  -webkit-mask-size: contain !important;
+  mask-size: contain !important;
+}`,
+    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind][data-im-menu-preserve-icon="true"] > div > :is([data-icon-root], svg) {
+  color: var(--im-color, currentColor) !important;
+  width: 0.9375rem !important;
+  height: 0.9375rem !important;
+}`,
   ];
+}
+
+function buildCategoryFallbackSelectors(
+  category: MentionCategoryId,
+  includeMenu: boolean,
+): string[] {
+  // Lower specificity via :where() so exact [data-im-icon] / [data-im-menu-icon] rules always win regardless of loop order.
+  const scope = `:where(body.bb-app-shell, [data-im-preview-root])`;
+  const out = [`${scope} .prompt-mention-pill:where([data-im-kind="${category}"])`];
   switch (category) {
     case "thread":
-      return [
-        ...base(`[data-im-kind="thread"]`),
-        ...base(`[data-prompt-mention-resource*='"kind":"thread"']`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"kind":"thread"'])`);
+      break;
     case "skill":
-      return [
-        ...base(`[data-im-kind="skill"]`),
-        ...base(`[data-prompt-mention-resource*='"source":"skill"']`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"source":"skill"'])`);
+      break;
     case "command":
-      return [
-        ...base(`[data-im-kind="command"]`),
-        ...base(`[data-prompt-mention-resource*='"source":"command"']`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"source":"command"'])`);
+      break;
     case "project":
-      return [
-        ...base(`[data-im-kind="project"]`),
-        ...base(`[data-prompt-mention-resource*='"kind":"project"']`),
-        ...base(`[data-prompt-mention-resource*='"kind":"section"']`),
-      ];
+      out.push(
+        `${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"kind":"project"'])`,
+        `${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"kind":"section"'])`,
+      );
+      break;
     case "folder":
-      return [
-        ...base(`[data-im-kind="folder"]`),
-        ...base(`[data-prompt-mention-resource*='"entryKind":"directory"']`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"entryKind":"directory"'])`);
+      break;
     case "plugin":
-      return [
-        ...base(`[data-im-kind="plugin"]`),
-        ...base(`[data-prompt-mention-resource*='"kind":"plugin"']`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"kind":"plugin"'])`);
+      break;
     case "pdf":
-      return [
-        ...base(`[data-im-kind="pdf"]`),
-        ...base(`[data-prompt-mention-resource*='.pdf"' i]`),
-      ];
-    case "code":
-      return base(`[data-im-kind="code"]`);
-    case "config":
-      return base(`[data-im-kind="config"]`);
-    case "image":
-      return base(`[data-im-kind="image"]`);
-    case "archive":
-      return base(`[data-im-kind="archive"]`);
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='.pdf"' i])`);
+      break;
     case "file":
-      return [
-        ...base(`[data-im-kind="file"]`),
-        ...base(`[data-prompt-mention-resource*='"entryKind":"file"']:not([data-im-kind])`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"entryKind":"file"']:not([data-im-kind]))`);
+      break;
     case "attachment":
-      return [
-        ...base(`[data-im-kind="attachment"]`),
-        ...base(`[data-prompt-mention-resource*='"kind":"attachment"']:not([data-im-kind])`),
-      ];
+      out.push(`${scope} .prompt-mention-pill:where([data-prompt-mention-resource*='"kind":"attachment"']:not([data-im-kind]))`);
+      break;
+    default:
+      break;
   }
+  if (includeMenu) {
+    out.push(`:where(body.bb-app-shell [class~="@container/mention-menu"], [data-im-preview-root] [data-im-preview-surface="menu"]) button:where([data-im-menu-kind="${category}"])`);
+  }
+  return out;
 }
 
 function getBadgeFillColor(
@@ -336,6 +392,64 @@ function getBadgeFillColor(
     return subtype.colors[variant];
   }
   return config.colors[subtype.category][variant];
+}
+
+function emitMultiColorBadgeRules(config: InlineMentionsConfig): string[] {
+  if (!config.coloredIcons || config.colorMode !== "semantic") return [];
+  const rules: string[] = [];
+
+  const badgeAttrList = MULTI_COLOR_BADGE_IDS.map((id) => `[data-im-icon="${id}"]`).join(", ");
+  const menuAttrList = MULTI_COLOR_BADGE_IDS.map((id) => `[data-im-menu-icon="${id}"]`).join(", ");
+
+  rules.push(`${PILL_SCOPE_PREFIX} .prompt-mention-pill:not([data-im-has-custom-icon="true"]):is(${badgeAttrList}, [data-prompt-mention-resource*='.pdf"' i])::before,
+${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:is(${menuAttrList}):not([data-im-menu-preserve-icon="true"]) > div::before {
+  background-color: transparent !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  background-size: contain !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}`);
+
+  const darkScope = `:is(html.dark body.bb-app-shell, [data-im-preview-root][data-im-preview-variant="dark"])`;
+
+  for (const badge of MULTI_COLOR_BADGE_IDS) {
+    const lightUrl = createMultiColorBadgeUrl(
+      badge,
+      getBadgeFillColor(config, badge, "light"),
+    );
+    const darkUrl = createMultiColorBadgeUrl(
+      badge,
+      getBadgeFillColor(config, badge, "dark"),
+    );
+
+    const lightSelectors = [
+      `${PILL_SCOPE_PREFIX} .prompt-mention-pill[data-im-icon="${badge}"]::before`,
+      ...(badge === "pdf"
+        ? [`${PILL_SCOPE_PREFIX} .prompt-mention-pill[data-prompt-mention-resource*='.pdf"' i]:not([data-im-has-custom-icon="true"])::before`]
+        : []),
+      `${MENU_SCOPE_PREFIX} button[data-im-menu-icon="${badge}"]:not([data-im-menu-preserve-icon="true"]) > div::before`,
+    ];
+
+    rules.push(`${lightSelectors.join(",\n")} {
+  background-image: ${lightUrl} !important;
+}`);
+
+    if (darkUrl !== lightUrl) {
+      const darkSelectors = [
+        `${darkScope} .prompt-mention-pill[data-im-icon="${badge}"]::before`,
+        ...(badge === "pdf"
+          ? [`${darkScope} .prompt-mention-pill[data-prompt-mention-resource*='.pdf"' i]:not([data-im-has-custom-icon="true"])::before`]
+          : []),
+        `${darkScope} :is([class~="@container/mention-menu"], [data-im-preview-surface="menu"]) button[data-im-menu-icon="${badge}"]:not([data-im-menu-preserve-icon="true"]) > div::before`,
+      ];
+      rules.push(`${darkSelectors.join(",\n")} {
+  background-image: ${darkUrl} !important;
+}`);
+    }
+  }
+
+  return rules;
 }
 
 export function composeCss(config: InlineMentionsConfig): string {
@@ -392,227 +506,137 @@ export function composeCss(config: InlineMentionsConfig): string {
     })
     .join("\n");
 
-  const iconVars = MENTION_ICON_IDS.map(
-    (id) => `  --im-icon-${id}: ${getMentionIconMaskUrl(id)};`,
-  ).join("\n");
-
-  const badgeVarsLight = MULTI_COLOR_BADGE_IDS.map(
-    (id) =>
-      `  --im-badge-${id}: ${createMultiColorBadgeUrl(
-        id,
-        getBadgeFillColor(config, id, "light"),
-      )};`,
-  ).join("\n");
-
-  const badgeVarsDark = MULTI_COLOR_BADGE_IDS.map(
-    (id) =>
-      `  --im-badge-${id}: ${createMultiColorBadgeUrl(
-        id,
-        getBadgeFillColor(config, id, "dark"),
-      )};`,
-  ).join("\n");
-
+  // Keep only tiny hex color tokens on :root / html.dark; icon & badge URIs live directly on matched elements.
   const chunks: string[] = [
     `:root,
 [data-im-preview-variant="light"] {
 ${lightVars}
 ${subtypeVarsLight}
-${iconVars}
-${badgeVarsLight}
 }
 
 html.dark,
 [data-im-preview-variant="dark"] {
 ${darkVars}
 ${subtypeVarsDark}
-${badgeVarsDark}
 }`,
   ];
 
-  // Category base colors + default icon masks.
+  // Category base colors (small rules with no duplicate SVG payloads).
   for (const id of MENTION_CATEGORY_IDS) {
-    const defaultIcon: MentionIconId =
-      id === "file" ? "text" : id === "archive" ? "archive" : (id as MentionIconId);
-    const selectors = buildCategoryFallbackSelectors(id).join(",\n");
+    const selectors = buildCategoryFallbackSelectors(id, config.coloredIcons).join(",\n");
     chunks.push(`${selectors} {
   --im-color: var(--im-${id});
-  --im-icon: var(--im-icon-${defaultIcon});
 }`);
   }
 
-  // Exact icon shapes for all 40 built-in icon kinds.
-  for (const iconId of MENTION_ICON_IDS) {
-    chunks.push(`html body.bb-app-shell .prompt-mention-pill[data-im-icon="${iconId}"],
-[data-im-preview-root] .prompt-mention-pill[data-im-icon="${iconId}"] {
-  --im-icon: var(--im-icon-${iconId});
+  // Emit each of the 40 icon SVG masks once, including category-fallback selectors for the 13 default icons.
+  if (config.coloredIcons) {
+    for (const iconId of MENTION_ICON_IDS) {
+      const fallbackCat = DEFAULT_ICON_CATEGORIES[iconId];
+      const iconSelectors = [
+        ...(fallbackCat ? buildCategoryFallbackSelectors(fallbackCat, true) : []),
+        `${PILL_SCOPE_PREFIX} .prompt-mention-pill[data-im-icon="${iconId}"]`,
+        `${MENU_SCOPE_PREFIX} button[data-im-menu-icon="${iconId}"]`,
+      ];
+      chunks.push(`${iconSelectors.join(",\n")} {
+  --im-icon: ${getMentionIconMaskUrl(iconId)};
 }`);
+    }
   }
 
   // Harmonized subtype text/icon colors in semantic mode.
   for (const iconId of Object.keys(ICON_SUBTYPE_COLORS) as MentionIconId[]) {
-    chunks.push(`html body.bb-app-shell .prompt-mention-pill[data-im-icon="${iconId}"],
-[data-im-preview-root] .prompt-mention-pill[data-im-icon="${iconId}"] {
+    const subtypeSelectors = [
+      `${PILL_SCOPE_PREFIX} .prompt-mention-pill[data-im-icon="${iconId}"]`,
+      ...(config.coloredIcons
+        ? [`${MENU_SCOPE_PREFIX} button[data-im-menu-icon="${iconId}"]`]
+        : []),
+    ];
+    chunks.push(`${subtypeSelectors.join(",\n")} {
   --im-color: var(--im-sub-${iconId});
 }`);
   }
 
-  // Surface presets.
-  chunks.push(
-    ...emitSurfaceStyleRules(
-      buildSurfaceSelectors("timeline"),
-      config.timelineStyle,
-      {
-        allowInlineWrap: config.wrapTimelineLongMentions,
-        coloredIcons: config.coloredIcons,
-        keepCompactFlex: false,
-      },
-    ),
-  );
+  const presetSelectors: Record<Exclude<MentionStylePreset, "native">, string[]> = {
+    inline: [],
+    "soft-tint": [],
+    "outline-tint": [],
+  };
+  const allStyledSelectors: string[] = [];
+  const nativeIconSelectors: string[] = [];
 
-  chunks.push(
-    ...emitSurfaceStyleRules(
-      buildSurfaceSelectors("composer"),
-      config.composerStyle,
-      {
-        allowInlineWrap: false,
-        coloredIcons: config.coloredIcons,
-        keepCompactFlex: false,
-      },
-    ),
-  );
-
-  if (config.timelineStyle !== "native") {
-    chunks.push(
-      ...emitSurfaceStyleRules(
-        buildSurfaceSelectors("title"),
-        config.timelineStyle,
-        {
-          allowInlineWrap: false,
-          coloredIcons: config.coloredIcons,
-          keepCompactFlex: true,
-        },
-      ),
-    );
-    chunks.push(
-      ...emitSurfaceStyleRules(
-        buildSurfaceSelectors("compact"),
-        config.timelineStyle,
-        {
-          allowInlineWrap: false,
-          coloredIcons: config.coloredIcons,
-          keepCompactFlex: true,
-        },
-      ),
-    );
-  }
-
-  chunks.push(
-    ...emitSurfaceStyleRules(SWATCH_PREVIEW_SELECTORS, "inline", {
-      allowInlineWrap: false,
-      coloredIcons: config.coloredIcons,
-      keepCompactFlex: true,
-    }),
-  );
-
-  // Multi-color vector badges when semantic mode and custom icons are active.
-  if (config.coloredIcons && config.colorMode === "semantic") {
-    const activeSurfaces: string[] = [
-      `[data-im-preview-root] [data-im-preview-surface="swatch"] .prompt-mention-pill`,
-    ];
-    if (config.timelineStyle !== "native") {
-      activeSurfaces.push(
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="timeline"]`,
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="title"]`,
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="compact"]`,
+  if (
+    config.timelineStyle !== "native" &&
+    config.timelineStyle === config.composerStyle
+  ) {
+    if (config.timelineStyle === "inline") {
+      presetSelectors.inline.push(...ALL_BB_PILL_SELECTORS);
+      allStyledSelectors.push(...ALL_BB_PILL_SELECTORS);
+    } else {
+      const sharedLiveAndPreview = [
+        `body.bb-app-shell .prompt-mention-pill`,
         `[data-im-preview-root] [data-im-preview-surface="timeline"] .prompt-mention-pill`,
-      );
-    }
-    if (config.composerStyle !== "native") {
-      activeSurfaces.push(
-        `html body.bb-app-shell .prompt-mention-pill[data-im-surface="composer"]`,
         `[data-im-preview-root] [data-im-preview-surface="composer"] .prompt-mention-pill`,
+      ];
+      presetSelectors[config.timelineStyle].push(...sharedLiveAndPreview);
+      presetSelectors.inline.push(...buildSurfaceSelectors("swatch"));
+      allStyledSelectors.push(...sharedLiveAndPreview, ...buildSurfaceSelectors("swatch"));
+    }
+  } else {
+    presetSelectors.inline.push(...buildSurfaceSelectors("swatch"));
+    allStyledSelectors.push(...buildSurfaceSelectors("swatch"));
+
+    if (config.timelineStyle !== "native") {
+      const tSels = [
+        ...buildSurfaceSelectors("timeline"),
+        ...buildSurfaceSelectors("title"),
+        ...buildSurfaceSelectors("compact"),
+      ];
+      presetSelectors[config.timelineStyle].push(...tSels);
+      allStyledSelectors.push(...tSels);
+    } else if (config.coloredIcons) {
+      nativeIconSelectors.push(
+        ...buildSurfaceSelectors("timeline"),
+        ...buildSurfaceSelectors("title"),
+        ...buildSurfaceSelectors("compact"),
       );
     }
 
-    for (const badge of MULTI_COLOR_BADGE_IDS) {
-      const sels = activeSurfaces.map(
-        (s) => `${s}[data-im-icon="${badge}"]::before`,
-      );
-      if (badge === "pdf") {
-        if (config.timelineStyle !== "native") {
-          sels.push(
-            `html body.bb-app-shell [data-message-column] .prompt-mention-pill[data-prompt-mention-resource*='.pdf"' i]::before`,
-          );
-        }
-        if (config.composerStyle !== "native") {
-          sels.push(
-            `html body.bb-app-shell [data-promptbox] .prompt-mention-pill[data-prompt-mention-resource*='.pdf"' i]::before`,
-          );
-        }
-      }
-      chunks.push(`${sels.join(",\n")} {
-  background-color: transparent !important;
-  background-image: var(--im-badge-${badge}) !important;
-  background-repeat: no-repeat !important;
-  background-position: center !important;
-  background-size: contain !important;
-  -webkit-mask-image: none !important;
-  mask-image: none !important;
-}`);
+    if (config.composerStyle !== "native") {
+      const cSels = buildSurfaceSelectors("composer");
+      presetSelectors[config.composerStyle].push(...cSels);
+      allStyledSelectors.push(...cSels);
+    } else if (config.coloredIcons) {
+      nativeIconSelectors.push(...buildSurfaceSelectors("composer"));
     }
   }
 
-  // When a surface stays native with coloredIcons on, still apply custom icon masks/badges.
+  for (const preset of ["inline", "soft-tint", "outline-tint"] as const) {
+    chunks.push(...emitPresetRules(preset, presetSelectors[preset]));
+  }
+
+  chunks.push(
+    ...emitPillIconRules(
+      allStyledSelectors,
+      nativeIconSelectors,
+      config.coloredIcons,
+    ),
+  );
+
+  // Timeline wrap delta MUST follow emitPillIconRules so ::before spacing & alignment override flex defaults.
+  if (config.timelineStyle !== "native" && config.wrapTimelineLongMentions) {
+    chunks.push(
+      ...emitInlineWrapLayoutRules(
+        buildSurfaceSelectors("timeline"),
+        config.timelineStyle,
+        config.coloredIcons,
+      ),
+    );
+  }
+
   if (config.coloredIcons) {
-    const nativeWithIcons: Array<"timeline" | "composer" | "title" | "compact"> = [];
-    if (config.timelineStyle === "native") {
-      nativeWithIcons.push("timeline", "title", "compact");
-    }
-    if (config.composerStyle === "native") {
-      nativeWithIcons.push("composer");
-    }
-    for (const surface of nativeWithIcons) {
-      const sels = buildSurfaceSelectors(surface);
-      chunks.push(`${buildLegacyIconHideSelectors(sels)} {
-  display: none !important;
-}
-${buildIconBeforeSelectors(sels)} {
-  content: "" !important;
-  display: inline-block !important;
-  width: 1em !important;
-  height: 1em !important;
-  flex: 0 0 auto !important;
-  align-self: center !important;
-  background-color: var(--im-color, currentColor) !important;
-  -webkit-mask-image: var(--im-icon) !important;
-  mask-image: var(--im-icon) !important;
-  -webkit-mask-repeat: no-repeat !important;
-  mask-repeat: no-repeat !important;
-  -webkit-mask-position: center !important;
-  mask-position: center !important;
-  -webkit-mask-size: contain !important;
-  mask-size: contain !important;
-}
-${buildCustomIconTintSelectors(sels)} {
-  color: var(--im-color, currentColor) !important;
-}`);
-      if (config.colorMode === "semantic") {
-        for (const badge of MULTI_COLOR_BADGE_IDS) {
-          const badgeNative = sels
-            .map((s) => `${s}[data-im-icon="${badge}"]::before`)
-            .join(",\n");
-          chunks.push(`${badgeNative} {
-  background-color: transparent !important;
-  background-image: var(--im-badge-${badge}) !important;
-  background-repeat: no-repeat !important;
-  background-position: center !important;
-  background-size: contain !important;
-  -webkit-mask-image: none !important;
-  mask-image: none !important;
-}`);
-        }
-      }
-    }
+    chunks.push(...emitMentionMenuRules());
+    chunks.push(...emitMultiColorBadgeRules(config));
   }
 
   return `${chunks.join("\n\n")}\n`;

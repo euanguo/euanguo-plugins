@@ -1,5 +1,5 @@
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
@@ -91,6 +91,13 @@ function detectDocumentVariant(): ThemeVariant {
   return document.documentElement.classList.contains("dark") ? "dark" : "light";
 }
 
+const SAMPLE_PLUGIN_SKILL_MASK_URL =
+  'url("data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 20 96 96" fill="none"><path transform="translate(12 10)" d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z" fill="black"/></svg>',
+  ) +
+  '")';
+
 function PreviewPill({
   kind,
   icon,
@@ -99,6 +106,7 @@ function PreviewPill({
   interactive = true,
   selected = false,
   fallbackIcon = "Zap",
+  customMaskUrl,
 }: {
   kind: MentionCategoryId;
   icon?: MentionIconId;
@@ -107,7 +115,11 @@ function PreviewPill({
   interactive?: boolean;
   selected?: boolean;
   fallbackIcon?: string;
+  customMaskUrl?: string;
 }) {
+  const pillStyle = customMaskUrl
+    ? ({ ["--im-custom-icon"]: customMaskUrl } as CSSProperties)
+    : undefined;
   return (
     <span
       className={cn(
@@ -115,11 +127,13 @@ function PreviewPill({
         interactive ? "cursor-pointer" : "cursor-default",
         selected && "prompt-mention-pill--selected",
       )}
+      style={pillStyle}
       data-prompt-mention="true"
       data-im-kind={kind}
       data-im-icon={icon ?? kind}
       data-im-surface={surface}
       data-im-interactive={interactive ? "true" : undefined}
+      data-im-custom-skill-icon={customMaskUrl ? "true" : undefined}
     >
       <Icon
         name={fallbackIcon}
@@ -128,6 +142,64 @@ function PreviewPill({
       />
       <span className="truncate">{label}</span>
     </span>
+  );
+}
+
+function PreviewMenuRow({
+  kind,
+  icon,
+  label,
+  hint,
+  fallbackIcon,
+  preservePluginIcon = false,
+}: {
+  kind: MentionCategoryId;
+  icon?: MentionIconId;
+  label: string;
+  hint?: string;
+  fallbackIcon: string;
+  preservePluginIcon?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      data-im-menu-kind={kind}
+      data-im-menu-icon={icon ?? kind}
+      data-im-menu-preserve-icon={preservePluginIcon ? "true" : undefined}
+      className="pointer-events-none w-full rounded px-2 py-1 text-left text-xs"
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        {preservePluginIcon ? (
+          <span
+            aria-hidden="true"
+            data-icon-root=""
+            className="inline-block size-3.5 shrink-0 text-muted-foreground"
+            style={{
+              backgroundColor: "currentColor",
+              WebkitMaskImage: SAMPLE_PLUGIN_SKILL_MASK_URL,
+              maskImage: SAMPLE_PLUGIN_SKILL_MASK_URL,
+              WebkitMaskRepeat: "no-repeat",
+              maskRepeat: "no-repeat",
+              WebkitMaskPosition: "center",
+              maskPosition: "center",
+              WebkitMaskSize: "contain",
+              maskSize: "contain",
+            }}
+          />
+        ) : (
+          <Icon
+            name={fallbackIcon}
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        )}
+        <span className="truncate">{label}</span>
+        {hint ? (
+          <span className="ml-auto truncate text-[11px] opacity-55">{hint}</span>
+        ) : null}
+      </div>
+    </button>
   );
 }
 
@@ -444,7 +516,7 @@ export function InlineMentionsSettings() {
       <section className={SETTINGS_CARD_CLASS}>
         <SettingsWithControl
           label="启用行内引用优化"
-          description="重塑消息正文、线程标题与输入框中的 @thread、/skill、PDF 与文件引用样式。"
+          description="重塑消息正文、线程标题、输入框与 @ / 悬浮窗中的技能、线程、PDF 与文件图标与样式。"
         >
           <Switch
             checked={config.enabled}
@@ -579,10 +651,18 @@ export function InlineMentionsSettings() {
               <PreviewPill
                 kind="skill"
                 surface="composer"
+                label="antigravity-pro"
+                fallbackIcon="Zap"
+                customMaskUrl={SAMPLE_PLUGIN_SKILL_MASK_URL}
+              />
+              <span>用</span>
+              <PreviewPill
+                kind="skill"
+                surface="composer"
                 label="Be Delusional"
                 fallbackIcon="Zap"
               />
-              <span>帮我按</span>
+              <span>按</span>
               <PreviewPill
                 kind="pdf"
                 surface="composer"
@@ -611,6 +691,68 @@ export function InlineMentionsSettings() {
                 )}
                 aria-hidden
               />
+            </div>
+          </div>
+
+          <div
+            data-im-preview-surface="menu"
+            className={cn(
+              "rounded-lg border p-2",
+              isPreviewDark
+                ? "border-white/10 bg-[#202024]"
+                : "border-black/10 bg-[#fafafa]",
+            )}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-[11px] opacity-60">
+              <span>@ / 悬浮窗菜单（选前选后图标同步）</span>
+              <span>{config.coloredIcons ? "已同步着色" : "BB 原生灰图标"}</span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <div className="space-y-0.5">
+                <PreviewMenuRow
+                  kind="skill"
+                  label="antigravity-pro"
+                  hint="插件专属图标"
+                  fallbackIcon="Zap"
+                  preservePluginIcon
+                />
+                <PreviewMenuRow
+                  kind="skill"
+                  label="Be Delusional"
+                  hint="Skill"
+                  fallbackIcon="Zap"
+                />
+                <PreviewMenuRow
+                  kind="command"
+                  icon="command-plan"
+                  label="/plan"
+                  hint="命令"
+                  fallbackIcon="ListTodo"
+                />
+              </div>
+              <div className="space-y-0.5">
+                <PreviewMenuRow
+                  kind="pdf"
+                  icon="pdf"
+                  label="Architecture.pdf"
+                  hint="docs/"
+                  fallbackIcon="File"
+                />
+                <PreviewMenuRow
+                  kind="code"
+                  icon="ts"
+                  label="Mentions.tsx"
+                  hint="components/"
+                  fallbackIcon="File"
+                />
+                <PreviewMenuRow
+                  kind="thread"
+                  icon="thread"
+                  label="Wave 2B: TaskComposer 迁移"
+                  hint="@thread"
+                  fallbackIcon="UserRound"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -647,7 +789,7 @@ export function InlineMentionsSettings() {
           <div className="space-y-3">
             <SettingsWithControl
               label="分类型专属图标"
-              description="把默认小人、闪电和回形针替换为 Skill 立体方块、珊瑚红 PDF 徽标、代码/图片/对话气泡图标。"
+              description="同步替换 @ / 悬浮窗与选中胶囊中的图标；插件自带图标的 Skill 会保留原造型并统一着色。"
             >
               <Switch
                 checked={config.coloredIcons}

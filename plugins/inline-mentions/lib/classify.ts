@@ -9,6 +9,42 @@ export interface MentionClassification {
   icon: MentionIconId;
 }
 
+export interface MentionMenuRowClassification extends MentionClassification {
+  preserveIcon: boolean;
+  learnSkillName: string | null;
+}
+
+export function extractSkillNameFromPill(input: {
+  resourceJson?: string | null;
+  serializedText?: string | null;
+  textContent?: string | null;
+}): string | null {
+  if (input.resourceJson) {
+    try {
+      const parsed = JSON.parse(input.resourceJson) as ParsedMentionResourceLike;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        parsed.kind === "command" &&
+        parsed.source === "skill" &&
+        typeof parsed.name === "string"
+      ) {
+        const name = parsed.name.trim().toLowerCase();
+        if (name) return name;
+      }
+    } catch {
+      // Ignore malformed JSON.
+    }
+  }
+  const serialized = input.serializedText?.trim() ?? "";
+  if (serialized.startsWith("/") || serialized.startsWith("$")) {
+    const token = serialized.slice(1).split(/\s+/u)[0]?.trim().toLowerCase() ?? "";
+    if (token) return token;
+  }
+  const fallback = input.textContent?.trim().toLowerCase() ?? "";
+  return fallback || null;
+}
+
 const IMAGE_EXTENSIONS = new Set([
   "png",
   "jpg",
@@ -283,6 +319,22 @@ export interface ParsedMentionResourceLike {
   pluginId?: unknown;
 }
 
+export function classifyCommandNameDetails(
+  name: unknown,
+  source: unknown,
+): MentionClassification {
+  if (source === "skill") {
+    return { category: "skill", icon: "skill" };
+  }
+  if (name === "plan") {
+    return { category: "command", icon: "command-plan" };
+  }
+  if (name === "goal") {
+    return { category: "command", icon: "command-goal" };
+  }
+  return { category: "command", icon: "command" };
+}
+
 export function classifyParsedResourceDetails(
   resource: ParsedMentionResourceLike | null | undefined,
 ): MentionClassification | null {
@@ -294,18 +346,8 @@ export function classifyParsedResourceDetails(
       return { category: "project", icon: "project" };
     case "section":
       return { category: "project", icon: "section" };
-    case "command": {
-      if (resource.source === "skill") {
-        return { category: "skill", icon: "skill" };
-      }
-      if (resource.name === "plan") {
-        return { category: "command", icon: "command-plan" };
-      }
-      if (resource.name === "goal") {
-        return { category: "command", icon: "command-goal" };
-      }
-      return { category: "command", icon: "command" };
-    }
+    case "command":
+      return classifyCommandNameDetails(resource.name, resource.source);
     case "plugin":
       return { category: "plugin", icon: "plugin" };
     case "path": {
@@ -406,46 +448,260 @@ export function classifyMentionPillHints(input: {
   return classifyMentionPillDetails(input).category;
 }
 
-export function detectMentionSurface(element: Element): MentionSurface {
-  const previewSurface = element
-    .closest("[data-im-preview-surface]")
-    ?.getAttribute("data-im-preview-surface");
-  if (
-    previewSurface === "timeline" ||
-    previewSurface === "composer" ||
-    previewSurface === "title" ||
-    previewSurface === "compact"
-  ) {
-    return previewSurface;
-  }
+export interface MentionAncestorInfo {
+  inPreviewRoot: boolean;
+  surface: MentionSurface;
+}
 
-  if (element.closest(".bb-thread-title")) {
-    return "title";
-  }
-
-  if (
-    element.closest("[data-promptbox-compact-content]") ||
-    element.closest("[data-follow-up-composer]")
-  ) {
-    return "compact";
-  }
-
-  if (
-    element.closest("[data-promptbox]") ||
-    element.closest("[data-node-view-wrapper]") ||
-    element.closest(".ProseMirror")
-  ) {
-    return "composer";
-  }
-
-  if (element.closest("[data-message-column]")) {
-    return "timeline";
-  }
+export function inspectMentionAncestors(element: Element): MentionAncestorInfo {
+  let surface: MentionSurface | null = null;
+  let inPreviewRoot = element.hasAttribute("data-im-preview-root");
 
   const parentClass = element.parentElement?.getAttribute("class") ?? "";
-  if (parentClass.includes("prompt-mention-pill]:text-2xs")) {
-    return "compact";
+  let compactFallback = parentClass.includes("prompt-mention-pill]:text-2xs");
+
+  let cursor: Element | null = element;
+  while (cursor) {
+    if (cursor.hasAttribute("data-im-preview-root")) {
+      inPreviewRoot = true;
+    }
+    if (surface === null) {
+      const previewSurface = cursor.getAttribute("data-im-preview-surface");
+      if (
+        previewSurface === "timeline" ||
+        previewSurface === "composer" ||
+        previewSurface === "title" ||
+        previewSurface === "compact"
+      ) {
+        surface = previewSurface;
+      } else if (cursor.classList.contains("bb-thread-title")) {
+        surface = "title";
+      } else if (
+        cursor.hasAttribute("data-promptbox-compact-content") ||
+        cursor.hasAttribute("data-follow-up-composer")
+      ) {
+        surface = "compact";
+      } else if (
+        cursor.hasAttribute("data-promptbox") ||
+        cursor.hasAttribute("data-node-view-wrapper") ||
+        cursor.classList.contains("ProseMirror")
+      ) {
+        surface = "composer";
+      } else if (cursor.hasAttribute("data-message-column")) {
+        surface = "timeline";
+      }
+    }
+    cursor = cursor.parentElement;
   }
 
-  return "timeline";
+  return {
+    inPreviewRoot,
+    surface: surface ?? (compactFallback ? "compact" : "timeline"),
+  };
+}
+
+export function detectMentionSurface(element: Element): MentionSurface {
+  return inspectMentionAncestors(element).surface;
+}
+
+const COMMAND_MENU_GROUPS = new Set([
+  "Commands",
+  "Project commands",
+  "User commands",
+]);
+
+const PATH_MENU_GROUPS = new Set([
+  "Folder",
+  "Workspace",
+  "Thread storage",
+]);
+
+function parsePathMenuTitle(title: string): {
+  explicitFile: boolean;
+  explicitFolderPrefix: boolean;
+  target: string;
+} | null {
+  if (title.startsWith("File: ")) {
+    return {
+      explicitFile: true,
+      explicitFolderPrefix: false,
+      target: title.slice("File: ".length),
+    };
+  }
+  if (title.startsWith("Folder: ")) {
+    return {
+      explicitFile: false,
+      explicitFolderPrefix: true,
+      target: title.slice("Folder: ".length),
+    };
+  }
+  for (const prefix of ["Workspace: ", "Thread storage: ", "Storage: "]) {
+    if (title.startsWith(prefix)) {
+      return {
+        explicitFile: false,
+        explicitFolderPrefix: false,
+        target: title.slice(prefix.length),
+      };
+    }
+  }
+  return null;
+}
+
+const NATIVE_MENTION_ICON_NAMES = new Set([
+  "File",
+  "Folder",
+  "UserRound",
+  "MessageSquare",
+  "SectionAdd",
+  "Paperclip",
+  "Zap",
+  "ListTodo",
+  "Target",
+  "Terminal",
+]);
+
+export function classifyMentionMenuRowHints(input: {
+  groupLabel?: string | null;
+  title?: string | null;
+  primaryText?: string | null;
+  iconName?: string | null;
+  hasPluginAsset?: boolean;
+  isSvg?: boolean;
+  isImg?: boolean;
+}): MentionMenuRowClassification | null {
+  const groupLabel = input.groupLabel?.trim() ?? "";
+  const title = input.title?.trim() ?? "";
+  const primaryText = input.primaryText?.trim() ?? "";
+  const iconName = input.iconName?.trim() ?? "";
+  const hasPluginAsset = Boolean(input.hasPluginAsset);
+  const isImg = Boolean(input.isImg);
+  const isSvg = Boolean(input.isSvg);
+
+  if (groupLabel === "Skills") {
+    const isPluginCustomIcon =
+      hasPluginAsset || isImg || (isSvg && iconName !== "Zap");
+    return {
+      category: "skill",
+      icon: "skill",
+      preserveIcon: isPluginCustomIcon,
+      learnSkillName:
+        isPluginCustomIcon && primaryText ? primaryText.toLowerCase() : null,
+    };
+  }
+
+  if (COMMAND_MENU_GROUPS.has(groupLabel)) {
+    if (hasPluginAsset || isImg) {
+      return {
+        category: "command",
+        icon: "command",
+        preserveIcon: true,
+        learnSkillName: null,
+      };
+    }
+    return {
+      ...classifyCommandNameDetails(primaryText, "command"),
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+
+  if (title.startsWith("Project: ") || groupLabel === "Projects") {
+    return {
+      category: "project",
+      icon: "project",
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+  if (
+    title.startsWith("Section: ") ||
+    groupLabel === "Sections" ||
+    iconName === "SectionAdd"
+  ) {
+    return {
+      category: "project",
+      icon: "section",
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+  const pathTitle = parsePathMenuTitle(title);
+  if (
+    pathTitle ||
+    (!hasPluginAsset && !isImg && PATH_MENU_GROUPS.has(groupLabel))
+  ) {
+    if (
+      !pathTitle?.explicitFile &&
+      (iconName === "Folder" ||
+        (iconName === "" &&
+          pathTitle?.explicitFolderPrefix &&
+          groupLabel !== "Folder"))
+    ) {
+      return {
+        category: "folder",
+        icon: "folder",
+        preserveIcon: false,
+        learnSkillName: null,
+      };
+    }
+    const target = pathTitle?.target || primaryText;
+    return {
+      ...classifyFileDetails(target, "file"),
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+  if (title.startsWith("Attachment: ") || groupLabel === "Attachments") {
+    const target = title.startsWith("Attachment: ")
+      ? title.slice("Attachment: ".length)
+      : primaryText;
+    return {
+      ...classifyFileDetails(target, "attachment"),
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+  if (
+    groupLabel === "Threads" ||
+    ((!groupLabel || groupLabel === "Threads") &&
+      (iconName === "UserRound" || iconName === "MessageSquare"))
+  ) {
+    return {
+      category: "thread",
+      icon: "thread",
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+
+  if (
+    !groupLabel &&
+    (iconName === "ListTodo" || iconName === "Target" || iconName === "Terminal")
+  ) {
+    const commandIcon: MentionIconId =
+      iconName === "ListTodo"
+        ? "command-plan"
+        : iconName === "Target"
+          ? "command-goal"
+          : "command";
+    return {
+      category: "command",
+      icon: commandIcon,
+      preserveIcon: false,
+      learnSkillName: null,
+    };
+  }
+
+  if (hasPluginAsset || isImg || isSvg) {
+    const isCustomPluginIcon =
+      hasPluginAsset || isImg || (isSvg && iconName !== "" && !NATIVE_MENTION_ICON_NAMES.has(iconName));
+    return {
+      category: "plugin",
+      icon: "plugin",
+      preserveIcon: isCustomPluginIcon,
+      learnSkillName: null,
+    };
+  }
+
+  return null;
 }

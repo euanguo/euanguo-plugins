@@ -183,8 +183,15 @@ const ICON_MASK_SVGS: Record<MentionIconId, string> = {
   attachment: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5L11.8 20.7A4.5 4.5 0 0 1 5.4 14.3L14.6 5.1A3 3 0 0 1 18.8 9.3L9.6 18.5A1.5 1.5 0 0 1 7.5 16.4L15.6 8.3"/></svg>`,
 };
 
+const MASK_URL_CACHE = new Map<MentionIconId, string>();
+
 export function getMentionIconMaskUrl(icon: MentionIconId): string {
-  return svgToCssUrl(ICON_MASK_SVGS[icon]);
+  let cached = MASK_URL_CACHE.get(icon);
+  if (cached === undefined) {
+    cached = svgToCssUrl(ICON_MASK_SVGS[icon]);
+    MASK_URL_CACHE.set(icon, cached);
+  }
+  return cached;
 }
 
 /**
@@ -250,4 +257,152 @@ export function createMultiColorBadgeUrl(
       break;
   }
   return svgToCssUrl(svg);
+}
+
+const SAFE_SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "circle",
+  "rect",
+  "line",
+  "polyline",
+  "polygon",
+  "ellipse",
+  "defs",
+  "mask",
+  "clippath",
+  "use",
+]);
+
+const SAFE_SVG_ATTRS = new Set([
+  "viewbox",
+  "fill",
+  "stroke",
+  "stroke-width",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-miterlimit",
+  "stroke-opacity",
+  "fill-opacity",
+  "fill-rule",
+  "clip-rule",
+  "opacity",
+  "d",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "width",
+  "height",
+  "points",
+  "transform",
+  "id",
+  "mask",
+  "clip-path",
+  "maskunits",
+  "href",
+  "xlink:href",
+]);
+
+function escapeAttrValue(value: string): string {
+  return value
+    .replace(/&/gu, "&amp;")
+    .replace(/"/gu, "&quot;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;");
+}
+
+function normalizeSvgPaintAttr(name: string, value: string): string {
+  const lower = value.trim().toLowerCase();
+  if ((name === "fill" || name === "stroke") && lower === "currentcolor") {
+    return "black";
+  }
+  return value;
+}
+
+function serializeSafeSvgNode(
+  node: Element,
+  isRoot: boolean,
+  hasExplicitPaint: { value: boolean },
+): string {
+  const tag = node.tagName.toLowerCase();
+  if (!SAFE_SVG_TAGS.has(tag)) return "";
+  const canonicalTag = tag === "clippath" ? "clipPath" : tag;
+
+  const attrs: string[] = [];
+  if (isRoot) {
+    attrs.push('xmlns="http://www.w3.org/2000/svg"');
+    const viewBox = node.getAttribute("viewBox")?.trim() || "0 0 24 24";
+    attrs.push(`viewBox="${escapeAttrValue(viewBox)}"`);
+  }
+
+  for (const attr of Array.from(node.attributes)) {
+    const lowerName = attr.name.toLowerCase();
+    if (!SAFE_SVG_ATTRS.has(lowerName)) continue;
+    if (isRoot && (lowerName === "width" || lowerName === "height" || lowerName === "viewbox")) {
+      continue;
+    }
+    if (
+      (lowerName === "href" || lowerName === "xlink:href") &&
+      !attr.value.trim().startsWith("#")
+    ) {
+      continue;
+    }
+    const normalizedVal = normalizeSvgPaintAttr(lowerName, attr.value);
+    if (
+      (lowerName === "fill" || lowerName === "stroke") &&
+      normalizedVal.trim().toLowerCase() !== "none"
+    ) {
+      hasExplicitPaint.value = true;
+    }
+    const outName = lowerName === "viewbox" ? "viewBox" : lowerName === "maskunits" ? "maskUnits" : attr.name;
+    attrs.push(`${outName}="${escapeAttrValue(normalizedVal)}"`);
+  }
+
+  let childrenMarkup = "";
+  for (const child of Array.from(node.children)) {
+    childrenMarkup += serializeSafeSvgNode(child, false, hasExplicitPaint);
+  }
+
+  if (isRoot && !hasExplicitPaint.value) {
+    attrs.push('fill="black"');
+  }
+
+  const openTag = attrs.length > 0 ? `<${canonicalTag} ${attrs.join(" ")}>` : `<${canonicalTag}>`;
+  return `${openTag}${childrenMarkup}</${canonicalTag}>`;
+}
+
+/**
+ * Validate and format a plugin icon URL or asset path into a CSS `url(...)` value.
+ */
+export function toSafeCssMaskUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  const isSafeOriginPath = trimmed.startsWith("/") && !trimmed.startsWith("//");
+  const isSafeHttp = /^https?:\/\//iu.test(trimmed);
+  const isSafeDataImage = /^data:image\/(?:svg\+xml|png|webp|jpeg)[;,]/iu.test(trimmed);
+  if (!isSafeOriginPath && !isSafeHttp && !isSafeDataImage) return null;
+  const escaped = trimmed.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"');
+  return `url("${escaped}")`;
+}
+
+/**
+ * Serialize a live `<svg>` icon node into a normalized monochrome CSS `mask-image` URL.
+ */
+export function serializeSvgElementToMaskUrl(svgEl: Element): string | null {
+  if (svgEl.tagName.toLowerCase() !== "svg") return null;
+  const hasExplicitPaint = { value: false };
+  const markup = serializeSafeSvgNode(svgEl, true, hasExplicitPaint);
+  if (!markup || !markup.includes("<svg")) return null;
+  return svgToCssUrl(markup);
 }

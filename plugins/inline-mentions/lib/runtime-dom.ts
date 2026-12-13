@@ -43,11 +43,39 @@ function ensureStyleElement(doc: Document): HTMLStyleElement {
   return style;
 }
 
+let lastAppliedKey: string | null = null;
+let lastAppliedCss = "";
+
+function buildConfigSignature(config: InlineMentionsConfig): string {
+  return JSON.stringify([
+    config.enabled,
+    config.timelineStyle,
+    config.composerStyle,
+    config.coloredIcons,
+    config.wrapTimelineLongMentions,
+    config.colorMode,
+    config.colors,
+  ]);
+}
+
 export function applyConfigToDom(config: InlineMentionsConfig): string {
   const doc = getDocument();
   if (!doc) return "";
-  const css = composeCss(config);
+
+  const sig = buildConfigSignature(config);
   const existing = doc.getElementById(STYLE_ELEMENT_ID);
+
+  if (lastAppliedKey === sig) {
+    if (lastAppliedCss.length === 0) {
+      if (!existing) return "";
+    } else if (existing instanceof HTMLStyleElement && existing.textContent === lastAppliedCss) {
+      return lastAppliedCss;
+    }
+  }
+
+  const css = composeCss(config);
+  lastAppliedKey = sig;
+  lastAppliedCss = css;
 
   if (css.length === 0) {
     existing?.remove();
@@ -63,5 +91,7 @@ export function applyConfigToDom(config: InlineMentionsConfig): string {
 }
 
 export function removeInjectedStyle(): void {
+  lastAppliedKey = null;
+  lastAppliedCss = "";
   getDocument()?.getElementById(STYLE_ELEMENT_ID)?.remove();
 }
