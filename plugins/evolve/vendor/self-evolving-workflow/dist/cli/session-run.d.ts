@@ -1,0 +1,1 @@
+export declare function handleSessionOrRunCommand(root: string, group: 'session' | 'run', action: string | undefined, args: string[], values: Record<string, unknown>, print: (value: unknown) => void): Promise<boolean>;

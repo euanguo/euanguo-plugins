@@ -1,5 +1,8 @@
 # Build output: bb rebuilds this from source on install.
 dist/
+# Embedded upstream runtime shipped inside plugins/evolve/vendor/self-evolving-workflow.
+!plugins/evolve/vendor/self-evolving-workflow/dist/
+!plugins/evolve/vendor/self-evolving-workflow/dist/**
 
 # Dependencies.
 node_modules/

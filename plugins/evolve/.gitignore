@@ -1,5 +1,7 @@
 # Build output — bb rebuilds this from source on install (`bb plugin build .`).
 dist/
+!vendor/self-evolving-workflow/dist/
+!vendor/self-evolving-workflow/dist/**
 
 # Dependencies.
 node_modules/
