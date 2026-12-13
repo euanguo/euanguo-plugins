@@ -20,7 +20,7 @@ the repo at the pinned SHA.
 This plugin ships the layout both the installer and the validator accept:
 
 ```text
-hermes-plugins/hermes-chatgpt-skin/
+harnesses/hermes/hermes-chatgpt-skin/
 ├── plugin.yaml          # manifest: name, version, description, requires_hermes
 ├── desktop/
 │   ├── plugin.js        # the Desktop theme plugin (loaded by the renderer)
@@ -39,7 +39,7 @@ A root `plugin.js` also works for local installs, but
 ## Local check before opening the PR
 
 ```sh
-hermes plugins validate hermes-plugins/hermes-chatgpt-skin --install-deps
+hermes plugins validate harnesses/hermes/hermes-chatgpt-skin --install-deps
 ```
 
 That is the same command catalog CI runs. Current result: **validation passed**,
@@ -52,8 +52,8 @@ Add exactly one file to the upstream repo,
 
 ```yaml
 name: hermes-chatgpt-skin
-repo: https://github.com/euanguo/euanguo-plugins
-subdir: hermes-plugins/hermes-chatgpt-skin
+repo: https://github.com/euanguo/agent-addons
+subdir: harnesses/hermes/hermes-chatgpt-skin
 sha: <40-hex commit of this repo>
 description: "ChatGPT desktop visual language for Hermes Desktop: paper and graphite surface ramps, neutral hover/selected/open row states, the OpenAI radius ladder, hairline overlays, and a frosted 25px composer. Light and dark palettes with matching terminal colors. Disclosure — no network calls, no telemetry, no credentials, no settings writes; registers only through the Desktop plugin SDK (THEMES_AREA, PALETTE_AREA, ctx.i18n, ctx.storage) and switches to the theme once on first install."
 maintainer: euanguo
@@ -115,7 +115,7 @@ Rule 13 asks for a one-line summary in the PR description:
 ## Release flow
 
 1. Bump `version` in `plugin.yaml` and `package.json`.
-2. `hermes plugins validate hermes-plugins/hermes-chatgpt-skin --install-deps`.
+2. `hermes plugins validate harnesses/hermes/hermes-chatgpt-skin --install-deps`.
 3. `npm test` and `npm run audit:source` inside the plugin directory.
 4. Commit, push, tag `hermes-chatgpt-skin/vX.Y.Z`.
 5. Open the catalog PR with `sha` set to that commit.

@@ -326,7 +326,7 @@ following integration details, all of which are now part of the contract:
 ## Verification
 
 ```sh
-cd hermes-plugins/hermes-chatgpt-skin
+cd harnesses/hermes/hermes-chatgpt-skin
 npm test
 npm run audit:source -- "$HOME/.hermes/hermes-agent"
 ```

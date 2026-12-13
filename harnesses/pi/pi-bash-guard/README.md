@@ -30,14 +30,14 @@ Option A — symlink the extension into Pi's auto-loaded extensions directory:
 
 ```sh
 mkdir -p "$HOME/.pi/agent/extensions"
-ln -s "$PWD/pi-extensions/pi-bash-guard/extensions/bash-guard.ts" \
+ln -s "$PWD/harnesses/pi/pi-bash-guard/extensions/bash-guard.ts" \
   "$HOME/.pi/agent/extensions/bash-guard.ts"
 ```
 
 Option B — install as a local Pi package (written to `~/.pi/agent/settings.json` `"packages"`):
 
 ```sh
-pi install "$PWD/pi-extensions/pi-bash-guard"
+pi install "$PWD/harnesses/pi/pi-bash-guard"
 ```
 
 Do not enable both Option A and Option B simultaneously, or Pi will register the `tool_call` hook twice.
