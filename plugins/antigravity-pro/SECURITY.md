@@ -8,7 +8,7 @@ The plugin stores its enable, request-sandbox, and automatic-approval booleans i
 
 Antigravity's normal approval checks stay enabled in Accept edits mode by default. The opt-in automatic approval setting answers ACP permission requests without manual review, including commands requesting execution outside the CLI sandbox. It preserves the selected permission mode and direct ACP filesystem restrictions and does not override a host policy denying escalation. Full access also makes BB's shared bridge approve ACP permission requests automatically. Plan mode is a native CLI behavior, not enforced read-only access. These checks are not an operating-system sandbox. Only open trusted workspaces. Dependency and upstream bridge security remain part of this plugin's trust boundary.
 
-Do not post credentials or raw private session logs in public issues. Report a suspected issue privately to the repository maintainer through GitHub's private security reporting on [euanguo/agent-addons](https://github.com/euanguo/agent-addons).
+Do not post credentials or raw private session logs in public issues. Report a suspected issue privately to the repository maintainer through GitHub's private security reporting on [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugins).
 
 ## Local task state
 

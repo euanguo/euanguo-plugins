@@ -1,13 +1,13 @@
-# Repository Architecture (`euanguo/agent-addons`)
+# Repository Architecture (`euanguo/euanguo-plugins`)
 
-This document defines the structural boundaries, packaging invariants, and automation model for `euanguo/agent-addons`.
+This document defines the structural boundaries, packaging invariants, and automation model for `euanguo/euanguo-plugins`.
 
 ---
 
 ## 1. Top-Level Layout
 
 ```text
-agent-addons/
+euanguo-plugins/
 ├── .bb/plugins.json              # BB multi-plugin collection index (alphabetical SSOT)
 ├── .githooks/                    # pre-commit + commit-msg sanitization hooks
 ├── .github/workflows/            # repo-governance.yml + dynamic packages-ci.yml

@@ -1,7 +1,7 @@
 {
   "$schema": "https://getbb.app/schemas/plugins.schema.json",
   "schemaVersion": 1,
-  "name": "agent-addons",
+  "name": "euanguo-plugins",
   "plugins": [
     { "name": "antigravity-pro", "source": "./plugins/antigravity-pro" },
     { "name": "chatgpt-skin", "source": "./plugins/chatgpt-skin" },

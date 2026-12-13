@@ -34,7 +34,6 @@ const SAFE_REMOTE_PREFIXES = [
   "your-org/",
   "acme/",
   "sample/",
-  "euanguo/agent-addons",
   "euanguo/euanguo-plugins",
   "euanguo/bb-plugin-",
   "nousresearch/",

@@ -10,4 +10,4 @@ This plugin (`bb-plugin-evolve`) embeds and adapts the following MIT-licensed up
 
 ## 2. Harbor Plugin UI Primitives & Coordination Patterns
 
-- Derived from `plugins/harbor` within `euanguo/agent-addons` (MIT) and `packages/bb-ui` (synced from `get-bb/bb`).
+- Derived from `plugins/harbor` within `euanguo/euanguo-plugins` (MIT) and `packages/bb-ui` (synced from `get-bb/bb`).

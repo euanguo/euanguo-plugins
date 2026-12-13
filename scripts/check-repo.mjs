@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
-const EXPECTED_REPO_NAME = "agent-addons";
-const EXPECTED_REPO_SLUG = "euanguo/agent-addons";
+const EXPECTED_REPO_NAME = "euanguo-plugins";
+const EXPECTED_REPO_SLUG = "euanguo/euanguo-plugins";
 
 function readJson(relPath) {
   return JSON.parse(readFileSync(path.join(REPO_ROOT, relPath), "utf8"));

@@ -85,11 +85,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/agent-addons.git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
     "directory": "plugins/inline-mentions"
   },
-  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/inline-mentions#readme",
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/inline-mentions#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/agent-addons/issues"
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
   }
 }

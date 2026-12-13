@@ -1,8 +1,6 @@
-# agent-addons
+# euanguo-plugins
 
 Personal multi-harness collection of plugins, themes, guards, and shared UI primitives for [BB](https://getbb.app), Hermes Desktop, and Pi.
-
-> Formerly `euanguo/euanguo-plugins`. Existing GitHub links and `bb plugin install` commands pointing at the old slug continue to work via GitHub redirects.
 
 ## Repository Map
 
@@ -73,20 +71,20 @@ Install from the BB Plugin Marketplace (where listed) or directly from this repo
 
 ```sh
 bb plugin install harbor
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin antigravity-pro
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin chatgpt-skin
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin css-snippets
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin default-full-access
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin evolve
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin harbor
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin inline-mentions
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin spawn-target
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin antigravity-pro
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin css-snippets
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin inline-mentions
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spawn-target
 ```
 
 Or pin a semver range over a plugin's release tags:
 
 ```sh
-bb plugin install git:https://github.com/euanguo/agent-addons.git@^0.4.0 \
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git@^0.4.0 \
   --subdirectory plugins/harbor --tag-prefix harbor/
 ```
 
@@ -150,7 +148,7 @@ Because this repository is public, real company repositories, internal identifie
 
 ## History
 
-This repository began as `euanguo/euanguo-plugins` when `bb-plugin-chatgpt-skin` and `bb-plugin-nested-sidebar` were merged via `git subtree`, and later grew to host additional BB plugins, Hermes Desktop plugins, Pi extensions, and shared UI primitives. The deprecated `nested-sidebar` (Nest) plugin has been removed from the active tree and superseded by [`plugins/harbor`](plugins/harbor) (with one-click migration); its complete commit history remains available at tag `nested-sidebar/v0.7.1`.
+This repository began when `bb-plugin-chatgpt-skin` and `bb-plugin-nested-sidebar` were merged via `git subtree`, and later grew to host additional BB plugins, Hermes Desktop plugins, Pi extensions, shared UI primitives, and `labs/` prototypes. The deprecated `nested-sidebar` (Nest) plugin has been removed from the active tree and superseded by [`plugins/harbor`](plugins/harbor) (with one-click migration); its complete commit history remains available at tag `nested-sidebar/v0.7.1`.
 
 ## License
 

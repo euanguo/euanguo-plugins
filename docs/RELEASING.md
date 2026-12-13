@@ -1,6 +1,6 @@
 # Releasing Packages
 
-Every package in `euanguo/agent-addons` is versioned and tagged independently so users can pin a single plugin without coupling unrelated packages.
+Every package in `euanguo/euanguo-plugins` is versioned and tagged independently so users can pin a single plugin without coupling unrelated packages.
 
 ---
 
@@ -47,9 +47,3 @@ git push origin main --follow-tags
 ```
 
 For Hermes Desktop plugins, follow the additional upstream SHA-pinning PR workflow documented in [`harnesses/hermes/hermes-chatgpt-skin/CATALOG.md`](../harnesses/hermes/hermes-chatgpt-skin/CATALOG.md).
-
----
-
-## 4. Note on Repository Rename (`euanguo-plugins` -> `agent-addons`)
-
-GitHub automatically redirects HTTP and Git requests from `euanguo/euanguo-plugins` to `euanguo/agent-addons` as long as no new repository is created under the old name. Existing BB installs referencing the previous URL keep resolving transparently, while all new documentation, manifests, and `package.json` metadata point to `euanguo/agent-addons`.

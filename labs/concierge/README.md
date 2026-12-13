@@ -46,7 +46,7 @@ Visual avatars and scheduling also rely on open-source packages (`open-bot-avata
 Because Concierge lives under `labs/` (outside `.bb/plugins.json`), install by subdirectory or pin a historical release tag (`concierge/v0.1.4`):
 
 ```sh
-bb plugin install git:https://github.com/euanguo/agent-addons.git --subdirectory labs/concierge
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --subdirectory labs/concierge
 ```
 
 ---

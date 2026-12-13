@@ -72,11 +72,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/agent-addons.git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
     "directory": "plugins/default-full-access"
   },
-  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/default-full-access#readme",
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/default-full-access#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/agent-addons/issues"
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
   }
 }

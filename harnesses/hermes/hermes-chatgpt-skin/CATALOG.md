@@ -52,7 +52,7 @@ Add exactly one file to the upstream repo,
 
 ```yaml
 name: hermes-chatgpt-skin
-repo: https://github.com/euanguo/agent-addons
+repo: https://github.com/euanguo/euanguo-plugins
 subdir: harnesses/hermes/hermes-chatgpt-skin
 sha: <40-hex commit of this repo>
 description: "ChatGPT desktop visual language for Hermes Desktop: paper and graphite surface ramps, neutral hover/selected/open row states, the OpenAI radius ladder, hairline overlays, and a frosted 25px composer. Light and dark palettes with matching terminal colors. Disclosure — no network calls, no telemetry, no credentials, no settings writes; registers only through the Desktop plugin SDK (THEMES_AREA, PALETTE_AREA, ctx.i18n, ctx.storage) and switches to the theme once on first install."

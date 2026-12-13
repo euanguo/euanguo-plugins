@@ -13,7 +13,7 @@ Every dependency is audited against our permissive license law (`MIT | Apache-2.
 | Subsystem | Decision | Chosen Library / Module | License | Rationale |
 | :--- | :--- | :--- | :--- | :--- |
 | UI Primitives | **Reuse** | Root `packages/bb-ui` mirrored via `bb-ui.json` + `scripts/sync-bb-ui.mjs` | MIT / Host-native | Guarantees native BB DOM tokens & automatic compatibility with `chatgpt-skin` and third-party skins. |
-| Schema & RPC Validation | **Reuse** | `zod@^4.3.6` + `@get-bb/plugin-sdk` (`0.6.255`) | MIT | Single version parity across `agent-addons`; runtime-validated RPC/CLI/storage boundaries. |
+| Schema & RPC Validation | **Reuse** | `zod@^4.3.6` + `@get-bb/plugin-sdk` (`0.6.255`) | MIT | Single version parity across `euanguo-plugins`; runtime-validated RPC/CLI/storage boundaries. |
 | Color Space Conversion & WCAG Math | **Reuse** | `culori` (tree-shaken subpath imports from `culori/fn`) | MIT | Exact color parser used by T3 Code (`oklch`, `oklab`, `display-p3`, `hsl`, `rgb` -> sRGB Hex + luminance/contrast). |
 | Persistence & Realtime Sync | **Reuse** | BB native `bb.storage.database()` (SQLite via `better-sqlite3`) + `bb.realtime` | MIT (Host) | Zero extra daemons; transactional KV/pack persistence with corrupt-payload backup. |
 | CSS / AST Sanitizer & Translator | **Reuse + Structured Parser** | `@csstools/css-tokenizer@^4.0.3` + `@csstools/css-parser-algorithms@^4.0.3` inside `lib/domain/css-sanitizer.ts` | MIT | 77 KB zero-dep W3C CSS Syntax L3 parser + selector-list AST filter (avoids `css-tree` 2.2 MB bloat and `postcss` Node-core refs while curing CSS Nesting & `:is()` collateral drops; see [BB vs T3 Architecture](../../BB_VS_T3_THEME_ARCHITECTURE.md)). |

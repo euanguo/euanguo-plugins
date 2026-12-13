@@ -1,6 +1,6 @@
 # Adding New Packages & Extensions
 
-Follow this guide whenever adding a new BB plugin, harness extension, or future host integration to `euanguo/agent-addons`.
+Follow this guide whenever adding a new BB plugin, harness extension, or future host integration to `euanguo/euanguo-plugins`.
 
 ---
 
@@ -34,7 +34,7 @@ npm run scaffold -- hermes hermes-my-theme
 npm run scaffold -- lab my-experiment
 ```
 
-The scaffolder generates a compliant directory with `package.json`, `LICENSE`, `README.md`, tests, and standard `repository` metadata pointing to `euanguo/agent-addons`.
+The scaffolder generates a compliant directory with `package.json`, `LICENSE`, `README.md`, tests, and standard `repository` metadata pointing to `euanguo/euanguo-plugins`.
 
 ---
 
@@ -43,7 +43,7 @@ The scaffolder generates a compliant directory with `package.json`, `LICENSE`, `
 Every package checked into `plugins/*` or `harnesses/*/*` must satisfy `node scripts/check-repo.mjs`:
 
 1. **Metadata**:
-   - `package.json` defines `repository.url` (`https://github.com/euanguo/agent-addons.git`), exact `repository.directory`, `homepage`, and `bugs`.
+   - `package.json` defines `repository.url` (`https://github.com/euanguo/euanguo-plugins.git`), exact `repository.directory`, `homepage`, and `bugs`.
    - `package.json` defines `scripts.test` and `scripts.check` (plus `scripts.typecheck` for TypeScript packages).
    - Runtime dependencies use permissive SPDX licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `CC0-1.0`).
 2. **Documentation & Licensing**:

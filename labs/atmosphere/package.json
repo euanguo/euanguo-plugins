@@ -16,12 +16,12 @@
   "author": "euanguo",
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/agent-addons.git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
     "directory": "labs/atmosphere"
   },
-  "homepage": "https://github.com/euanguo/agent-addons/tree/main/labs/atmosphere#readme",
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/labs/atmosphere#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/agent-addons/issues"
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
   },
   "type": "module",
   "engines": {

@@ -13,7 +13,7 @@ A [BB](https://getbb.app) plugin that restyles `.prompt-mention-pill` references
 ## Install
 
 ```sh
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin inline-mentions
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin inline-mentions
 ```
 
 Or from a local checkout:

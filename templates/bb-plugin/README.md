@@ -5,7 +5,7 @@ A [BB](https://getbb.app) plugin.
 ## Install
 
 ```sh
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin __ID__
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin __ID__
 ```
 
 ## Development

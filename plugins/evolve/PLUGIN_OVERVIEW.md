@@ -16,4 +16,4 @@ Evolve embeds the full [self-evolving-workflow](https://github.com/catlog22/self
 - **Thread Right Tab & Agent Tools**: Live token budget bar, cross-source recall (`evolve_recall`), constraint capture (`evolve_record`), Wiki queries (`evolve_wiki`), workflow sessions (`evolve_session`), symbol lookup (`evolve_code`), and manual closeout (`evolve_closeout`).
 - **CLI**: Run `bb evolve status`, `bb evolve sync`, `bb evolve enable`, `bb evolve disable`, or `bb evolve storage`.
 
-More architecture notes and documentation live in the [Evolve repository directory](https://github.com/euanguo/agent-addons/tree/main/plugins/evolve).
+More architecture notes and documentation live in the [Evolve repository directory](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/evolve).

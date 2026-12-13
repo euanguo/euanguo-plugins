@@ -92,11 +92,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/agent-addons.git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
     "directory": "plugins/antigravity-pro"
   },
-  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/antigravity-pro#readme",
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/antigravity-pro#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/agent-addons/issues"
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
   }
 }

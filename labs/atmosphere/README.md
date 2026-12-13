@@ -142,7 +142,7 @@ uniform violation, `4` remote fetch timeout.
 Because Atmosphere lives under `labs/` (outside `.bb/plugins.json`), install by subdirectory or from a local checkout:
 
 ```sh
-bb plugin install git:https://github.com/euanguo/agent-addons.git --subdirectory labs/atmosphere
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --subdirectory labs/atmosphere
 ```
 
 Or from a local checkout:

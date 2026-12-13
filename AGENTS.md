@@ -1,6 +1,6 @@
 # Repository Guidelines & Public-Repo Sanitization Policy
 
-This repository (`euanguo/agent-addons`, formerly `euanguo/euanguo-plugins`) is a **public** multi-harness addon monorepo. Every contributor and coding agent must ensure that **no internal, proprietary, or machine-specific information** is written into source code, tests, mocks, docs, comments, screenshots, or commit messages — especially when developing on a work machine.
+This repository (`euanguo/euanguo-plugins`) is a **public** multi-harness addon monorepo. Every contributor and coding agent must ensure that **no internal, proprietary, or machine-specific information** is written into source code, tests, mocks, docs, comments, screenshots, or commit messages — especially when developing on a work machine.
 
 ---
 
@@ -30,7 +30,7 @@ Use neutral, obviously synthetic names when writing tests, fixtures, architectur
 - **Synthetic BB IDs**: `thr_sample0001`, `thr_abc12345`, `env_checkout`, `env_primary`, `proj_sample0001`
 - **Filesystem Paths**: `/Users/example/...`, `/home/u/...`, `/repos/...`, `/work/...`, `/f/...`
 - **Git Remotes**: `git@github.com:example/app.git`, `https://github.com/example-org/sample-portal.git`, `https://github.com/org-a/...` vs `https://github.com/org-b/...`
-- **Author & Public Repo Metadata**: Genuine attribution (e.g., `euanguo/agent-addons`, historical `euanguo/euanguo-plugins` references, upstream MIT notices) may stay in `README.md`, `package.json`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+- **Author & Public Repo Metadata**: Genuine attribution (e.g., `euanguo/euanguo-plugins`, upstream MIT notices) may stay in `README.md`, `package.json`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 
 ---
 

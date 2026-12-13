@@ -94,7 +94,7 @@ Harbor is a fork, and this repository is the third copy in a short line of them:
 | [`get-bb/bb` → `examples/plugins/t3sidebar`](https://github.com/get-bb/bb/tree/main/examples/plugins/t3sidebar) | the example sidebar every one of these starts from (MIT, Copyright (c) 2026 Michael Yong) |
 | [`MateoCerquetella/bb-plugins` → `plugins/dockside`](https://github.com/MateoCerquetella/bb-plugins/tree/main/plugins/dockside) | Dockside, the fork of that sidebar this line descends from (MIT, Copyright (c) 2026 Mateo Cerquetella) |
 | the **unpublished Nest fork by verger** | groups, the worktree tree, status rollups, and the row-seeded new-thread dialog — the sidebar this repository started as. It has no public URL: it was installed from a local path source, and its README is the one this one grew out of |
-| **this repository**, [`euanguo/agent-addons`](https://github.com/euanguo/agent-addons) | what the sections below describe |
+| **this repository**, [`euanguo/euanguo-plugins`](https://github.com/euanguo/euanguo-plugins) | what the sections below describe |
 
 This repository is **not** a GitHub fork: it has no upstream parent on GitHub and
 no fork banner, because it was created from a copy of the unpublished fork rather
@@ -191,7 +191,7 @@ directly from this repository with the CLI:
 ```sh
 bb plugin install harbor
 # Or install directly from GitHub:
-bb plugin install git:https://github.com/euanguo/agent-addons.git --plugin harbor
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
 ```
 
 Then enable Harbor in **Settings → Appearance → Sidebar → Harbor**. Sidebar
@@ -201,7 +201,7 @@ you want to use it.
 Or install from a local checkout when developing:
 
 ```sh
-cd path/to/agent-addons/plugins/harbor
+cd path/to/euanguo-plugins/plugins/harbor
 npm install                       # runtime deps + pinned @get-bb/plugin-sdk & Radix shims
 bb plugin build .                 # writes dist/{server,app,host}
 bb plugin install "path:$PWD" --yes

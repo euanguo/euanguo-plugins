@@ -2,7 +2,7 @@
 
 > 调研日期：2026-12-03  
 > 工作流会话：Evolve Topic Session `sess_mx7ks539_cf5m`（`ew-blueprint` 探索阶段）  
-> 目标：在 `agent-addons` 下构建高完成度、高可用性、全量基于 [`packages/bb-ui`](../../../../packages/bb-ui/README.md) 通用组件底座的 BB Personal Agent 旗舰插件——取长补短、严格去重、解决原底座工程与权限痛点，并为 Personal Agent 场景打造独立的高质感 UX。
+> 目标：在 `euanguo-plugins` 下构建高完成度、高可用性、全量基于 [`packages/bb-ui`](../../../../packages/bb-ui/README.md) 通用组件底座的 BB Personal Agent 旗舰插件——取长补短、严格去重、解决原底座工程与权限痛点，并为 Personal Agent 场景打造独立的高质感 UX。
 
 > [!IMPORTANT]
 > **最终落地决策（已实施于 [`plugins/concierge/`](../../PLUGIN_OVERVIEW.md)）**：  
