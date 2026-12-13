@@ -65,13 +65,18 @@
   },
   "scripts": {
     "build": "bb plugin build .",
-    "check": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test && npm run build",
     "dev": "bb plugin dev .",
     "test": "vitest run"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "url": "https://github.com/euanguo/agent-addons.git",
     "directory": "plugins/default-full-access"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/default-full-access#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }

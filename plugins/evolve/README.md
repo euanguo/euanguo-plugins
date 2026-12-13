@@ -2,8 +2,8 @@
 
 **Zero-Intrusion Self-Evolving Memory, Wiki, Workflow & CodeGraph Workbench for BB**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/euanguo/euanguo-plugins/blob/main/LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.1-green.svg)](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/evolve)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/euanguo/agent-addons/blob/main/plugins/evolve/LICENSE)
+[![Version](https://img.shields.io/badge/version-0.4.2-green.svg)](https://github.com/euanguo/agent-addons/tree/main/plugins/evolve)
 
 **Evolve** 将 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（`v0.12.0 + PR #6`）的完整记忆演化、外置 Wiki、话题 Session 工作流、Skill 自进化体检与 CodeGraph 语义调用图原生嵌入 **BB**，并严格遵循 **「业务仓 0 文件侵入」** 契约：所有持久化索引、私有 Git、Rule Overlays、导出产物与代码沙盒均隔离在外置存储中，不污染任意业务仓库的 `.git` 与工作目录。
 
@@ -58,11 +58,11 @@
 
 ```sh
 # 方式 A：通过 BB 市场或 Git 源安装
-bb plugin install github:euanguo/euanguo-plugins/plugins/evolve
+bb plugin install github:euanguo/agent-addons/plugins/evolve
 
 # 方式 B：本地开发构建后安装 / 原地热重载（保留已有外置库与配置）
 cd plugins/evolve && npm run check
-bb plugin install /path/to/euanguo-plugins/plugins/evolve --yes
+bb plugin install /path/to/agent-addons/plugins/evolve --yes
 bb plugin reload evolve
 ```
 

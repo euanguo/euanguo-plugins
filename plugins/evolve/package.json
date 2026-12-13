@@ -113,11 +113,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/euanguo/euanguo-plugins.git",
+    "url": "git+https://github.com/euanguo/agent-addons.git",
     "directory": "plugins/evolve"
   },
-  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/evolve#readme",
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/evolve#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/euanguo-plugins/issues"
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }

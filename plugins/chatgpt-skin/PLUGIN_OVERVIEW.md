@@ -14,4 +14,4 @@ bb's interface is token-driven. The base stylesheet overrides bb's semantic toke
 
 bb 0.51 or newer. Install the plugin, enable **ChatGPT** in the theme picker (or directly from the plugin settings page), and customize light and dark palettes independently.
 
-[Source and installation](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/chatgpt-skin#readme)
+[Source and installation](https://github.com/euanguo/agent-addons/tree/main/plugins/chatgpt-skin#readme)

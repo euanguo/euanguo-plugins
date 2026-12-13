@@ -10,6 +10,7 @@
     "chatgpt"
   ],
   "license": "MIT",
+  "author": "euanguo",
   "type": "module",
   "engines": {
     "bb": ">=0.51",
@@ -53,6 +54,7 @@
     "README.md",
     "PLUGIN_OVERVIEW.md",
     "SELECTOR_AUDIT.md",
+    "LICENSE",
     "scripts/",
     "test/",
     "app.tsx",
@@ -84,8 +86,18 @@
     "audit:source": "node scripts/audit-bb-source.mjs",
     "sync:tokens": "node --experimental-strip-types scripts/sync-theme-tokens.mjs",
     "check:tokens": "node --experimental-strip-types scripts/sync-theme-tokens.mjs --check",
-    "build": "bb plugin build",
+    "build": "bb plugin build .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types test/*.test.mjs test/*.test.ts"
+    "test": "node --test --experimental-strip-types test/*.test.mjs test/*.test.ts",
+    "check": "npm run typecheck && npm run check:tokens && npm test && npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/agent-addons.git",
+    "directory": "plugins/chatgpt-skin"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/chatgpt-skin#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }

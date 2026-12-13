@@ -163,7 +163,7 @@ flowchart TB
 
 ### 5.1 `@bb-ui/*` 全量组件集成机制
 
-完全沿用 `euanguo-plugins` 仓库既定的组件共享流水线，不在 `plugins/evolve` 内重复造基础组件轮子：
+完全沿用 `agent-addons` 仓库既定的组件共享流水线，不在 `plugins/evolve` 内重复造基础组件轮子：
 
 1. **声明与同步**：在 `plugins/evolve/bb-ui.json` 声明引入全套 BB UI 组件库（覆盖布局、表单、表格、数据展示、导航、浮层、Toast/Dialog 等来自 `packages/bb-ui` 的完整组件清单），执行：
    ```sh

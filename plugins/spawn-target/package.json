@@ -54,7 +54,8 @@
     "server.ts",
     "tsconfig.json",
     "PLUGIN_OVERVIEW.md",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dependencies": {
     "@radix-ui/react-scroll-area": "^1.2.4",
@@ -95,7 +96,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "url": "https://github.com/euanguo/agent-addons.git",
     "directory": "plugins/spawn-target"
+  },
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/plugins/spawn-target#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }
