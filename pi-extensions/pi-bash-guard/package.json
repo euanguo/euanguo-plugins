@@ -1,0 +1,33 @@
+{
+  "name": "pi-bash-guard",
+  "version": "0.1.0",
+  "description": "Pi extension that injects finite bash process-tree timeouts and blocks hang-prone anti-patterns (root find /, missing GNU timeout on macOS, >=60s sleep polling).",
+  "license": "MIT",
+  "author": "euanguo",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "bash",
+    "timeout",
+    "guard"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ]
+  },
+  "files": [
+    "extensions/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "directory": "pi-extensions/pi-bash-guard"
+  }
+}

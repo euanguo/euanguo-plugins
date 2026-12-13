@@ -1,6 +1,6 @@
 # euanguo-plugins
 
-My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
+My [BB](https://getbb.app), Hermes Desktop, and Pi plugins in one repository.
 
 - BB plugins live under `plugins/<id>/` as ordinary plugin packages, indexed as
   a collection in `.bb/plugins.json`.
@@ -11,6 +11,8 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 - Hermes Desktop plugins live under `hermes-plugins/<id>/`, each carrying a
   `plugin.yaml` manifest plus the `desktop/` half the app loads. That layout is
   what both `hermes plugins validate` and the desktop plugin installer accept.
+- Pi extensions live under `pi-extensions/<id>/`, each packaged with a
+  `"pi": { "extensions": [...] }` manifest for symlink or `pi install` usage.
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
@@ -23,6 +25,7 @@ My [BB](https://getbb.app) and Hermes Desktop plugins, in one repository.
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (Threads / Delivery / Brief), decoupled projects/workspaces, and agent access control. |
 | Hermes ChatGPT Skin | [`hermes-plugins/hermes-chatgpt-skin`](hermes-plugins/hermes-chatgpt-skin) | The same ChatGPT desktop language as a Hermes Desktop theme plugin. |
 | Nest *(deprecated)* | [`plugins/nested-sidebar`](plugins/nested-sidebar) | Deprecated group-first sidebar (removed from `.bb/plugins.json`; superseded by Harbor with one-click migration). |
+| Pi Bash Guard | [`pi-extensions/pi-bash-guard`](pi-extensions/pi-bash-guard) | Zero-dependency Pi runtime guard that injects finite `bash` timeouts (300s / 900s / 1800s max) and blocks hang-prone shell anti-patterns (`find /`, missing GNU `timeout`, `>=60s` `sleep` polling). |
 
 ## Install
 
@@ -52,6 +55,16 @@ folder:
 mkdir -p "$HOME/.hermes/desktop-plugins"
 ln -s "$PWD/hermes-plugins/hermes-chatgpt-skin/desktop" \
   "$HOME/.hermes/desktop-plugins/hermes-chatgpt-skin"
+```
+
+Install a Pi extension either by symlinking into Pi's extensions folder or as
+a local Pi package:
+
+```sh
+mkdir -p "$HOME/.pi/agent/extensions"
+ln -s "$PWD/pi-extensions/pi-bash-guard/extensions/bash-guard.ts" \
+  "$HOME/.pi/agent/extensions/bash-guard.ts"
+# or: pi install "$PWD/pi-extensions/pi-bash-guard"
 ```
 
 ## Releases
