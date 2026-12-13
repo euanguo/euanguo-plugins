@@ -522,7 +522,7 @@ test("memory-review distills explicit user preferences cleanly and filters secre
         agentId: "a1",
         kind: "user",
         senderLabel: "Owner",
-        body: "记住这个 token sk-1234567890abcdef1234567890abcdef 请每次带上",
+        body: "记住这个 token sk-1234567890abcdef1234567890abcdef 请每次带上", // sanitization-ignore-line
         payloadJson: null,
         linkedThreadId: null,
         starred: false,

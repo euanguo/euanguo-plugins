@@ -2,13 +2,13 @@
 
 > 调研日期：2026-12-03  
 > 工作流会话：Evolve Topic Session `sess_mx7ks539_cf5m`（`ew-blueprint` 探索阶段）  
-> 目标：在 `euanguo-plugins` 下构建高完成度、高可用性、全量基于 [`packages/bb-ui`](../packages/bb-ui/README.md) 通用组件底座的 BB Personal Agent 旗舰插件——取长补短、严格去重、解决原底座工程与权限痛点，并为 Personal Agent 场景打造独立的高质感 UX。
+> 目标：在 `agent-addons` 下构建高完成度、高可用性、全量基于 [`packages/bb-ui`](../../../../packages/bb-ui/README.md) 通用组件底座的 BB Personal Agent 旗舰插件——取长补短、严格去重、解决原底座工程与权限痛点，并为 Personal Agent 场景打造独立的高质感 UX。
 
 > [!IMPORTANT]
-> **最终落地决策（已实施于 [`plugins/concierge/`](../plugins/concierge/PLUGIN_OVERVIEW.md)）**：  
+> **最终落地决策（已实施于 [`plugins/concierge/`](../../PLUGIN_OVERVIEW.md)）**：  
 > - **插件命名与路径**：`Concierge`（`plugins/concierge`）；  
-> - **架构与 UX**：采用**融合重构架构**（`agents` 调度内核 + `pals` SQLite / Today / L0–L3 治理骨架 + 全量 [`packages/bb-ui`](../packages/bb-ui/README.md)）+ **方案 A「平静幕僚台（Command & Desk）」** + **混合双态主聊**（默认 IM 卡片流 ↔ 一键原地切换原生 `<ThreadChat />`）；  
-> - **严格零跨插件耦合**：Concierge 完全独立，**不探测、不读取、不依赖任何其他 BB 兄弟插件**；记忆由 Concierge 自有 SQLite（最多 32 块精选记忆 + 敏感信息红线过滤）承载，凭证通过标准本地环境变量 / OS Keychain 引导（详见 [`plugins/concierge/docs/ARCHITECTURE.md`](../plugins/concierge/docs/ARCHITECTURE.md)）。
+> - **架构与 UX**：采用**融合重构架构**（`agents` 调度内核 + `pals` SQLite / Today / L0–L3 治理骨架 + 全量 [`packages/bb-ui`](../../../../packages/bb-ui/README.md)）+ **方案 A「平静幕僚台（Command & Desk）」** + **混合双态主聊**（默认 IM 卡片流 ↔ 一键原地切换原生 `<ThreadChat />`）；  
+> - **严格零跨插件耦合**：Concierge 完全独立，**不探测、不读取、不依赖任何其他 BB 兄弟插件**；记忆由 Concierge 自有 SQLite（最多 32 块精选记忆 + 敏感信息红线过滤）承载，凭证通过标准本地环境变量 / OS Keychain 引导（详见 [`plugins/concierge/docs/ARCHITECTURE.md`](../ARCHITECTURE.md)）。
 
 ---
 
@@ -16,7 +16,7 @@
 
 现有的 BB Personal Agent 生态插件普遍呈现“各做对一小块、但整体仍显粗糙”的状态：有的调度引擎扎实但 UI 大量手搓且权限写死（`denya/bb-plugin-agents`）；有的审批与看板很稳但缺多 Worker 并发调度且重心偏 GitHub PR 运维（`serjdrej/bb-pals`）；有的在人设访谈、人类阻塞待办、个人数据源方面各有绝活，但各自孤立、缺乏统一抽象甚至存在隐含平台依赖。
 
-因此，本项目的目标不是再堆一个实验插件，而是采用与 `Harbor`（见 [`docs/sidebar-plugins-research.md`](sidebar-plugins-research.md)）和 `Evolve`（见 [`plugins/evolve/docs/ARCHITECTURE.md`](../plugins/evolve/docs/ARCHITECTURE.md)）一致的**吸收重构策略**，落地以下 **5 项硬约束**：
+因此，本项目的目标不是再堆一个实验插件，而是采用与 `Harbor`（见 [`sidebar-plugins-research.md`](../../../../plugins/harbor/docs/research/sidebar-plugins-research.md)）和 `Evolve`（见 [`plugins/evolve/docs/ARCHITECTURE.md`](../../../../plugins/evolve/docs/ARCHITECTURE.md)）一致的**吸收重构策略**，落地以下 **5 项硬约束**：
 
 1. **左栏独立入口 + 开发侧栏零污染**：
    - 只占用 `app.slots.navPanel`（左栏独立图标 + `experimental_sidebar` 专属助理侧边栏），绝不抢占 `experimental_threadList`；
@@ -215,7 +215,7 @@ flowchart TB
 ### 5.1 核心设计原则
 
 - **工程底座 100% 用 `packages/bb-ui`，交互体验 0% 照搬代码侧栏**：
-  - 全部按钮、输入、弹出菜单、弹窗、确认框、选择器、开关、头像、标签、滚动容器均通过 `<plugin>/bb-ui.json` 从根目录 [`packages/bb-ui`](../packages/bb-ui/README.md) 镜像生成，并接受 `node scripts/sync-bb-ui.mjs --check` 零漂移校验，天然继承 BB 主题色板、`data-radix-*` 钩子与 `chatgpt-skin` 皮肤兼容；
+  - 全部按钮、输入、弹出菜单、弹窗、确认框、选择器、开关、头像、标签、滚动容器均通过 `<plugin>/bb-ui.json` 从根目录 [`packages/bb-ui`](../../../../packages/bb-ui/README.md) 镜像生成，并接受 `node scripts/sync-bb-ui.mjs --check` 零漂移校验，天然继承 BB 主题色板、`data-radix-*` 钩子与 `chatgpt-skin` 皮肤兼容；
   - 同时复用 Harbor 中经过实战验证的**纯底层 UI 基础设施**（`overlayCoordinator` 浮层互斥、`overlay-layers.ts` 严格 z-index 分层、`useCoalescedRealtime` 防抖刷新）；
   - **拒绝代码 IDE 的高密度树状压迫感**：Personal Agent 面对的是“日程、邮件、决策、长期事务、思考对话”，需要**平静感（Calmness）、呼吸感（Comfortable Reading Measure `max-w-3xl`）、单焦点决策流、低噪声状态表达与手机端单手可用性**。
 
@@ -229,7 +229,7 @@ flowchart TB
 
 ### 5.3 拟定 `bb-ui.json` 全量组件订阅清单
 
-经核验 [`packages/bb-ui/manifest.json`](../packages/bb-ui/manifest.json)，新插件可直接订阅以下完整原语闭包，彻底清零手写原生 `<button>`、`createPortal` 菜单与 `fixed inset-0` 遮罩：
+经核验 [`packages/bb-ui/manifest.json`](../../../../packages/bb-ui/manifest.json)，新插件可直接订阅以下完整原语闭包，彻底清零手写原生 `<button>`、`createPortal` 菜单与 `fixed inset-0` 遮罩：
 
 ```json
 {

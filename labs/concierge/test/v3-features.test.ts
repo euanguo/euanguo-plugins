@@ -297,7 +297,7 @@ test("lesson proposals draft from denied approvals, reject secrets, apply to Sou
           targetKind: "soul_append",
           title: "Secret rule",
           rationale: "test",
-          proposedContent: "Use token sk-live-secret1234567890abcdef1234567890",
+          proposedContent: "Use token sk-live-secret1234567890abcdef1234567890", // sanitization-ignore-line
         }),
       (err: unknown) =>
         err instanceof ConciergeStoreError && err.code === "SENSITIVE_REJECTED",

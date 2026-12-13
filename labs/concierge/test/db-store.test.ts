@@ -63,7 +63,7 @@ test("soul revisions rollback cleanly and memory blocks reject secrets + cap at 
         store.upsertMemoryBlock({
           agentId: chief.id,
           title: "Bad Secret",
-          body: "sk-live-secret1234567890abcdef1234567890",
+          body: "sk-live-secret1234567890abcdef1234567890", // sanitization-ignore-line
         }),
       (err: unknown) =>
         err instanceof ConciergeStoreError && err.code === "SENSITIVE_REJECTED",

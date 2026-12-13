@@ -14,7 +14,7 @@ All assistant sessions, background workers, peer queries, and `#channel` project
 
 ## Upstream attribution
 
-Concierge is a clean-room fused rewrite that builds directly on the multi-agent orchestration invariants of [denya/bb-plugin-agents](https://github.com/denya/bb-plugin-agents) (`agents`) and the relational governance backbone of [serjdrej/bb-pals](https://github.com/serjdrej/bb-pals) (`bb-pals`), rebuilt natively over [BB](https://github.com/get-bb/bb) UI primitives. Full source and notices live at [euanguo/euanguo-plugins](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/concierge#readme).
+Concierge is a clean-room fused rewrite that builds directly on the multi-agent orchestration invariants of [denya/bb-plugin-agents](https://github.com/denya/bb-plugin-agents) (`agents`) and the relational governance backbone of [serjdrej/bb-pals](https://github.com/serjdrej/bb-pals) (`bb-pals`), rebuilt natively over [BB](https://github.com/get-bb/bb) UI primitives. Full source and notices live at [euanguo/agent-addons](https://github.com/euanguo/agent-addons/tree/main/labs/concierge#readme).
 
 ## Requirements
 

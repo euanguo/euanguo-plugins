@@ -49,7 +49,7 @@ test("mirrored bb-ui files stay in exact parity with root packages/bb-ui when pr
     const name = pending.pop();
     if (!name || closure.has(name)) continue;
     const entry = manifest.items[name];
-    assert.ok(entry, `Unknown bb-ui item "${name}" in plugins/concierge/bb-ui.json`);
+    assert.ok(entry, `Unknown bb-ui item "${name}" in labs/concierge/bb-ui.json`);
     closure.add(name);
     for (const dep of entry.registryDependencies ?? []) {
       if (!closure.has(dep)) pending.push(dep);

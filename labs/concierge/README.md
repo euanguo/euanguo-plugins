@@ -1,5 +1,8 @@
 # Concierge (`bb-plugin-concierge`)
 
+> [!NOTE]
+> **Status: Shelved in `labs/`** — Moved to `labs/concierge/` outside the active `.bb/plugins.json` catalog. Historical releases remain tagged through `concierge/v0.1.4`.
+
 **Calm Personal Agent command desk for [BB](https://getbb.app) — clean-room fused rewrite combining the multi-agent orchestration invariants of [`denya/bb-plugin-agents`](https://github.com/denya/bb-plugin-agents) (`agents`) with the relational governance backbone of [`serjdrej/bb-pals`](https://github.com/serjdrej/bb-pals) (`bb-pals`), rebuilt natively on `@bb-ui/*`.**
 
 Concierge is completely standalone with zero cross-plugin dependencies and zero intrusion into developer thread sidebars.
@@ -40,10 +43,10 @@ Visual avatars and scheduling also rely on open-source packages (`open-bot-avata
 
 ## Install
 
-Install directly from this repository with the `bb` CLI:
+Because Concierge lives under `labs/` (outside `.bb/plugins.json`), install by subdirectory or pin a historical release tag (`concierge/v0.1.4`):
 
 ```sh
-bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin concierge
+bb plugin install git:https://github.com/euanguo/agent-addons.git --subdirectory labs/concierge
 ```
 
 ---
@@ -51,8 +54,8 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin co
 ## Development & Verification
 
 ```sh
-node ../../scripts/sync-bb-ui.mjs --sync-plugins
-cd plugins/concierge
+node ../../scripts/sync-bb-ui.mjs --sync-plugins --include-labs
+cd labs/concierge
 npm install
 npm run check
 ```

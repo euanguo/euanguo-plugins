@@ -1,6 +1,6 @@
 # Concierge v4 深度开源源码调研与体验演进蓝图
 
-> 调研日期：2026-12-04 · 适用插件：[`plugins/concierge/`](../plugins/concierge/PLUGIN_OVERVIEW.md)  
+> 调研日期：2026-12-04 · 适用插件：[`plugins/concierge/`](../../PLUGIN_OVERVIEW.md)  
 > 本文基于真实的移动端远程隧道体验痛点与开源 Personal Agent（`nightly-labs/openbot`、`paperclipai/paperclip`、`craft-ai-agents/craft-agents-oss`、`NousResearch/hermes-agent`、`agent0ai/agent-zero`、`lobehub/lobe-chat`、`openclaw/openclaw`）源码/PR 细节拆解，明确 Concierge v4 在**死守既有架构护城河**的前提下需要吸收落地的具体工程设计。
 
 ---

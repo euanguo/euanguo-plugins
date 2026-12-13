@@ -104,11 +104,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/euanguo/euanguo-plugins.git",
-    "directory": "plugins/concierge"
+    "url": "git+https://github.com/euanguo/agent-addons.git",
+    "directory": "labs/concierge"
   },
-  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/concierge#readme",
+  "homepage": "https://github.com/euanguo/agent-addons/tree/main/labs/concierge#readme",
   "bugs": {
-    "url": "https://github.com/euanguo/euanguo-plugins/issues"
+    "url": "https://github.com/euanguo/agent-addons/issues"
   }
 }

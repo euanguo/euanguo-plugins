@@ -1,6 +1,6 @@
 # 开源 Personal Agent 标杆产品深度横评与 Concierge v3 演进蓝图
 
-> 调研日期：2026-12-04 · 主仓库对照：[`plugins/concierge/`](../plugins/concierge/PLUGIN_OVERVIEW.md)  
+> 调研日期：2026-12-04 · 主仓库对照：[`plugins/concierge/`](../../PLUGIN_OVERVIEW.md)  
 > 调研覆盖 `openbot`、`agentes`（含同音与同赛道代表项目）以及 2026 年最具代表性的开源 Personal Agent / Agent OS 桌面与 Web 工作台，并对开源 Agent 拟人化/活体头像库进行协议、体积与交互实测对比。
 
 ---
