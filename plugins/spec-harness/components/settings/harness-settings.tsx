@@ -200,7 +200,7 @@ export function HarnessSettingsSection() {
       {/* Section 2: Delivery Track & Automation */}
       <SettingsSection
         title="默认交付轨与自动化行为"
-        description="Spec Harness 严格仅执行本地 git commit，物理禁止 git push。"
+        description="Spec Harness Host 层仅执行本地 git commit（Host 助手禁止 git push）；若需限制 Agent 线程自身 shell 权限，请按候选收紧 permissionMode。"
       >
         <SettingsRowList>
           <SettingsRow>

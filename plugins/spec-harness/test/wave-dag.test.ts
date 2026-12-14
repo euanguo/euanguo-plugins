@@ -71,6 +71,10 @@ describe("wave-dag", () => {
     assert.equal(dangling.ok, false);
     assert.match(dangling.errors.join(" "), /unknown dependency/i);
     assert.match(dangling.errors.join(" "), /depend on itself/i);
+
+    const invalidKey = validateWaveDag([wave("a/b")]);
+    assert.equal(invalidKey.ok, false);
+    assert.match(invalidKey.errors.join(" "), /Invalid waveKey/i);
   });
 
   it("blocks concurrent parallel_slices waves with overlapping or empty allowedScope", () => {

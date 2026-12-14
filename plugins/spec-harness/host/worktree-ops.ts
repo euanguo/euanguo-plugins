@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+const MANAGED_SLICE_BRANCH_RE = /^sh\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/;
 
 interface GitExecResult {
   readonly ok: boolean;
@@ -18,9 +19,9 @@ async function runGit(
   args: readonly string[],
   timeoutMs = 30_000,
 ): Promise<GitExecResult> {
-  // Security invariant: git push is physically forbidden in Spec Harness.
+  // Host-layer security invariant: Spec Harness Host helpers never invoke git push.
   if (args.some((arg) => arg.trim().toLowerCase() === "push")) {
-    throw new Error("Spec Harness physically forbids git push.");
+    throw new Error("Spec Harness Host git helper forbids git push.");
   }
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -55,8 +56,61 @@ function sha256(value: string): string {
 }
 
 function sanitizeSegment(raw: string): string {
-  const clean = raw.trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  return clean || "slice";
+  const trimmed = raw.trim();
+  const clean = trimmed.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "slice";
+  const hash = sha256(trimmed).slice(0, 8);
+  return `${clean}_${hash}`;
+}
+
+export function isManagedSliceBranch(
+  branchName: string,
+  expectedPrefix?: string,
+): boolean {
+  const trimmed = branchName.trim();
+  if (!MANAGED_SLICE_BRANCH_RE.test(trimmed)) return false;
+  if (expectedPrefix) {
+    return trimmed === expectedPrefix || trimmed.startsWith(`${expectedPrefix}-`);
+  }
+  return true;
+}
+
+/**
+ * Resolves symlinks along the deepest existing ancestor of `targetPath` and
+ * re-appends non-existent tail segments so containment checks cannot be defeated
+ * by symlinks on the root or intermediate directories.
+ */
+function resolveRealPathWithAncestor(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
+  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
+}
+
+function hasSymlinkComponentUnderRoot(rootDir: string, candidatePath: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const rel = path.relative(resolvedRoot, resolvedCandidate);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return true;
+  let current = resolvedRoot;
+  for (const part of rel.split(path.sep)) {
+    if (!part) continue;
+    current = path.join(current, part);
+    if (existsSync(current)) {
+      try {
+        if (lstatSync(current).isSymbolicLink()) return true;
+      } catch {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function getWorktreeRootDir(hostDataDir: string): string {
@@ -70,7 +124,7 @@ export function resolveSafeWorktreePath(
 ): string {
   const root = getWorktreeRootDir(hostDataDir);
   const target = path.resolve(root, sanitizeSegment(runId), sanitizeSegment(waveKey));
-  if (!target.startsWith(`${root}${path.sep}`)) {
+  if (!isInsideManagedWorktreeRoot(hostDataDir, target)) {
     throw new Error(`Worktree path escapes managed root: ${target}`);
   }
   return target;
@@ -79,19 +133,65 @@ export function resolveSafeWorktreePath(
 function isInsideManagedWorktreeRoot(hostDataDir: string, candidatePath: string): boolean {
   const root = getWorktreeRootDir(hostDataDir);
   const resolved = path.resolve(candidatePath);
-  return resolved !== root && resolved.startsWith(`${root}${path.sep}`);
+  if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) {
+    return false;
+  }
+  if (hasSymlinkComponentUnderRoot(root, resolved)) {
+    return false;
+  }
+  const realRoot = resolveRealPathWithAncestor(root);
+  const realCandidate = resolveRealPathWithAncestor(resolved);
+  return realCandidate !== realRoot && realCandidate.startsWith(`${realRoot}${path.sep}`);
 }
 
-async function listRegisteredWorktrees(cwd: string): Promise<string[]> {
+interface RegisteredWorktreeEntry {
+  readonly path: string;
+  readonly realPath: string;
+  readonly branch: string | null;
+}
+
+async function listRegisteredWorktrees(cwd: string): Promise<RegisteredWorktreeEntry[]> {
   const res = await runGit(cwd, ["worktree", "list", "--porcelain"]);
   if (!res.ok) return [];
-  const paths: string[] = [];
-  for (const line of res.stdout.split(/\r?\n/)) {
+  const entries: RegisteredWorktreeEntry[] = [];
+  let currentPath: string | null = null;
+  let currentBranch: string | null = null;
+
+  const flush = () => {
+    if (!currentPath) return;
+    const resolved = path.resolve(currentPath);
+    entries.push({
+      path: resolved,
+      realPath: resolveRealPathWithAncestor(resolved),
+      branch: currentBranch,
+    });
+    currentPath = null;
+    currentBranch = null;
+  };
+
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
     if (line.startsWith("worktree ")) {
-      paths.push(path.resolve(line.slice("worktree ".length).trim()));
+      flush();
+      currentPath = line.slice("worktree ".length).trim();
+    } else if (line.startsWith("branch refs/heads/")) {
+      currentBranch = line.slice("branch refs/heads/".length).trim();
     }
   }
-  return paths;
+  flush();
+  return entries;
+}
+
+async function resolveGitCommonDirReal(dir: string): Promise<string | null> {
+  const res = await runGit(dir, ["rev-parse", "--git-common-dir"]);
+  if (!res.ok || !res.stdout.trim()) return null;
+  const raw = res.stdout.trim();
+  const abs = path.isAbsolute(raw) ? raw : path.resolve(dir, raw);
+  return resolveRealPathWithAncestor(abs);
 }
 
 async function listConflictFiles(cwd: string): Promise<string[]> {
@@ -156,28 +256,74 @@ export async function createSliceWorktree(params: {
     };
   }
 
-  const worktreePath = resolveSafeWorktreePath(hostDataDir, runId, waveKey);
+  let worktreePath: string;
+  try {
+    worktreePath = resolveSafeWorktreePath(hostDataDir, runId, waveKey);
+  } catch (err) {
+    return {
+      ok: false,
+      worktreePath: null,
+      branchName: null,
+      baseSha,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
   const safeRun = sanitizeSegment(runId);
   const safeWave = sanitizeSegment(waveKey);
-  let branchName = `sh/${safeRun}/${safeWave}`;
+  const expectedBranchPrefix = `sh/${safeRun}/${safeWave}`;
+  let branchName = expectedBranchPrefix;
 
-  // Reuse if the exact worktree already exists (e.g. retrying a preserved failed slice)
+  // Reuse ONLY if the exact registered worktree belongs to this repo AND checks out our managed slice branch.
   const registered = await listRegisteredWorktrees(cwd);
-  if (existsSync(worktreePath) && registered.includes(path.resolve(worktreePath))) {
-    const existingBranch = await runGit(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const targetReal = resolveRealPathWithAncestor(worktreePath);
+  const matchedEntry = registered.find((e) => e.realPath === targetReal);
+  if (existsSync(worktreePath) && matchedEntry) {
+    const [repoCommon, wtCommon, existingBranchRes] = await Promise.all([
+      resolveGitCommonDirReal(cwd),
+      resolveGitCommonDirReal(worktreePath),
+      runGit(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    ]);
+    const existingBranch = existingBranchRes.ok ? existingBranchRes.stdout.trim() : "";
+    if (!repoCommon || !wtCommon || repoCommon !== wtCommon) {
+      return {
+        ok: false,
+        worktreePath: null,
+        branchName: null,
+        baseSha,
+        error: `Unexpected worktree state at ${worktreePath}: worktree does not belong to integration repository.`,
+      };
+    }
+    if (!isManagedSliceBranch(existingBranch, expectedBranchPrefix)) {
+      return {
+        ok: false,
+        worktreePath: null,
+        branchName: null,
+        baseSha,
+        error: `Unexpected worktree state at ${worktreePath}: checked-out branch "${existingBranch || "HEAD"}" does not match managed slice prefix "${expectedBranchPrefix}".`,
+      };
+    }
     return {
       ok: true,
       worktreePath,
-      branchName: existingBranch.ok ? existingBranch.stdout.trim() || branchName : branchName,
+      branchName: existingBranch,
       baseSha,
       error: null,
+    };
+  }
+  if (existsSync(worktreePath) && !matchedEntry) {
+    return {
+      ok: false,
+      worktreePath: null,
+      branchName: null,
+      baseSha,
+      error: `Unexpected unregistered directory already exists at managed worktree path: ${worktreePath}`,
     };
   }
 
   // Avoid colliding with a stale branch from an earlier attempt
   const branchExists = await runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]);
   if (branchExists.ok) {
-    branchName = `sh/${safeRun}/${safeWave}-${Date.now().toString(36).slice(-4)}`;
+    branchName = `${expectedBranchPrefix}-${Date.now().toString(36).slice(-4)}`;
   }
 
   mkdirSync(path.dirname(worktreePath), { recursive: true });
@@ -612,7 +758,9 @@ export async function cleanupSliceWorktree(params: {
 
   const registered = await listRegisteredWorktrees(cwd);
   const resolved = path.resolve(worktreePath);
-  if (registered.includes(resolved)) {
+  const resolvedReal = resolveRealPathWithAncestor(resolved);
+  const matchedWorktree = registered.find((e) => e.realPath === resolvedReal);
+  if (matchedWorktree) {
     const args = force
       ? ["worktree", "remove", "--force", resolved]
       : ["worktree", "remove", resolved];
@@ -630,9 +778,16 @@ export async function cleanupSliceWorktree(params: {
 
   await runGit(cwd, ["worktree", "prune"]);
 
-  if (branchName?.trim()) {
-    const delFlag = force ? "-D" : "-d";
-    await runGit(cwd, ["branch", delFlag, branchName.trim()]);
+  // Only delete a local branch when it strictly matches the Spec Harness managed slice prefix
+  // (`sh/<run>/<wave>`) AND is not checked out in any remaining worktree.
+  const trimmedBranch = branchName?.trim() ?? "";
+  if (trimmedBranch && isManagedSliceBranch(trimmedBranch)) {
+    const remainingWorktrees = await listRegisteredWorktrees(cwd);
+    const checkedOutElsewhere = remainingWorktrees.some((e) => e.branch === trimmedBranch);
+    if (!checkedOutElsewhere) {
+      const delFlag = force ? "-D" : "-d";
+      await runGit(cwd, ["branch", delFlag, trimmedBranch]);
+    }
   }
 
   // Clean up empty run directory cleanly

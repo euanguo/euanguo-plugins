@@ -160,6 +160,7 @@ export function planFailover(params: {
   readonly cascades: StageModelCascades;
   readonly healthRecords: readonly ModelHealthRecord[];
   readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly catalogUnavailable?: boolean;
   readonly policy: FailoverPolicy;
   readonly attemptedCandidateIds: ReadonlySet<string>;
   readonly alreadyCompactedThread?: boolean;
@@ -173,6 +174,7 @@ export function planFailover(params: {
     cascades,
     healthRecords,
     catalog,
+    catalogUnavailable = false,
     policy,
     attemptedCandidateIds,
     alreadyCompactedThread = false,
@@ -263,6 +265,7 @@ export function planFailover(params: {
     cascades,
     healthRecords: effectiveHealth,
     catalog,
+    catalogUnavailable,
     excludeCandidateIds: excluded,
     lastWorkerSignature: lastWorkerSig,
     heterogeneousReview: policy.heterogeneousReview,
@@ -270,10 +273,15 @@ export function planFailover(params: {
   });
 
   if (!nextSelection.candidate) {
+    const catalogFailure = nextSelection.skippedReasons.some((r) =>
+      r.reason.startsWith("catalog_unavailable"),
+    );
     return {
       action: "pause_for_human",
       cooldownCandidate: cooldownRecord,
-      reason: `All model candidates for stage "${stage}" are exhausted or in cooldown after error: ${errorLabel}. Reorder cascade, reset cooldown, or resume manually.`,
+      reason: catalogFailure
+        ? `Fail-Closed (catalog_unavailable): live provider catalog failed to load while failing over stage "${stage}" after error: ${errorLabel}. Verify BB host connectivity before resuming.`
+        : `All model candidates for stage "${stage}" are exhausted or in cooldown after error: ${errorLabel}. Reorder cascade, reset cooldown, or resume manually.`,
     };
   }
 

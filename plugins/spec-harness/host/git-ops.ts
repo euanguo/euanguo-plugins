@@ -19,9 +19,9 @@ async function runGit(
   args: readonly string[],
   timeoutMs = 30_000,
 ): Promise<GitExecResult> {
-  // Security invariant: git push is physically forbidden in Spec Harness.
+  // Host-layer security invariant: Spec Harness Host helpers never invoke git push.
   if (args.some((arg) => arg.trim().toLowerCase() === "push")) {
-    throw new Error("Spec Harness physically forbids git push.");
+    throw new Error("Spec Harness Host git helper forbids git push.");
   }
   try {
     const { stdout, stderr } = await execFileAsync(

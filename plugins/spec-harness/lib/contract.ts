@@ -77,7 +77,16 @@ export const specHarnessRpcContract = defineRpcContract({
       waves: z
         .array(
           z.object({
-            waveKey: z.string().min(1).optional(),
+            waveKey: z
+              .string()
+              .trim()
+              .min(1)
+              .max(48)
+              .regex(
+                /^[a-zA-Z0-9_-]+$/,
+                "waveKey must contain only letters, digits, '-' or '_'",
+              )
+              .optional(),
             title: z.string().min(1),
             dependsOn: z.array(z.string()).default([]),
             executionMode: waveExecutionModeSchema.default("serial"),

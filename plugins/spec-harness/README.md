@@ -15,7 +15,7 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 - **Zero-Trust Host Execution (`host.ts`)**:
   - Runs Fast Gates (per wave), Milestone Gates (once after review), and external **Holdout Verification Slots** stored outside target repositories.
   - Verifies Git tree integrity before and after checks and enforces physical read-only review via before/after tree fingerprints.
-  - Creates pre-wave Git checkpoints for one-click safe rollback and performs strictly local `git commit` after `openspec archive` (never runs `git push`).
+  - Creates pre-wave Git checkpoints for one-click safe rollback and performs strictly local `git commit` after `openspec archive` (Host git helpers forbid `git push`; prompts instruct managed agents never to push).
 - **Generic Pluggable Anti-Goodhart Diff Guard**: Deterministically scans `git diff` to block test weakening (`.skip` / `.only` / deleted tests / dropped assertions), threshold/config downgrades (e.g. `0%` mutation or coverage baselines, `@ts-ignore` / `eslint-disable` spikes), protected paths, and out-of-scope edits, plus custom per-project rules.
 - **Fail-Closed Multi-Finding Ledger & Controlled Spec Amendments**:
   - Tracks multiple structured `P0` / `P1` / `P2` findings with anti-downgrade severity chains (`strongerSeverity`), explicit per-ID proof closure, and Fail-Closed blocking of milestone gates and archiving.

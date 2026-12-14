@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,8 +34,10 @@ import {
   cleanupSliceWorktree,
   createSliceWorktree,
   inspectSliceWorktree,
+  isManagedSliceBranch,
   mergeSliceIntoIntegration,
   prepareAndReverseMergeSlice,
+  resolveSafeWorktreePath,
   rollbackIntegrationMerge,
 } from "../host/worktree-ops.ts";
 import {
@@ -445,6 +455,63 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       });
       assert.equal(forced.removed, true);
       assert.equal(existsSync(wt3.worktreePath), false);
+
+      // F4 & F5 hardening:
+      // 1. Distinct raw waveKeys ("a/b" vs "a_b") must NEVER collide to the same path
+      const pathSlash = resolveSafeWorktreePath(hostDataDir, "run_col", "a/b");
+      const pathUnder = resolveSafeWorktreePath(hostDataDir, "run_col", "a_b");
+      assert.notEqual(pathSlash, pathUnder);
+
+      // 2. Symlink planted under managed worktree root pointing outside MUST be rejected
+      const outsideDir = mkdtempSync(path.join(os.tmpdir(), "sh-wt-outside-"));
+      try {
+        const wtRoot = path.join(hostDataDir, "spec-harness", "worktrees");
+        mkdirSync(wtRoot, { recursive: true });
+        const linkPath = path.join(wtRoot, "evil_link");
+        symlinkSync(outsideDir, linkPath);
+        const symBlocked = await cleanupSliceWorktree({
+          hostDataDir,
+          cwd: repo,
+          worktreePath: path.join(linkPath, "slice"),
+          force: true,
+        });
+        assert.equal(symBlocked.ok, false);
+        assert.equal(symBlocked.removed, false);
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
+
+      // 3. Reusing a managed path checked out on an external branch MUST fail, and cleanup MUST never delete non-sh/* branches!
+      assert.equal(isManagedSliceBranch("main"), false);
+      assert.equal(isManagedSliceBranch("feature-external"), false);
+      const foreignPath = resolveSafeWorktreePath(hostDataDir, "run_foreign", "w1");
+      mkdirSync(path.dirname(foreignPath), { recursive: true });
+      execFileSync("git", ["worktree", "add", "-b", "feature-external", foreignPath, "HEAD"], {
+        cwd: repo,
+      });
+      const refuseForeignReuse = await createSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        runId: "run_foreign",
+        waveKey: "w1",
+      });
+      assert.equal(refuseForeignReuse.ok, false);
+      assert.match(refuseForeignReuse.error ?? "", /does not match managed slice prefix/i);
+
+      // Even with force=true, cleanup removes worktree dir but MUST preserve non-harness branch `feature-external`!
+      const cleanForeign = await cleanupSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        worktreePath: foreignPath,
+        branchName: "feature-external",
+        force: true,
+      });
+      assert.equal(cleanForeign.removed, true);
+      const branchStillExists = execFileSync("git", ["branch", "--list", "feature-external"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+      assert.match(branchStillExists, /feature-external/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(hostDataDir, { recursive: true, force: true });

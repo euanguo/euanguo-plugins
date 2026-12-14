@@ -2137,7 +2137,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
               confirmAction?.type === "rollback"
                 ? `将把工作区重置回 ${confirmAction.checkpoint.headSha.slice(0, 10)} 并清理该波次新增的未跟踪文件（波次前原有未跟踪文件会安全保留），Run 将暂停在波次起点。确认继续？`
                 : confirmAction?.type === "delete-run"
-                  ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？目标代码仓库和 BB 对话线程不会被删除。`
+                  ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？将同时停止仍在运行中的托管线程，并清理已合并/干净的隔离 Worktree（含未合并改动的 Worktree 将安全保留在磁盘上）；目标代码仓库和 BB 历史对话不会被删除。`
                   : confirmAction?.type === "delete-gate"
                     ? `确认删除检查命令“${confirmAction.gate.name}”？`
                     : confirmAction?.type === "cleanup-worktree"

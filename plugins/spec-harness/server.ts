@@ -94,7 +94,7 @@ export default function register(bb: BbPluginApi): void {
       metaRunId &&
       metaStage &&
       metaNonce &&
-      runtime.verifyPendingSpawnNonce(metaNonce, metaRunId, metaStage)
+      runtime.verifyPendingSpawnNonce(metaNonce, metaRunId, metaStage, metaWaveId)
         ? store.getRun(metaRunId)
         : null;
 

@@ -167,11 +167,72 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   // Deduplicate rapid turn.failed + thread.failed pairs emitted for the exact same failure.
   const recentFailureHandledAt = new Map<string, { readonly at: number; readonly requestId: string | null }>();
   // Short-lived nonces authenticating threads during synchronous bb.agents.configure inside threads.spawn.
-  const pendingSpawnNonces = new Map<string, { readonly runId: string; readonly stage: string }>();
+  // Bound to the 4-tuple (nonce, runId, stage, waveId) so Turn-1 authorization cannot drift across waves.
+  const pendingSpawnNonces = new Map<
+    string,
+    { readonly runId: string; readonly stage: string; readonly waveId: string | null }
+  >();
 
-  function verifyPendingSpawnNonce(nonce: string, runId: string, stage: string): boolean {
+  function verifyPendingSpawnNonce(
+    nonce: string,
+    runId: string,
+    stage: string,
+    waveId?: string | null,
+  ): boolean {
     const entry = pendingSpawnNonces.get(nonce);
-    return Boolean(entry && entry.runId === runId && entry.stage === stage);
+    if (!entry || entry.runId !== runId || entry.stage !== stage) {
+      return false;
+    }
+    if (waveId !== undefined && entry.waveId !== waveId) {
+      return false;
+    }
+    return true;
+  }
+
+  async function stopActiveRunThreadsLocked(run: RunRecord): Promise<{
+    readonly attemptedThreads: string[];
+    readonly stoppedCount: number;
+  }> {
+    const threadsToStop = new Set<string>();
+    if (run.activeThreadId) threadsToStop.add(run.activeThreadId);
+    for (const w of store.listWaves(run.id)) {
+      if (w.status === "running" && w.threadId) {
+        threadsToStop.add(w.threadId);
+      }
+    }
+    if (run.stage === "review") {
+      for (const entry of store.listReviewVotesForRound(run.id, run.reviewRound + 1)) {
+        if (entry.vote.status === "running" && entry.vote.threadId) {
+          threadsToStop.add(entry.vote.threadId);
+        }
+      }
+    }
+    const attemptedThreads = Array.from(threadsToStop);
+    let stoppedCount = 0;
+    if (typeof bb.sdk.threads.stop === "function" && attemptedThreads.length > 0) {
+      const results = await Promise.allSettled(
+        attemptedThreads.map((threadId) => bb.sdk.threads.stop({ threadId })),
+      );
+      stoppedCount = results.filter((r) => r.status === "fulfilled").length;
+    }
+    return { attemptedThreads, stoppedCount };
+  }
+
+  async function fetchLiveCatalog(hostId: string): Promise<{
+    readonly ok: boolean;
+    readonly providers: ProviderCatalogEntry[];
+    readonly error: string | null;
+  }> {
+    try {
+      const res = await listProviderCatalog(hostId);
+      return { ok: true, providers: res.providers, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        providers: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   function assertActiveCaller(
@@ -788,7 +849,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         : ({ type: "project-default" } as const);
 
     const nonce = `spn_${randomUUID()}`;
-    pendingSpawnNonces.set(nonce, { runId: run.id, stage: run.stage });
+    pendingSpawnNonces.set(nonce, {
+      runId: run.id,
+      stage: run.stage,
+      waveId: waveId ?? null,
+    });
     let threadId: string;
     try {
       const spawned = await bb.sdk.threads.spawn({
@@ -860,13 +925,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const project = store.getProject(run.projectKey);
     const cascades = resolveEffectiveCascades(settings.cascades, project);
     const health = store.listModelHealth();
-    let catalog: ProviderCatalogEntry[] = [];
-    try {
-      const res = await listProviderCatalog(run.hostId);
-      catalog = res.providers;
-    } catch {
-      catalog = [];
+    const catalogResult = await fetchLiveCatalog(run.hostId);
+    if (!catalogResult.ok) {
+      run = {
+        ...run,
+        status: "blocked",
+        blockedReason: `Fail-Closed (catalog_unavailable): live provider catalog failed to load (${catalogResult.error ?? "unknown error"}). Verify BB host connectivity before dispatching stage "${modelStage}".`,
+        updatedAt: Date.now(),
+      };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "catalog.unavailable",
+        stage: run.stage,
+        message: run.blockedReason ?? "Provider catalog unavailable",
+        payload: {
+          modelStage,
+          reason: "catalog_unavailable",
+          error: catalogResult.error,
+        },
+      });
+      publishRunUpdate(run.id, "catalog.unavailable");
+      return run;
     }
+    const catalog = catalogResult.providers;
 
     const lastWorkerSignature =
       run.lastWorkerProviderId && run.lastWorkerModel
@@ -2184,25 +2266,44 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       completedAt: null,
     };
 
+    let validatedCustomWaves: PlannedWaveInput[] | null = null;
+    if (input.waves && input.waves.length > 0) {
+      const candidateWaves: PlannedWaveInput[] = input.waves.map((def, idx) => ({
+        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
+        title: def.title,
+        dependsOn: [...(def.dependsOn ?? [])],
+        executionMode: def.executionMode ?? "serial",
+        maxConcurrency: def.maxConcurrency ?? 1,
+        taskItems: [...(def.taskItems ?? [])],
+        allowedScope: [...(def.allowedScope ?? [])],
+        exemplars: [...(def.exemplars ?? [])],
+        negativeCases: [...(def.negativeCases ?? [])],
+        verifyCommands: [...(def.verifyCommands ?? [])],
+      }));
+      const dagValidation = validateWaveDag(candidateWaves);
+      if (!dagValidation.ok) {
+        throw new Error(`Invalid Wave DAG in startRun: ${dagValidation.errors.join(" | ")}`);
+      }
+      validatedCustomWaves = dagValidation.orderedWaves;
+    }
+
     store.insertRun(run);
 
     const waveDefs =
-      input.waves && input.waves.length > 0
-        ? input.waves
-        : [
-            {
-              waveKey: "w1",
-              title: changeInfo?.title || `Implement ${input.changeId}`,
-              dependsOn: [],
-              executionMode: "serial" as const,
-              maxConcurrency: 1,
-              taskItems: changeInfo?.taskItems ?? [],
-              allowedScope: [],
-              exemplars: [],
-              negativeCases: [],
-              verifyCommands: [],
-            },
-          ];
+      validatedCustomWaves ?? [
+        {
+          waveKey: "w1",
+          title: changeInfo?.title || `Implement ${input.changeId}`,
+          dependsOn: [],
+          executionMode: "serial" as const,
+          maxConcurrency: 1,
+          taskItems: changeInfo?.taskItems ?? [],
+          allowedScope: [],
+          exemplars: [],
+          negativeCases: [],
+          verifyCommands: [],
+        },
+      ];
 
     waveDefs.forEach((def, idx) => {
       const wave: WaveRecord = {
@@ -3594,12 +3695,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           ) ??
           null;
 
-        let catalog: ProviderCatalogEntry[] = [];
-        try {
-          const res = await listProviderCatalog(run.hostId);
-          catalog = res.providers;
-        } catch {
-          catalog = [];
+        const catalogResult = await fetchLiveCatalog(run.hostId);
+        if (!catalogResult.ok) {
+          store.appendEvent({
+            runId: run.id,
+            kind: "catalog.unavailable",
+            stage: "waves",
+            message: `[Slice ${waveKey}] Live provider catalog unavailable during failover (${catalogResult.error ?? "unknown error"}).`,
+            payload: { waveId: activeWave.id, reason: "catalog_unavailable" },
+          });
         }
 
         const attempted = new Set<string>(activeWave.attemptedCandidateIds ?? []);
@@ -3619,7 +3723,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           signal,
           cascades,
           healthRecords: store.listModelHealth(),
-          catalog,
+          catalog: catalogResult.providers,
+          catalogUnavailable: !catalogResult.ok,
           policy: settings.failover,
           attemptedCandidateIds: attempted,
           alreadyCompactedThread,
@@ -3891,12 +3996,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           updatedAt: now,
         });
 
-        let catalog: ProviderCatalogEntry[] = [];
-        try {
-          const res = await listProviderCatalog(run.hostId);
-          catalog = res.providers;
-        } catch {
-          catalog = [];
+        const catalogResult = await fetchLiveCatalog(run.hostId);
+        if (!catalogResult.ok) {
+          store.appendEvent({
+            runId: run.id,
+            kind: "catalog.unavailable",
+            stage: "review",
+            message: `Review slot #${activeVote.slotIndex + 1} failover blocked: provider catalog unavailable (${catalogResult.error ?? "unknown error"}).`,
+            payload: { voteId: activeVote.id, reason: "catalog_unavailable" },
+          });
         }
 
         const usedCandidateIds = new Set<string>([
@@ -3913,7 +4021,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           hostId: run.hostId,
           cascades,
           healthRecords: store.listModelHealth(),
-          catalog,
+          catalog: catalogResult.providers,
+          catalogUnavailable: !catalogResult.ok,
           excludeCandidateIds: usedCandidateIds,
           lastWorkerSignature,
           heterogeneousReview: settings.failover.heterogeneousReview,
@@ -4047,12 +4156,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ) ??
         null;
 
-      let catalog: ProviderCatalogEntry[] = [];
-      try {
-        const res = await listProviderCatalog(run.hostId);
-        catalog = res.providers;
-      } catch {
-        catalog = [];
+      const catalogResult = await fetchLiveCatalog(run.hostId);
+      if (!catalogResult.ok) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "catalog.unavailable",
+          stage: run.stage,
+          message: `Failover blocked: live provider catalog unavailable (${catalogResult.error ?? "unknown error"}).`,
+          payload: { modelStage, reason: "catalog_unavailable" },
+        });
       }
 
       const attempted = new Set<string>(run.attemptedCandidateIds ?? []);
@@ -4065,7 +4177,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         signal,
         cascades,
         healthRecords: store.listModelHealth(),
-        catalog,
+        catalog: catalogResult.providers,
+        catalogUnavailable: !catalogResult.ok,
         policy: settings.failover,
         attemptedCandidateIds: attempted,
         alreadyCompactedThread,
@@ -4509,6 +4622,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         throw new Error(`Checkpoint not found: ${input.checkpointId}`);
       }
 
+      const existingWaves = store.listWaves(run.id);
+      if (existingWaves.some((w) => w.mergeStatus === "merging")) {
+        throw new Error(
+          `Cannot roll back while a slice merge is in progress for run ${run.id}.`,
+        );
+      }
+
+      // Stop all in-flight threads FIRST so no agent keeps writing into integration or slice worktrees.
+      const stopped = await stopActiveRunThreadsLocked(run);
+
       const res = await hostClient.call(
         "rollbackCheckpoint",
         {
@@ -4527,28 +4650,60 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       store.markCheckpointRestored(cp.id, now);
       const waves = store.listWaves(run.id);
       let nextWaveIndex = run.currentWaveIndex;
-      if (cp.waveId) {
-        const rolledIdx = waves.findIndex((w) => w.id === cp.waveId);
-        if (rolledIdx >= 0) {
-          nextWaveIndex = rolledIdx;
-          for (let i = rolledIdx; i < waves.length; i += 1) {
-            const w = waves[i];
-            if (!w) continue;
-            store.upsertWave({
-              ...w,
-              status: i === rolledIdx ? "rolled_back" : "pending",
-              checkpointId: null,
-              threadId: null,
-              mergeStatus: "none",
-              mergedSha: null,
-              stalledAt: null,
-              fastGate: null,
-              diffGuard: null,
-              updatedAt: now,
-            });
+      const retainedWorktrees: string[] = [];
+      const rolledIdx = cp.waveId ? waves.findIndex((w) => w.id === cp.waveId) : 0;
+      const startResetIdx = Math.max(rolledIdx, 0);
+      if (cp.waveId && rolledIdx >= 0) {
+        nextWaveIndex = rolledIdx;
+      }
+
+      // Detach & safely clean worktrees for rolled-back/downstream waves so resumeRun can NEVER
+      // double-write or re-merge commits that the operator just rolled back!
+      for (let i = startResetIdx; i < waves.length; i += 1) {
+        const w = waves[i];
+        if (!w) continue;
+        if (w.worktreePath) {
+          try {
+            const cleaned = await hostClient.call(
+              "cleanupSliceWorktree",
+              {
+                cwd: run.environmentPath,
+                worktreePath: w.worktreePath,
+                branchName: w.branchName,
+                force: false,
+              },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            if (!cleaned.removed) {
+              retainedWorktrees.push(
+                `${w.waveKey || `w${w.seq}`}: ${w.worktreePath} (${cleaned.retainedReason ?? "dirty/unmerged"})`,
+              );
+            }
+          } catch {
+            retainedWorktrees.push(`${w.waveKey || `w${w.seq}`}: ${w.worktreePath}`);
           }
         }
+        store.upsertWave({
+          ...w,
+          status: i === startResetIdx ? "rolled_back" : "pending",
+          checkpointId: null,
+          threadId: null,
+          worktreePath: null,
+          branchName: null,
+          baseSha: null,
+          mergeStatus: "none",
+          mergedSha: null,
+          activeCandidateId: null,
+          activeProviderId: null,
+          activeModel: null,
+          attemptedCandidateIds: [],
+          stalledAt: null,
+          fastGate: null,
+          diffGuard: null,
+          updatedAt: now,
+        });
       }
+
       store.updateRun({
         ...run,
         stage: "waves",
@@ -4557,14 +4712,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         activeThreadId: null,
         activeCandidateId: null,
         attemptedCandidateIds: [],
-        blockedReason: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}). Resume when ready.`,
+        blockedReason: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}). Stopped ${stopped.stoppedCount}/${stopped.attemptedThreads.length} thread(s).${retainedWorktrees.length ? ` Retained dirty/unmerged slice worktree(s) on disk (detached from run): ${retainedWorktrees.join("; ")}.` : ""} Resume when ready.`,
         updatedAt: now,
       });
       store.appendEvent({
         runId: run.id,
         kind: "checkpoint.restored",
         stage: "waves",
-        message: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}) at wave #${nextWaveIndex + 1}.`,
+        message: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}) at wave #${nextWaveIndex + 1}; stopped ${stopped.stoppedCount}/${stopped.attemptedThreads.length} thread(s).`,
+        payload: {
+          checkpointId: cp.id,
+          stoppedThreads: stopped.attemptedThreads,
+          retainedWorktrees,
+        },
       });
       publishRunUpdate(run.id, "checkpoint.restored");
     });
@@ -5003,22 +5163,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
 
-        // Collect all active managed threads before flipping status to paused.
-        const threadsToStop = new Set<string>();
-        if (run.activeThreadId) threadsToStop.add(run.activeThreadId);
-        for (const w of store.listWaves(run.id)) {
-          if (w.status === "running" && w.threadId) {
-            threadsToStop.add(w.threadId);
-          }
-        }
-        if (run.stage === "review") {
-          for (const entry of store.listReviewVotesForRound(run.id, run.reviewRound + 1)) {
-            if (entry.vote.status === "running" && entry.vote.threadId) {
-              threadsToStop.add(entry.vote.threadId);
-            }
-          }
-        }
-
         const now = Date.now();
         store.updateRun({
           ...run,
@@ -5027,22 +5171,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           updatedAt: now,
         });
 
-        let stoppedCount = 0;
-        if (typeof bb.sdk.threads.stop === "function" && threadsToStop.size > 0) {
-          const results = await Promise.allSettled(
-            Array.from(threadsToStop).map((threadId) => bb.sdk.threads.stop({ threadId })),
-          );
-          stoppedCount = results.filter((r) => r.status === "fulfilled").length;
-        }
+        const { attemptedThreads, stoppedCount } = await stopActiveRunThreadsLocked(run);
 
         store.appendEvent({
           runId: run.id,
           kind: "run.paused",
           stage: run.stage,
-          message: `${reason?.trim() || "Paused safely by operator."} Stopped ${stoppedCount}/${threadsToStop.size} active thread(s); all slice worktrees preserved.`,
+          message: `${reason?.trim() || "Paused safely by operator."} Stopped ${stoppedCount}/${attemptedThreads.length} active thread(s); all slice worktrees preserved.`,
           payload: {
             stoppedCount,
-            attemptedThreads: Array.from(threadsToStop),
+            attemptedThreads,
           },
         });
         publishRunUpdate(run.id, "run.paused");
@@ -5264,6 +5402,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     async deleteRun(runId: string): Promise<boolean> {
       let deleted = false;
       await withRunLock(runId, async () => {
+        const run = store.getRun(runId);
+        if (run) {
+          // Stop any in-flight managed threads before removing SQLite records so no zombie threads remain.
+          await stopActiveRunThreadsLocked(run);
+          // Best-effort safe cleanup of clean/merged managed worktrees (dirty/unmerged WIP stays intact).
+          const waves = store.listWaves(run.id);
+          for (const w of waves) {
+            if (!w.worktreePath) continue;
+            try {
+              await hostClient.call(
+                "cleanupSliceWorktree",
+                {
+                  cwd: run.environmentPath,
+                  worktreePath: w.worktreePath,
+                  branchName: w.branchName,
+                  force: false,
+                },
+                { hostId: run.hostId, timeoutMs: 20_000 },
+              );
+            } catch {
+              // Ignore host offline / dirty worktree retention during deletion
+            }
+          }
+        }
         deleted = store.deleteRun(runId);
         if (deleted) {
           publishRunUpdate(runId, "run.deleted");
@@ -5292,13 +5454,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const settings = store.getSettings();
         const project = store.getProject(run.projectKey);
         const cascades = resolveEffectiveCascades(settings.cascades, project);
-        let catalog: ProviderCatalogEntry[] = [];
-        try {
-          const res = await listProviderCatalog(run.hostId);
-          catalog = res.providers;
-        } catch {
-          catalog = [];
+        const catalogResult = await fetchLiveCatalog(run.hostId);
+        if (!catalogResult.ok) {
+          throw new Error(
+            `无法切换模型 (catalog_unavailable)：实时 Provider 目录加载失败 (${catalogResult.error ?? "unknown error"})。`,
+          );
         }
+        const catalog = catalogResult.providers;
 
         const excludeIds = new Set<string>(run.attemptedCandidateIds ?? []);
         if (run.activeCandidateId) excludeIds.add(run.activeCandidateId);

@@ -190,6 +190,7 @@ export function selectModelCandidate(params: {
   readonly cascades: StageModelCascades;
   readonly healthRecords: readonly ModelHealthRecord[];
   readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly catalogUnavailable?: boolean;
   readonly excludeCandidateIds?: ReadonlySet<string>;
   readonly lastWorkerSignature?: string | null;
   readonly heterogeneousReview?: boolean;
@@ -201,11 +202,28 @@ export function selectModelCandidate(params: {
     cascades,
     healthRecords,
     catalog,
+    catalogUnavailable = false,
     excludeCandidateIds,
     lastWorkerSignature,
     heterogeneousReview = true,
     now,
   } = params;
+
+  if (catalogUnavailable) {
+    return {
+      candidate: null,
+      sourceStage: stage,
+      resolvedPermissionMode: undefined,
+      heterogeneousCollisionAvoided: false,
+      heterogeneousFallback: false,
+      skippedReasons: [
+        {
+          candidateId: "*",
+          reason: "catalog_unavailable: live provider catalog failed to load",
+        },
+      ],
+    };
+  }
 
   let sourceStage: ModelStage = stage;
   let pool = cascades[stage];
@@ -380,6 +398,7 @@ export function selectParallelReviewPanel(params: {
   readonly cascades: StageModelCascades;
   readonly healthRecords: readonly ModelHealthRecord[];
   readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly catalogUnavailable?: boolean;
   readonly excludeCandidateIds?: ReadonlySet<string>;
   readonly lastWorkerSignature?: string | null;
   readonly heterogeneousReview?: boolean;
@@ -391,11 +410,27 @@ export function selectParallelReviewPanel(params: {
     cascades,
     healthRecords,
     catalog,
+    catalogUnavailable = false,
     excludeCandidateIds,
     lastWorkerSignature,
     heterogeneousReview = true,
     now,
   } = params;
+
+  if (catalogUnavailable) {
+    return {
+      members: [],
+      sourceStage: "diff_review",
+      heterogeneousCollisionAvoided: false,
+      heterogeneousFallback: false,
+      skippedReasons: [
+        {
+          candidateId: "*",
+          reason: "catalog_unavailable: live provider catalog failed to load",
+        },
+      ],
+    };
+  }
 
   const targetCount = Math.max(1, Math.min(3, Math.floor(panelSize)));
   const firstPick = selectModelCandidate({
@@ -553,10 +588,21 @@ export function selectParallelWaveCandidates(params: {
   readonly cascades: StageModelCascades;
   readonly healthRecords: readonly ModelHealthRecord[];
   readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly catalogUnavailable?: boolean;
   readonly excludeCandidateIds?: ReadonlySet<string>;
   readonly now: number;
 }): ParallelWaveCandidatePick[] {
-  const { count, hostId, cascades, healthRecords, catalog, excludeCandidateIds, now } = params;
+  const {
+    count,
+    hostId,
+    cascades,
+    healthRecords,
+    catalog,
+    catalogUnavailable = false,
+    excludeCandidateIds,
+    now,
+  } = params;
+  if (catalogUnavailable) return [];
   const target = Math.max(1, Math.min(4, Math.floor(count)));
   const pool = cascades.worker;
   const catalogByProvider = new Map((catalog ?? []).map((entry) => [entry.providerId, entry]));

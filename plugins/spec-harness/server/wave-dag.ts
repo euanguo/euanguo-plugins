@@ -147,6 +147,12 @@ export function validateWaveDag(rawWaves: readonly PlannedWaveInput[]): Validate
 
   const byKey = new Map<string, PlannedWaveInput>();
   for (const w of normalized) {
+    if (!/^[a-zA-Z0-9_-]{1,48}$/.test(w.waveKey)) {
+      errors.push(
+        `Invalid waveKey "${w.waveKey}": must be 1–48 characters of letters, digits, '-' or '_'.`,
+      );
+      continue;
+    }
     if (byKey.has(w.waveKey)) {
       errors.push(`Duplicate waveKey "${w.waveKey}".`);
     } else {

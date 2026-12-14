@@ -7,7 +7,7 @@
 - **Host-executed gates & external Holdout slots:** Fast per-wave checks, final milestone checks, and worker-inaccessible holdout validation commands run directly on the BB host with Git tree tamper detection.
 - **Generic Anti-Goodhart Diff Guard:** Blocks test skipping (`.skip` / `.only`), deleted tests, assertion drops, lowered check thresholds, protected-path edits, and out-of-scope changes before spending review tokens.
 - **Fail-Closed multi-finding review & controlled spec amendments:** Independent reviewers run on a heterogeneous model with physical before/after tree read-only verification. Open `P0` / `P1` findings block milestone gates and archiving until closed with per-finding proof. Workers can propose controlled spec amendments instead of silently drifting.
-- **Safe checkpoints & local-only commits:** Every wave records a Git checkpoint for one-click rollback; completed runs invoke `openspec validate --strict` and `openspec archive` and create strictly local commits (never `git push`).
+- **Safe checkpoints & local-only Host commits:** Every wave records a Git checkpoint for one-click rollback; completed runs invoke `openspec validate --strict` and `openspec archive` and create strictly local commits from the Host layer (Host helpers forbid `git push`, and prompts instruct agents never to push).
 - **Desktop and mobile-ready UI:** Built with BB's native UI kit, featuring touch-friendly model reordering, narrow-viewport card layouts, and zero horizontal overflow across desktop, thread side panels, and mobile browsers.
 
 ## Requirements

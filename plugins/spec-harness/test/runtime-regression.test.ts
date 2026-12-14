@@ -28,6 +28,7 @@ interface RecordedCalls {
 }
 
 function createMockEnv(options?: {
+  readonly providersListThrows?: boolean;
   readonly modelsByProvider?: Record<
     string,
     Array<{
@@ -196,6 +197,13 @@ function createMockEnv(options?: {
                 retainedReason: null,
               };
             }
+            if (method === "rollbackCheckpoint") {
+              return {
+                ok: true,
+                restoredSha: String(input.headSha ?? "abc1234"),
+                error: null,
+              };
+            }
             throw new Error(`Unexpected host method in mock: ${method}`);
           },
         };
@@ -225,6 +233,9 @@ function createMockEnv(options?: {
       },
       providers: {
         async list() {
+          if (options?.providersListThrows) {
+            throw new Error("Host provider RPC unreachable");
+          }
           return [
             {
               id: "pi",
@@ -267,14 +278,31 @@ function createMockEnv(options?: {
           calls.spawns.push(args);
           // Simulate bb.agents.configure firing synchronously INSIDE threads.spawn!
           const meta = args.pluginMetadata as
-            | { managed?: boolean; runId?: string; stage?: string; spawnNonce?: string }
+            | {
+                managed?: boolean;
+                runId?: string;
+                stage?: string;
+                spawnNonce?: string;
+                waveId?: string;
+              }
             | undefined;
           if (
             meta?.managed &&
             meta.runId &&
             meta.stage &&
             meta.spawnNonce &&
-            runtimeRef?.verifyPendingSpawnNonce(meta.spawnNonce, meta.runId, meta.stage)
+            runtimeRef?.verifyPendingSpawnNonce(
+              meta.spawnNonce,
+              meta.runId,
+              meta.stage,
+              meta.waveId ?? null,
+            ) &&
+            !runtimeRef?.verifyPendingSpawnNonce(
+              meta.spawnNonce,
+              meta.runId,
+              meta.stage,
+              "wave_wrong_mismatch",
+            )
           ) {
             calls.spawnNonceVerifiedInsideSpawn = true;
           }
@@ -1416,6 +1444,147 @@ describe("runtime regression suite", () => {
     } finally {
       runtime.dispose();
       db.close();
+    }
+  });
+
+  it("M2 review F2/F3/F7: rollbackWave & deleteRun stop active slice threads and clean worktrees; catalog failure fails closed", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          maxWaveConcurrency: 4,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "w_codex", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+
+      const run = seedActiveRun(store, {
+        id: "run_m2_rb_del",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        maxWaveConcurrency: 4,
+        effectiveConcurrency: 4,
+      });
+
+      const now = Date.now();
+      const mkSlice = (seq: number, key: string, scope: string) => ({
+        id: `wave_rb_${seq}`,
+        runId: run.id,
+        seq,
+        waveKey: key,
+        title: `Slice ${key}`,
+        dependsOn: [],
+        executionMode: "parallel_slices" as const,
+        maxConcurrency: 4,
+        taskItems: ["Work"],
+        allowedScope: [scope],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        status: "pending" as const,
+        threadId: null,
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: null,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      store.replaceRunWaves(run.id, [
+        mkSlice(1, "w1", "src/a/**"),
+        mkSlice(2, "w2", "src/b/**"),
+      ]);
+      store.insertCheckpoint({
+        id: "cp_rb_1",
+        runId: run.id,
+        waveId: "wave_rb_1",
+        headSha: "abc1234",
+        stashTreeSha: null,
+        branchName: "main",
+        untrackedFiles: [],
+        createdAt: now,
+        restoredAt: null,
+      });
+
+      await runtime.advanceRun(run.id, true);
+      assert.equal(calls.spawns.length, 2);
+
+      // F2: rollbackWave stops BOTH running slice threads AND detaches/cleans their worktrees!
+      const rolled = await runtime.rollbackWave({ runId: run.id, checkpointId: "cp_rb_1" });
+      assert.equal(rolled.run.status, "paused");
+      assert.equal(calls.stops.length, 2);
+      assert.ok(rolled.waves.every((w) => w.worktreePath === null && w.branchName === null));
+      assert.equal(
+        calls.hostCalls.filter((c) => c.method === "cleanupSliceWorktree").length,
+        2,
+      );
+
+      // Re-dispatch waves, then F3: deleteRun stops active threads & cleans worktrees before deleting DB rows!
+      await runtime.resumeRun(run.id);
+      const stopsBeforeDelete = calls.stops.length;
+      const cleanupsBeforeDelete = calls.hostCalls.filter(
+        (c) => c.method === "cleanupSliceWorktree",
+      ).length;
+      const deleted = await runtime.deleteRun(run.id);
+      assert.equal(deleted, true);
+      assert.equal(calls.stops.length - stopsBeforeDelete, 2);
+      assert.equal(
+        calls.hostCalls.filter((c) => c.method === "cleanupSliceWorktree").length -
+          cleanupsBeforeDelete,
+        2,
+      );
+      assert.equal(store.getRun(run.id), null);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+
+    // F7: Live provider catalog failure MUST fail closed instead of dispatching unverified candidates!
+    const catFail = createMockEnv({ providersListThrows: true });
+    try {
+      catFail.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const r = seedActiveRun(catFail.store, {
+        id: "run_cat_fail",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      const after = await catFail.runtime.advanceRun(r.id, true);
+      assert.equal(after.run.status, "blocked");
+      assert.match(after.run.blockedReason ?? "", /catalog_unavailable/i);
+      assert.equal(catFail.calls.spawns.length, 0);
+      assert.ok(after.events.some((e) => e.kind === "catalog.unavailable"));
+    } finally {
+      catFail.runtime.dispose();
+      catFail.db.close();
     }
   });
 });
