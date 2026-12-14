@@ -24,7 +24,7 @@ const ASSERTION_PATTERN =
 const THRESHOLD_ZERO_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re: RegExp }> = [
   {
     label: "zeroed quality/coverage/mutation threshold",
-    re: /\b(?:minKillRatePct|killRate|mutationScore|coverageThreshold|minCoverage|minPassRate|passThreshold|threshold)\s*[:=]\s*0(?:\.0+)?\b/i,
+    re: /\b(?:minKillRatePct|killRate|mutationScore|coverageThreshold|minCoverage|minPassRate|passThreshold|branchesThreshold|linesThreshold|statementsThreshold|functionsThreshold)\s*[:=]\s*0(?:\.0+)?\b/i,
   },
   {
     label: "disabled verification flag",
@@ -93,6 +93,14 @@ interface ParsedFileDiff {
   readonly removedLines: Array<{ readonly text: string }>;
 }
 
+function unquoteDiffPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  return trimmed;
+}
+
 export function parseUnifiedDiff(unifiedDiff: string): ParsedFileDiff[] {
   const files: ParsedFileDiff[] = [];
   let current: ParsedFileDiff | null = null;
@@ -100,20 +108,21 @@ export function parseUnifiedDiff(unifiedDiff: string): ParsedFileDiff[] {
 
   for (const rawLine of unifiedDiff.split(/\r?\n/)) {
     if (rawLine.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
-      const file = m?.[2] ?? "";
+      const m = /^diff --git ("?a\/.+?"?) ("?b\/.+"?)$/.exec(rawLine);
+      const rawTarget = m?.[2] ? unquoteDiffPath(m[2]) : "";
+      const file = rawTarget.startsWith("b/") ? rawTarget.slice(2) : rawTarget;
       current = { file, addedLines: [], removedLines: [] };
       files.push(current);
       newLineNum = 0;
       continue;
     }
-    if (rawLine.startsWith("+++ b/")) {
-      const file = rawLine.slice(6).trim();
+    if (rawLine.startsWith("+++ ")) {
+      const rawTarget = unquoteDiffPath(rawLine.slice(4));
+      const file = rawTarget.startsWith("b/") ? rawTarget.slice(2) : rawTarget;
       if (!current) {
-        current = { file, addedLines: [], removedLines: [] };
+        current = { file: file === "/dev/null" ? "" : file, addedLines: [], removedLines: [] };
         files.push(current);
       } else if (file && file !== "/dev/null") {
-        // Update target path in case of rename
         (current as { file: string }).file = file;
       }
       continue;
@@ -147,6 +156,7 @@ export function evaluateAntiGoodhartDiff(params: {
   readonly changedFiles: readonly string[];
   readonly deletedFiles: readonly string[];
   readonly allowedScope?: readonly string[];
+  readonly truncated?: boolean;
   readonly config: AntiGoodhartConfig;
   readonly now?: number;
 }): AntiGoodhartReport {
@@ -155,6 +165,7 @@ export function evaluateAntiGoodhartDiff(params: {
     changedFiles,
     deletedFiles,
     allowedScope = [],
+    truncated = false,
     config,
     now = Date.now(),
   } = params;
@@ -170,6 +181,17 @@ export function evaluateAntiGoodhartDiff(params: {
 
   const disabled = new Set<AntiGoodhartRuleId>(config.disabledBuiltins);
   const violations: AntiGoodhartViolation[] = [];
+  if (truncated) {
+    violations.push({
+      ruleId: "diff-truncated",
+      severity: "error",
+      file: "(workspace)",
+      line: null,
+      message:
+        "Fail-Closed: workspace diff exceeded scan limit and was truncated; split the wave into smaller slices so Anti-Goodhart can scan every changed line.",
+      excerpt: "diff truncated",
+    });
+  }
   const parsedFiles = parseUnifiedDiff(unifiedDiff);
 
   // 1. Protected path guard
@@ -306,7 +328,8 @@ export function evaluateAntiGoodhartDiff(params: {
       if (rule.fileGlob && !matchesAnyGlob(fileDiff.file, [rule.fileGlob])) continue;
       let regex: RegExp;
       try {
-        regex = new RegExp(rule.pattern, rule.flags.replace(/[^gimsu]/g, ""));
+        // Strip stateful flags (g/y) so regex.test() never alternates misses across lines.
+        regex = new RegExp(rule.pattern, rule.flags.replace(/[^imsu]/g, ""));
       } catch {
         continue;
       }

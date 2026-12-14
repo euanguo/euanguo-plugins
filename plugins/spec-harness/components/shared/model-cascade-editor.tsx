@@ -341,9 +341,15 @@ export function ModelCascadeEditor({
             return (
               <div
                 key={cand.id}
-                className="rounded-lg border border-border bg-card p-3 transition-colors"
+                className="min-w-0 rounded-lg border border-border bg-card p-3 transition-colors"
               >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div
+                  className={
+                    compact
+                      ? "flex flex-col gap-2"
+                      : "flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                  }
+                >
                   {/* Left: rank + model info */}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">

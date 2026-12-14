@@ -7,8 +7,12 @@ import type {
 } from "../lib/schemas.ts";
 import { listBlockingFindings } from "./findings.ts";
 
-export function buildSpecReviewPrompt(run: RunRecord): string {
-  return [
+export function buildSpecReviewPrompt(
+  run: RunRecord,
+  findings: readonly FindingRecord[] = [],
+): string {
+  const openFindings = findings.filter((f) => f.status === "open");
+  const lines: string[] = [
     `[Spec Harness — Stage: Spec Review (Read-Only)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
@@ -19,12 +23,29 @@ export function buildSpecReviewPrompt(run: RunRecord): string {
     `1. Are acceptance criteria concrete, testable, and unambiguous?`,
     `2. Are failure modes, boundary conditions, and out-of-scope guards specified?`,
     `3. Are tasks ordered into clean single-writer slices without hidden dependencies?`,
+  ];
+
+  if (openFindings.length > 0) {
+    lines.push(
+      ``,
+      `### Previously Open Spec Findings (Silence NEVER Closes Them)`,
+      `To close any finding below, you MUST include its \`findingId\` and concrete verification \`proof\` in \`closures\` when calling \`spec_harness_submit_review\`:`,
+      ...openFindings.map(
+        (f) =>
+          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+      ),
+    );
+  }
+
+  lines.push(
     ``,
     `Submit your verdict by calling \`spec_harness_submit_review\` with:`,
     `- \`verdict\`: "pass" or "fail"`,
     `- \`findings\`: structured P0/P1/P2 spec gaps (dimension: "spec")`,
+    `- \`closures\`: array of \`{ findingId, proof }\` for previously open spec findings that are now resolved`,
     `- \`summary\`: concise audit conclusion`,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 export function buildPreflightPrompt(run: RunRecord, waves: readonly WaveRecord[]): string {

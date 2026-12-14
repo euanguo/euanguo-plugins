@@ -7,6 +7,7 @@ import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
 } from "../server/db.ts";
+import { buildSpecReviewPrompt } from "../server/prompts.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
 
 interface RecordedCalls {
@@ -14,6 +15,8 @@ interface RecordedCalls {
   readonly spawns: Array<Record<string, unknown>>;
   readonly retries: Array<Record<string, unknown>>;
   fingerprintHash: string;
+  mockThreadStatus: "idle" | "active" | "error";
+  spawnNonceVerifiedInsideSpawn: boolean;
 }
 
 function createMockEnv() {
@@ -26,9 +29,12 @@ function createMockEnv() {
     spawns: [],
     retries: [],
     fingerprintHash: "fp_hash_initial",
+    mockThreadStatus: "idle",
+    spawnNonceVerifiedInsideSpawn: false,
   };
 
   let spawnCounter = 0;
+  let runtimeRef: ReturnType<typeof createSpecHarnessRuntime> | null = null;
   const mockBb = {
     realtime: {
       publish() {},
@@ -66,6 +72,25 @@ function createMockEnv() {
             if (method === "listHoldouts") {
               return { slots: [] };
             }
+            if (method === "runGates") {
+              return {
+                kind: "fast",
+                passed: true,
+                treeTampered: false,
+                beforeFingerprint: null,
+                afterFingerprint: null,
+                results: [],
+                ranAt: Date.now(),
+              };
+            }
+            if (method === "scanAntiGoodhart") {
+              return {
+                passed: true,
+                scannedFiles: 1,
+                violations: [],
+                ranAt: Date.now(),
+              };
+            }
             throw new Error(`Unexpected host method in mock: ${method}`);
           },
         };
@@ -99,6 +124,9 @@ function createMockEnv() {
         },
       },
       threads: {
+        async get(args: { threadId: string }) {
+          return { id: args.threadId, status: calls.mockThreadStatus };
+        },
         async send(args: Record<string, unknown>) {
           calls.sends.push(args);
           return { id: args.threadId };
@@ -106,6 +134,19 @@ function createMockEnv() {
         async spawn(args: Record<string, unknown>) {
           spawnCounter += 1;
           calls.spawns.push(args);
+          // Simulate bb.agents.configure firing synchronously INSIDE threads.spawn!
+          const meta = args.pluginMetadata as
+            | { managed?: boolean; runId?: string; stage?: string; spawnNonce?: string }
+            | undefined;
+          if (
+            meta?.managed &&
+            meta.runId &&
+            meta.stage &&
+            meta.spawnNonce &&
+            runtimeRef?.verifyPendingSpawnNonce(meta.spawnNonce, meta.runId, meta.stage)
+          ) {
+            calls.spawnNonceVerifiedInsideSpawn = true;
+          }
           return { id: `thr_spawned_${spawnCounter}` };
         },
         async retry(args: Record<string, unknown>) {
@@ -116,13 +157,14 @@ function createMockEnv() {
           return { output: "Completed step 1 of wave implementation." };
         },
         async experimental_headState() {
-          return { contextUsage: { totalTokens: 4200 } };
+          return { contextWindowUsage: { usedTokens: 4200 } };
         },
       },
     },
   } as unknown as BbPluginApi;
 
   const runtime = createSpecHarnessRuntime({ bb: mockBb, store });
+  runtimeRef = runtime;
   return { db, store, runtime, calls };
 }
 
@@ -158,6 +200,8 @@ function seedActiveRun(
     premiseStrikes: 0,
     lastPremiseHash: null,
     tokensUsed: 0,
+    attemptedCandidateIds: [],
+    compactedThreadIds: [],
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -323,6 +367,161 @@ describe("runtime regression suite", () => {
       assert.equal(updated?.stage, "review");
       assert.equal(updated?.status, "blocked");
       assert.match(updated?.blockedReason ?? "", /tree changed during read-only review/i);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("P0-1/P0-2: authenticates first-turn spawn via pluginMetadata nonce and rejects unauthorized stale/paused callers", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "m1", providerId: "codex", model: "gpt-5.4", enabled: true }],
+        },
+      });
+      seedActiveRun(store, {
+        stage: "review",
+        status: "waiting_agent",
+        activeThreadId: "thr_reviewer_active",
+      });
+
+      // Stale worker thread trying to self-approve during review stage MUST be rejected!
+      await assert.rejects(
+        () =>
+          runtime.submitReview({
+            runId: "run_reg_1",
+            callerThreadId: "thr_old_worker",
+            verdict: { verdict: "pass", summary: "self-approve", findings: [], closures: [] },
+          }),
+        /Unauthorized caller thread/i,
+      );
+
+      // Paused run rejects submitWave from active thread so operator pause cannot be overridden!
+      await runtime.pauseRun("run_reg_1", "Manual inspection");
+      const pausedRun = store.getRun("run_reg_1");
+      assert.ok(pausedRun);
+      store.updateRun({
+        ...pausedRun,
+        stage: "waves",
+        activeThreadId: "thr_worker_active",
+      });
+      await assert.rejects(
+        () =>
+          runtime.submitWave({
+            runId: "run_reg_1",
+            callerThreadId: "thr_worker_active",
+            summary: "Trying to override pause",
+          }),
+        /not waiting_agent/i,
+      );
+
+      // Resuming dispatches spawn with valid pending nonce verified inside threads.spawn
+      await runtime.resumeRun("run_reg_1", true);
+      assert.equal(calls.spawnNonceVerifiedInsideSpawn, true);
+      const spawnMeta = calls.spawns[0]?.pluginMetadata as { spawnNonce?: string } | undefined;
+      assert.ok(spawnMeta?.spawnNonce);
+      // Nonce is revoked once spawn returns
+      assert.equal(
+        runtime.verifyPendingSpawnNonce(spawnMeta.spawnNonce, "run_reg_1", "waves"),
+        false,
+      );
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("P0-3/P1-5: wakes idle active thread on amendment approval and injects open findings into spec_review prompt", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      const run = seedActiveRun(store, {
+        stage: "waves",
+        status: "waiting_agent",
+        activeThreadId: "thr_sample0001",
+      });
+
+      const amd = await runtime.proposeAmendment({
+        runId: run.id,
+        callerThreadId: "thr_sample0001",
+        targetFile: "openspec/changes/add-cache/design.md",
+        reason: "TTL units clarified",
+        proposedChange: "Use milliseconds for TTL",
+      });
+      assert.equal(store.getRun(run.id)?.status, "waiting_approval");
+
+      // Approving wakes the idle active thread via threads.send and resumes waiting_agent
+      calls.mockThreadStatus = "idle";
+      await runtime.decideAmendment({
+        runId: run.id,
+        amendmentId: amd.id,
+        status: "approved",
+        note: "Approved ms units",
+      });
+      assert.equal(store.getRun(run.id)?.status, "waiting_agent");
+      assert.equal(calls.sends.length, 1);
+      assert.equal(calls.sends[0]?.threadId, "thr_sample0001");
+
+      // Duplicate decision is rejected cleanly
+      await assert.rejects(
+        () =>
+          runtime.decideAmendment({
+            runId: run.id,
+            amendmentId: amd.id,
+            status: "rejected",
+          }),
+        /not found/i,
+      );
+
+      // P1-5: buildSpecReviewPrompt includes open finding IDs and closure instructions
+      const prompt = buildSpecReviewPrompt(run, [
+        {
+          id: "fnd_spec_1",
+          runId: run.id,
+          chainKey: "spec:proposal:1",
+          severity: "P1",
+          maxSeverity: "P1",
+          dimension: "spec",
+          file: "openspec/changes/add-cache/proposal.md",
+          line: 12,
+          title: "Missing eviction bound",
+          detail: "Max cache size unspecified",
+          fix: "Add maxEntries requirement",
+          status: "open",
+          closureProof: null,
+          reviewRound: 1,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      ]);
+      assert.match(prompt, /fnd_spec_1/);
+      assert.match(prompt, /closures/);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("P1-4: reconcileOnStartup resumes interrupted host stages cleanly", async () => {
+    const { db, store, runtime } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoDispatch: false,
+      });
+      seedActiveRun(store, {
+        track: "lite",
+        stage: "fast_gate",
+        status: "running",
+        activeThreadId: null,
+      });
+
+      await runtime.reconcileOnStartup();
+      // fast_gate (pass) -> diff_guard (pass) -> review (autoDispatch=false stops at review)
+      assert.equal(store.getRun("run_reg_1")?.stage, "review");
     } finally {
       runtime.dispose();
       db.close();

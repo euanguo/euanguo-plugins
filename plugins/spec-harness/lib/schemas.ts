@@ -392,6 +392,7 @@ export const checkpointRecordSchema = z.object({
   headSha: z.string(),
   stashTreeSha: z.string().nullable(),
   branchName: z.string().nullable(),
+  untrackedFiles: z.array(z.string()).default([]),
   createdAt: z.number().int(),
   restoredAt: z.number().int().nullable(),
 });
@@ -474,6 +475,8 @@ export const runRecordSchema = z.object({
   premiseStrikes: z.number().int().nonnegative(),
   lastPremiseHash: z.string().nullable(),
   tokensUsed: z.number().int().nonnegative(),
+  attemptedCandidateIds: z.array(z.string()).default([]),
+  compactedThreadIds: z.array(z.string()).default([]),
   preflight: preflightReportSchema.nullable().default(null),
   holdoutGate: gateRunSummarySchema.nullable().default(null),
   milestoneGate: gateRunSummarySchema.nullable().default(null),

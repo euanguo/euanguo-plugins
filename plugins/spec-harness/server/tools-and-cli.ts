@@ -38,9 +38,12 @@ function resolveRunIdForTool(
   runtime: SpecHarnessRuntime,
   explicitRunId: string | undefined,
   threadId: string,
+  requireCurrentActive: boolean,
 ): string {
   if (explicitRunId?.trim()) return explicitRunId.trim();
-  const byThread = runtime.store.findRunByActiveThread(threadId);
+  const byThread = requireCurrentActive
+    ? runtime.store.findRunByCurrentActiveThread(threadId)
+    : runtime.store.findRunByActiveThread(threadId);
   if (byThread) return byThread.id;
   throw new Error(
     `No active Spec Harness run is bound to thread ${threadId}. Pass runId explicitly or start a run first.`,
@@ -61,7 +64,7 @@ export function registerSpecHarnessToolsAndCli(
     }),
     async execute(params, ctx) {
       try {
-        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId);
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, false);
         const detail = await runtime.getRunDetail(runId);
         const blocking = listBlockingFindings(detail.findings);
         return textResult({
@@ -98,9 +101,10 @@ export function registerSpecHarnessToolsAndCli(
     }),
     async execute(params, ctx) {
       try {
-        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId);
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
         const detail = await runtime.recordPreflight({
           runId,
+          callerThreadId: ctx.threadId,
           report: {
             summary: params.summary,
             exemplars: params.exemplars,
@@ -131,9 +135,10 @@ export function registerSpecHarnessToolsAndCli(
     }),
     async execute(params, ctx) {
       try {
-        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId);
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
         const detail = await runtime.submitWave({
           runId,
+          callerThreadId: ctx.threadId,
           summary: params.summary,
         });
         return textResult({
@@ -162,9 +167,10 @@ export function registerSpecHarnessToolsAndCli(
     }),
     async execute(params, ctx) {
       try {
-        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId);
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
         const detail = await runtime.submitReview({
           runId,
+          callerThreadId: ctx.threadId,
           verdict: {
             verdict: params.verdict,
             summary: params.summary,
@@ -199,9 +205,10 @@ export function registerSpecHarnessToolsAndCli(
     }),
     async execute(params, ctx) {
       try {
-        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId);
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
         const amendment = await runtime.proposeAmendment({
           runId,
+          callerThreadId: ctx.threadId,
           targetFile: params.targetFile,
           reason: params.reason,
           proposedChange: params.proposedChange,
@@ -285,7 +292,8 @@ export function registerSpecHarnessToolsAndCli(
 
       try {
         if (sub === "status") {
-          const runId = clean[0];
+          const args = [...clean];
+          const runId = takeFlag(args, "--run") ?? args[0];
           if (runId) {
             const detail = await runtime.getRunDetail(runId);
             return {
@@ -316,13 +324,13 @@ export function registerSpecHarnessToolsAndCli(
           const args = [...clean];
           const projectId = takeFlag(args, "--project") ?? ctx.projectId;
           const trackRaw = takeFlag(args, "--track");
-          const changeId = args[0];
+          const changeId = takeFlag(args, "--change") ?? args[0];
           if (!changeId || !projectId) {
             return {
               exitCode: 1,
               stdout: "",
               stderr:
-                "Usage: bb spec-harness start <changeId> --project <bbProjectId> [--track lite|standard|strict]",
+                "Usage: bb spec-harness start --change <changeId> --project <bbProjectId> [--track lite|standard|strict]",
             };
           }
           let track: Track | undefined;
@@ -348,8 +356,9 @@ export function registerSpecHarnessToolsAndCli(
         }
 
         if (sub === "advance") {
-          const runId = clean[0];
-          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness advance <runId>" };
+          const args = [...clean];
+          const runId = takeFlag(args, "--run") ?? args[0];
+          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness advance [--run] <runId>" };
           const detail = await runtime.advanceRun(runId, true);
           return {
             exitCode: 0,
@@ -361,9 +370,10 @@ export function registerSpecHarnessToolsAndCli(
         }
 
         if (sub === "pause") {
-          const runId = clean[0];
-          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness pause <runId> [reason]" };
-          const detail = await runtime.pauseRun(runId, clean.slice(1).join(" ") || undefined);
+          const args = [...clean];
+          const runId = takeFlag(args, "--run") ?? args.shift();
+          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness pause [--run] <runId> [reason]" };
+          const detail = await runtime.pauseRun(runId, args.join(" ") || undefined);
           return {
             exitCode: 0,
             stdout: asJson ? JSON.stringify(detail, null, 2) : `Paused run ${detail.run.id}.`,
@@ -372,8 +382,9 @@ export function registerSpecHarnessToolsAndCli(
         }
 
         if (sub === "resume") {
-          const runId = clean[0];
-          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness resume <runId>" };
+          const args = [...clean];
+          const runId = takeFlag(args, "--run") ?? args[0];
+          if (!runId) return { exitCode: 1, stdout: "", stderr: "Usage: bb spec-harness resume [--run] <runId>" };
           const detail = await runtime.resumeRun(runId, true);
           return {
             exitCode: 0,
@@ -385,12 +396,16 @@ export function registerSpecHarnessToolsAndCli(
         }
 
         if (sub === "rollback") {
-          const [runId, checkpointId] = clean;
+          const args = [...clean];
+          const runFlag = takeFlag(args, "--run");
+          const cpFlag = takeFlag(args, "--checkpoint");
+          const runId = runFlag ?? args[0];
+          const checkpointId = cpFlag ?? (runFlag ? args[0] : args[1]);
           if (!runId || !checkpointId) {
             return {
               exitCode: 1,
               stdout: "",
-              stderr: "Usage: bb spec-harness rollback <runId> <checkpointId>",
+              stderr: "Usage: bb spec-harness rollback --run <runId> --checkpoint <checkpointId>",
             };
           }
           const detail = await runtime.rollbackWave({ runId, checkpointId });
@@ -407,60 +422,100 @@ export function registerSpecHarnessToolsAndCli(
           const action = clean[0];
           const args = clean.slice(1);
           const kindRaw = takeFlag(args, "--kind") ?? "fast";
-          const runId = args[0];
+          const runId = takeFlag(args, "--run") ?? args[0];
           if (action !== "run" || !runId) {
             return {
               exitCode: 1,
               stdout: "",
-              stderr: "Usage: bb spec-harness gates run <runId> [--kind fast|milestone|holdout]",
+              stderr: "Usage: bb spec-harness gates run --run <runId> --kind fast|milestone|holdout",
             };
           }
-          const kind =
-            kindRaw === "milestone" || kindRaw === "holdout" ? kindRaw : "fast";
-          const res = await runtime.runGatesNow({ runId, kind });
+          if (kindRaw !== "fast" && kindRaw !== "milestone" && kindRaw !== "holdout") {
+            return {
+              exitCode: 1,
+              stdout: "",
+              stderr: `Invalid gate kind "${kindRaw}". Expected fast, milestone, or holdout.`,
+            };
+          }
+          const res = await runtime.runGatesNow({ runId, kind: kindRaw });
           return {
             exitCode: res.summary.passed && !res.summary.treeTampered ? 0 : 1,
             stdout: asJson
               ? JSON.stringify(res.summary, null, 2)
-              : `${kind} gate: ${res.summary.passed && !res.summary.treeTampered ? "PASSED" : "FAILED"} (${res.summary.results.length} check(s))`,
+              : `${kindRaw} gate: ${res.summary.passed && !res.summary.treeTampered ? "PASSED" : "FAILED"} (${res.summary.results.length} check(s))`,
             stderr: "",
           };
         }
 
         if (sub === "cascade") {
           const action = clean[0] ?? "list";
+          const args = clean.slice(1);
           if (action === "list") {
+            const stageFilter = takeFlag(args, "--stage") as ModelStage | undefined;
+            if (stageFilter && !MODEL_STAGES.includes(stageFilter)) {
+              return {
+                exitCode: 1,
+                stdout: "",
+                stderr: `Invalid stage: ${stageFilter}`,
+              };
+            }
             const settings = runtime.store.getSettings();
+            const stagesToShow = stageFilter ? [stageFilter] : [...MODEL_STAGES];
             return {
               exitCode: 0,
               stdout: asJson
-                ? JSON.stringify(settings.cascades, null, 2)
-                : MODEL_STAGES.map((stage) => {
-                    const items = settings.cascades[stage];
-                    return `${stage}: ${items.length ? items.map((c, i) => `${i + 1}.[${c.enabled ? "on" : "off"}] ${c.providerId}/${c.model} (${c.id})`).join(" -> ") : "(empty)"}`;
-                  }).join("\n"),
+                ? JSON.stringify(
+                    stageFilter ? { [stageFilter]: settings.cascades[stageFilter] } : settings.cascades,
+                    null,
+                    2,
+                  )
+                : stagesToShow
+                    .map((stage) => {
+                      const items = settings.cascades[stage];
+                      return `${stage}: ${items.length ? items.map((c, i) => `${i + 1}.[${c.enabled ? "on" : "off"}] ${c.providerId}/${c.model} (${c.id})`).join(" -> ") : "(empty)"}`;
+                    })
+                    .join("\n"),
               stderr: "",
             };
           }
           if (action === "move") {
-            const stage = clean[1] as ModelStage | undefined;
-            const candidateId = clean[2];
-            const dir = clean[3] as "up" | "down" | "top" | undefined;
-            if (
-              !stage ||
-              !MODEL_STAGES.includes(stage) ||
-              !candidateId ||
-              (dir !== "up" && dir !== "down" && dir !== "top")
-            ) {
+            const stageFlag = takeFlag(args, "--stage");
+            const idFlag = takeFlag(args, "--id");
+            const toFlag = takeFlag(args, "--to");
+            const stage = (stageFlag ?? args[0]) as ModelStage | undefined;
+            const candidateId = idFlag ?? (stageFlag ? args[0] : args[1]);
+            const target = toFlag ?? (stageFlag || idFlag ? args[args.length - 1] : args[2]);
+            if (!stage || !MODEL_STAGES.includes(stage) || !candidateId || !target) {
               return {
                 exitCode: 1,
                 stdout: "",
                 stderr:
-                  "Usage: bb spec-harness cascade move <stage> <candidateId> <up|down|top>",
+                  "Usage: bb spec-harness cascade move --stage <stage> --id <candidateId> --to <up|down|top|index>",
               };
             }
             const current = runtime.store.getSettings().cascades[stage];
-            const next = moveCandidate(current, candidateId, dir);
+            let next = current;
+            if (target === "up" || target === "down" || target === "top") {
+              next = moveCandidate(current, candidateId, target);
+            } else if (/^\d+$/.test(target)) {
+              const targetIdx = Math.max(
+                0,
+                Math.min(current.length - 1, Number.parseInt(target, 10)),
+              );
+              const list = [...current];
+              const curIdx = list.findIndex((c) => c.id === candidateId);
+              if (curIdx >= 0) {
+                const [picked] = list.splice(curIdx, 1);
+                if (picked) list.splice(targetIdx, 0, picked);
+                next = list;
+              }
+            } else {
+              return {
+                exitCode: 1,
+                stdout: "",
+                stderr: `Invalid --to value "${target}". Expected up, down, top, or non-negative index.`,
+              };
+            }
             await runtime.reorderModelCascade({
               stage,
               orderedIds: next.map((c) => c.id),
@@ -472,14 +527,16 @@ export function registerSpecHarnessToolsAndCli(
             };
           }
           if (action === "toggle") {
-            const stage = clean[1] as ModelStage | undefined;
-            const candidateId = clean[2];
-            const state = clean[3];
+            const stageFlag = takeFlag(args, "--stage");
+            const idFlag = takeFlag(args, "--id");
+            const stage = (stageFlag ?? args[0]) as ModelStage | undefined;
+            const candidateId = idFlag ?? (stageFlag ? args[0] : args[1]);
+            const state = stageFlag || idFlag ? args[args.length - 1] : args[2];
             if (!stage || !MODEL_STAGES.includes(stage) || !candidateId || (state !== "on" && state !== "off")) {
               return {
                 exitCode: 1,
                 stdout: "",
-                stderr: "Usage: bb spec-harness cascade toggle <stage> <candidateId> <on|off>",
+                stderr: "Usage: bb spec-harness cascade toggle --stage <stage> --id <candidateId> <on|off>",
               };
             }
             await runtime.toggleModelCandidate({
@@ -494,7 +551,7 @@ export function registerSpecHarnessToolsAndCli(
             };
           }
           if (action === "reset") {
-            const key = clean[1] ?? null;
+            const key = takeFlag(args, "--key") ?? args[0] ?? null;
             const cleared = runtime.resetModelCooldown(key);
             return {
               exitCode: 0,

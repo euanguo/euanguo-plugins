@@ -122,6 +122,7 @@ export function useHarnessRunDetail(runId: string | null) {
 
   useEffect(() => {
     setData(runId ? (runDetailCache.get(runId) ?? null) : null);
+    setError(null);
     void load();
   }, [load, runId]);
 
@@ -171,6 +172,8 @@ export function useHarnessThreadSnapshot(params: {
   }, [params.projectId, params.threadId, rpc]);
 
   useEffect(() => {
+    setData(null);
+    setError(null);
     void load();
   }, [load]);
 
@@ -208,6 +211,7 @@ export function useProviderCatalog(hostId?: string | null) {
   }, [hostId, rpc]);
 
   useEffect(() => {
+    setError(null);
     void load();
   }, [load]);
 
@@ -223,5 +227,5 @@ export function useLiveGateProgress(runId: string | null) {
       setLatest(item);
     }
   });
-  return latest;
+  return latest && latest.runId === runId ? latest : null;
 }

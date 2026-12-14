@@ -185,6 +185,9 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
      model       TEXT NOT NULL,
      created_at  INTEGER NOT NULL
    )`,
+  `ALTER TABLE sh_runs ADD COLUMN attempted_candidates_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_runs ADD COLUMN compacted_threads_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_checkpoints ADD COLUMN untracked_files_json TEXT NOT NULL DEFAULT '[]'`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -223,6 +226,8 @@ interface RawRunRow {
   premise_strikes: number;
   last_premise_hash: string | null;
   tokens_used: number;
+  attempted_candidates_json?: string;
+  compacted_threads_json?: string;
   preflight_json: string | null;
   holdout_gate_json: string | null;
   milestone_gate_json: string | null;
@@ -261,6 +266,8 @@ function mapRunRow(row: RawRunRow): RunRecord {
     premiseStrikes: row.premise_strikes,
     lastPremiseHash: row.last_premise_hash,
     tokensUsed: row.tokens_used,
+    attemptedCandidateIds: safeParseJson<string[]>(row.attempted_candidates_json, []),
+    compactedThreadIds: safeParseJson<string[]>(row.compacted_threads_json, []),
     preflight: safeParseJson<PreflightReport | null>(row.preflight_json, null),
     holdoutGate: safeParseJson<GateRunSummary | null>(row.holdout_gate_json, null),
     milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
@@ -389,6 +396,7 @@ interface RawCheckpointRow {
   head_sha: string;
   stash_tree_sha: string | null;
   branch_name: string | null;
+  untracked_files_json?: string;
   created_at: number;
   restored_at: number | null;
 }
@@ -401,6 +409,7 @@ function mapCheckpointRow(row: RawCheckpointRow): CheckpointRecord {
     headSha: row.head_sha,
     stashTreeSha: row.stash_tree_sha,
     branchName: row.branch_name,
+    untrackedFiles: safeParseJson<string[]>(row.untracked_files_json, []),
     createdAt: row.created_at,
     restoredAt: row.restored_at,
   };
@@ -550,11 +559,12 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            host_id, change_id, title, track, stage, status, base_sha, current_wave_index,
            active_thread_id, active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
-           review_round, premise_strikes, last_premise_hash, tokens_used, preflight_json,
+           review_round, premise_strikes, last_premise_hash, tokens_used,
+           attempted_candidates_json, compacted_threads_json, preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -583,6 +593,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.premiseStrikes,
         run.lastPremiseHash,
         run.tokensUsed,
+        JSON.stringify(run.attemptedCandidateIds ?? []),
+        JSON.stringify(run.compactedThreadIds ?? []),
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -613,6 +625,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            premise_strikes = ?,
            last_premise_hash = ?,
            tokens_used = ?,
+           attempted_candidates_json = ?,
+           compacted_threads_json = ?,
            preflight_json = ?,
            holdout_gate_json = ?,
            milestone_gate_json = ?,
@@ -638,6 +652,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.premiseStrikes,
         run.lastPremiseHash,
         run.tokensUsed,
+        JSON.stringify(run.attemptedCandidateIds ?? []),
+        JSON.stringify(run.compactedThreadIds ?? []),
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -670,6 +686,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         )
         .all(projectKey, limit) as RawRunRow[];
       return rows.map(mapRunRow);
+    },
+
+    findRunByCurrentActiveThread(threadId: string): RunRecord | null {
+      const direct = db
+        .prepare("SELECT * FROM sh_runs WHERE active_thread_id = ? LIMIT 1")
+        .get(threadId) as RawRunRow | undefined;
+      return direct ? mapRunRow(direct) : null;
     },
 
     findRunByActiveThread(threadId: string): RunRecord | null {
@@ -770,8 +793,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     insertCheckpoint(cp: CheckpointRecord): void {
       db.prepare(
         `INSERT INTO sh_checkpoints (
-           id, run_id, wave_id, head_sha, stash_tree_sha, branch_name, created_at, restored_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, run_id, wave_id, head_sha, stash_tree_sha, branch_name, untracked_files_json, created_at, restored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         cp.id,
         cp.runId,
@@ -779,6 +802,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         cp.headSha,
         cp.stashTreeSha,
         cp.branchName,
+        JSON.stringify(cp.untrackedFiles ?? []),
         cp.createdAt,
         cp.restoredAt,
       );
@@ -883,14 +907,25 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     },
 
     updateAmendmentDecision(input: {
+      readonly runId: string;
       readonly id: string;
       readonly status: "approved" | "rejected";
       readonly decisionNote: string | null;
       readonly decidedAt: number;
-    }): void {
-      db.prepare(
-        `UPDATE sh_amendments SET status = ?, decision_note = ?, decided_at = ? WHERE id = ?`,
-      ).run(input.status, input.decisionNote, input.decidedAt, input.id);
+    }): number {
+      const res = db
+        .prepare(
+          `UPDATE sh_amendments SET status = ?, decision_note = ?, decided_at = ?
+           WHERE id = ? AND run_id = ? AND status = 'pending'`,
+        )
+        .run(
+          input.status,
+          input.decisionNote,
+          input.decidedAt,
+          input.id,
+          input.runId,
+        );
+      return Number(res.changes ?? 0);
     },
 
     listAmendments(runId: string): AmendmentRecord[] {

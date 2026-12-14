@@ -115,27 +115,38 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
   // Per-run async mutex to prevent concurrent mutations from overlapping events/RPCs.
   const runLocks = new Map<string, Promise<void>>();
-  // In-memory tracking of attempted candidate IDs per run+stage+turn cycle.
-  const attemptedByRunStage = new Map<string, Set<string>>();
   // Deduplicate rapid turn.failed + thread.failed pairs emitted for the exact same failure.
   const recentFailureHandledAt = new Map<string, { readonly at: number; readonly requestId: string | null }>();
+  // Short-lived nonces authenticating threads during synchronous bb.agents.configure inside threads.spawn.
+  const pendingSpawnNonces = new Map<string, { readonly runId: string; readonly stage: string }>();
 
-  function attemptKey(runId: string, stage: string): string {
-    return `${runId}::${stage}`;
+  function verifyPendingSpawnNonce(nonce: string, runId: string, stage: string): boolean {
+    const entry = pendingSpawnNonces.get(nonce);
+    return Boolean(entry && entry.runId === runId && entry.stage === stage);
   }
 
-  function getAttemptedSet(runId: string, stage: string): Set<string> {
-    const key = attemptKey(runId, stage);
-    let set = attemptedByRunStage.get(key);
-    if (!set) {
-      set = new Set<string>();
-      attemptedByRunStage.set(key, set);
+  function assertActiveCaller(
+    run: RunRecord,
+    callerThreadId: string | undefined,
+    allowedStages: readonly RunRecord["stage"][],
+  ): void {
+    if (!allowedStages.includes(run.stage)) {
+      throw new Error(
+        `Action rejected: run ${run.id} is in stage "${run.stage}", expected one of [${allowedStages.join(", ")}].`,
+      );
     }
-    return set;
-  }
-
-  function clearAttemptedSet(runId: string, stage: string): void {
-    attemptedByRunStage.delete(attemptKey(runId, stage));
+    if (callerThreadId) {
+      if (run.activeThreadId !== callerThreadId) {
+        throw new Error(
+          `Unauthorized caller thread ${callerThreadId}: run ${run.id} active thread is ${run.activeThreadId ?? "none"}.`,
+        );
+      }
+      if (run.status !== "waiting_agent") {
+        throw new Error(
+          `Action rejected: run ${run.id} is currently "${run.status}" (not waiting_agent).`,
+        );
+      }
+    }
   }
 
   async function withRunLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
@@ -580,19 +591,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ? ({ type: "reuse", environmentId: run.environmentId } as const)
       : ({ type: "project-default" } as const);
 
-    const spawned = await bb.sdk.threads.spawn({
-      projectId: run.bbProjectId,
-      environment,
-      title,
-      providerId: candidate.providerId,
-      model: candidate.model,
-      ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
-      ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-      executionInputSources: buildExecutionSources(candidate, permissionMode),
-      prompt,
-    });
-    const threadId = spawned.id;
+    const nonce = `spn_${randomUUID()}`;
+    pendingSpawnNonces.set(nonce, { runId: run.id, stage: run.stage });
+    let threadId: string;
+    try {
+      const spawned = await bb.sdk.threads.spawn({
+        projectId: run.bbProjectId,
+        environment,
+        title,
+        providerId: candidate.providerId,
+        model: candidate.model,
+        ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
+        ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        executionInputSources: buildExecutionSources(candidate, permissionMode),
+        pluginMetadata: {
+          managed: true,
+          runId: run.id,
+          stage: run.stage,
+          spawnNonce: nonce,
+        },
+        prompt,
+      });
+      threadId = spawned.id;
+    } finally {
+      pendingSpawnNonces.delete(nonce);
+    }
     store.recordRunThread({
       threadId,
       runId: run.id,
@@ -703,6 +727,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             headSha: cp.headSha,
             stashTreeSha: cp.stashTreeSha,
             branchName: cp.branchName,
+            untrackedFiles: cp.untrackedFiles ?? [],
             createdAt: Date.now(),
             restoredAt: null,
           };
@@ -750,7 +775,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     let threadTitle = `${titlePrefix} ${run.stage}`;
 
     if (run.stage === "spec_review") {
-      prompt = buildSpecReviewPrompt(run);
+      prompt = buildSpecReviewPrompt(run, findings);
       threadTitle = `${titlePrefix} Spec Review`;
     } else if (run.stage === "preflight") {
       prompt = buildPreflightPrompt(run, waves);
@@ -823,9 +848,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       threadTitle = `${titlePrefix} Simplify`;
     }
 
-    clearAttemptedSet(run.id, run.stage);
-    getAttemptedSet(run.id, run.stage).add(candidate.id);
-
     const threadId = await spawnStageThread({
       run,
       candidate,
@@ -844,6 +866,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       activeCandidateId: candidate.id,
       activeProviderId: candidate.providerId,
       activeModel: candidate.model,
+      attemptedCandidateIds: [candidate.id],
       lastWorkerProviderId: isWorkerWriteStage ? candidate.providerId : run.lastWorkerProviderId,
       lastWorkerModel: isWorkerWriteStage ? candidate.model : run.lastWorkerModel,
       reviewPreFingerprint,
@@ -916,6 +939,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             activeThreadId: null,
             activeModelStage: null,
             activeCandidateId: null,
+            attemptedCandidateIds: [],
             reviewPreFingerprint: null,
           }
         : {}),
@@ -989,12 +1013,26 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (run.stage === "diff_guard") {
       const antiGoodhartConfig =
         project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+      // Merge allowedScope across all waves activated up to currentWaveIndex so Wave 2 / remediation
+      // never false-positives on legitimate Wave 1 files still present in baseSha..HEAD.
+      const activatedWaves = waves.slice(0, Math.max(1, run.currentWaveIndex + 1));
+      const allActivatedScoped =
+        activatedWaves.length > 0 &&
+        activatedWaves.every((w) => w.allowedScope.length > 0);
+      const effectiveAllowedScope = allActivatedScoped
+        ? Array.from(
+            new Set([
+              ...activatedWaves.flatMap((w) => w.allowedScope),
+              "openspec/**",
+            ]),
+          )
+        : [];
       const report = await hostClient.call(
         "scanAntiGoodhart",
         {
           cwd: run.environmentPath,
           baseSha: run.baseSha,
-          allowedScope: activeWave?.allowedScope ?? [],
+          allowedScope: effectiveAllowedScope,
           config: antiGoodhartConfig,
         },
         { hostId: run.hostId, timeoutMs: 60_000 },
@@ -1289,6 +1327,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       premiseStrikes: 0,
       lastPremiseHash: null,
       tokensUsed: 0,
+      attemptedCandidateIds: [],
+      compactedThreadIds: [],
       preflight: null,
       holdoutGate: null,
       milestoneGate: null,
@@ -1353,11 +1393,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
   async function recordPreflight(input: {
     readonly runId: string;
+    readonly callerThreadId?: string;
     readonly report: Omit<PreflightReport, "recordedAt">;
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      assertActiveCaller(run, input.callerThreadId, ["preflight"]);
       const now = Date.now();
       const preflight: PreflightReport = {
         ...input.report,
@@ -1387,20 +1429,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         stage: run.stage,
         message: `Preflight recorded (${preflight.exemplars.length} exemplar(s), ${preflight.negativeCases.length} negative case(s)).`,
       });
-      if (run.stage === "preflight") {
-        await applyTransitionLocked(run.id, { type: "preflight_completed" });
-      }
+      await applyTransitionLocked(run.id, { type: "preflight_completed" });
     });
     return getRunDetail(input.runId);
   }
 
   async function submitWave(input: {
     readonly runId: string;
+    readonly callerThreadId?: string;
     readonly summary: string;
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      assertActiveCaller(run, input.callerThreadId, ["waves", "remediation", "simplify"]);
       const waves = store.listWaves(run.id);
       const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
       if (activeWave) {
@@ -1430,16 +1472,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
   async function submitReview(input: {
     readonly runId: string;
+    readonly callerThreadId?: string;
     readonly verdict: StructuredReviewVerdict;
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
-      if (run.stage !== "review" && run.stage !== "spec_review") {
-        throw new Error(
-          `Cannot submit review verdict while run is in stage "${run.stage}".`,
-        );
-      }
+      assertActiveCaller(run, input.callerThreadId, ["review", "spec_review"]);
 
       // Physical read-only check: verify workspace tree hash did not mutate during review.
       let treeTampered = false;
@@ -1514,6 +1553,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
   async function proposeAmendment(input: {
     readonly runId: string;
+    readonly callerThreadId?: string;
     readonly targetFile: string;
     readonly reason: string;
     readonly proposedChange: string;
@@ -1523,6 +1563,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage === "completed" || run.status === "completed") {
+        throw new Error(`Cannot propose spec amendment on completed run ${run.id}.`);
+      }
+      assertActiveCaller(run, input.callerThreadId, [
+        "waves",
+        "remediation",
+        "simplify",
+        "preflight",
+        "spec_review",
+      ]);
       const waves = store.listWaves(run.id);
       const activeWave = waves[run.currentWaveIndex] ?? null;
       const now = Date.now();
@@ -1568,12 +1618,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
       const now = Date.now();
-      store.updateAmendmentDecision({
+      const updatedCount = store.updateAmendmentDecision({
+        runId: run.id,
         id: input.amendmentId,
         status: input.status,
         decisionNote: input.note?.trim() || null,
         decidedAt: now,
       });
+      if (updatedCount === 0) {
+        throw new Error(
+          `Pending spec amendment "${input.amendmentId}" not found for run ${run.id}.`,
+        );
+      }
       store.appendEvent({
         runId: run.id,
         kind: `amendment.${input.status}`,
@@ -1584,12 +1640,49 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         .listAmendments(run.id)
         .some((a) => a.status === "pending");
       if (!stillPending && run.status === "waiting_approval") {
-        store.updateRun({
-          ...run,
-          status: run.activeThreadId ? "waiting_agent" : "running",
-          blockedReason: null,
-          updatedAt: now,
-        });
+        const decisionText = `[Spec Harness — Amendment Decision]\nAmendment ${input.amendmentId} was ${input.status.toUpperCase()}${input.note?.trim() ? ` (note: ${input.note.trim()})` : ""}. Proceed with the current stage (${run.stage}) accordingly and submit via the stage tool when finished.`;
+        let wokeActiveThread = false;
+        if (run.activeThreadId) {
+          try {
+            const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
+            if (thread.status === "idle") {
+              await bb.sdk.threads.send({
+                threadId: run.activeThreadId,
+                mode: "auto",
+                input: [{ type: "text", text: decisionText, mentions: [] }],
+              });
+              wokeActiveThread = true;
+            } else if (thread.status === "active") {
+              // Thread is still mid-turn; deliver decision as follow-up and keep waiting_agent.
+              await bb.sdk.threads.send({
+                threadId: run.activeThreadId,
+                mode: "queue-if-active",
+                input: [{ type: "text", text: decisionText, mentions: [] }],
+              });
+              wokeActiveThread = true;
+            }
+          } catch {
+            wokeActiveThread = false;
+          }
+        }
+
+        if (wokeActiveThread) {
+          store.updateRun({
+            ...run,
+            status: "waiting_agent",
+            blockedReason: null,
+            updatedAt: now,
+          });
+        } else {
+          store.updateRun({
+            ...run,
+            status: "running",
+            activeThreadId: null,
+            blockedReason: null,
+            updatedAt: now,
+          });
+          await driveRunLocked(run.id, { forceDispatch: true });
+        }
       }
       publishRunUpdate(run.id, `amendment.${input.status}`);
     });
@@ -1647,7 +1740,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         catalog = [];
       }
 
-      const attempted = getAttemptedSet(run.id, run.stage);
+      const attempted = new Set<string>(run.attemptedCandidateIds ?? []);
+      if (run.activeCandidateId) attempted.add(run.activeCandidateId);
+      const alreadyCompactedThread = (run.compactedThreadIds ?? []).includes(signal.threadId);
       const plan = planFailover({
         run,
         stage: modelStage,
@@ -1658,6 +1753,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         catalog,
         policy: settings.failover,
         attemptedCandidateIds: attempted,
+        alreadyCompactedThread,
         now,
       });
 
@@ -1665,174 +1761,204 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         store.upsertModelHealth(plan.cooldownCandidate);
       }
 
-      if (plan.action === "retry_in_place") {
-        store.appendEvent({
-          runId: run.id,
-          kind: "failover.retry",
-          stage: run.stage,
-          message: plan.reason,
-        });
-        await bb.sdk.threads.retry({
-          threadId: plan.threadId,
-          ...(plan.turnRequestId ? { turnRequestId: plan.turnRequestId } : {}),
-          sendAt: now + plan.delayMs,
-        });
-        publishRunUpdate(run.id, "failover.retry");
-        return;
-      }
-
-      if (plan.action === "compact_and_retry_same_thread") {
-        store.appendEvent({
-          runId: run.id,
-          kind: "failover.compact",
-          stage: run.stage,
-          message: plan.reason,
-        });
-        await sendSameProviderSwitch({
-          threadId: plan.threadId,
-          candidate: plan.candidate,
-          permissionMode: plan.resolvedPermissionMode,
-          compactFirst: true,
-          prompt:
-            "Context window was compacted automatically by Spec Harness. Continue from your exact current state and submit via the stage tool when finished.",
-        });
-        publishRunUpdate(run.id, "failover.compact");
-        return;
-      }
-
-      if (plan.action === "switch_same_provider_same_thread") {
-        attempted.add(plan.toCandidate.id);
-        await sendSameProviderSwitch({
-          threadId: plan.threadId,
-          candidate: plan.toCandidate,
-          permissionMode: plan.resolvedPermissionMode,
-          compactFirst: plan.compactFirst,
-          prompt: `[Spec Harness — Seamless Same-Provider Model Fallback]\nPrevious model (${run.activeModel ?? "unknown"}) encountered an error (${signal.errorMessage ?? signal.errorCategory ?? "failure"}). You are continuing inside the exact same thread and conversation context on model \`${plan.toCandidate.model}\`. Pick up seamlessly from the prior state and call the required \`spec_harness_*\` tool when finished.`,
-        });
-
-        const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
-        run = {
-          ...run,
-          status: "waiting_agent",
-          activeCandidateId: plan.toCandidate.id,
-          activeProviderId: plan.toCandidate.providerId,
-          activeModel: plan.toCandidate.model,
-          lastWorkerProviderId: isWorkerStage
-            ? plan.toCandidate.providerId
-            : run.lastWorkerProviderId,
-          lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
-          blockedReason: null,
-          updatedAt: Date.now(),
-        };
-        store.updateRun(run);
-        store.appendEvent({
-          runId: run.id,
-          kind: "failover.same_provider",
-          stage: run.stage,
-          message: plan.reason,
-          payload: {
-            threadId: plan.threadId,
-            toModel: plan.toCandidate.model,
-            compactFirst: plan.compactFirst,
-          },
-        });
-        publishRunUpdate(run.id, "failover.same_provider");
-        return;
-      }
-
-      if (plan.action === "handoff_cross_provider_new_thread") {
-        attempted.add(plan.toCandidate.id);
-
-        let transcriptDigest = "";
-        try {
-          const out = await bb.sdk.threads.output({ threadId: plan.previousThreadId });
-          transcriptDigest = typeof out.output === "string" ? out.output : "";
-        } catch {
-          transcriptDigest = "";
-        }
-
-        let gitStatusShort: string | null = null;
-        let gitDiffStat: string | null = null;
-        if (plan.includeLiveGitSnapshot) {
-          try {
-            const diff = await hostClient.call(
-              "readDiff",
-              {
-                cwd: run.environmentPath,
-                baseSha: run.baseSha,
-                maxBytes: 16_000,
-              },
-              { hostId: run.hostId, timeoutMs: 30_000 },
-            );
-            gitStatusShort = diff.statusShort;
-            gitDiffStat = diff.stat;
-          } catch {
-            gitStatusShort = null;
-          }
-        }
-
-        const waves = store.listWaves(run.id);
-        const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
-        const capsule = buildHandoffCapsule({
-          run,
-          wave: activeWave,
-          previousThreadId: plan.previousThreadId,
-          previousProviderId: run.activeProviderId,
-          previousModel: run.activeModel,
-          failureReason:
-            signal.errorMessage ?? signal.errorCategory ?? "provider failure",
-          inputAccepted: signal.inputAccepted,
-          transcriptDigest,
-          gitStatusShort,
-          gitDiffStat,
-          maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
-        });
-
-        const newThreadId = await spawnStageThread({
-          run,
-          candidate: plan.toCandidate,
-          permissionMode: plan.resolvedPermissionMode,
-          prompt: capsule,
-          title: `[SH:${run.changeId}] Handoff -> ${plan.toCandidate.providerId}/${plan.toCandidate.model}`,
-        });
-
-        const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
-        run = {
-          ...run,
-          status: "waiting_agent",
-          activeThreadId: newThreadId,
-          activeCandidateId: plan.toCandidate.id,
-          activeProviderId: plan.toCandidate.providerId,
-          activeModel: plan.toCandidate.model,
-          lastWorkerProviderId: isWorkerStage
-            ? plan.toCandidate.providerId
-            : run.lastWorkerProviderId,
-          lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
-          blockedReason: null,
-          updatedAt: Date.now(),
-        };
-        store.updateRun(run);
-        if (run.stage === "waves" && activeWave) {
-          store.upsertWave({
-            ...activeWave,
-            threadId: newThreadId,
-            updatedAt: Date.now(),
+      try {
+        if (plan.action === "retry_in_place") {
+          store.appendEvent({
+            runId: run.id,
+            kind: "failover.retry",
+            stage: run.stage,
+            message: plan.reason,
           });
+          await bb.sdk.threads.retry({
+            threadId: plan.threadId,
+            ...(plan.turnRequestId ? { turnRequestId: plan.turnRequestId } : {}),
+            sendAt: now + plan.delayMs,
+          });
+          publishRunUpdate(run.id, "failover.retry");
+          return;
         }
+
+        if (plan.action === "compact_and_retry_same_thread") {
+          const nextCompacted = Array.from(
+            new Set([...(run.compactedThreadIds ?? []), plan.threadId]),
+          );
+          run = {
+            ...run,
+            compactedThreadIds: nextCompacted,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "failover.compact",
+            stage: run.stage,
+            message: plan.reason,
+          });
+          await sendSameProviderSwitch({
+            threadId: plan.threadId,
+            candidate: plan.candidate,
+            permissionMode: plan.resolvedPermissionMode,
+            compactFirst: true,
+            prompt:
+              "Context window was compacted automatically by Spec Harness. Continue from your exact current state and submit via the stage tool when finished.",
+          });
+          publishRunUpdate(run.id, "failover.compact");
+          return;
+        }
+
+        if (plan.action === "switch_same_provider_same_thread") {
+          attempted.add(plan.toCandidate.id);
+          await sendSameProviderSwitch({
+            threadId: plan.threadId,
+            candidate: plan.toCandidate,
+            permissionMode: plan.resolvedPermissionMode,
+            compactFirst: plan.compactFirst,
+            prompt: `[Spec Harness — Seamless Same-Provider Model Fallback]\nPrevious model (${run.activeModel ?? "unknown"}) encountered an error (${signal.errorMessage ?? signal.errorCategory ?? "failure"}). You are continuing inside the exact same thread and conversation context on model \`${plan.toCandidate.model}\`. Pick up seamlessly from the prior state and call the required \`spec_harness_*\` tool when finished.`,
+          });
+
+          const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
+          run = {
+            ...run,
+            status: "waiting_agent",
+            activeCandidateId: plan.toCandidate.id,
+            activeProviderId: plan.toCandidate.providerId,
+            activeModel: plan.toCandidate.model,
+            attemptedCandidateIds: Array.from(attempted),
+            lastWorkerProviderId: isWorkerStage
+              ? plan.toCandidate.providerId
+              : run.lastWorkerProviderId,
+            lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
+            blockedReason: null,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "failover.same_provider",
+            stage: run.stage,
+            message: plan.reason,
+            payload: {
+              threadId: plan.threadId,
+              toModel: plan.toCandidate.model,
+              compactFirst: plan.compactFirst,
+            },
+          });
+          publishRunUpdate(run.id, "failover.same_provider");
+          return;
+        }
+
+        if (plan.action === "handoff_cross_provider_new_thread") {
+          attempted.add(plan.toCandidate.id);
+
+          let transcriptDigest = "";
+          try {
+            const out = await bb.sdk.threads.output({ threadId: plan.previousThreadId });
+            transcriptDigest = typeof out.output === "string" ? out.output : "";
+          } catch {
+            transcriptDigest = "";
+          }
+
+          let gitStatusShort: string | null = null;
+          let gitDiffStat: string | null = null;
+          if (plan.includeLiveGitSnapshot) {
+            try {
+              const diff = await hostClient.call(
+                "readDiff",
+                {
+                  cwd: run.environmentPath,
+                  baseSha: run.baseSha,
+                  maxBytes: 16_000,
+                },
+                { hostId: run.hostId, timeoutMs: 30_000 },
+              );
+              gitStatusShort = diff.statusShort;
+              gitDiffStat = diff.stat;
+            } catch {
+              gitStatusShort = null;
+            }
+          }
+
+          const waves = store.listWaves(run.id);
+          const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+          const capsule = buildHandoffCapsule({
+            run,
+            wave: activeWave,
+            previousThreadId: plan.previousThreadId,
+            previousProviderId: run.activeProviderId,
+            previousModel: run.activeModel,
+            failureReason:
+              signal.errorMessage ?? signal.errorCategory ?? "provider failure",
+            inputAccepted: signal.inputAccepted,
+            transcriptDigest,
+            gitStatusShort,
+            gitDiffStat,
+            maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
+          });
+
+          const newThreadId = await spawnStageThread({
+            run,
+            candidate: plan.toCandidate,
+            permissionMode: plan.resolvedPermissionMode,
+            prompt: capsule,
+            title: `[SH:${run.changeId}] Handoff -> ${plan.toCandidate.providerId}/${plan.toCandidate.model}`,
+          });
+
+          const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
+          run = {
+            ...run,
+            status: "waiting_agent",
+            activeThreadId: newThreadId,
+            activeCandidateId: plan.toCandidate.id,
+            activeProviderId: plan.toCandidate.providerId,
+            activeModel: plan.toCandidate.model,
+            attemptedCandidateIds: Array.from(attempted),
+            lastWorkerProviderId: isWorkerStage
+              ? plan.toCandidate.providerId
+              : run.lastWorkerProviderId,
+            lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
+            blockedReason: null,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          if (run.stage === "waves" && activeWave) {
+            store.upsertWave({
+              ...activeWave,
+              threadId: newThreadId,
+              updatedAt: Date.now(),
+            });
+          }
+          store.appendEvent({
+            runId: run.id,
+            kind: "failover.cross_provider",
+            stage: run.stage,
+            message: `${plan.reason} (new thread: ${newThreadId})`,
+            payload: {
+              previousThreadId: plan.previousThreadId,
+              newThreadId,
+              toProviderId: plan.toCandidate.providerId,
+              toModel: plan.toCandidate.model,
+              inputAccepted: signal.inputAccepted,
+            },
+          });
+          publishRunUpdate(run.id, "failover.cross_provider");
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        run = {
+          ...run,
+          status: "blocked",
+          blockedReason: `Failover dispatch error (${plan.action}): ${msg}`,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
         store.appendEvent({
           runId: run.id,
-          kind: "failover.cross_provider",
+          kind: "failover.error",
           stage: run.stage,
-          message: `${plan.reason} (new thread: ${newThreadId})`,
-          payload: {
-            previousThreadId: plan.previousThreadId,
-            newThreadId,
-            toProviderId: plan.toCandidate.providerId,
-            toModel: plan.toCandidate.model,
-            inputAccepted: signal.inputAccepted,
-          },
+          message: `Failover action "${plan.action}" failed: ${msg}`,
         });
-        publishRunUpdate(run.id, "failover.cross_provider");
+        publishRunUpdate(run.id, "failover.error");
         return;
       }
 
@@ -1858,43 +1984,61 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly threadId: string;
     readonly lastAssistantText: string | null;
   }): Promise<void> {
-    const existingRun = store.findRunByActiveThread(params.threadId);
-    if (!existingRun || existingRun.activeThreadId !== params.threadId) return;
+    const existingRun = store.findRunByCurrentActiveThread(params.threadId);
+    if (!existingRun) return;
     const settings = store.getSettings();
     if (!settings.autoAdvanceOnIdle) return;
 
-    // Best-effort token usage sync from live thread headState for budget enforcement.
+    // Fetch live contextWindowUsage before acquiring lock, then persist atomically inside lock.
+    let reportedTokens = 0;
     try {
       const head = await bb.sdk.threads.experimental_headState({
         threadId: params.threadId,
       });
-      const usage = (head as Record<string, unknown>).contextUsage as
-        | { totalTokens?: number; usedTokens?: number }
-        | null
-        | undefined;
-      const delta = Number(usage?.totalTokens ?? usage?.usedTokens ?? 0);
-      if (Number.isFinite(delta) && delta > existingRun.tokensUsed) {
-        store.updateRun({
-          ...existingRun,
-          tokensUsed: Math.round(delta),
-          updatedAt: Date.now(),
-        });
+      const used = head.contextWindowUsage?.usedTokens ?? 0;
+      if (Number.isFinite(used) && used > 0) {
+        reportedTokens = Math.round(used);
       }
     } catch {
       // Ignore if headState is unavailable
     }
 
-    // Only auto-consume idle threads when we are still waiting on this exact thread.
-    if (existingRun.status !== "waiting_agent") return;
+    if (reportedTokens > 0) {
+      await withRunLock(existingRun.id, async () => {
+        const latest = store.getRun(existingRun.id);
+        if (!latest || latest.activeThreadId !== params.threadId) return;
+        const nextTokens = Math.max(latest.tokensUsed, reportedTokens);
+        if (nextTokens > latest.tokensUsed) {
+          store.updateRun({
+            ...latest,
+            tokensUsed: nextTokens,
+            updatedAt: Date.now(),
+          });
+        }
+      });
+    }
 
-    if (existingRun.stage === "review" || existingRun.stage === "spec_review") {
+    const currentRun = store.getRun(existingRun.id);
+    if (
+      !currentRun ||
+      currentRun.activeThreadId !== params.threadId ||
+      currentRun.status !== "waiting_agent"
+    ) {
+      return;
+    }
+
+    if (currentRun.stage === "review" || currentRun.stage === "spec_review") {
       const parsed = parseReviewVerdictText(params.lastAssistantText);
       if (parsed) {
-        await submitReview({ runId: existingRun.id, verdict: parsed });
+        await submitReview({
+          runId: currentRun.id,
+          callerThreadId: params.threadId,
+          verdict: parsed,
+        });
       } else {
         // Fail-Closed: reviewer went idle without calling submit tool OR outputting strict JSON.
-        await withRunLock(existingRun.id, async () => {
-          const latest = store.getRun(existingRun.id);
+        await withRunLock(currentRun.id, async () => {
+          const latest = store.getRun(currentRun.id);
           if (!latest || latest.activeThreadId !== params.threadId || latest.status !== "waiting_agent") {
             return;
           }
@@ -1919,20 +2063,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     if (
-      existingRun.stage === "waves" ||
-      existingRun.stage === "remediation" ||
-      existingRun.stage === "simplify"
+      currentRun.stage === "waves" ||
+      currentRun.stage === "remediation" ||
+      currentRun.stage === "simplify"
     ) {
       const summary =
         params.lastAssistantText?.trim().slice(0, 600) ||
         `Thread ${params.threadId} reached idle.`;
-      await submitWave({ runId: existingRun.id, summary });
+      await submitWave({
+        runId: currentRun.id,
+        callerThreadId: params.threadId,
+        summary,
+      });
       return;
     }
 
-    if (existingRun.stage === "preflight") {
+    if (currentRun.stage === "preflight") {
       await recordPreflight({
-        runId: existingRun.id,
+        runId: currentRun.id,
+        callerThreadId: params.threadId,
         report: {
           summary:
             params.lastAssistantText?.trim().slice(0, 800) ||
@@ -1964,6 +2113,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           cwd: run.environmentPath,
           headSha: cp.headSha,
           stashTreeSha: cp.stashTreeSha,
+          preserveUntrackedFiles: cp.untrackedFiles ?? [],
         },
         { hostId: run.hostId, timeoutMs: 60_000 },
       );
@@ -1973,21 +2123,35 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
       const now = Date.now();
       store.markCheckpointRestored(cp.id, now);
+      const waves = store.listWaves(run.id);
+      let nextWaveIndex = run.currentWaveIndex;
       if (cp.waveId) {
-        const wave = store.listWaves(run.id).find((w) => w.id === cp.waveId);
-        if (wave) {
-          store.upsertWave({
-            ...wave,
-            status: "rolled_back",
-            updatedAt: now,
-          });
+        const rolledIdx = waves.findIndex((w) => w.id === cp.waveId);
+        if (rolledIdx >= 0) {
+          nextWaveIndex = rolledIdx;
+          for (let i = rolledIdx; i < waves.length; i += 1) {
+            const w = waves[i];
+            if (!w) continue;
+            store.upsertWave({
+              ...w,
+              status: i === rolledIdx ? "rolled_back" : "pending",
+              checkpointId: null,
+              threadId: null,
+              fastGate: null,
+              diffGuard: null,
+              updatedAt: now,
+            });
+          }
         }
       }
       store.updateRun({
         ...run,
         stage: "waves",
         status: "paused",
+        currentWaveIndex: nextWaveIndex,
         activeThreadId: null,
+        activeCandidateId: null,
+        attemptedCandidateIds: [],
         blockedReason: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}). Resume when ready.`,
         updatedAt: now,
       });
@@ -1995,7 +2159,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         runId: run.id,
         kind: "checkpoint.restored",
         stage: "waves",
-        message: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}).`,
+        message: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}) at wave #${nextWaveIndex + 1}.`,
       });
       publishRunUpdate(run.id, "checkpoint.restored");
     });
@@ -2069,7 +2233,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const project = store.getProject(projectKey);
       if (!project) throw new Error(`Project not found: ${projectKey}`);
       const base =
-        project.cascadeOverrides[stage] && project.cascadeOverrides[stage].length > 0
+        project.cascadeOverrides[stage] !== undefined
           ? project.cascadeOverrides[stage]
           : settings.cascades[stage];
       const nextList = mutate(base);
@@ -2101,6 +2265,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   async function reconcileOnStartup(): Promise<void> {
     const runs = store.listRuns(30);
     for (const run of runs) {
+      if (run.status === "running" && isHostStage(run.stage)) {
+        try {
+          await withRunLock(run.id, () => driveRunLocked(run.id));
+        } catch {
+          // Leave untouched if host is still booting
+        }
+        continue;
+      }
       if (run.status !== "waiting_agent" || !run.activeThreadId) continue;
       try {
         const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
@@ -2128,6 +2300,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   return {
     hostClient,
     store,
+    verifyPendingSpawnNonce,
     getDashboard,
     getRunDetail,
     getThreadSnapshot,
@@ -2154,6 +2327,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           store.updateRun({
             ...run,
             status: "running",
+            premiseStrikes: 0,
+            lastPremiseHash: null,
             blockedReason: null,
             updatedAt: Date.now(),
           });
@@ -2377,7 +2552,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     dispose(): void {
       unsubGateSignal();
-      attemptedByRunStage.clear();
+      pendingSpawnNonces.clear();
       recentFailureHandledAt.clear();
     },
   };

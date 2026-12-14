@@ -85,6 +85,7 @@ export const specHarnessHostContract = defineRpcContract({
       headSha: z.string(),
       stashTreeSha: z.string().nullable(),
       branchName: z.string().nullable(),
+      untrackedFiles: z.array(z.string()).default([]),
       error: z.string().nullable().default(null),
     }),
   },
@@ -93,6 +94,7 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       headSha: z.string().min(1),
       stashTreeSha: z.string().nullable(),
+      preserveUntrackedFiles: z.array(z.string()).default([]),
     }),
     output: z.object({
       ok: z.boolean(),

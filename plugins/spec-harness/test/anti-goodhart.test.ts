@@ -112,4 +112,51 @@ describe("anti-goodhart diff guard", () => {
     assert.equal(report.passed, true);
     assert.equal(report.violations.length, 0);
   });
+
+  it("fails closed on truncated diffs, handles quoted non-ASCII paths, strips stateful regex g flag, and avoids business threshold=0 false positives", () => {
+    const diff = [
+      'diff --git "a/test/订单 校验.test.ts" "b/test/订单 校验.test.ts"',
+      '--- "a/test/订单 校验.test.ts"',
+      '+++ "b/test/订单 校验.test.ts"',
+      "@@ -1,1 +1,4 @@",
+      "+it.skip('broken case', () => {});",
+      "+const a = 'SECRET_TAG';",
+      "+const b = 'SECRET_TAG';",
+      "diff --git a/src/math.ts b/src/math.ts",
+      "--- a/src/math.ts",
+      "+++ b/src/math.ts",
+      "@@ -1,1 +1,2 @@",
+      "+export const threshold = 0;",
+    ].join("\n");
+
+    const report = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["test/订单 校验.test.ts", "src/math.ts"],
+      deletedFiles: [],
+      truncated: true,
+      config: {
+        ...DEFAULT_ANTI_GOODHART_CONFIG,
+        customRules: [
+          {
+            id: "no-secret-tag",
+            name: "No secret tag",
+            pattern: "SECRET_TAG",
+            flags: "gi",
+            severity: "error",
+            message: "Secret tag found",
+            enabled: true,
+          },
+        ],
+      },
+    });
+
+    assert.equal(report.passed, false);
+    const rules = report.violations.map((v) => v.ruleId);
+    assert.ok(rules.includes("diff-truncated"));
+    assert.ok(rules.includes("test-skip-added"));
+    // Both consecutive lines matched even though rule configured stateful 'g' flag
+    assert.equal(rules.filter((r) => r === "no-secret-tag").length, 2);
+    // Normal business variable `const threshold = 0` must NOT false-positive
+    assert.ok(!rules.includes("threshold-downgrade"));
+  });
 });

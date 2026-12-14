@@ -47,6 +47,8 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     premiseStrikes: 0,
     lastPremiseHash: null,
     tokensUsed: 0,
+    attemptedCandidateIds: [],
+    compactedThreadIds: [],
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,

@@ -96,13 +96,14 @@ interface ModelCandidate {
 All tables live in BB's plugin SQLite database (`bb.storage.database()`):
 - `sh_settings`: Global plugin JSON configuration (model cascades, default track, budgets, failover policy, global Anti-Goodhart rules).
 - `sh_projects`: Canonical project registry keyed by `projectKey` (`git-common-dir` / normalized remote / explicit non-Git directory — cleanly isolating Git worktrees and multi-repo containers without cross-talk), storing per-project gate commands, protected globs, custom Anti-Goodhart rules, and holdout descriptors.
-- `sh_runs`: Delivery runs (`id`, `project_key`, `change_id`, `track`, `stage`, `status`, `base_sha`, `current_wave_index`, `active_thread_id`, `active_provider_id`, `active_model`, `last_worker_model`, `review_round`, `premise_strikes`, `last_premise_hash`, `tokens_used`, `started_at`, `updated_at`, `blocked_reason`, `config_snapshot_json`).
-- `sh_waves`: Single-writer waves (`id`, `run_id`, `seq`, `title`, `allowed_scope_json`, `exemplars_json`, `negative_cases_json`, `status`, `thread_id`, `checkpoint_id`, `fast_gate_json`, `diff_guard_json`).
-- `sh_checkpoints`: Pre-wave Git checkpoints (`id`, `run_id`, `wave_id`, `head_sha`, `stash_tree_sha`, `branch_name`, `created_at`, `restored_at`).
+- `sh_runs`: Delivery runs (`id`, `project_key`, `change_id`, `track`, `stage`, `status`, `base_sha`, `current_wave_index`, `active_thread_id`, `active_model_stage`, `active_candidate_id`, `active_provider_id`, `active_model`, `last_worker_provider_id`, `last_worker_model`, `review_pre_fp_json`, `review_round`, `premise_strikes`, `last_premise_hash`, `tokens_used`, `attempted_candidates_json`, `compacted_threads_json`, `preflight_json`, `holdout_gate_json`, `milestone_gate_json`, `commit_sha`, `blocked_reason`, `started_at`, `updated_at`, `completed_at`).
+- `sh_waves`: Single-writer waves (`id`, `run_id`, `seq`, `title`, `task_items_json`, `allowed_scope_json`, `exemplars_json`, `negative_cases_json`, `status`, `thread_id`, `checkpoint_id`, `fast_gate_json`, `diff_guard_json`, `summary`).
+- `sh_checkpoints`: Pre-wave Git checkpoints (`id`, `run_id`, `wave_id`, `head_sha`, `stash_tree_sha`, `branch_name`, `untracked_files_json`, `created_at`, `restored_at`).
 - `sh_findings`: Multi-finding ledger (`id`, `run_id`, `chain_key`, `severity`, `max_severity`, `dimension`, `file`, `line`, `title`, `detail`, `fix`, `status`, `closure_proof`, `review_round`, `created_at`, `updated_at`).
 - `sh_amendments`: Controlled spec amendments (`id`, `run_id`, `wave_id`, `target_file`, `reason`, `proposed_change`, `impact`, `status`, `decision_note`, `created_at`, `decided_at`).
 - `sh_model_health`: Provider/model/quota-pool cooldown & failure counters (`key`, `host_id`, `provider_id`, `model`, `quota_pool_key`, `consecutive_failures`, `cooldown_until`, `last_error`, `updated_at`).
 - `sh_events`: Append-only audit log of state transitions, gate verdicts, failover hops, handoffs, and rollbacks.
+- `sh_run_threads`: Managed thread registry (`thread_id`, `run_id`, `stage`, `provider_id`, `model`, `created_at`) for thread history lookups while write/submit authorization remains pinned strictly to `sh_runs.active_thread_id`.
 
 ---
 
@@ -111,6 +112,6 @@ All tables live in BB's plugin SQLite database (`bb.storage.database()`):
 - **Shared Primitives**: Subscribes to `packages/bb-ui` via `bb-ui.json`, using `[data-bb-plugin="spec-harness"]` portal scoping and `light-dark(...)` semantic tokens.
 - **Navigation Workbench (`navPanel`)**:
   - Desktop (`>= 960px`): Two-pane layout with run selector & stage stepper on left and active detail tabs (`Pipeline`, `Findings`, `Models`, `Gates & Holdouts`, `Amendments`) on right.
-  - Mobile & Narrow Viewports (`< 768px`): Single-column card layout with top run switcher, sticky bottom thumb-reachable action bar (respecting `env(safe-area-inset-bottom)`), single-row touch-scrollable tab strip with scroll-snap, 44px minimum touch targets on coarse pointers for `↑`/`↓` model cascade reordering, Pin First, Approve/Reject, Rollback, native bottom-sheet Vaul `Drawer` overlays (`ResponsiveModal`) instead of cramped dialogs, and zero horizontal page overflow.
+  - Mobile & Narrow Viewports (`< 768px`): Single-column card layout with top run switcher, sticky bottom thumb-reachable action bar (respecting `env(safe-area-inset-bottom)`), single-row touch-scrollable tab strip with scroll-snap, 44px minimum touch targets on coarse pointers for `↑`/`↓` model cascade reordering, Pin First, Approve/Reject, Rollback, native `@bb-ui/dialog` (`ResponsiveDrawerShell`) bottom sheets with keyboard-inset avoidance, and zero horizontal page overflow.
 - **Thread Right Panel (`experimental_tab`)**: Compact run status, live Findings cards, quick model cascade reorder, and one-tap Gate / Rollback controls right beside the active conversation.
 - **Settings (`settingsSection`)**: Per-stage ordered model cascade editor with live BB catalog picker, default track, failover switches, budget limits, and Anti-Goodhart rule toggles.

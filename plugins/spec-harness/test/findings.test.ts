@@ -144,11 +144,17 @@ describe("findings ledger (Fail-Closed)", () => {
     assert.equal(strongerSeverity("P2", "P1"), "P1");
   });
 
-  it("parses strict fenced JSON review verdicts and fails closed on ambiguous prose", () => {
+  it("parses strict fenced JSON review verdicts and fails closed on ambiguous prose or multiple verdicts", () => {
     assert.equal(parseReviewVerdictText("LGTM! Everything looks clean."), null);
     const parsed = parseReviewVerdictText(
       "Summary:\n```json\n{\"verdict\":\"pass\",\"summary\":\"All checks verified\",\"findings\":[],\"closures\":[]}\n```",
     );
     assert.equal(parsed?.verdict, "pass");
+
+    // Two valid verdict blocks in one reply -> ambiguous -> Fail-Closed null
+    const ambiguous = parseReviewVerdictText(
+      "```json\n{\"verdict\":\"fail\",\"summary\":\"first\",\"findings\":[],\"closures\":[]}\n```\n```json\n{\"verdict\":\"pass\",\"summary\":\"second\",\"findings\":[],\"closures\":[]}\n```",
+    );
+    assert.equal(ambiguous, null);
   });
 });

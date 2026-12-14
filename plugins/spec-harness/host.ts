@@ -62,6 +62,7 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         headSha: input.headSha,
         stashTreeSha: input.stashTreeSha,
+        preserveUntrackedFiles: input.preserveUntrackedFiles,
       });
     },
     async readDiff(input) {
@@ -99,13 +100,14 @@ export default experimental_defineHostEntry({
       const diff = await readWorkspaceDiff({
         cwd: input.cwd,
         baseSha: input.baseSha,
-        maxBytes: 256_000,
+        maxBytes: 1_048_576,
       });
       return evaluateAntiGoodhartDiff({
         unifiedDiff: diff.unifiedDiff,
         changedFiles: diff.changedFiles,
         deletedFiles: diff.deletedFiles,
         allowedScope: input.allowedScope,
+        truncated: diff.truncated,
         config: input.config,
       });
     },

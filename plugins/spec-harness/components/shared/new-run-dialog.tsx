@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
@@ -59,17 +59,22 @@ export function NewRunDialog({
   const [scopeText, setScopeText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
 
   useEffect(() => {
     if (!open) return;
     const nextProj =
       defaultBbProjectId ??
-      projects.find((p) => p.bbProjectId)?.bbProjectId ??
+      projectsRef.current.find((p) => p.bbProjectId)?.bbProjectId ??
       "";
     setBbProjectId(nextProj);
+    setChangeId("");
+    setTitle("");
+    setScopeText("");
     setTrack(defaultTrack);
     setError(null);
-  }, [defaultBbProjectId, defaultTrack, open, projects]);
+  }, [defaultBbProjectId, defaultTrack, open]);
 
   useEffect(() => {
     if (!open || !bbProjectId) {
@@ -78,6 +83,8 @@ export function NewRunDialog({
     }
     let cancelled = false;
     setLoadingChanges(true);
+    setChangeId("");
+    setTitle("");
     void rpc
       .call("listProjectChanges", { bbProjectId })
       .then((res) => {
@@ -85,8 +92,8 @@ export function NewRunDialog({
         setChanges(res.changes);
         const firstChange = res.changes[0];
         if (firstChange) {
-          setChangeId((prev) => prev || firstChange.id);
-          setTitle((prev) => prev || firstChange.title);
+          setChangeId(firstChange.id);
+          setTitle(firstChange.title);
         }
       })
       .catch(() => {

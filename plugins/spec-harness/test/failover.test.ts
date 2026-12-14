@@ -42,6 +42,8 @@ function makeRun(): RunRecord {
     premiseStrikes: 0,
     lastPremiseHash: null,
     tokensUsed: 0,
+    attemptedCandidateIds: [],
+    compactedThreadIds: [],
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -225,9 +227,12 @@ describe("failover", () => {
     assert.match(capsule, /src\/retry\.ts/);
   });
 
-  it("compacts in-place on context-window-exceeded first attempt", () => {
+  it("compacts in-place ONCE on context-window-exceeded, then rotates instead of looping", () => {
     const m1: ModelCandidate = { id: "m1", providerId: "codex", model: "gpt-5.4", enabled: true };
-    const plan = planFailover({
+    const m2: ModelCandidate = { id: "m2", providerId: "codex", model: "gpt-5.4-mini", enabled: true };
+    const cascades = { ...createEmptyCascades(), worker: [m1, m2] };
+
+    const first = planFailover({
       run: makeRun(),
       stage: "worker",
       currentCandidate: m1,
@@ -237,12 +242,32 @@ describe("failover", () => {
         inputAccepted: true,
         errorCategory: "context-window-exceeded",
       },
-      cascades: { ...createEmptyCascades(), worker: [m1] },
+      cascades,
       healthRecords: [],
       policy: DEFAULT_FAILOVER_POLICY,
       attemptedCandidateIds: new Set(["m1"]),
+      alreadyCompactedThread: false,
       now: NOW,
     });
-    assert.equal(plan.action, "compact_and_retry_same_thread");
+    assert.equal(first.action, "compact_and_retry_same_thread");
+
+    const second = planFailover({
+      run: makeRun(),
+      stage: "worker",
+      currentCandidate: m1,
+      signal: {
+        threadId: "thr_sample0001",
+        attemptNumber: 1,
+        inputAccepted: true,
+        errorCategory: "context-window-exceeded",
+      },
+      cascades,
+      healthRecords: [],
+      policy: DEFAULT_FAILOVER_POLICY,
+      attemptedCandidateIds: new Set(["m1"]),
+      alreadyCompactedThread: true,
+      now: NOW,
+    });
+    assert.equal(second.action, "switch_same_provider_same_thread");
   });
 });

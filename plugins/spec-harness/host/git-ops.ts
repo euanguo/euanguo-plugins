@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { TreeFingerprint } from "../lib/schemas.ts";
@@ -24,12 +24,16 @@ async function runGit(
     throw new Error("Spec Harness physically forbids git push.");
   }
   try {
-    const { stdout, stderr } = await execFileAsync("git", [...args], {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
+    const { stdout, stderr } = await execFileAsync(
+      "git",
+      ["-c", "core.quotepath=false", ...args],
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      },
+    );
     return { ok: true, stdout: String(stdout), stderr: String(stderr), exitCode: 0 };
   } catch (err) {
     const e = err as {
@@ -160,6 +164,7 @@ export async function createCheckpoint(cwd: string): Promise<{
   readonly headSha: string;
   readonly stashTreeSha: string | null;
   readonly branchName: string | null;
+  readonly untrackedFiles: string[];
   readonly error: string | null;
 }> {
   const info = await inspectGitWorkspace(cwd);
@@ -169,22 +174,33 @@ export async function createCheckpoint(cwd: string): Promise<{
       headSha: "",
       stashTreeSha: null,
       branchName: info.branch,
+      untrackedFiles: [],
       error: info.isGit
         ? "Repository has no HEAD commit yet; create an initial commit to enable checkpoints."
         : "Workspace is not a Git repository.",
     };
   }
 
-  // `git stash create` produces a dangling commit object representing dirty tracked changes
-  // WITHOUT modifying the working tree or the user's stash stack.
-  const stashRes = await runGit(cwd, ["stash", "create", "spec-harness-checkpoint"]);
+  // `git stash create` snapshots dirty tracked changes WITHOUT touching the tree or stash stack.
+  // Also record pre-existing untracked files so rollback never deletes user files that existed pre-wave.
+  const [stashRes, untrackedRes] = await Promise.all([
+    runGit(cwd, ["stash", "create", "spec-harness-checkpoint"]),
+    runGit(cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
   const stashTreeSha = stashRes.ok && stashRes.stdout.trim() ? stashRes.stdout.trim() : null;
+  const untrackedFiles = untrackedRes.ok
+    ? untrackedRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : [];
 
   return {
     ok: true,
     headSha: info.headSha,
     stashTreeSha,
     branchName: info.branch,
+    untrackedFiles,
     error: null,
   };
 }
@@ -193,6 +209,7 @@ export async function rollbackCheckpoint(params: {
   readonly cwd: string;
   readonly headSha: string;
   readonly stashTreeSha: string | null;
+  readonly preserveUntrackedFiles?: readonly string[];
 }): Promise<{
   readonly ok: boolean;
   readonly restoredHeadSha: string | null;
@@ -207,13 +224,30 @@ export async function rollbackCheckpoint(params: {
     };
   }
 
-  const cleanRes = await runGit(params.cwd, ["clean", "-fd"]);
-  if (!cleanRes.ok) {
-    return {
-      ok: false,
-      restoredHeadSha: null,
-      error: `git clean -fd failed: ${cleanRes.stderr}`,
-    };
+  // Safely remove ONLY untracked files created after the checkpoint, preserving pre-existing user files.
+  const preserve = new Set(
+    (params.preserveUntrackedFiles ?? []).map((p) => p.replace(/\\/g, "/")),
+  );
+  const currentUntracked = await runGit(params.cwd, [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+  ]);
+  if (currentUntracked.ok) {
+    const repoRoot = path.resolve(params.cwd);
+    for (const rel of currentUntracked.stdout.split(/\r?\n/)) {
+      const cleanRel = rel.trim();
+      if (!cleanRel) continue;
+      if (preserve.has(cleanRel.replace(/\\/g, "/"))) continue;
+      const absTarget = path.resolve(repoRoot, cleanRel);
+      if (
+        absTarget !== repoRoot &&
+        absTarget.startsWith(`${repoRoot}${path.sep}`) &&
+        existsSync(absTarget)
+      ) {
+        rmSync(absTarget, { recursive: true, force: true });
+      }
+    }
   }
 
   if (params.stashTreeSha) {
@@ -301,7 +335,41 @@ export async function readWorkspaceDiff(params: {
     if (trimmed) changedFiles.add(trimmed);
   }
 
-  let unifiedDiff = diffRes.stdout;
+  // Synthesize unified diff sections for newly added untracked text files so
+  // Anti-Goodhart content rules (test-skip, threshold-downgrade, custom rules) cannot be bypassed.
+  const untrackedFiles = untrackedRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let combinedDiff = diffRes.stdout;
+  const repoRoot = path.resolve(params.cwd);
+  for (const rel of untrackedFiles) {
+    if (Buffer.byteLength(combinedDiff, "utf8") >= maxBytes) break;
+    const absPath = path.resolve(repoRoot, rel);
+    if (!absPath.startsWith(`${repoRoot}${path.sep}`) || !existsSync(absPath)) continue;
+    try {
+      const st = statSync(absPath);
+      if (!st.isFile() || st.size > 128_000) continue;
+      const buf = readFileSync(absPath);
+      // Skip binary files containing NUL bytes
+      if (buf.includes(0)) continue;
+      const content = buf.toString("utf8");
+      const lines = content.split(/\r?\n/);
+      const hunk = [
+        `diff --git a/${rel} b/${rel}`,
+        `new file mode 100644`,
+        `--- /dev/null`,
+        `+++ b/${rel}`,
+        `@@ -0,0 +1,${lines.length} @@`,
+        ...lines.map((l) => `+${l}`),
+      ].join("\n");
+      combinedDiff = combinedDiff ? `${combinedDiff}\n${hunk}` : hunk;
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+
+  let unifiedDiff = combinedDiff;
   let truncated = false;
   if (Buffer.byteLength(unifiedDiff, "utf8") > maxBytes) {
     unifiedDiff = Buffer.from(unifiedDiff, "utf8").subarray(0, maxBytes).toString("utf8");

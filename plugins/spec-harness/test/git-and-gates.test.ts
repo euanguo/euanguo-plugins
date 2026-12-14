@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
+import { evaluateAntiGoodhartDiff } from "../host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
   executeHostGates,
@@ -20,7 +21,10 @@ import {
   rollbackCheckpoint,
 } from "../host/git-ops.ts";
 import { listOpenSpecChangesLocal } from "../host/openspec-bridge.ts";
-import { DEFAULT_GLOBAL_SETTINGS } from "../lib/schemas.ts";
+import {
+  DEFAULT_ANTI_GOODHART_CONFIG,
+  DEFAULT_GLOBAL_SETTINGS,
+} from "../lib/schemas.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
@@ -45,8 +49,9 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       assert.equal(fpClean.isGit, true);
       assert.equal(fpClean.dirtyCount, 0);
 
-      // Existing uncommitted work BEFORE wave starts
+      // Existing uncommitted tracked AND pre-existing untracked work BEFORE wave starts
       writeFileSync(path.join(repo, "app.txt"), "v1-pre-wave\n", "utf8");
+      writeFileSync(path.join(repo, "pre-wave-draft.md"), "keep me\n", "utf8");
       const fpPreWave = await captureTreeFingerprint(repo);
       assert.notEqual(fpPreWave.combinedHash, fpClean.combinedHash);
 
@@ -54,23 +59,39 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       assert.equal(cp.ok, true);
       assert.ok(cp.headSha);
       assert.ok(cp.stashTreeSha);
+      assert.ok(cp.untrackedFiles.includes("pre-wave-draft.md"));
 
-      // Wave modifies existing file and creates untracked garbage file
+      // Wave modifies existing file and creates untracked garbage + sneaky skipped test file
       writeFileSync(path.join(repo, "app.txt"), "broken-wave-output\n", "utf8");
       writeFileSync(path.join(repo, "stray.txt"), "temp\n", "utf8");
+      writeFileSync(path.join(repo, "sneaky.test.ts"), "it.skip('bypass', () => {});\n", "utf8");
 
       const diff = await readWorkspaceDiff({ cwd: repo, baseSha: cp.headSha });
       assert.ok(diff.changedFiles.includes("app.txt"));
       assert.ok(diff.changedFiles.includes("stray.txt"));
+      // Untracked newly created test file MUST be synthesized into unifiedDiff so Anti-Goodhart catches it!
+      const guard = evaluateAntiGoodhartDiff({
+        unifiedDiff: diff.unifiedDiff,
+        changedFiles: diff.changedFiles,
+        deletedFiles: diff.deletedFiles,
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(guard.passed, false);
+      assert.ok(guard.violations.some((v) => v.ruleId === "test-skip-added"));
 
-      // Roll back checkpoint -> restores pre-wave dirty edit AND removes stray file
+      // Roll back checkpoint -> restores pre-wave dirty edit, removes wave stray files,
+      // AND preserves pre-wave-draft.md untouched!
       const rb = await rollbackCheckpoint({
         cwd: repo,
         headSha: cp.headSha,
         stashTreeSha: cp.stashTreeSha,
+        preserveUntrackedFiles: cp.untrackedFiles,
       });
       assert.equal(rb.ok, true);
       assert.equal(readFileSync(path.join(repo, "app.txt"), "utf8"), "v1-pre-wave\n");
+      assert.equal(readFileSync(path.join(repo, "pre-wave-draft.md"), "utf8"), "keep me\n");
+      assert.equal(existsSync(path.join(repo, "stray.txt")), false);
+      assert.equal(existsSync(path.join(repo, "sneaky.test.ts")), false);
 
       // Local commit succeeds without touching remotes
       const committed = await localCommitOnly({
@@ -86,10 +107,33 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
     }
   });
 
-  it("detects workspace tree tampering during gate execution and runs external holdouts cleanly outside target repo", async () => {
+  it("detects workspace tree tampering, blocks cwdRelative escape, and runs external holdouts even when hostDataDir has spaces", async () => {
     const repo = initTempGitRepo();
-    const hostDataDir = mkdtempSync(path.join(os.tmpdir(), "spec-harness-data-"));
+    const tmpBase = mkdtempSync(path.join(os.tmpdir(), "spec-harness-data-"));
+    // Simulate macOS "~/Library/Application Support/bb" path with spaces
+    const hostDataDir = path.join(tmpBase, "Application Support", "bb");
+    mkdirSync(hostDataDir, { recursive: true });
     try {
+      // Blocked cwdRelative traversal outside workspace root
+      const escapeRes = await executeHostGates({
+        runId: "run_test",
+        cwd: repo,
+        kind: "fast",
+        commands: [
+          {
+            id: "g_escape",
+            name: "escape attempt",
+            command: "pwd",
+            cwdRelative: "../../",
+            timeoutSec: 15,
+            required: true,
+            enabled: true,
+          },
+        ],
+      });
+      assert.equal(escapeRes.passed, false);
+      assert.match(escapeRes.results[0]?.outputTail ?? "", /escapes workspace root/i);
+
       // Clean passing gate
       const passRes = await executeHostGates({
         runId: "run_test",
@@ -131,7 +175,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       // Reset file before holdout test
       execFileSync("git", ["checkout", "--", "app.txt"], { cwd: repo });
 
-      // Save external holdout script in hostDataDir (zero files written inside repo)
+      // Save external holdout script in hostDataDir with spaces (testing legacy unquoted $HOLDOUT_SCRIPT too!)
       const slot = saveHostHoldout(hostDataDir, "gitdir_sample0001", {
         id: "ho_smoke",
         name: "External Smoke",
@@ -157,7 +201,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       assert.equal(listHostHoldouts(hostDataDir, "gitdir_sample0001").length, 0);
     } finally {
       rmSync(repo, { recursive: true, force: true });
-      rmSync(hostDataDir, { recursive: true, force: true });
+      rmSync(tmpBase, { recursive: true, force: true });
     }
   });
 

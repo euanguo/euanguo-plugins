@@ -40,15 +40,29 @@ export function HarnessSettingsSection() {
   const { data, loading, refresh } = useHarnessDashboard();
   const [draft, setDraft] = useState<GlobalSettings | null>(null);
   const [protectedText, setProtectedText] = useState("");
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const patchDraft = (next: GlobalSettings) => {
+    setDraft(next);
+    setDirty(true);
+  };
+
   useEffect(() => {
     if (!data?.settings) return;
-    setDraft(data.settings);
-    setProtectedText(data.settings.antiGoodhart.protectedGlobs.join("\n"));
-  }, [data?.settings]);
+    if (!dirty) {
+      setDraft(data.settings);
+      setProtectedText(data.settings.antiGoodhart.protectedGlobs.join("\n"));
+    } else {
+      // Keep live cascades (saved immediately via ModelCascadeEditor RPCs) fresh
+      // without clobbering unsaved form edits elsewhere in Settings.
+      setDraft((prev) =>
+        prev ? { ...prev, cascades: data.settings.cascades } : data.settings,
+      );
+    }
+  }, [data?.settings, dirty]);
 
   if (loading && !draft) {
     return (
@@ -76,6 +90,8 @@ export function HarnessSettingsSection() {
         },
       };
       await rpc.call("updateSettings", { settings: next });
+      setDraft(next);
+      setDirty(false);
       setMessage("全局配置已保存，下一次派发与门禁立即生效。");
       refresh();
     } catch (err) {
@@ -89,7 +105,7 @@ export function HarnessSettingsSection() {
     const current = new Set(draft.antiGoodhart.disabledBuiltins);
     if (enabled) current.delete(ruleId);
     else current.add(ruleId);
-    setDraft({
+    patchDraft({
       ...draft,
       antiGoodhart: {
         ...draft.antiGoodhart,
@@ -153,7 +169,7 @@ export function HarnessSettingsSection() {
             <Select
               value={draft.defaultTrack}
               onValueChange={(v) =>
-                setDraft({ ...draft, defaultTrack: v as Track })
+                patchDraft({ ...draft, defaultTrack: v as Track })
               }
             >
               <SelectTrigger className="h-9 w-full text-xs sm:w-52">
@@ -179,7 +195,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.autoDispatch}
               onCheckedChange={(checked) =>
-                setDraft({ ...draft, autoDispatch: checked })
+                patchDraft({ ...draft, autoDispatch: checked })
               }
             />
           </div>
@@ -194,7 +210,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.autoAdvanceOnIdle}
               onCheckedChange={(checked) =>
-                setDraft({ ...draft, autoAdvanceOnIdle: checked })
+                patchDraft({ ...draft, autoAdvanceOnIdle: checked })
               }
             />
           </div>
@@ -209,7 +225,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.autoCommitOnArchive}
               onCheckedChange={(checked) =>
-                setDraft({ ...draft, autoCommitOnArchive: checked })
+                patchDraft({ ...draft, autoCommitOnArchive: checked })
               }
             />
           </div>
@@ -232,7 +248,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.failover.heterogeneousReview}
               onCheckedChange={(checked) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   failover: { ...draft.failover, heterogeneousReview: checked },
                 })
@@ -250,7 +266,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.failover.compactOnSameProviderSwitch}
               onCheckedChange={(checked) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   failover: {
                     ...draft.failover,
@@ -273,7 +289,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.failover.pauseOnMidTurnDirtyFailover}
               onCheckedChange={(checked) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   failover: {
                     ...draft.failover,
@@ -293,7 +309,7 @@ export function HarnessSettingsSection() {
                 max={5}
                 value={draft.failover.defaultMaxRetries}
                 onChange={(e) =>
-                  setDraft({
+                  patchDraft({
                     ...draft,
                     failover: {
                       ...draft.failover,
@@ -312,7 +328,7 @@ export function HarnessSettingsSection() {
                 max={3600}
                 value={Math.round(draft.failover.defaultCooldownMs / 1000)}
                 onChange={(e) =>
-                  setDraft({
+                  patchDraft({
                     ...draft,
                     failover: {
                       ...draft.failover,
@@ -342,7 +358,7 @@ export function HarnessSettingsSection() {
               max={20}
               value={draft.budget.maxReviewRounds}
               onChange={(e) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   budget: {
                     ...draft.budget,
@@ -361,7 +377,7 @@ export function HarnessSettingsSection() {
               max={10}
               value={draft.budget.maxPremiseStrikes}
               onChange={(e) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   budget: {
                     ...draft.budget,
@@ -380,7 +396,7 @@ export function HarnessSettingsSection() {
               max={1440}
               value={draft.budget.maxDurationMin}
               onChange={(e) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   budget: {
                     ...draft.budget,
@@ -399,7 +415,7 @@ export function HarnessSettingsSection() {
               max={100000000}
               value={draft.budget.maxTokens}
               onChange={(e) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   budget: {
                     ...draft.budget,
@@ -424,7 +440,7 @@ export function HarnessSettingsSection() {
             <Switch
               checked={draft.antiGoodhart.enabled}
               onCheckedChange={(checked) =>
-                setDraft({
+                patchDraft({
                   ...draft,
                   antiGoodhart: { ...draft.antiGoodhart, enabled: checked },
                 })
@@ -451,7 +467,10 @@ export function HarnessSettingsSection() {
             <Label className="text-xs">全局受保护路径 Globs（每行一条）</Label>
             <Textarea
               value={protectedText}
-              onChange={(e) => setProtectedText(e.target.value)}
+              onChange={(e) => {
+                setProtectedText(e.target.value);
+                setDirty(true);
+              }}
               placeholder="例如: .github/workflows/**"
               rows={3}
               className="font-mono text-xs"

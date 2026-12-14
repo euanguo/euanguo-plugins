@@ -208,23 +208,26 @@ export function parseReviewVerdictText(text: string | null | undefined): Structu
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  const candidates: string[] = [];
+  const fencedCandidates: string[] = [];
   const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
   let match: RegExpExecArray | null = fencedRegex.exec(trimmed);
   while (match !== null) {
-    if (match[1]?.trim()) candidates.push(match[1].trim());
+    if (match[1]?.trim()) fencedCandidates.push(match[1].trim());
     match = fencedRegex.exec(trimmed);
   }
-  candidates.push(trimmed);
 
+  const validVerdicts: StructuredReviewVerdict[] = [];
+  const candidates = fencedCandidates.length > 0 ? fencedCandidates : [trimmed];
   for (const raw of candidates) {
     try {
       const parsed: unknown = JSON.parse(raw);
       const checked = structuredReviewVerdictSchema.safeParse(parsed);
-      if (checked.success) return checked.data;
+      if (checked.success) validVerdicts.push(checked.data);
     } catch {
       // Try next block
     }
   }
-  return null;
+  // Fail-Closed: multiple structured verdict blocks in one reply is ambiguous -> reject.
+  if (validVerdicts.length !== 1) return null;
+  return validVerdicts[0] ?? null;
 }

@@ -25,26 +25,19 @@ export function resolveEffectiveCascades(
   project: Pick<ProjectConfig, "cascadeOverrides"> | null | undefined,
 ): StageModelCascades {
   if (!project) return globalCascades;
+  const pick = (stage: ModelStage): ModelCandidate[] => {
+    const override = project.cascadeOverrides[stage];
+    // Explicit override (including empty array []) takes precedence over global; undefined inherits.
+    return override !== undefined ? override : globalCascades[stage];
+  };
   return {
-    plan: project.cascadeOverrides.plan?.length ? project.cascadeOverrides.plan : globalCascades.plan,
-    spec_review: project.cascadeOverrides.spec_review?.length
-      ? project.cascadeOverrides.spec_review
-      : globalCascades.spec_review,
-    preflight: project.cascadeOverrides.preflight?.length
-      ? project.cascadeOverrides.preflight
-      : globalCascades.preflight,
-    worker: project.cascadeOverrides.worker?.length
-      ? project.cascadeOverrides.worker
-      : globalCascades.worker,
-    diff_review: project.cascadeOverrides.diff_review?.length
-      ? project.cascadeOverrides.diff_review
-      : globalCascades.diff_review,
-    simplify: project.cascadeOverrides.simplify?.length
-      ? project.cascadeOverrides.simplify
-      : globalCascades.simplify,
-    remediation: project.cascadeOverrides.remediation?.length
-      ? project.cascadeOverrides.remediation
-      : globalCascades.remediation,
+    plan: pick("plan"),
+    spec_review: pick("spec_review"),
+    preflight: pick("preflight"),
+    worker: pick("worker"),
+    diff_review: pick("diff_review"),
+    simplify: pick("simplify"),
+    remediation: pick("remediation"),
   };
 }
 
@@ -214,12 +207,31 @@ export function selectModelCandidate(params: {
       continue;
     }
     const providerEntry = catalogByProvider.get(candidate.providerId);
-    if (catalog && catalog.length > 0 && providerEntry && !providerEntry.available) {
-      skippedReasons.push({
-        candidateId: candidate.id,
-        reason: `provider ${candidate.providerId} unavailable`,
-      });
-      continue;
+    if (catalog && catalog.length > 0) {
+      if (!providerEntry) {
+        skippedReasons.push({
+          candidateId: candidate.id,
+          reason: `provider ${candidate.providerId} not found in live host catalog`,
+        });
+        continue;
+      }
+      if (!providerEntry.available) {
+        skippedReasons.push({
+          candidateId: candidate.id,
+          reason: `provider ${candidate.providerId} unavailable`,
+        });
+        continue;
+      }
+      if (
+        providerEntry.models.length > 0 &&
+        !providerEntry.models.some((m) => m.model === candidate.model)
+      ) {
+        skippedReasons.push({
+          candidateId: candidate.id,
+          reason: `model ${candidate.model} not found in ${candidate.providerId} live catalog`,
+        });
+        continue;
+      }
     }
     const cooldown = isCandidateInCooldown({
       candidate,

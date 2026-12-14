@@ -61,7 +61,7 @@ function GateResultCard({
 }) {
   if (!summary) {
     return (
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="pb-2">
           <CardTitle className="text-xs">{title}</CardTitle>
           <CardDescription className="text-[11px]">尚未执行</CardDescription>
@@ -71,7 +71,7 @@ function GateResultCard({
   }
   const ok = summary.passed && !summary.treeTampered;
   return (
-    <Card className={ok ? "sh-surface-success" : "sh-surface-danger"}>
+    <Card className={`min-w-0 ${ok ? "sh-surface-success" : "sh-surface-danger"}`}>
       <CardHeader className="pb-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-xs">{title}</CardTitle>
@@ -90,7 +90,7 @@ function GateResultCard({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="space-y-2 pt-0">
+      <CardContent className="min-w-0 space-y-2 pt-0">
         {summary.results.length === 0 ? (
           <div className="text-[11px] text-muted-foreground">
             未配置检查命令（已验证工作区树完整性）。
@@ -99,7 +99,7 @@ function GateResultCard({
           summary.results.map((r) => (
             <div
               key={`${r.id}-${r.name}`}
-              className="space-y-1 rounded-md border border-border/70 bg-background/80 p-2"
+              className="min-w-0 space-y-1 rounded-md border border-border/70 bg-background/80 p-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                 <span className="sh-wrap-safe font-medium">{r.name}</span>
@@ -112,7 +112,7 @@ function GateResultCard({
                 $ {r.command}
               </div>
               {r.outputTail ? (
-                <pre className="max-h-36 overflow-auto rounded bg-muted/60 p-2 font-mono text-[10px] leading-relaxed">
+                <pre className="max-h-36 max-w-full overflow-auto rounded bg-muted/60 p-2 font-mono text-[10px] leading-relaxed">
                   {r.outputTail}
                 </pre>
               ) : null}
@@ -142,7 +142,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   // Holdout modal state
   const [holdoutOpen, setHoldoutOpen] = useState(false);
   const [holdoutName, setHoldoutName] = useState("");
-  const [holdoutCmd, setHoldoutCmd] = useState("sh $HOLDOUT_SCRIPT");
+  const [holdoutCmd, setHoldoutCmd] = useState('sh "$HOLDOUT_SCRIPT"');
   const [holdoutScript, setHoldoutScript] = useState("#!/usr/bin/env sh\nset -e\n");
   const [holdoutDesc, setHoldoutDesc] = useState("");
 
@@ -302,8 +302,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       </div>
 
       {/* Single Main Scroll Container */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
-        <div className="mx-auto max-w-5xl space-y-4">
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
+        <div className="mx-auto min-w-0 max-w-5xl space-y-4">
           {loading && !detail ? (
             <div className="py-12 text-center text-xs text-muted-foreground">
               正在加载 Spec Harness 运行状态...
@@ -993,8 +993,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                     </EmptyStatePanel>
                   ) : (
                     detail.amendments.map((a) => (
-                      <Card key={a.id}>
-                        <CardContent className="space-y-2.5 p-3">
+                      <Card key={a.id} className="min-w-0">
+                        <CardContent className="min-w-0 space-y-2.5 p-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="sh-wrap-safe font-mono text-xs font-semibold">
                               {a.targetFile}
@@ -1016,7 +1016,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             <span className="font-medium text-foreground">原因：</span>
                             {a.reason}
                           </div>
-                          <pre className="max-h-48 overflow-auto rounded-md bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed">
+                          <pre className="max-h-48 max-w-full overflow-auto rounded-md bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed">
                             {a.proposedChange}
                           </pre>
                           {a.impact ? (

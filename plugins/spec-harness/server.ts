@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { specHarnessRpcContract } from "./lib/contract.ts";
+import type { RunStage } from "./lib/schemas.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
@@ -7,10 +8,27 @@ import {
 import { listBlockingFindings } from "./server/findings.ts";
 import { buildManagedThreadInstructions } from "./server/prompts.ts";
 import { createSpecHarnessRuntime } from "./server/runtime.ts";
-import {
-  SPEC_HARNESS_TOOL_NAMES,
-  registerSpecHarnessToolsAndCli,
-} from "./server/tools-and-cli.ts";
+import { registerSpecHarnessToolsAndCli } from "./server/tools-and-cli.ts";
+
+function toolsForStage(stage: RunStage): string[] {
+  switch (stage) {
+    case "spec_review":
+    case "review":
+      return ["spec_harness_status", "spec_harness_submit_review"];
+    case "preflight":
+      return ["spec_harness_status", "spec_harness_record_preflight"];
+    case "waves":
+    case "remediation":
+    case "simplify":
+      return [
+        "spec_harness_status",
+        "spec_harness_submit_wave",
+        "spec_harness_propose_amendment",
+      ];
+    default:
+      return ["spec_harness_status"];
+  }
+}
 
 export default function register(bb: BbPluginApi): void {
   const db = bb.storage.database();
@@ -21,22 +39,49 @@ export default function register(bb: BbPluginApi): void {
 
   registerSpecHarnessToolsAndCli(bb, runtime);
 
-  // Contextual agent injection:
-  // - Always expose the global spec-harness skill and status tool.
-  // - Inject stage-specific operational constraints ONLY on threads managed by Spec Harness.
+  // Contextual agent injection with least-privilege per-stage tool scoping:
+  // - Side-chat forks (ctx.origin.kind === "fork") always get read-only status only.
+  // - Supports first-turn spawn recognition via pluginMetadata.managed/runId (treating
+  //   pluginMetadata strictly as an index into our trusted local SQLite store).
+  // - Historical non-active threads get read-only status only to prevent cross-stage tampering.
   bb.agents.configure((ctx) => {
-    const isManaged = store.isManagedThread(ctx.thread.id);
-    if (!isManaged) {
+    if (ctx.origin.kind === "fork") {
       return {
         tools: ["spec_harness_status"],
         skills: ["spec-harness"],
       };
     }
 
-    const run = store.findRunByActiveThread(ctx.thread.id);
+    const metaManaged = ctx.pluginMetadata.managed === true;
+    const metaRunId =
+      typeof ctx.pluginMetadata.runId === "string"
+        ? ctx.pluginMetadata.runId
+        : null;
+    const metaStage =
+      typeof ctx.pluginMetadata.stage === "string"
+        ? (ctx.pluginMetadata.stage as RunStage)
+        : null;
+    const metaNonce =
+      typeof ctx.pluginMetadata.spawnNonce === "string"
+        ? ctx.pluginMetadata.spawnNonce
+        : null;
+
+    const activeRun = store.findRunByCurrentActiveThread(ctx.thread.id);
+    const metaRun =
+      !activeRun &&
+      metaManaged &&
+      metaRunId &&
+      metaStage &&
+      metaNonce &&
+      runtime.verifyPendingSpawnNonce(metaNonce, metaRunId, metaStage)
+        ? store.getRun(metaRunId)
+        : null;
+
+    const run = activeRun ?? metaRun;
+
     if (!run) {
       return {
-        tools: [...SPEC_HARNESS_TOOL_NAMES],
+        tools: ["spec_harness_status"],
         skills: ["spec-harness"],
       };
     }
@@ -49,7 +94,7 @@ export default function register(bb: BbPluginApi): void {
       .filter((a) => a.status === "pending").length;
 
     return {
-      tools: [...SPEC_HARNESS_TOOL_NAMES],
+      tools: toolsForStage(run.stage),
       skills: ["spec-harness"],
       instructions: buildManagedThreadInstructions({
         run,

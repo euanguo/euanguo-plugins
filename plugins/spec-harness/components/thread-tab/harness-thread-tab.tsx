@@ -72,6 +72,13 @@ export function HarnessThreadTab({
   const pendingAmendments = (detail?.amendments ?? []).filter(
     (a) => a.status === "pending",
   );
+  const mergedProjects = Array.from(
+    new Map(
+      [...(dash?.projects ?? []), ...(data?.project ? [data.project] : [])].map(
+        (p) => [p.projectKey, p],
+      ),
+    ).values(),
+  );
 
   return (
     <div
@@ -365,7 +372,7 @@ export function HarnessThreadTab({
       <NewRunDialog
         open={newRunOpen}
         onOpenChange={setNewRunOpen}
-        projects={dash?.projects ?? (data?.project ? [data.project] : [])}
+        projects={mergedProjects}
         defaultBbProjectId={data?.project?.bbProjectId ?? null}
         defaultTrack={dash?.settings.defaultTrack ?? "standard"}
         onCreated={() => refresh()}

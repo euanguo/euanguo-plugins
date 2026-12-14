@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -93,6 +94,43 @@ function appendBounded(current: string, chunk: string): string {
   return next.slice(next.length - MAX_OUTPUT_TAIL_CHARS);
 }
 
+function resolveSafeWorkspaceCwd(baseCwd: string, cwdRelative?: string): string {
+  const baseReal = existsSync(baseCwd) ? realpathSync(baseCwd) : path.resolve(baseCwd);
+  if (!cwdRelative?.trim()) return baseReal;
+  const rel = cwdRelative.trim();
+  if (path.isAbsolute(rel)) {
+    throw new Error(`Blocked gate cwdRelative "${rel}": absolute paths are forbidden.`);
+  }
+  const candidate = path.resolve(baseReal, rel);
+  const candidateReal = existsSync(candidate) ? realpathSync(candidate) : candidate;
+  if (
+    candidateReal !== baseReal &&
+    !candidateReal.startsWith(`${baseReal}${path.sep}`)
+  ) {
+    throw new Error(
+      `Blocked gate cwdRelative "${rel}": escapes workspace root "${baseReal}".`,
+    );
+  }
+  return candidateReal;
+}
+
+function killProcessTree(childPid: number | undefined, signal: NodeJS.Signals): void {
+  if (!childPid) return;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-childPid, signal);
+      return;
+    } catch {
+      // Fall back to direct pid kill
+    }
+  }
+  try {
+    process.kill(childPid, signal);
+  } catch {
+    // Process already exited
+  }
+}
+
 export async function runShellGateCommand(params: {
   readonly id: string;
   readonly name: string;
@@ -107,6 +145,7 @@ export async function runShellGateCommand(params: {
     const child = spawn(params.command, {
       cwd: params.cwd,
       shell: true,
+      detached: process.platform !== "win32",
       env: {
         ...process.env,
         CI: "1",
@@ -119,29 +158,6 @@ export async function runShellGateCommand(params: {
     let outputTail = "";
     let timedOut = false;
     let settled = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore
-      }
-      setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore
-        }
-      }, 2_000).unref();
-    }, Math.max(1, params.timeoutSec) * 1000);
-
-    child.stdout?.on("data", (buf: Buffer) => {
-      outputTail = appendBounded(outputTail, buf.toString("utf8"));
-    });
-    child.stderr?.on("data", (buf: Buffer) => {
-      outputTail = appendBounded(outputTail, buf.toString("utf8"));
-    });
 
     const finish = (exitCode: number) => {
       if (settled) return;
@@ -160,6 +176,23 @@ export async function runShellGateCommand(params: {
         outputTail: outputTail.trim(),
       });
     };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid, "SIGTERM");
+      setTimeout(() => {
+        killProcessTree(child.pid, "SIGKILL");
+        // Guarantee resolution even if an orphaned descendant kept stdio pipes open.
+        setTimeout(() => finish(124), 500).unref();
+      }, 2_000).unref();
+    }, Math.max(1, params.timeoutSec) * 1000);
+
+    child.stdout?.on("data", (buf: Buffer) => {
+      outputTail = appendBounded(outputTail, buf.toString("utf8"));
+    });
+    child.stderr?.on("data", (buf: Buffer) => {
+      outputTail = appendBounded(outputTail, buf.toString("utf8"));
+    });
 
     child.on("error", (err) => {
       outputTail = appendBounded(outputTail, `\n${err.message}`);
@@ -197,9 +230,32 @@ export async function executeHostGates(params: {
       gateName: gate.name,
       phase: "starting",
     });
-    const gateCwd = gate.cwdRelative
-      ? path.resolve(params.cwd, gate.cwdRelative)
-      : params.cwd;
+    let gateCwd: string;
+    try {
+      gateCwd = resolveSafeWorkspaceCwd(params.cwd, gate.cwdRelative);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const failedRes: GateCommandResult = {
+        id: gate.id,
+        name: gate.name,
+        command: gate.command,
+        passed: false,
+        required: gate.required,
+        exitCode: 1,
+        durationMs: 0,
+        timedOut: false,
+        outputTail: msg,
+      };
+      results.push(failedRes);
+      params.onProgress?.({
+        gateId: gate.id,
+        gateName: gate.name,
+        phase: "finished",
+        passed: false,
+        durationMs: 0,
+      });
+      continue;
+    }
     const res = await runShellGateCommand({
       id: gate.id,
       name: gate.name,
@@ -268,10 +324,12 @@ export async function executeHostHoldouts(params: {
       phase: "starting",
     });
     const scriptPath = path.join(dir, `${slot.id}.sh`);
-    const effectiveCommand =
-      slot.scriptContent.trim() && existsSync(scriptPath)
-        ? slot.command.replace(/\$HOLDOUT_SCRIPT/g, scriptPath)
-        : slot.command;
+    // Rely on shell-safe "$HOLDOUT_SCRIPT" env var expansion (works even when hostDataDir contains spaces,
+    // e.g. macOS "~/Library/Application Support/..."). Normalize legacy unquoted $HOLDOUT_SCRIPT tokens safely.
+    const effectiveCommand = slot.command.replace(
+      /(?<!["'])\$HOLDOUT_SCRIPT\b(?!["'])/g,
+      '"$HOLDOUT_SCRIPT"',
+    );
     const res = await runShellGateCommand({
       id: slot.id,
       name: slot.name,

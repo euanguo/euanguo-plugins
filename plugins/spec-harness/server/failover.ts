@@ -162,6 +162,7 @@ export function planFailover(params: {
   readonly catalog?: readonly ProviderCatalogEntry[];
   readonly policy: FailoverPolicy;
   readonly attemptedCandidateIds: ReadonlySet<string>;
+  readonly alreadyCompactedThread?: boolean;
   readonly now: number;
 }): FailoverPlan {
   const {
@@ -174,6 +175,7 @@ export function planFailover(params: {
     catalog,
     policy,
     attemptedCandidateIds,
+    alreadyCompactedThread = false,
     now,
   } = params;
 
@@ -184,8 +186,13 @@ export function planFailover(params: {
     signal.errorCategory?.trim() ||
     (signal.httpStatusCode ? `HTTP ${signal.httpStatusCode}` : "turn failed");
 
-  // Context window exceeded on same model: compact in-place once before rotating.
-  if (failureKind === "context_window" && currentCandidate && signal.attemptNumber <= 1) {
+  // Context window exceeded on same model: compact in-place ONCE per thread before rotating.
+  if (
+    failureKind === "context_window" &&
+    currentCandidate &&
+    !alreadyCompactedThread &&
+    signal.attemptNumber <= 1
+  ) {
     const providerCatalog = catalog?.find((c) => c.providerId === currentCandidate.providerId);
     const resolvedPermissionMode =
       providerCatalog && providerCatalog.permissionModes.length > 0

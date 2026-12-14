@@ -11,6 +11,7 @@ import {
   makeModelSignature,
   moveCandidate,
   reorderCandidates,
+  resolveEffectiveCascades,
   resolveEffectivePermissionMode,
   selectModelCandidate,
 } from "../server/model-router.ts";
@@ -164,5 +165,53 @@ describe("model-router", () => {
       now: NOW,
     });
     assert.equal(selected.resolvedPermissionMode, "full");
+  });
+
+  it("rejects unknown providerId/model against live catalog and respects explicit empty project cascade overrides", () => {
+    const catalog: ProviderCatalogEntry[] = [
+      {
+        providerId: "codex",
+        name: "Codex",
+        available: true,
+        permissionModes: ["auto", "full"],
+        models: [
+          {
+            model: "gpt-5.4",
+            displayName: "GPT 5.4",
+            description: "",
+            isDefault: true,
+            reasoningLevels: ["high"],
+            defaultReasoningLevel: "high",
+            serviceTiers: [],
+          },
+        ],
+        error: null,
+      },
+    ];
+
+    const cascades = {
+      ...createEmptyCascades(),
+      worker: [
+        cand("bad_prov", "nonexistent-provider", "m1"),
+        cand("bad_model", "codex", "missing-model"),
+        cand("good", "codex", "gpt-5.4"),
+      ],
+    };
+    const res = selectModelCandidate({
+      stage: "worker",
+      hostId: "host_1",
+      cascades,
+      healthRecords: [],
+      catalog,
+      now: NOW,
+    });
+    assert.equal(res.candidate?.id, "good");
+    assert.equal(res.skippedReasons.length, 2);
+
+    // Explicit empty [] override clears global stage cascade without resurrecting global defaults
+    const effective = resolveEffectiveCascades(cascades, {
+      cascadeOverrides: { worker: [] },
+    });
+    assert.equal(effective.worker.length, 0);
   });
 });
