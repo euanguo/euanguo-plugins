@@ -1047,4 +1047,13 @@ test("single-line tab, workspace header, sidebar, and truncating ancestors class
   assert.ok(css.includes("body.bb-app-shell [data-harbor-workspace-header] .prompt-mention-pill"));
   assert.ok(css.includes(':not([data-im-surface="title"])'));
   assert.ok(css.includes("white-space: nowrap !important;"));
+  // Title pills flatten into inline flow with no transform on ::before so parent `truncate` ellipsis never collides with icons.
+  assert.match(
+    css,
+    /body\.bb-app-shell \[data-tab-pill\] \.prompt-mention-pill[\s\S]*?\{[^}]*display: inline !important;[^}]*white-space: nowrap !important;/,
+  );
+  assert.match(
+    css,
+    /body\.bb-app-shell \[data-tab-pill\] \.prompt-mention-pill:not\(\[data-im-has-custom-icon="true"\]\)::before[\s\S]*?\{[^}]*transform: none !important;/,
+  );
 });

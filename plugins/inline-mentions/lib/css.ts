@@ -254,16 +254,59 @@ function emitInlineWrapLayoutRules(
   return rules;
 }
 
-function emitTitleSingleLineRules(selectors: readonly string[]): string[] {
+function emitTitleSingleLineRules(
+  selectors: readonly string[],
+  preset: MentionStylePreset,
+  coloredIcons: boolean,
+): string[] {
   if (selectors.length === 0) return [];
-  return [
-    `${selectors.join(",\n")} {
+  const joined = selectors.join(",\n");
+  const presetRules =
+    preset === "inline"
+      ? "\n  padding: 0.02em 0.18em !important;"
+      : preset === "soft-tint"
+        ? "\n  padding: 0.02em 0.24em !important;\n  box-decoration-break: clone !important;\n  -webkit-box-decoration-break: clone !important;"
+        : preset === "outline-tint"
+          ? "\n  padding: 0 0.28em !important;\n  line-height: inherit !important;\n  box-decoration-break: clone !important;\n  -webkit-box-decoration-break: clone !important;"
+          : "";
+
+  const rules: string[] = [
+    `${joined} {
+  display: inline !important;
   white-space: nowrap !important;
+  max-width: none !important;${presetRules}
 }`,
     `${buildInnerSpanSelectors(selectors)} {
+  display: inline !important;
   white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
 }`,
   ];
+
+  if (coloredIcons) {
+    rules.push(
+      `${buildIconBeforeSelectors(selectors)} {
+  margin-right: 0.24em !important;
+  vertical-align: -0.17em !important;
+  align-self: initial !important;
+  transform: none !important;
+}`,
+      `${buildCustomIconTintSelectors(selectors)} {
+  display: inline-block !important;
+  vertical-align: -0.15em !important;
+  margin-right: 0.24em !important;
+}`,
+    );
+  } else {
+    rules.push(`${buildLegacyIconTintSelectors(selectors)} {
+  display: inline-block !important;
+  vertical-align: -0.15em !important;
+  margin-right: 0.24em !important;
+}`);
+  }
+
+  return rules;
 }
 
 function emitPillIconRules(
@@ -649,8 +692,14 @@ ${subtypeVarsDark}
     );
   }
 
-  if (config.timelineStyle !== "native") {
-    chunks.push(...emitTitleSingleLineRules(buildSurfaceSelectors("title")));
+  if (config.timelineStyle !== "native" || config.coloredIcons) {
+    chunks.push(
+      ...emitTitleSingleLineRules(
+        buildSurfaceSelectors("title"),
+        config.timelineStyle,
+        config.coloredIcons,
+      ),
+    );
   }
 
   if (config.coloredIcons) {
