@@ -25,9 +25,9 @@ BB attaches `data-prompt-mention-resource` JSON (and fallback `data-icon` / `tit
   - Compact Light (`:root`) and Dark (`html.dark`) color tokens (`--im-<category>`, `--im-sub-<icon>`), keeping all SVG mask/badge URLs off `:root` and scoped directly to active elements.
   - Lower-specificity `:where(...)` category fallback rules paired with higher-specificity `:is(body.bb-app-shell, [data-im-preview-root])` rules for exact `[data-im-icon]` / `[data-im-menu-icon]` shapes and surface presets (`inline`, `soft-tint`, `outline-tint`), sharing one unified visual rule whenever timeline and composer use the same preset.
   - Surface-safe layout isolation:
-    - `timeline`: optionally enables true `display: inline` wrapping (`wrapTimelineLongMentions`).
+    - `timeline`: optionally enables true `display: inline` wrapping (`wrapTimelineLongMentions`), scoped strictly to `[data-im-surface="timeline"]` (and `[data-message-column]` descendants not marked as `title`/`compact`/`composer`).
     - `composer`: preserves `inline-flex` atomic layout for TipTap `NodeViewWrapper` cursor and `.prompt-mention-pill--selected` behavior while removing pill borders/excess height.
-    - `title` & `compact`: preserves single-line flex truncation in `.bb-thread-title` and compact bars.
+    - `title` & `compact`: `inspectMentionAncestors` detects `.bb-thread-title`, `[data-tab-pill]`, `[data-harbor-workspace-header]`, `[data-harbor-workspace-tabs]`, `[data-harbor-sidebar]`, `[data-harbor-inbox]`, `[data-sidebar-thread]`, `role="tab"|"menuitem"|"option"`, and truncating ancestor wrappers (`truncate`, `whitespace-nowrap`, `line-clamp-1`) as `title`, enforcing `white-space: nowrap !important` so single-line truncation never wraps.
 - Custom icons render via `::before` using monochrome CSS `mask-image: var(--im-custom-icon, var(--im-icon))` SVG data URIs (automatically tinted with `var(--im-color)`), plus 9 multi-color vector badges (`pdf`, `word`, `sheet`, `slide`, `ts`, `js`, `python`, `rust`, `go`) in `semantic` color mode. Pills carrying another plugin's custom `[data-plugin-icon-asset]` keep their own icon and only inherit the category tint; `@` / `/` popup menu rows share the exact same icon masks, badges, and palette tokens while preserving `data-im-menu-preserve-icon="true"` plugin icons with category tinting.
 
 ## 4. Persistence & Sync

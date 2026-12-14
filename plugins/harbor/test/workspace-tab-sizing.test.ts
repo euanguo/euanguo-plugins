@@ -19,6 +19,7 @@ describe("workspaceTabSizingClass", () => {
     assert.ok(tokens.includes("shrink"));
     assert.ok(tokens.includes("min-w-auto"));
     assert.ok(tokens.includes("max-w-56"));
+    assert.ok(tokens.includes("overflow-hidden"));
     assert.equal(tokens.includes("min-w-0"), false);
     assert.equal(tokens.includes("min-w-40"), false);
     assert.equal(tokens.includes("shrink-0"), false);

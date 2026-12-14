@@ -33,6 +33,8 @@ export {
 
 const IDLE_TAB_CLASS =
   "text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50";
+const TAB_TITLE_CLASS =
+  "min-w-0 max-h-5 truncate [&_*]:whitespace-nowrap";
 
 const CHILD_BADGE_CLASS =
   "pointer-events-auto relative z-10 inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-current/15 bg-current/10 px-1.5 text-2xs font-medium leading-none tabular-nums text-muted-foreground transition-colors hover:border-current/30 hover:bg-current/15 hover:text-foreground active:bg-current/20 data-[state=open]:border-current/35 data-[state=open]:bg-current/20 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-7 [@media(pointer:coarse)]:px-2";
@@ -309,7 +311,7 @@ export function WorkspaceTabItem({
         </span>
         {flexibleFloor ? (
           <span className="pointer-events-none grid min-w-auto">
-            <span className="col-start-1 row-start-1 min-w-0 truncate">
+            <span className={cn("col-start-1 row-start-1", TAB_TITLE_CLASS)}>
               <ThreadTitle threadId={tab.thread.id} />
             </span>
             <span aria-hidden="true" className={TAB_FLOOR_SIZER_CLASS}>
@@ -317,7 +319,7 @@ export function WorkspaceTabItem({
             </span>
           </span>
         ) : (
-          <span className="pointer-events-none min-w-0 truncate">
+          <span className={cn("pointer-events-none", TAB_TITLE_CLASS)}>
             <ThreadTitle threadId={tab.thread.id} />
           </span>
         )}

@@ -21,7 +21,7 @@ function buildSurfaceSelectors(kind: SurfaceKind): string[] {
     case "timeline":
       return [
         `body.bb-app-shell .prompt-mention-pill[data-im-surface="timeline"]`,
-        `body.bb-app-shell [data-message-column] .prompt-mention-pill`,
+        `body.bb-app-shell [data-message-column] .prompt-mention-pill:not([data-im-surface="title"]):not([data-im-surface="compact"]):not([data-im-surface="composer"])`,
         `[data-im-preview-root] [data-im-preview-surface="timeline"] .prompt-mention-pill`,
       ];
     case "composer":
@@ -33,7 +33,10 @@ function buildSurfaceSelectors(kind: SurfaceKind): string[] {
     case "title":
       return [
         `body.bb-app-shell .bb-thread-title .prompt-mention-pill`,
+        `body.bb-app-shell [data-tab-pill] .prompt-mention-pill`,
+        `body.bb-app-shell [data-harbor-workspace-header] .prompt-mention-pill`,
         `body.bb-app-shell .prompt-mention-pill[data-im-surface="title"]`,
+        `[data-im-preview-root] [data-im-preview-surface="title"] .prompt-mention-pill`,
       ];
     case "compact":
       return [
@@ -249,6 +252,18 @@ function emitInlineWrapLayoutRules(
   }
 
   return rules;
+}
+
+function emitTitleSingleLineRules(selectors: readonly string[]): string[] {
+  if (selectors.length === 0) return [];
+  return [
+    `${selectors.join(",\n")} {
+  white-space: nowrap !important;
+}`,
+    `${buildInnerSpanSelectors(selectors)} {
+  white-space: nowrap !important;
+}`,
+  ];
 }
 
 function emitPillIconRules(
@@ -632,6 +647,10 @@ ${subtypeVarsDark}
         config.coloredIcons,
       ),
     );
+  }
+
+  if (config.timelineStyle !== "native") {
+    chunks.push(...emitTitleSingleLineRules(buildSurfaceSelectors("title")));
   }
 
   if (config.coloredIcons) {

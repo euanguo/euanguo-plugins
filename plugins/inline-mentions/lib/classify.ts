@@ -453,6 +453,33 @@ export interface MentionAncestorInfo {
   surface: MentionSurface;
 }
 
+function isSingleLineTitleAncestor(cursor: Element, pill: Element): boolean {
+  if (
+    cursor.classList.contains("bb-thread-title") ||
+    cursor.hasAttribute("data-tab-pill") ||
+    cursor.hasAttribute("data-harbor-workspace-header") ||
+    cursor.hasAttribute("data-harbor-workspace-tabs") ||
+    cursor.hasAttribute("data-harbor-sidebar") ||
+    cursor.hasAttribute("data-harbor-inbox") ||
+    cursor.hasAttribute("data-sidebar-thread")
+  ) {
+    return true;
+  }
+
+  const role = cursor.getAttribute("role");
+  if (role === "tab" || role === "menuitem" || role === "option") {
+    return true;
+  }
+
+  // Strictly check ancestors so `.prompt-mention-pill`'s own classes never self-match.
+  return (
+    cursor !== pill &&
+    (cursor.classList.contains("truncate") ||
+      cursor.classList.contains("whitespace-nowrap") ||
+      cursor.classList.contains("line-clamp-1"))
+  );
+}
+
 export function inspectMentionAncestors(element: Element): MentionAncestorInfo {
   let surface: MentionSurface | null = null;
   let inPreviewRoot = element.hasAttribute("data-im-preview-root");
@@ -474,13 +501,13 @@ export function inspectMentionAncestors(element: Element): MentionAncestorInfo {
         previewSurface === "compact"
       ) {
         surface = previewSurface;
-      } else if (cursor.classList.contains("bb-thread-title")) {
-        surface = "title";
       } else if (
         cursor.hasAttribute("data-promptbox-compact-content") ||
         cursor.hasAttribute("data-follow-up-composer")
       ) {
         surface = "compact";
+      } else if (isSingleLineTitleAncestor(cursor, element)) {
+        surface = "title";
       } else if (
         cursor.hasAttribute("data-promptbox") ||
         cursor.hasAttribute("data-node-view-wrapper") ||

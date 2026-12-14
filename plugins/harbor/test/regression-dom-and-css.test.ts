@@ -843,6 +843,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(longUnpinnedHtml, /aria-selected="true"/);
     assert.match(longUnpinnedHtml, /absolute inset-0 z-\[1\]/);
     assert.match(longUnpinnedHtml, /shrink min-w-auto/);
+    assert.match(longUnpinnedHtml, /max-h-5 truncate/);
+    assert.ok(longUnpinnedHtml.includes("whitespace-nowrap"));
     assert.ok(longUnpinnedHtml.includes(TAB_FLOOR_SIZER_CLASS));
 
     const pinnedHtml = renderToStaticMarkup(
@@ -861,6 +863,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     );
     assert.ok(!pinnedHtml.includes("max-w-26"));
     assert.ok(!pinnedHtml.includes("shrink min-w-auto"));
+    assert.match(pinnedHtml, /max-h-5 truncate/);
   });
 
   it("5a1c812 / 9fbdcfc / DESIGN.md: never relies on color alone for diffs, host identity, or conflicts", () => {

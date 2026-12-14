@@ -985,3 +985,66 @@ test("Menu observer syncs @ / popup icons, learns plugin skill icons onto pills,
     globalThis.MutationObserver = prevObserver;
   }
 });
+
+test("single-line tab, workspace header, sidebar, and truncating ancestors classify as title and stay nowrap", () => {
+  const dom = new JSDOM(`
+    <!doctype html>
+    <html>
+      <body class="bb-app-shell">
+        <div data-harbor-workspace-header="">
+          <div data-tab-pill="" data-tab-id="thr_sample0001">
+            <span class="truncate">
+              Continue from
+              <span class="prompt-mention-pill truncate"
+                    data-prompt-mention-resource='{"kind":"thread","projectId":"proj_sample0001","threadId":"thr_sample0002","label":"Sample Long Thread Title"}'>
+                <svg data-icon="UserRound"></svg>
+                <span class="truncate">Sample Long Thread Title</span>
+              </span>
+            </span>
+          </div>
+          <div class="breadcrumb">
+            <span class="prompt-mention-pill"
+                  data-prompt-mention-resource='{"kind":"project","id":"proj_sample0001","label":"acme-web"}'>
+              <span>acme-web</span>
+            </span>
+          </div>
+        </div>
+        <div data-sidebar-thread="thr_sample0001">
+          <span class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"thread","projectId":"proj_sample0001","threadId":"thr_sample0002","label":"Sample Long Thread Title"}'>
+            <span>Sample Long Thread Title</span>
+          </span>
+        </div>
+        <div data-message-column="assistant">
+          <div class="truncate">
+            <span class="prompt-mention-pill"
+                  data-prompt-mention-resource='{"kind":"thread","projectId":"proj_sample0001","threadId":"thr_sample0002","label":"Card Header Thread"}'>
+              <span>Card Header Thread</span>
+            </span>
+          </div>
+          <p>
+            <span class="prompt-mention-pill truncate"
+                  data-prompt-mention-resource='{"kind":"thread","projectId":"proj_sample0001","threadId":"thr_sample0002","label":"Inline Message Mention"}'>
+              <span>Inline Message Mention</span>
+            </span>
+          </p>
+        </div>
+      </body>
+    </html>
+  `);
+
+  const pills = [...dom.window.document.querySelectorAll(".prompt-mention-pill")];
+  assert.equal(pills.length, 5);
+  assert.equal(detectMentionSurface(pills[0]!), "title");
+  assert.equal(detectMentionSurface(pills[1]!), "title");
+  assert.equal(detectMentionSurface(pills[2]!), "title");
+  assert.equal(detectMentionSurface(pills[3]!), "title");
+  // Self-class `truncate` on the pill itself must not prevent timeline wrapping.
+  assert.equal(detectMentionSurface(pills[4]!), "timeline");
+
+  const css = composeCss(createDefaultConfig(100));
+  assert.ok(css.includes("body.bb-app-shell [data-tab-pill] .prompt-mention-pill"));
+  assert.ok(css.includes("body.bb-app-shell [data-harbor-workspace-header] .prompt-mention-pill"));
+  assert.ok(css.includes(':not([data-im-surface="title"])'));
+  assert.ok(css.includes("white-space: nowrap !important;"));
+});
