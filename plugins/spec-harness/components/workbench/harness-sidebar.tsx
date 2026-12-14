@@ -66,9 +66,9 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           size="sm"
           variant="secondary"
           onClick={() => setNewRunOpen(true)}
-          className="sh-touch-btn h-7 gap-1 px-2 text-[11px]"
+          className="shrink-0"
         >
-          <Icon name="Plus" className="size-3" />
+          <Icon name="Plus" />
           新建
         </Button>
       </div>
@@ -79,7 +79,6 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="搜索变更 / 项目 / 阶段..."
-          className="h-8 text-xs"
         />
       </div>
 
@@ -106,13 +105,14 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
             filtered.map((item) => {
               const selected = item.run.id === activeRunId;
               return (
-                <button
+                <Button
                   key={item.run.id}
                   type="button"
+                  variant="ghost"
                   onClick={() => openRun(item.run.id)}
-                  className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
+                  className={`flex h-auto w-full flex-col items-stretch justify-start gap-0 whitespace-normal rounded-lg border p-2.5 text-left font-normal ${
                     selected
-                      ? "border-primary/40 bg-accent/60"
+                      ? "border-primary/40 bg-accent/60 hover:bg-accent/70"
                       : "border-transparent bg-card/40 hover:border-border hover:bg-accent/30"
                   }`}
                 >
@@ -150,7 +150,7 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
                       </Badge>
                     ) : null}
                   </div>
-                </button>
+                </Button>
               );
             })
           )}

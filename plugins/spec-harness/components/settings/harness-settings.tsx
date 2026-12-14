@@ -11,7 +11,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import { SettingsSection } from "@bb-ui/settings-section";
+import {
+  SettingsRow,
+  SettingsRowList,
+  SettingsSection,
+  SettingsWithControl,
+} from "@bb-ui/settings-section";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import { useHarnessDashboard } from "../../hooks/use-harness-data.ts";
@@ -152,84 +157,79 @@ export function HarnessSettingsSection() {
             size="sm"
             disabled={saving}
             onClick={() => void saveDraft()}
-            className="sh-touch-btn h-9 px-4 text-xs"
           >
             {saving ? "保存中..." : "保存配置"}
           </Button>
         }
       >
-        <div className="divide-y divide-border text-xs">
-          <div className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <div className="font-medium">默认交付轨</div>
-              <div className="text-[11px] text-muted-foreground">
-                启动新 Run 时的默认仪式强度，可按项目或按次覆盖
-              </div>
-            </div>
-            <Select
-              value={draft.defaultTrack}
-              onValueChange={(v) =>
-                patchDraft({ ...draft, defaultTrack: v as Track })
-              }
+        <SettingsRowList>
+          <SettingsRow>
+            <SettingsWithControl
+              label="默认交付轨"
+              description="启动新 Run 时的默认仪式强度，可按项目或按次覆盖"
             >
-              <SelectTrigger className="h-9 w-full text-xs sm:w-52">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent data-bb-plugin="spec-harness">
-                {TRACKS.map((t) => (
-                  <SelectItem key={t} value={t}>
-                    {TRACK_LABELS[t]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+              <Select
+                value={draft.defaultTrack}
+                onValueChange={(v) =>
+                  patchDraft({ ...draft, defaultTrack: v as Track })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  {TRACKS.map((t) => (
+                    <SelectItem key={t} value={t}>
+                      {TRACK_LABELS[t]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">阶段推进后自动派发 Agent 线程</div>
-              <div className="text-[11px] text-muted-foreground">
-                关闭后每次进入新阶段会停下等待你手动点击“推进”
-              </div>
-            </div>
-            <Switch
-              checked={draft.autoDispatch}
-              onCheckedChange={(checked) =>
-                patchDraft({ ...draft, autoDispatch: checked })
-              }
-            />
-          </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="阶段推进后自动派发 Agent 线程"
+              description="关闭后每次进入新阶段会停下等待你手动点击“推进”"
+            >
+              <Switch
+                checked={draft.autoDispatch}
+                onCheckedChange={(checked) =>
+                  patchDraft({ ...draft, autoDispatch: checked })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">Agent 线程空闲时自动回收并运行门禁</div>
-              <div className="text-[11px] text-muted-foreground">
-                盲审线程若未提交合法结构化 Verdict 仍会严格 Fail-Closed 拦截
-              </div>
-            </div>
-            <Switch
-              checked={draft.autoAdvanceOnIdle}
-              onCheckedChange={(checked) =>
-                patchDraft({ ...draft, autoAdvanceOnIdle: checked })
-              }
-            />
-          </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="Agent 线程空闲时自动回收并运行门禁"
+              description="盲审线程若未提交合法结构化 Verdict 仍会严格 Fail-Closed 拦截"
+            >
+              <Switch
+                checked={draft.autoAdvanceOnIdle}
+                onCheckedChange={(checked) =>
+                  patchDraft({ ...draft, autoAdvanceOnIdle: checked })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">OpenSpec 归档后自动本地 Git Commit</div>
-              <div className="text-[11px] text-muted-foreground">
-                仅提交到本地仓库，绝不推送到远端
-              </div>
-            </div>
-            <Switch
-              checked={draft.autoCommitOnArchive}
-              onCheckedChange={(checked) =>
-                patchDraft({ ...draft, autoCommitOnArchive: checked })
-              }
-            />
-          </div>
-        </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="OpenSpec 归档后自动本地 Git Commit"
+              description="仅提交到本地仓库，绝不推送到远端"
+            >
+              <Switch
+                checked={draft.autoCommitOnArchive}
+                onCheckedChange={(checked) =>
+                  patchDraft({ ...draft, autoCommitOnArchive: checked })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+        </SettingsRowList>
       </SettingsSection>
 
       {/* Section 3: Failover & Heterogeneous Review */}
@@ -237,72 +237,67 @@ export function HarnessSettingsSection() {
         title="容灾切换策略与盲审异构防碰撞"
         description="精细控制同供应商切换、半程失败交接与盲审防自审碰撞行为。"
       >
-        <div className="divide-y divide-border text-xs">
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">盲审自动避开主实现模型 (异构防碰撞)</div>
-              <div className="text-[11px] text-muted-foreground">
-                当审查阶段首选模型与最后活跃的 Worker 模型相同时，自动选用下一个健康异构模型
-              </div>
-            </div>
-            <Switch
-              checked={draft.failover.heterogeneousReview}
-              onCheckedChange={(checked) =>
-                patchDraft({
-                  ...draft,
-                  failover: { ...draft.failover, heterogeneousReview: checked },
-                })
-              }
-            />
-          </div>
+        <SettingsRowList>
+          <SettingsRow>
+            <SettingsWithControl
+              label="盲审自动避开主实现模型 (异构防碰撞)"
+              description="当审查阶段首选模型与最后活跃的 Worker 模型相同时，自动选用下一个健康异构模型"
+            >
+              <Switch
+                checked={draft.failover.heterogeneousReview}
+                onCheckedChange={(checked) =>
+                  patchDraft({
+                    ...draft,
+                    failover: { ...draft.failover, heterogeneousReview: checked },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">同供应商切模型前默认执行 Compact</div>
-              <div className="text-[11px] text-muted-foreground">
-                在长对话中切换至较小上下文模型时降低截断风险
-              </div>
-            </div>
-            <Switch
-              checked={draft.failover.compactOnSameProviderSwitch}
-              onCheckedChange={(checked) =>
-                patchDraft({
-                  ...draft,
-                  failover: {
-                    ...draft.failover,
-                    compactOnSameProviderSwitch: checked,
-                  },
-                })
-              }
-            />
-          </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="同供应商切模型前默认执行 Compact"
+              description="在长对话中切换至较小上下文模型时降低截断风险"
+            >
+              <Switch
+                checked={draft.failover.compactOnSameProviderSwitch}
+                onCheckedChange={(checked) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      compactOnSameProviderSwitch: checked,
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0">
-              <div className="font-medium">
-                半程写入失败 (inputAccepted=true) 跨供应商切换前暂停人工确认
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                默认自动携带实时 git status / diff 快照接力；开启后将在半程崩盘时先暂停让你检视工作区
-              </div>
-            </div>
-            <Switch
-              checked={draft.failover.pauseOnMidTurnDirtyFailover}
-              onCheckedChange={(checked) =>
-                patchDraft({
-                  ...draft,
-                  failover: {
-                    ...draft.failover,
-                    pauseOnMidTurnDirtyFailover: checked,
-                  },
-                })
-              }
-            />
-          </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="半程写入失败 (inputAccepted=true) 跨供应商切换前暂停人工确认"
+              description="默认自动携带实时 git status / diff 快照接力；开启后将在半程崩盘时先暂停让你检视工作区"
+            >
+              <Switch
+                checked={draft.failover.pauseOnMidTurnDirtyFailover}
+                onCheckedChange={(checked) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      pauseOnMidTurnDirtyFailover: checked,
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
 
-          <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs">瞬时错误原地重试次数 (maxRetries)</Label>
+          <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>瞬时错误原地重试次数 (maxRetries)</Label>
               <Input
                 type="number"
                 min={0}
@@ -317,11 +312,10 @@ export function HarnessSettingsSection() {
                     },
                   })
                 }
-                className="h-9 text-xs"
               />
             </div>
-            <div className="space-y-1">
-              <Label className="text-xs">默认故障冷却时长 (秒)</Label>
+            <div className="space-y-1.5">
+              <Label>默认故障冷却时长 (秒)</Label>
               <Input
                 type="number"
                 min={10}
@@ -337,11 +331,10 @@ export function HarnessSettingsSection() {
                     },
                   })
                 }
-                className="h-9 text-xs"
               />
             </div>
           </div>
-        </div>
+        </SettingsRowList>
       </SettingsSection>
 
       {/* Section 4: Budgets & Circuit Breakers */}
@@ -349,9 +342,9 @@ export function HarnessSettingsSection() {
         title="预算上限与 2-Strike 同前提熔断"
         description="超限时确定性暂停并上报，杜绝长循环烧干额度。"
       >
-        <div className="grid grid-cols-1 gap-3 p-3 text-xs sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label className="text-xs">最大审查修复轮次 (maxReviewRounds)</Label>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label>最大审查修复轮次 (maxReviewRounds)</Label>
             <Input
               type="number"
               min={1}
@@ -366,11 +359,10 @@ export function HarnessSettingsSection() {
                   },
                 })
               }
-              className="h-9 text-xs"
             />
           </div>
-          <div className="space-y-1">
-            <Label className="text-xs">同前提连败熔断阈值 (maxPremiseStrikes)</Label>
+          <div className="space-y-1.5">
+            <Label>同前提连败熔断阈值 (maxPremiseStrikes)</Label>
             <Input
               type="number"
               min={1}
@@ -385,11 +377,10 @@ export function HarnessSettingsSection() {
                   },
                 })
               }
-              className="h-9 text-xs"
             />
           </div>
-          <div className="space-y-1">
-            <Label className="text-xs">单次 Run 最长耗时 (分钟)</Label>
+          <div className="space-y-1.5">
+            <Label>单次 Run 最长耗时 (分钟)</Label>
             <Input
               type="number"
               min={5}
@@ -404,11 +395,10 @@ export function HarnessSettingsSection() {
                   },
                 })
               }
-              className="h-9 text-xs"
             />
           </div>
-          <div className="space-y-1">
-            <Label className="text-xs">单次 Run 最大 Token 预算</Label>
+          <div className="space-y-1.5">
+            <Label>单次 Run 最大 Token 预算</Label>
             <Input
               type="number"
               min={10000}
@@ -423,7 +413,6 @@ export function HarnessSettingsSection() {
                   },
                 })
               }
-              className="h-9 text-xs"
             />
           </div>
         </div>
@@ -434,37 +423,36 @@ export function HarnessSettingsSection() {
         title="Anti-Goodhart 通用 Diff 守卫"
         description="Host 零 Token 静态拦截测试跳过、删测试、断言缩水、门槛清零与越界改动。"
       >
-        <div className="divide-y divide-border text-xs">
-          <div className="flex items-center justify-between gap-3 p-3">
-            <div className="font-medium">启用 Anti-Goodhart Diff 守卫</div>
-            <Switch
-              checked={draft.antiGoodhart.enabled}
-              onCheckedChange={(checked) =>
-                patchDraft({
-                  ...draft,
-                  antiGoodhart: { ...draft.antiGoodhart, enabled: checked },
-                })
-              }
-            />
-          </div>
+        <SettingsRowList>
+          <SettingsRow>
+            <SettingsWithControl label="启用 Anti-Goodhart Diff 守卫">
+              <Switch
+                checked={draft.antiGoodhart.enabled}
+                onCheckedChange={(checked) =>
+                  patchDraft({
+                    ...draft,
+                    antiGoodhart: { ...draft.antiGoodhart, enabled: checked },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
           {ANTI_GOODHART_RULE_IDS.map((ruleId) => {
             const enabled = !draft.antiGoodhart.disabledBuiltins.includes(ruleId);
             return (
-              <div
-                key={ruleId}
-                className="flex items-center justify-between gap-3 p-3"
-              >
-                <span className="sh-wrap-safe">{RULE_LABELS[ruleId]}</span>
-                <Switch
-                  checked={enabled}
-                  disabled={!draft.antiGoodhart.enabled}
-                  onCheckedChange={(checked) => toggleBuiltinRule(ruleId, checked)}
-                />
-              </div>
+              <SettingsRow key={ruleId}>
+                <SettingsWithControl label={RULE_LABELS[ruleId]}>
+                  <Switch
+                    checked={enabled}
+                    disabled={!draft.antiGoodhart.enabled}
+                    onCheckedChange={(checked) => toggleBuiltinRule(ruleId, checked)}
+                  />
+                </SettingsWithControl>
+              </SettingsRow>
             );
           })}
-          <div className="space-y-1.5 p-3">
-            <Label className="text-xs">全局受保护路径 Globs（每行一条）</Label>
+          <div className="space-y-1.5 pt-3">
+            <Label>全局受保护路径 Globs（每行一条）</Label>
             <Textarea
               value={protectedText}
               onChange={(e) => {
@@ -473,18 +461,17 @@ export function HarnessSettingsSection() {
               }}
               placeholder="例如: .github/workflows/**"
               rows={3}
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </div>
-        </div>
+        </SettingsRowList>
       </SettingsSection>
 
       <div className="flex justify-end">
         <Button
-          size="sm"
           disabled={saving}
           onClick={() => void saveDraft()}
-          className="sh-touch-btn h-10 w-full sm:w-auto sm:px-6 text-xs"
+          className="w-full sm:w-auto"
         >
           {saving ? "保存中..." : "保存全部配置"}
         </Button>

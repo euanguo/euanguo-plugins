@@ -163,18 +163,16 @@ export function NewRunDialog({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => onOpenChange(false)}
-            className="sh-touch-btn h-9 flex-1 sm:flex-none px-3 text-xs"
+            className="flex-1 sm:flex-none"
           >
             取消
           </Button>
           <Button
             type="button"
-            size="sm"
             disabled={submitting}
             onClick={() => void handleSubmit()}
-            className="sh-touch-btn h-9 flex-1 sm:flex-none px-3 text-xs"
+            className="flex-1 sm:flex-none"
           >
             {submitting ? "启动中..." : "启动硬闸门交付"}
           </Button>
@@ -191,10 +189,10 @@ export function NewRunDialog({
           ) : null}
 
           <div className="space-y-1.5">
-            <Label className="text-xs">目标项目</Label>
+            <Label>目标项目</Label>
             {projects.some((p) => p.bbProjectId) ? (
               <Select value={bbProjectId} onValueChange={setBbProjectId}>
-                <SelectTrigger className="h-9 text-xs">
+                <SelectTrigger>
                   <SelectValue placeholder="选择已注册项目" />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="spec-harness">
@@ -215,14 +213,13 @@ export function NewRunDialog({
                 value={bbProjectId}
                 onChange={(e) => setBbProjectId(e.target.value)}
                 placeholder="输入 BB Project ID（或在项目线程内打开 Spec Harness 标签页启动）"
-                className="h-9 text-xs"
               />
             )}
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <Label className="text-xs">OpenSpec Change ID</Label>
+              <Label>OpenSpec Change ID</Label>
               {loadingChanges ? (
                 <span className="text-[11px] text-muted-foreground">
                   扫描 openspec/changes/...
@@ -242,7 +239,7 @@ export function NewRunDialog({
                   if (found) setTitle(found.title);
                 }}
               >
-                <SelectTrigger className="h-9 text-xs">
+                <SelectTrigger>
                   <SelectValue placeholder="选择活跃 OpenSpec Change" />
                 </SelectTrigger>
                 <SelectContent data-bb-plugin="spec-harness">
@@ -258,17 +255,15 @@ export function NewRunDialog({
               value={changeId}
               onChange={(e) => setChangeId(e.target.value)}
               placeholder="例如: add-payment-retry"
-              className="h-9 text-xs"
             />
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs">交付标题 (可选)</Label>
+            <Label>交付标题 (可选)</Label>
             <Input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="简短可读名称"
-              className="h-9 text-xs"
             />
           </div>
 

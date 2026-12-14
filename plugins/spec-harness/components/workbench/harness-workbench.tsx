@@ -7,6 +7,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import {
   Card,
   CardContent,
@@ -276,7 +277,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, { subPath: id })
               }
             >
-              <SelectTrigger className="h-9 min-w-0 flex-1 text-xs">
+              <SelectTrigger className="min-w-0 flex-1">
                 <SelectValue placeholder="切换交付 Run" />
               </SelectTrigger>
               <SelectContent data-bb-plugin="spec-harness">
@@ -288,15 +289,14 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
               </SelectContent>
             </Select>
           ) : (
-            <span className="truncate text-xs font-semibold">Spec Harness</span>
+            <span className="truncate text-sm font-semibold">Spec Harness</span>
           )}
         </div>
         <Button
-          size="sm"
           onClick={() => setNewRunOpen(true)}
-          className="sh-touch-btn h-9 shrink-0 gap-1 px-3 text-xs"
+          className="shrink-0"
         >
-          <Icon name="Plus" className="size-3.5" />
+          <Icon name="Plus" />
           新建
         </Button>
       </div>
@@ -325,12 +325,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 桥接 OpenSpec 规格与 BB 线程编排：三档自适应轨、每阶段有序模型池热调、同供应商无损切模 / 跨供应商 Handoff、Host 独立验收与 Anti-Goodhart Diff 守卫。
               </p>
               <div className="flex flex-wrap justify-center gap-2 pt-1">
-                <Button
-                  size="sm"
-                  onClick={() => setNewRunOpen(true)}
-                  className="sh-touch-btn h-9 gap-1.5 px-4 text-xs"
-                >
-                  <Icon name="Plus" className="size-3.5" />
+                <Button onClick={() => setNewRunOpen(true)}>
+                  <Icon name="Plus" />
                   启动第一个硬闸门交付
                 </Button>
               </div>
@@ -377,7 +373,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                     </div>
 
                     {/* Responsive Action Controls */}
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
                       {run.status === "paused" || run.status === "blocked" ? (
                         <Button
                           size="sm"
@@ -390,7 +386,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               }),
                             )
                           }
-                          className="sh-touch-btn h-9 px-3 text-xs"
                         >
                           {busy === "resume" ? "恢复中..." : "恢复推进"}
                         </Button>
@@ -407,7 +402,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                 }),
                               )
                             }
-                            className="sh-touch-btn h-9 px-3 text-xs"
                           >
                             {busy === "advance" ? "推进中..." : "手动推进"}
                           </Button>
@@ -420,19 +414,19 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                 rpc.call("pauseRun", { runId: run.id }),
                               )
                             }
-                            className="sh-touch-btn h-9 px-3 text-xs"
                           >
                             暂停
                           </Button>
                         </>
                       ) : null}
                       <Button
-                        size="sm"
+                        size="icon"
                         variant="ghost"
+                        aria-label="新建交付 Run"
                         onClick={() => setNewRunOpen(true)}
-                        className="sh-touch-btn hidden h-9 px-2.5 text-xs lg:inline-flex"
+                        className={`hidden lg:inline-flex ${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}`}
                       >
-                        <Icon name="Plus" className="size-3.5" />
+                        <Icon name="Plus" />
                       </Button>
                     </div>
                   </div>
@@ -487,11 +481,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
               {/* Main Tabs (single-row touch-scrollable on narrow viewports) */}
               <Tabs defaultValue="pipeline" className="space-y-3">
-                <TabsList className="sh-no-scrollbar flex h-10 w-full justify-start overflow-x-auto">
-                  <TabsTrigger value="pipeline" className="shrink-0 text-xs">
+                <TabsList className="sh-no-scrollbar flex w-full justify-start overflow-x-auto">
+                  <TabsTrigger value="pipeline" className="shrink-0">
                     流水线与检查点
                   </TabsTrigger>
-                  <TabsTrigger value="findings" className="shrink-0 gap-1 text-xs">
+                  <TabsTrigger value="findings" className="shrink-0 gap-1.5">
                     缺陷账本
                     {openBlocking.length > 0 ? (
                       <Badge
@@ -502,13 +496,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </Badge>
                     ) : null}
                   </TabsTrigger>
-                  <TabsTrigger value="models" className="shrink-0 text-xs">
+                  <TabsTrigger value="models" className="shrink-0">
                     模型池热调
                   </TabsTrigger>
-                  <TabsTrigger value="gates" className="shrink-0 text-xs">
+                  <TabsTrigger value="gates" className="shrink-0">
                     门禁与 Holdout
                   </TabsTrigger>
-                  <TabsTrigger value="amendments" className="shrink-0 gap-1 text-xs">
+                  <TabsTrigger value="amendments" className="shrink-0 gap-1.5">
                     规格修订
                     {pendingAmendments.length > 0 ? (
                       <Badge
@@ -626,7 +620,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                   }),
                                 )
                               }
-                              className="sh-touch-btn h-8 shrink-0 px-3 text-xs"
+                              className="shrink-0"
                             >
                               {busy === `rollback-${cp.id}` ? "回滚中..." : "回滚到此检查点"}
                             </Button>
@@ -711,7 +705,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     setWaiveTargetId(f.id);
                                     setWaiveReason("");
                                   }}
-                                  className="sh-touch-btn h-8 px-2.5 text-xs"
                                 >
                                   人工豁免
                                 </Button>
@@ -728,7 +721,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                       }),
                                     )
                                   }
-                                  className="sh-touch-btn h-8 px-2.5 text-xs"
                                 >
                                   重开
                                 </Button>
@@ -795,7 +787,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           rpc.call("runGatesNow", { runId: run.id, kind: "fast" }),
                         )
                       }
-                      className="sh-touch-btn h-9 px-3 text-xs"
                     >
                       {busy === "run-fast" ? "运行中..." : "立即跑 Fast 门禁"}
                     </Button>
@@ -808,7 +799,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           rpc.call("runGatesNow", { runId: run.id, kind: "holdout" }),
                         )
                       }
-                      className="sh-touch-btn h-9 px-3 text-xs"
                     >
                       {busy === "run-holdout" ? "运行中..." : "立即跑外置 Holdout"}
                     </Button>
@@ -824,7 +814,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           }),
                         )
                       }
-                      className="sh-touch-btn h-9 px-3 text-xs"
                     >
                       {busy === "run-milestone" ? "运行中..." : "立即跑里程碑验收"}
                     </Button>
@@ -846,9 +835,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           size="sm"
                           variant="outline"
                           onClick={() => setGateModalOpen(true)}
-                          className="sh-touch-btn h-8 gap-1 px-2.5 text-xs"
                         >
-                          <Icon name="Plus" className="size-3.5" />
+                          <Icon name="Plus" />
                           添加检查命令
                         </Button>
                       </div>
@@ -882,15 +870,16 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     </div>
                                   </div>
                                   <Button
-                                    size="sm"
+                                    size="icon"
                                     variant="ghost"
+                                    aria-label="删除检查命令"
                                     disabled={busy !== null}
                                     onClick={() =>
                                       void handleDeleteProjectGate(kind, g.id)
                                     }
-                                    className="sh-touch-btn h-8 px-2 text-muted-foreground hover:text-destructive"
+                                    className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
                                   >
-                                    <Icon name="Trash2" className="size-3.5" />
+                                    <Icon name="Trash2" />
                                   </Button>
                                 </div>
                               ))
@@ -917,9 +906,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           size="sm"
                           variant="outline"
                           onClick={() => setHoldoutOpen(true)}
-                          className="sh-touch-btn h-8 gap-1 px-2.5 text-xs"
                         >
-                          <Icon name="Plus" className="size-3.5" />
+                          <Icon name="Plus" />
                           新增 Holdout 槽
                         </Button>
                       </div>
@@ -947,8 +935,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               </div>
                             </div>
                             <Button
-                              size="sm"
+                              size="icon"
                               variant="ghost"
+                              aria-label="删除 Holdout 槽"
                               disabled={busy !== null}
                               onClick={() =>
                                 void runAction(`del-ho-${slot.id}`, () =>
@@ -958,9 +947,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                   }),
                                 )
                               }
-                              className="sh-touch-btn h-8 px-2 text-muted-foreground hover:text-destructive"
+                              className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
                             >
-                              <Icon name="Trash2" className="size-3.5" />
+                              <Icon name="Trash2" />
                             </Button>
                           </div>
                         ))
@@ -1037,7 +1026,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     }),
                                   )
                                 }
-                                className="sh-touch-btn h-9 flex-1 sm:flex-none sm:px-4 text-xs"
+                                className="flex-1 sm:flex-none"
                               >
                                 批准修订并解除阻塞
                               </Button>
@@ -1053,7 +1042,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     }),
                                   )
                                 }
-                                className="sh-touch-btn h-9 flex-1 sm:flex-none sm:px-4 text-xs"
+                                className="flex-1 sm:flex-none"
                               >
                                 驳回修订
                               </Button>
@@ -1079,7 +1068,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden">
           {run.status === "paused" || run.status === "blocked" ? (
             <Button
-              size="sm"
               disabled={busy !== null}
               onClick={() =>
                 void runAction("resume", () =>
@@ -1089,14 +1077,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   }),
                 )
               }
-              className="sh-touch-btn h-11 flex-1 text-xs font-medium"
+              className="flex-1"
             >
               {busy === "resume" ? "恢复中..." : "恢复推进"}
             </Button>
           ) : (
             <>
               <Button
-                size="sm"
                 disabled={busy !== null}
                 onClick={() =>
                   void runAction("advance", () =>
@@ -1106,12 +1093,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                     }),
                   )
                 }
-                className="sh-touch-btn h-11 flex-1 text-xs font-medium"
+                className="flex-1"
               >
                 {busy === "advance" ? "推进中..." : "推进阶段"}
               </Button>
               <Button
-                size="sm"
                 variant="outline"
                 disabled={busy !== null}
                 onClick={() =>
@@ -1119,14 +1105,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                     rpc.call("pauseRun", { runId: run.id }),
                   )
                 }
-                className="sh-touch-btn h-11 px-4 text-xs"
               >
                 暂停
               </Button>
             </>
           )}
           <Button
-            size="sm"
             variant="secondary"
             disabled={busy !== null}
             onClick={() =>
@@ -1134,7 +1118,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 rpc.call("runGatesNow", { runId: run.id, kind: "fast" }),
               )
             }
-            className="sh-touch-btn h-11 px-3 text-xs"
           >
             {busy === "run-fast" ? "门禁中..." : "跑门禁"}
           </Button>
@@ -1164,17 +1147,15 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           <>
             <Button
               variant="outline"
-              size="sm"
               onClick={() => setGateModalOpen(false)}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               取消
             </Button>
             <Button
-              size="sm"
               disabled={busy === "add-gate"}
               onClick={() => void handleAddProjectGate()}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               保存命令
             </Button>
@@ -1183,12 +1164,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       >
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label className="text-xs">门禁阶段</Label>
+            <Label>门禁阶段</Label>
             <Select
               value={gateKind}
               onValueChange={(v) => setGateKind(v as "fast" | "milestone")}
             >
-              <SelectTrigger className="h-9 text-xs">
+              <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent data-bb-plugin="spec-harness">
@@ -1198,21 +1179,20 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">名称</Label>
+            <Label>名称</Label>
             <Input
               value={gateName}
               onChange={(e) => setGateName(e.target.value)}
               placeholder="例如: Typecheck / Unit Tests"
-              className="h-9 text-xs"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">Shell 命令</Label>
+            <Label>Shell 命令</Label>
             <Input
               value={gateCommand}
               onChange={(e) => setGateCommand(e.target.value)}
               placeholder="例如: npm run typecheck"
-              className="h-9 font-mono text-xs"
+              className="font-mono"
             />
           </div>
         </div>
@@ -1228,17 +1208,15 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           <>
             <Button
               variant="outline"
-              size="sm"
               onClick={() => setHoldoutOpen(false)}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               取消
             </Button>
             <Button
-              size="sm"
               disabled={busy === "save-holdout"}
               onClick={() => void handleSaveHoldout()}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               保存 Holdout 槽
             </Button>
@@ -1247,38 +1225,36 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       >
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label className="text-xs">场景名称</Label>
+            <Label>场景名称</Label>
             <Input
               value={holdoutName}
               onChange={(e) => setHoldoutName(e.target.value)}
               placeholder="例如: Boundary Contract Smoke"
-              className="h-9 text-xs"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">说明 (可选)</Label>
+            <Label>说明 (可选)</Label>
             <Input
               value={holdoutDesc}
               onChange={(e) => setHoldoutDesc(e.target.value)}
               placeholder="验证目标行为与边界约束"
-              className="h-9 text-xs"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">执行命令</Label>
+            <Label>执行命令</Label>
             <Input
               value={holdoutCmd}
               onChange={(e) => setHoldoutCmd(e.target.value)}
-              className="h-9 font-mono text-xs"
+              className="font-mono"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">外置验收脚本内容 ($HOLDOUT_SCRIPT)</Label>
+            <Label>外置验收脚本内容 ($HOLDOUT_SCRIPT)</Label>
             <Textarea
               value={holdoutScript}
               onChange={(e) => setHoldoutScript(e.target.value)}
               rows={6}
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </div>
         </div>
@@ -1297,14 +1273,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           <>
             <Button
               variant="outline"
-              size="sm"
               onClick={() => setWaiveTargetId(null)}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               取消
             </Button>
             <Button
-              size="sm"
               disabled={!waiveReason.trim() || busy !== null}
               onClick={() => {
                 if (!run || !waiveTargetId) return;
@@ -1317,7 +1291,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   setWaiveTargetId(null);
                 });
               }}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none text-xs"
+              className="flex-1 sm:flex-none"
             >
               确认豁免
             </Button>
@@ -1329,7 +1303,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           onChange={(e) => setWaiveReason(e.target.value)}
           placeholder="例如: 属于遗留兼容约束，已在独立工单排期处理..."
           rows={3}
-          className="text-xs"
         />
       </ResponsiveModal>
     </div>

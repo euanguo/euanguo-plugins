@@ -3,6 +3,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -263,7 +264,7 @@ export function ModelCascadeEditor({
               size="sm"
               variant={active ? "secondary" : "ghost"}
               onClick={() => setStage(st)}
-              className="sh-touch-btn h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+              className="shrink-0 gap-1.5"
             >
               <span>{MODEL_STAGE_LABELS[st]}</span>
               <Badge
@@ -292,7 +293,6 @@ export function ModelCascadeEditor({
               variant="outline"
               disabled={busyId === "reset"}
               onClick={() => void handleResetCooldowns(null)}
-              className="sh-touch-btn h-8 px-2.5 text-xs"
             >
               重置全部冷却 ({activeCooldownCount})
             </Button>
@@ -301,9 +301,8 @@ export function ModelCascadeEditor({
             type="button"
             size="sm"
             onClick={openAddDialog}
-            className="sh-touch-btn h-8 gap-1 px-2.5 text-xs"
           >
-            <Icon name="Plus" className="size-3.5" />
+            <Icon name="Plus" />
             添加候选模型
           </Button>
         </div>
@@ -401,27 +400,27 @@ export function ModelCascadeEditor({
                     </div>
                   </div>
 
-                  {/* Right: touch-friendly reorder & toggle controls */}
+                  {/* Right: BB native compact icon & reorder controls */}
                   <div className="flex shrink-0 flex-wrap items-center gap-1">
                     <Button
                       type="button"
-                      size="sm"
+                      size="icon"
                       variant="outline"
                       disabled={idx === 0 || busyId === cand.id}
                       onClick={() => void handleMove(cand.id, "up")}
                       aria-label={`上移 ${cand.model}`}
-                      className="sh-touch-btn h-8 min-w-8 px-2 text-xs"
+                      className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
                     >
                       ↑
                     </Button>
                     <Button
                       type="button"
-                      size="sm"
+                      size="icon"
                       variant="outline"
                       disabled={idx === activeList.length - 1 || busyId === cand.id}
                       onClick={() => void handleMove(cand.id, "down")}
                       aria-label={`下移 ${cand.model}`}
-                      className="sh-touch-btn h-8 min-w-8 px-2 text-xs"
+                      className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
                     >
                       ↓
                     </Button>
@@ -432,7 +431,6 @@ export function ModelCascadeEditor({
                         variant="ghost"
                         disabled={busyId === cand.id}
                         onClick={() => void handleMove(cand.id, "top")}
-                        className="sh-touch-btn h-8 px-2 text-xs"
                       >
                         置顶
                       </Button>
@@ -444,7 +442,6 @@ export function ModelCascadeEditor({
                         variant="ghost"
                         disabled={busyId === "reset"}
                         onClick={() => void handleResetCooldowns(cooldownRec.key)}
-                        className="sh-touch-btn h-8 px-2 text-xs"
                       >
                         解冻
                       </Button>
@@ -461,14 +458,14 @@ export function ModelCascadeEditor({
                     </div>
                     <Button
                       type="button"
-                      size="sm"
+                      size="icon"
                       variant="ghost"
                       disabled={busyId === cand.id}
                       onClick={() => void handleRemove(cand.id)}
                       aria-label={`移除 ${cand.model}`}
-                      className="sh-touch-btn h-8 min-w-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+                      className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
                     >
-                      <Icon name="Trash2" className="size-3.5" />
+                      <Icon name="Trash2" />
                     </Button>
                   </div>
                 </div>
@@ -489,18 +486,16 @@ export function ModelCascadeEditor({
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => setAddOpen(false)}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none px-3 text-xs"
+              className="flex-1 sm:flex-none"
             >
               取消
             </Button>
             <Button
               type="button"
-              size="sm"
               disabled={busyId === "add"}
               onClick={() => void handleSaveNewCandidate()}
-              className="sh-touch-btn h-9 flex-1 sm:flex-none px-3 text-xs"
+              className="flex-1 sm:flex-none"
             >
               {busyId === "add" ? "保存中..." : "加入队列"}
             </Button>
@@ -539,7 +534,7 @@ export function ModelCascadeEditor({
                     setReasoningLevel(nextReason);
                   }}
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger>
                     <SelectValue placeholder="选择 Provider" />
                   </SelectTrigger>
                   <SelectContent data-bb-plugin="spec-harness">
@@ -556,12 +551,11 @@ export function ModelCascadeEditor({
                 value={providerId}
                 onChange={(e) => setProviderId(e.target.value)}
                 placeholder="例如: pi / antigravity-pro / codex / claude-code"
-                className="h-9 text-xs"
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs">模型 (Model)</Label>
+              <Label>模型 (Model)</Label>
               {selectedProvider && selectedProvider.models.length > 0 ? (
                 <Select
                   value={
@@ -579,7 +573,7 @@ export function ModelCascadeEditor({
                     }
                   }}
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger>
                     <SelectValue placeholder="从实时目录选择模型" />
                   </SelectTrigger>
                   <SelectContent data-bb-plugin="spec-harness">
@@ -595,13 +589,12 @@ export function ModelCascadeEditor({
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
                 placeholder="手动输入或微调模型 ID"
-                className="h-9 text-xs"
               />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label className="text-xs">推理强度 (Reasoning)</Label>
+                <Label>推理强度 (Reasoning)</Label>
                 {selectedModelMeta && selectedModelMeta.reasoningLevels.length > 0 ? (
                   <Select
                     value={reasoningLevel || "__none__"}
@@ -609,7 +602,7 @@ export function ModelCascadeEditor({
                       setReasoningLevel(v === "__none__" ? "" : v)
                     }
                   >
-                    <SelectTrigger className="h-9 text-xs">
+                    <SelectTrigger>
                       <SelectValue placeholder="默认" />
                     </SelectTrigger>
                     <SelectContent data-bb-plugin="spec-harness">
@@ -626,20 +619,19 @@ export function ModelCascadeEditor({
                     value={reasoningLevel}
                     onChange={(e) => setReasoningLevel(e.target.value)}
                     placeholder="可选: low / medium / high / xhigh / max"
-                    className="h-9 text-xs"
                   />
                 )}
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs">权限模式 (自动协商兼容)</Label>
+                <Label>权限模式 (自动协商兼容)</Label>
                 <Select
                   value={permissionMode}
                   onValueChange={(v) =>
                     setPermissionMode(v as PermissionMode | "inherit")
                   }
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent data-bb-plugin="spec-harness">
@@ -653,12 +645,11 @@ export function ModelCascadeEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs">共享额度池标签 (可选 Quota Pool Key)</Label>
+              <Label>共享额度池标签 (可选 Quota Pool Key)</Label>
               <Input
                 value={quotaPoolKey}
                 onChange={(e) => setQuotaPoolKey(e.target.value)}
                 placeholder="例如: pool-claude-a（同池模型 429 时一起冷却，跳过连撞）"
-                className="h-9 text-xs"
               />
             </div>
 

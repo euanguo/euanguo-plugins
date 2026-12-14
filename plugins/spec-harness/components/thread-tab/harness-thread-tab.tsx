@@ -7,6 +7,7 @@ import {
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Progress } from "@bb-ui/progress";
@@ -94,12 +95,13 @@ export function HarnessThreadTab({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button
-            size="sm"
+            size="icon"
             variant="ghost"
+            aria-label="新建交付 Run"
             onClick={() => setNewRunOpen(true)}
-            className="sh-touch-btn h-8 px-2 text-xs"
+            className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
           >
-            <Icon name="Plus" className="size-3.5" />
+            <Icon name="Plus" />
           </Button>
           <Button
             size="sm"
@@ -109,7 +111,6 @@ export function HarnessThreadTab({
                 subPath: run ? run.id : undefined,
               })
             }
-            className="sh-touch-btn h-8 px-2 text-xs"
           >
             工作台
           </Button>
@@ -140,11 +141,7 @@ export function HarnessThreadTab({
                   : "可随时基于 OpenSpec 变更启动受控交付流水线。"}
               </div>
               <div className="pt-1">
-                <Button
-                  size="sm"
-                  onClick={() => setNewRunOpen(true)}
-                  className="sh-touch-btn h-9 px-3 text-xs"
-                >
+                <Button onClick={() => setNewRunOpen(true)}>
                   启动新交付 Run
                 </Button>
               </div>
@@ -189,7 +186,7 @@ export function HarnessThreadTab({
                 </div>
               ) : null}
 
-              {/* Touch-friendly quick controls */}
+              {/* Quick controls */}
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {run.status === "paused" || run.status === "blocked" ? (
                   <Button
@@ -200,7 +197,7 @@ export function HarnessThreadTab({
                         rpc.call("resumeRun", { runId: run.id }),
                       )
                     }
-                    className="sh-touch-btn h-8 flex-1 px-2.5 text-xs"
+                    className="flex-1"
                   >
                     恢复推进
                   </Button>
@@ -214,7 +211,7 @@ export function HarnessThreadTab({
                         rpc.call("pauseRun", { runId: run.id }),
                       )
                     }
-                    className="sh-touch-btn h-8 flex-1 px-2.5 text-xs"
+                    className="flex-1"
                   >
                     暂停
                   </Button>
@@ -233,7 +230,7 @@ export function HarnessThreadTab({
                         }),
                       )
                     }
-                    className="sh-touch-btn h-8 flex-1 px-2.5 text-xs"
+                    className="flex-1"
                   >
                     {busy === "gate" ? "门禁运行中..." : "跑 Fast 门禁"}
                   </Button>
@@ -243,14 +240,14 @@ export function HarnessThreadTab({
 
             {/* Compact tabs for thread right pane */}
             <Tabs defaultValue="findings" className="space-y-2.5">
-              <TabsList className="sh-no-scrollbar flex h-9 w-full justify-start overflow-x-auto">
-                <TabsTrigger value="findings" className="shrink-0 text-xs">
+              <TabsList className="sh-no-scrollbar flex w-full justify-start overflow-x-auto">
+                <TabsTrigger value="findings" className="shrink-0">
                   缺陷 ({openFindings.length})
                 </TabsTrigger>
-                <TabsTrigger value="models" className="shrink-0 text-xs">
+                <TabsTrigger value="models" className="shrink-0">
                   热调模型
                 </TabsTrigger>
-                <TabsTrigger value="amendments" className="shrink-0 text-xs">
+                <TabsTrigger value="amendments" className="shrink-0">
                   修订 ({pendingAmendments.length})
                 </TabsTrigger>
               </TabsList>
@@ -338,7 +335,7 @@ export function HarnessThreadTab({
                                 }),
                               )
                             }
-                            className="sh-touch-btn h-8 flex-1 text-xs"
+                            className="flex-1"
                           >
                             批准修订
                           </Button>
@@ -354,7 +351,7 @@ export function HarnessThreadTab({
                                 }),
                               )
                             }
-                            className="sh-touch-btn h-8 flex-1 text-xs"
+                            className="flex-1"
                           >
                             驳回
                           </Button>

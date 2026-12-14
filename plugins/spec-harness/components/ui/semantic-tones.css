@@ -102,11 +102,3 @@
   max-width: 100%;
   overflow-x: auto;
 }
-
-/* Touch-friendly hit target floor on coarse pointers (mobile/tablet) */
-@media (pointer: coarse) {
-  [data-bb-plugin="spec-harness"] .sh-touch-btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
-}
