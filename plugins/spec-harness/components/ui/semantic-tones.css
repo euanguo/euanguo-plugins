@@ -1,0 +1,112 @@
+/* Theme-aware semantic tokens, mobile ergonomics & portal stacking for bb-plugin-spec-harness */
+
+.sh-badge-success {
+  background-color: light-dark(rgb(21 128 61 / 0.12), rgb(52 211 153 / 0.16));
+  color: light-dark(#15803d, #34d399);
+}
+
+.sh-badge-warning {
+  background-color: light-dark(rgb(180 83 9 / 0.12), rgb(251 191 36 / 0.16));
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.sh-badge-info {
+  background-color: light-dark(rgb(3 105 161 / 0.12), rgb(56 189 248 / 0.16));
+  color: light-dark(#0369a1, #38bdf8);
+}
+
+.sh-badge-danger {
+  background-color: light-dark(rgb(185 28 28 / 0.12), rgb(248 113 113 / 0.16));
+  color: light-dark(#b91c1c, #f87171);
+}
+
+.sh-surface-warning {
+  background-color: light-dark(rgb(254 243 199 / 0.55), rgb(180 83 9 / 0.16));
+  border-color: light-dark(rgb(217 119 6 / 0.35), rgb(251 191 36 / 0.3));
+}
+
+.sh-surface-danger {
+  background-color: light-dark(rgb(254 226 226 / 0.55), rgb(185 28 28 / 0.18));
+  border-color: light-dark(rgb(220 38 38 / 0.35), rgb(248 113 113 / 0.32));
+}
+
+.sh-surface-success {
+  background-color: light-dark(rgb(220 252 231 / 0.55), rgb(21 128 61 / 0.16));
+  border-color: light-dark(rgb(22 163 74 / 0.32), rgb(52 211 153 / 0.3));
+}
+
+.sh-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Own edge padding & scrollport cleanly inside BB sidebar host */
+[data-sidebar="content"]:has([data-sh-sidebar]),
+[data-sidebar="content"]:has([data-sh-scroll]) {
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+  padding: 0 !important;
+}
+
+[data-sidebar="content"]:has([data-sh-sidebar]) *:has([data-sh-sidebar]) {
+  padding: 0 !important;
+  min-height: 0;
+}
+
+/* Unified ScrollArea geometry & slim non-overlapping scrollbar */
+[data-bb-plugin="spec-harness"] [data-radix-scroll-area-viewport] {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+[data-bb-plugin="spec-harness"] [data-radix-scroll-area-viewport]::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+[data-bb-plugin="spec-harness"] [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+/* Radix Popper wrapper stacking fix for scoped BB portals */
+[data-radix-popper-content-wrapper]:has([data-bb-plugin="spec-harness"]) {
+  z-index: 80 !important;
+}
+
+/* Single-row touch-scrollable tab strip on mobile and narrow right panes */
+.sh-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+}
+
+.sh-no-scrollbar > * {
+  scroll-snap-align: start;
+}
+
+.sh-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe code/prose/path containment on 360px-430px mobile viewports */
+.sh-wrap-safe {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sh-wrap-safe pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Touch-friendly hit target floor on coarse pointers (mobile/tablet) */
+@media (pointer: coarse) {
+  [data-bb-plugin="spec-harness"] .sh-touch-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

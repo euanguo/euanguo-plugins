@@ -1,0 +1,196 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { specHarnessRpcContract } from "./lib/contract.ts";
+import {
+  SPEC_HARNESS_MIGRATIONS,
+  createSpecHarnessStore,
+} from "./server/db.ts";
+import { listBlockingFindings } from "./server/findings.ts";
+import { buildManagedThreadInstructions } from "./server/prompts.ts";
+import { createSpecHarnessRuntime } from "./server/runtime.ts";
+import {
+  SPEC_HARNESS_TOOL_NAMES,
+  registerSpecHarnessToolsAndCli,
+} from "./server/tools-and-cli.ts";
+
+export default function register(bb: BbPluginApi): void {
+  const db = bb.storage.database();
+  bb.storage.migrate(db, [...SPEC_HARNESS_MIGRATIONS]);
+
+  const store = createSpecHarnessStore(db);
+  const runtime = createSpecHarnessRuntime({ bb, store });
+
+  registerSpecHarnessToolsAndCli(bb, runtime);
+
+  // Contextual agent injection:
+  // - Always expose the global spec-harness skill and status tool.
+  // - Inject stage-specific operational constraints ONLY on threads managed by Spec Harness.
+  bb.agents.configure((ctx) => {
+    const isManaged = store.isManagedThread(ctx.thread.id);
+    if (!isManaged) {
+      return {
+        tools: ["spec_harness_status"],
+        skills: ["spec-harness"],
+      };
+    }
+
+    const run = store.findRunByActiveThread(ctx.thread.id);
+    if (!run) {
+      return {
+        tools: [...SPEC_HARNESS_TOOL_NAMES],
+        skills: ["spec-harness"],
+      };
+    }
+
+    const waves = store.listWaves(run.id);
+    const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    const openBlockingCount = listBlockingFindings(store.listFindings(run.id)).length;
+    const pendingAmendmentsCount = store
+      .listAmendments(run.id)
+      .filter((a) => a.status === "pending").length;
+
+    return {
+      tools: [...SPEC_HARNESS_TOOL_NAMES],
+      skills: ["spec-harness"],
+      instructions: buildManagedThreadInstructions({
+        run,
+        wave: activeWave,
+        openBlockingCount,
+        pendingAmendmentsCount,
+      }),
+    };
+  });
+
+  // Observe BB thread lifecycle events for deterministic failover & idle progression.
+  bb.events.on("turn.failed", (event) => {
+    void runtime
+      .handleTurnFailed({
+        sourceEvent: "turn.failed",
+        threadId: event.threadId,
+        requestId: event.requestId,
+        attemptNumber: event.attemptNumber,
+        inputAccepted: event.inputAccepted,
+        errorCategory: event.errorInfo?.category ?? null,
+        httpStatusCode: event.errorInfo?.httpStatusCode ?? null,
+        errorMessage: event.errorInfo?.providerCode ?? event.errorInfo?.category ?? null,
+        rateLimitResetAtMs: runtime.extractRateLimitResetMs(event.rateLimits),
+      })
+      .catch(() => {});
+  });
+
+  bb.events.on("thread.failed", (event) => {
+    void runtime
+      .handleTurnFailed({
+        sourceEvent: "thread.failed",
+        threadId: event.thread.id,
+        attemptNumber: 1,
+        inputAccepted: true,
+        errorCategory: "unknown",
+        errorMessage: event.error,
+      })
+      .catch(() => {});
+  });
+
+  bb.events.on("thread.idle", (event) => {
+    void runtime
+      .handleThreadIdle({
+        threadId: event.thread.id,
+        lastAssistantText: event.lastAssistantText,
+      })
+      .catch(() => {});
+  });
+
+  // Register App <-> Server RPC endpoints.
+  bb.rpc.register(specHarnessRpcContract, {
+    async getDashboard() {
+      return runtime.getDashboard();
+    },
+    async getRunDetail(input) {
+      return runtime.getRunDetail(input.runId);
+    },
+    async getThreadSnapshot(input) {
+      return runtime.getThreadSnapshot(input);
+    },
+    async listProjectChanges(input) {
+      return runtime.listProjectChanges(input);
+    },
+    async listProviderCatalog(input) {
+      return runtime.listProviderCatalog(input.hostId);
+    },
+    async startRun(input) {
+      return runtime.startRun(input);
+    },
+    async advanceRun(input) {
+      return runtime.advanceRun(input.runId, input.forceDispatch ?? true);
+    },
+    async pauseRun(input) {
+      return runtime.pauseRun(input.runId, input.reason);
+    },
+    async resumeRun(input) {
+      return runtime.resumeRun(input.runId, input.resetPremiseStrikes ?? true);
+    },
+    async rollbackWave(input) {
+      return runtime.rollbackWave(input);
+    },
+    async approveAmendment(input) {
+      return runtime.decideAmendment({
+        runId: input.runId,
+        amendmentId: input.amendmentId,
+        status: "approved",
+        note: input.note,
+      });
+    },
+    async rejectAmendment(input) {
+      return runtime.decideAmendment({
+        runId: input.runId,
+        amendmentId: input.amendmentId,
+        status: "rejected",
+        note: input.note,
+      });
+    },
+    async waiveFinding(input) {
+      return runtime.waiveFinding(input);
+    },
+    async reopenFinding(input) {
+      return runtime.reopenFinding(input);
+    },
+    async runGatesNow(input) {
+      return runtime.runGatesNow(input);
+    },
+    async updateSettings(input) {
+      return { settings: runtime.updateSettings(input.settings) };
+    },
+    async updateProjectConfig(input) {
+      return { project: runtime.updateProjectConfig(input) };
+    },
+    async reorderModelCascade(input) {
+      return runtime.reorderModelCascade(input);
+    },
+    async upsertModelCandidate(input) {
+      return runtime.upsertModelCandidate(input);
+    },
+    async toggleModelCandidate(input) {
+      return runtime.toggleModelCandidate(input);
+    },
+    async removeModelCandidate(input) {
+      return runtime.removeModelCandidate(input);
+    },
+    async resetModelCooldown(input) {
+      return { cleared: runtime.resetModelCooldown(input.key) };
+    },
+    async saveHoldout(input) {
+      return { slot: await runtime.saveHoldout(input) };
+    },
+    async deleteHoldout(input) {
+      return { ok: await runtime.deleteHoldout(input) };
+    },
+  });
+
+  // Crash/restart recovery sweep without blocking plugin registration.
+  queueMicrotask(() => {
+    void runtime.reconcileOnStartup().catch(() => {});
+  });
+
+  bb.onDispose(() => {
+    runtime.dispose();
+  });
+}

@@ -1,0 +1,1002 @@
+import { randomUUID } from "node:crypto";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  type AmendmentRecord,
+  type AmendmentStatus,
+  type AntiGoodhartReport,
+  type AuditEventRecord,
+  type CheckpointRecord,
+  DEFAULT_GLOBAL_SETTINGS,
+  type FindingRecord,
+  type FindingStatus,
+  type GateRunSummary,
+  type GlobalSettings,
+  type ModelHealthRecord,
+  type ModelStage,
+  type PreflightReport,
+  type ProjectConfig,
+  type RunRecord,
+  type RunStage,
+  type RunStatus,
+  type TreeFingerprint,
+  type WaveRecord,
+  type WaveStatus,
+  globalSettingsSchema,
+  projectConfigSchema,
+} from "../lib/schemas.ts";
+
+export type SqlDatabase = Pick<
+  ReturnType<BbPluginApi["storage"]["database"]>,
+  "prepare"
+>;
+
+export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS sh_settings (
+     id            INTEGER PRIMARY KEY CHECK (id = 1),
+     settings_json TEXT NOT NULL,
+     updated_at    INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS sh_projects (
+     project_key       TEXT PRIMARY KEY,
+     display_name      TEXT NOT NULL,
+     bb_project_id     TEXT,
+     identity_source   TEXT NOT NULL,
+     normalized_remote TEXT,
+     common_dir        TEXT,
+     workspace_path    TEXT,
+     host_id           TEXT,
+     config_json       TEXT NOT NULL,
+     updated_at        INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS sh_runs (
+     id                      TEXT PRIMARY KEY,
+     project_key             TEXT NOT NULL,
+     project_name            TEXT NOT NULL,
+     bb_project_id           TEXT NOT NULL,
+     environment_id          TEXT,
+     environment_path        TEXT NOT NULL,
+     host_id                 TEXT NOT NULL,
+     change_id               TEXT NOT NULL,
+     title                   TEXT NOT NULL,
+     track                   TEXT NOT NULL,
+     stage                   TEXT NOT NULL,
+     status                  TEXT NOT NULL,
+     base_sha                TEXT,
+     current_wave_index      INTEGER NOT NULL DEFAULT 0,
+     active_thread_id        TEXT,
+     active_model_stage      TEXT,
+     active_candidate_id     TEXT,
+     active_provider_id      TEXT,
+     active_model            TEXT,
+     last_worker_provider_id TEXT,
+     last_worker_model       TEXT,
+     review_pre_fp_json      TEXT,
+     review_round            INTEGER NOT NULL DEFAULT 0,
+     premise_strikes         INTEGER NOT NULL DEFAULT 0,
+     last_premise_hash       TEXT,
+     tokens_used             INTEGER NOT NULL DEFAULT 0,
+     preflight_json          TEXT,
+     holdout_gate_json       TEXT,
+     milestone_gate_json     TEXT,
+     commit_sha              TEXT,
+     blocked_reason          TEXT,
+     started_at              INTEGER NOT NULL,
+     updated_at              INTEGER NOT NULL,
+     completed_at            INTEGER
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_runs_project_updated
+     ON sh_runs(project_key, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_runs_active_thread
+     ON sh_runs(active_thread_id)`,
+  `CREATE TABLE IF NOT EXISTS sh_waves (
+     id                  TEXT PRIMARY KEY,
+     run_id              TEXT NOT NULL,
+     seq                 INTEGER NOT NULL,
+     title               TEXT NOT NULL,
+     task_items_json     TEXT NOT NULL,
+     allowed_scope_json  TEXT NOT NULL,
+     exemplars_json      TEXT NOT NULL,
+     negative_cases_json TEXT NOT NULL,
+     status              TEXT NOT NULL,
+     thread_id           TEXT,
+     checkpoint_id       TEXT,
+     fast_gate_json      TEXT,
+     diff_guard_json     TEXT,
+     summary             TEXT,
+     created_at          INTEGER NOT NULL,
+     updated_at          INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_waves_run_seq
+     ON sh_waves(run_id, seq ASC)`,
+  `CREATE TABLE IF NOT EXISTS sh_checkpoints (
+     id             TEXT PRIMARY KEY,
+     run_id         TEXT NOT NULL,
+     wave_id        TEXT,
+     head_sha       TEXT NOT NULL,
+     stash_tree_sha TEXT,
+     branch_name    TEXT,
+     created_at     INTEGER NOT NULL,
+     restored_at    INTEGER
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_checkpoints_run
+     ON sh_checkpoints(run_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS sh_findings (
+     id            TEXT PRIMARY KEY,
+     run_id        TEXT NOT NULL,
+     chain_key     TEXT NOT NULL,
+     severity      TEXT NOT NULL,
+     max_severity  TEXT NOT NULL,
+     dimension     TEXT NOT NULL,
+     file          TEXT,
+     line          INTEGER,
+     title         TEXT NOT NULL,
+     detail        TEXT NOT NULL,
+     fix           TEXT NOT NULL DEFAULT '',
+     status        TEXT NOT NULL,
+     closure_proof TEXT,
+     review_round  INTEGER NOT NULL DEFAULT 0,
+     created_at    INTEGER NOT NULL,
+     updated_at    INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_findings_run
+     ON sh_findings(run_id, status, severity)`,
+  `CREATE TABLE IF NOT EXISTS sh_amendments (
+     id              TEXT PRIMARY KEY,
+     run_id          TEXT NOT NULL,
+     wave_id         TEXT,
+     target_file     TEXT NOT NULL,
+     reason          TEXT NOT NULL,
+     proposed_change TEXT NOT NULL,
+     impact          TEXT NOT NULL DEFAULT '',
+     status          TEXT NOT NULL,
+     decision_note   TEXT,
+     created_at      INTEGER NOT NULL,
+     decided_at      INTEGER
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_amendments_run
+     ON sh_amendments(run_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS sh_model_health (
+     key                  TEXT PRIMARY KEY,
+     host_id              TEXT NOT NULL,
+     provider_id          TEXT NOT NULL,
+     model                TEXT NOT NULL,
+     quota_pool_key       TEXT,
+     consecutive_failures INTEGER NOT NULL DEFAULT 0,
+     cooldown_until       INTEGER,
+     last_error           TEXT,
+     updated_at           INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS sh_events (
+     id           TEXT PRIMARY KEY,
+     run_id       TEXT NOT NULL,
+     kind         TEXT NOT NULL,
+     stage        TEXT,
+     message      TEXT NOT NULL,
+     payload_json TEXT NOT NULL DEFAULT '{}',
+     created_at   INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_events_run_time
+     ON sh_events(run_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS sh_run_threads (
+     thread_id   TEXT PRIMARY KEY,
+     run_id      TEXT NOT NULL,
+     stage       TEXT NOT NULL,
+     provider_id TEXT NOT NULL,
+     model       TEXT NOT NULL,
+     created_at  INTEGER NOT NULL
+   )`,
+];
+
+function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+interface RawRunRow {
+  id: string;
+  project_key: string;
+  project_name: string;
+  bb_project_id: string;
+  environment_id: string | null;
+  environment_path: string;
+  host_id: string;
+  change_id: string;
+  title: string;
+  track: RunRecord["track"];
+  stage: RunStage;
+  status: RunStatus;
+  base_sha: string | null;
+  current_wave_index: number;
+  active_thread_id: string | null;
+  active_model_stage: ModelStage | null;
+  active_candidate_id: string | null;
+  active_provider_id: string | null;
+  active_model: string | null;
+  last_worker_provider_id: string | null;
+  last_worker_model: string | null;
+  review_pre_fp_json: string | null;
+  review_round: number;
+  premise_strikes: number;
+  last_premise_hash: string | null;
+  tokens_used: number;
+  preflight_json: string | null;
+  holdout_gate_json: string | null;
+  milestone_gate_json: string | null;
+  commit_sha: string | null;
+  blocked_reason: string | null;
+  started_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+function mapRunRow(row: RawRunRow): RunRecord {
+  return {
+    id: row.id,
+    projectKey: row.project_key,
+    projectName: row.project_name,
+    bbProjectId: row.bb_project_id,
+    environmentId: row.environment_id,
+    environmentPath: row.environment_path,
+    hostId: row.host_id,
+    changeId: row.change_id,
+    title: row.title,
+    track: row.track,
+    stage: row.stage,
+    status: row.status,
+    baseSha: row.base_sha,
+    currentWaveIndex: row.current_wave_index,
+    activeThreadId: row.active_thread_id,
+    activeModelStage: row.active_model_stage,
+    activeCandidateId: row.active_candidate_id,
+    activeProviderId: row.active_provider_id,
+    activeModel: row.active_model,
+    lastWorkerProviderId: row.last_worker_provider_id,
+    lastWorkerModel: row.last_worker_model,
+    reviewPreFingerprint: safeParseJson<TreeFingerprint | null>(row.review_pre_fp_json, null),
+    reviewRound: row.review_round,
+    premiseStrikes: row.premise_strikes,
+    lastPremiseHash: row.last_premise_hash,
+    tokensUsed: row.tokens_used,
+    preflight: safeParseJson<PreflightReport | null>(row.preflight_json, null),
+    holdoutGate: safeParseJson<GateRunSummary | null>(row.holdout_gate_json, null),
+    milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
+    commitSha: row.commit_sha,
+    blockedReason: row.blocked_reason,
+    startedAt: row.started_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at,
+  };
+}
+
+interface RawWaveRow {
+  id: string;
+  run_id: string;
+  seq: number;
+  title: string;
+  task_items_json: string;
+  allowed_scope_json: string;
+  exemplars_json: string;
+  negative_cases_json: string;
+  status: WaveStatus;
+  thread_id: string | null;
+  checkpoint_id: string | null;
+  fast_gate_json: string | null;
+  diff_guard_json: string | null;
+  summary: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function mapWaveRow(row: RawWaveRow): WaveRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    seq: row.seq,
+    title: row.title,
+    taskItems: safeParseJson<string[]>(row.task_items_json, []),
+    allowedScope: safeParseJson<string[]>(row.allowed_scope_json, []),
+    exemplars: safeParseJson<string[]>(row.exemplars_json, []),
+    negativeCases: safeParseJson<string[]>(row.negative_cases_json, []),
+    status: row.status,
+    threadId: row.thread_id,
+    checkpointId: row.checkpoint_id,
+    fastGate: safeParseJson<GateRunSummary | null>(row.fast_gate_json, null),
+    diffGuard: safeParseJson<AntiGoodhartReport | null>(row.diff_guard_json, null),
+    summary: row.summary,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface RawFindingRow {
+  id: string;
+  run_id: string;
+  chain_key: string;
+  severity: FindingRecord["severity"];
+  max_severity: FindingRecord["maxSeverity"];
+  dimension: FindingRecord["dimension"];
+  file: string | null;
+  line: number | null;
+  title: string;
+  detail: string;
+  fix: string;
+  status: FindingStatus;
+  closure_proof: string | null;
+  review_round: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function mapFindingRow(row: RawFindingRow): FindingRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    chainKey: row.chain_key,
+    severity: row.severity,
+    maxSeverity: row.max_severity,
+    dimension: row.dimension,
+    file: row.file,
+    line: row.line,
+    title: row.title,
+    detail: row.detail,
+    fix: row.fix,
+    status: row.status,
+    closureProof: row.closure_proof,
+    reviewRound: row.review_round,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface RawAmendmentRow {
+  id: string;
+  run_id: string;
+  wave_id: string | null;
+  target_file: string;
+  reason: string;
+  proposed_change: string;
+  impact: string;
+  status: AmendmentStatus;
+  decision_note: string | null;
+  created_at: number;
+  decided_at: number | null;
+}
+
+function mapAmendmentRow(row: RawAmendmentRow): AmendmentRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    waveId: row.wave_id,
+    targetFile: row.target_file,
+    reason: row.reason,
+    proposedChange: row.proposed_change,
+    impact: row.impact,
+    status: row.status,
+    decisionNote: row.decision_note,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+  };
+}
+
+interface RawCheckpointRow {
+  id: string;
+  run_id: string;
+  wave_id: string | null;
+  head_sha: string;
+  stash_tree_sha: string | null;
+  branch_name: string | null;
+  created_at: number;
+  restored_at: number | null;
+}
+
+function mapCheckpointRow(row: RawCheckpointRow): CheckpointRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    waveId: row.wave_id,
+    headSha: row.head_sha,
+    stashTreeSha: row.stash_tree_sha,
+    branchName: row.branch_name,
+    createdAt: row.created_at,
+    restoredAt: row.restored_at,
+  };
+}
+
+interface RawHealthRow {
+  key: string;
+  host_id: string;
+  provider_id: string;
+  model: string;
+  quota_pool_key: string | null;
+  consecutive_failures: number;
+  cooldown_until: number | null;
+  last_error: string | null;
+  updated_at: number;
+}
+
+function mapHealthRow(row: RawHealthRow): ModelHealthRecord {
+  return {
+    key: row.key,
+    hostId: row.host_id,
+    providerId: row.provider_id,
+    model: row.model,
+    quotaPoolKey: row.quota_pool_key,
+    consecutiveFailures: row.consecutive_failures,
+    cooldownUntil: row.cooldown_until,
+    lastError: row.last_error,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface RawEventRow {
+  id: string;
+  run_id: string;
+  kind: string;
+  stage: RunStage | null;
+  message: string;
+  payload_json: string;
+  created_at: number;
+}
+
+function mapEventRow(row: RawEventRow): AuditEventRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    kind: row.kind,
+    stage: row.stage,
+    message: row.message,
+    payload: safeParseJson<Record<string, unknown>>(row.payload_json, {}),
+    createdAt: row.created_at,
+  };
+}
+
+export function createSpecHarnessStore(db: SqlDatabase) {
+  return {
+    getSettings(): GlobalSettings {
+      const row = db
+        .prepare("SELECT settings_json FROM sh_settings WHERE id = 1")
+        .get() as { settings_json: string } | undefined;
+      if (!row) return DEFAULT_GLOBAL_SETTINGS;
+      const parsed = globalSettingsSchema.safeParse(
+        safeParseJson<unknown>(row.settings_json, DEFAULT_GLOBAL_SETTINGS),
+      );
+      return parsed.success ? parsed.data : DEFAULT_GLOBAL_SETTINGS;
+    },
+
+    saveSettings(settings: GlobalSettings): GlobalSettings {
+      const validated = globalSettingsSchema.parse(settings);
+      db.prepare(
+        `INSERT INTO sh_settings (id, settings_json, updated_at)
+         VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           settings_json = excluded.settings_json,
+           updated_at = excluded.updated_at`,
+      ).run(JSON.stringify(validated), Date.now());
+      return validated;
+    },
+
+    upsertProject(config: ProjectConfig): ProjectConfig {
+      const validated = projectConfigSchema.parse(config);
+      db.prepare(
+        `INSERT INTO sh_projects (
+           project_key, display_name, bb_project_id, identity_source,
+           normalized_remote, common_dir, workspace_path, host_id, config_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_key) DO UPDATE SET
+           display_name = excluded.display_name,
+           bb_project_id = COALESCE(excluded.bb_project_id, sh_projects.bb_project_id),
+           identity_source = excluded.identity_source,
+           normalized_remote = COALESCE(excluded.normalized_remote, sh_projects.normalized_remote),
+           common_dir = COALESCE(excluded.common_dir, sh_projects.common_dir),
+           workspace_path = COALESCE(excluded.workspace_path, sh_projects.workspace_path),
+           host_id = COALESCE(excluded.host_id, sh_projects.host_id),
+           config_json = excluded.config_json,
+           updated_at = excluded.updated_at`,
+      ).run(
+        validated.projectKey,
+        validated.displayName,
+        validated.bbProjectId,
+        validated.identitySource,
+        validated.normalizedRemote,
+        validated.commonDir,
+        validated.workspacePath,
+        validated.hostId,
+        JSON.stringify(validated),
+        validated.updatedAt,
+      );
+      return validated;
+    },
+
+    getProject(projectKey: string): ProjectConfig | null {
+      const row = db
+        .prepare("SELECT config_json FROM sh_projects WHERE project_key = ?")
+        .get(projectKey) as { config_json: string } | undefined;
+      if (!row) return null;
+      const parsed = projectConfigSchema.safeParse(safeParseJson<unknown>(row.config_json, null));
+      return parsed.success ? parsed.data : null;
+    },
+
+    findProjectByBbProjectId(bbProjectId: string): ProjectConfig | null {
+      const row = db
+        .prepare(
+          "SELECT config_json FROM sh_projects WHERE bb_project_id = ? ORDER BY updated_at DESC LIMIT 1",
+        )
+        .get(bbProjectId) as { config_json: string } | undefined;
+      if (!row) return null;
+      const parsed = projectConfigSchema.safeParse(safeParseJson<unknown>(row.config_json, null));
+      return parsed.success ? parsed.data : null;
+    },
+
+    listProjects(): ProjectConfig[] {
+      const rows = db
+        .prepare("SELECT config_json FROM sh_projects ORDER BY updated_at DESC")
+        .all() as Array<{ config_json: string }>;
+      const out: ProjectConfig[] = [];
+      for (const row of rows) {
+        const parsed = projectConfigSchema.safeParse(safeParseJson<unknown>(row.config_json, null));
+        if (parsed.success) out.push(parsed.data);
+      }
+      return out;
+    },
+
+    insertRun(run: RunRecord): void {
+      db.prepare(
+        `INSERT INTO sh_runs (
+           id, project_key, project_name, bb_project_id, environment_id, environment_path,
+           host_id, change_id, title, track, stage, status, base_sha, current_wave_index,
+           active_thread_id, active_model_stage, active_candidate_id, active_provider_id,
+           active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
+           review_round, premise_strikes, last_premise_hash, tokens_used, preflight_json,
+           holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
+           started_at, updated_at, completed_at
+         ) VALUES (
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         )`,
+      ).run(
+        run.id,
+        run.projectKey,
+        run.projectName,
+        run.bbProjectId,
+        run.environmentId,
+        run.environmentPath,
+        run.hostId,
+        run.changeId,
+        run.title,
+        run.track,
+        run.stage,
+        run.status,
+        run.baseSha,
+        run.currentWaveIndex,
+        run.activeThreadId,
+        run.activeModelStage,
+        run.activeCandidateId,
+        run.activeProviderId,
+        run.activeModel,
+        run.lastWorkerProviderId,
+        run.lastWorkerModel,
+        run.reviewPreFingerprint ? JSON.stringify(run.reviewPreFingerprint) : null,
+        run.reviewRound,
+        run.premiseStrikes,
+        run.lastPremiseHash,
+        run.tokensUsed,
+        run.preflight ? JSON.stringify(run.preflight) : null,
+        run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
+        run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
+        run.commitSha,
+        run.blockedReason,
+        run.startedAt,
+        run.updatedAt,
+        run.completedAt,
+      );
+    },
+
+    updateRun(run: RunRecord): void {
+      db.prepare(
+        `UPDATE sh_runs SET
+           stage = ?,
+           status = ?,
+           base_sha = ?,
+           current_wave_index = ?,
+           active_thread_id = ?,
+           active_model_stage = ?,
+           active_candidate_id = ?,
+           active_provider_id = ?,
+           active_model = ?,
+           last_worker_provider_id = ?,
+           last_worker_model = ?,
+           review_pre_fp_json = ?,
+           review_round = ?,
+           premise_strikes = ?,
+           last_premise_hash = ?,
+           tokens_used = ?,
+           preflight_json = ?,
+           holdout_gate_json = ?,
+           milestone_gate_json = ?,
+           commit_sha = ?,
+           blocked_reason = ?,
+           updated_at = ?,
+           completed_at = ?
+         WHERE id = ?`,
+      ).run(
+        run.stage,
+        run.status,
+        run.baseSha,
+        run.currentWaveIndex,
+        run.activeThreadId,
+        run.activeModelStage,
+        run.activeCandidateId,
+        run.activeProviderId,
+        run.activeModel,
+        run.lastWorkerProviderId,
+        run.lastWorkerModel,
+        run.reviewPreFingerprint ? JSON.stringify(run.reviewPreFingerprint) : null,
+        run.reviewRound,
+        run.premiseStrikes,
+        run.lastPremiseHash,
+        run.tokensUsed,
+        run.preflight ? JSON.stringify(run.preflight) : null,
+        run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
+        run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
+        run.commitSha,
+        run.blockedReason,
+        run.updatedAt,
+        run.completedAt,
+        run.id,
+      );
+    },
+
+    getRun(runId: string): RunRecord | null {
+      const row = db
+        .prepare("SELECT * FROM sh_runs WHERE id = ?")
+        .get(runId) as RawRunRow | undefined;
+      return row ? mapRunRow(row) : null;
+    },
+
+    listRuns(limit = 50): RunRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_runs ORDER BY updated_at DESC LIMIT ?")
+        .all(limit) as RawRunRow[];
+      return rows.map(mapRunRow);
+    },
+
+    listRunsByProject(projectKey: string, limit = 20): RunRecord[] {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sh_runs WHERE project_key = ? ORDER BY updated_at DESC LIMIT ?",
+        )
+        .all(projectKey, limit) as RawRunRow[];
+      return rows.map(mapRunRow);
+    },
+
+    findRunByActiveThread(threadId: string): RunRecord | null {
+      const direct = db
+        .prepare("SELECT * FROM sh_runs WHERE active_thread_id = ? LIMIT 1")
+        .get(threadId) as RawRunRow | undefined;
+      if (direct) return mapRunRow(direct);
+      const linked = db
+        .prepare(
+          `SELECT r.* FROM sh_runs r
+           INNER JOIN sh_run_threads t ON t.run_id = r.id
+           WHERE t.thread_id = ?
+           ORDER BY r.updated_at DESC
+           LIMIT 1`,
+        )
+        .get(threadId) as RawRunRow | undefined;
+      return linked ? mapRunRow(linked) : null;
+    },
+
+    recordRunThread(input: {
+      readonly threadId: string;
+      readonly runId: string;
+      readonly stage: RunStage;
+      readonly providerId: string;
+      readonly model: string;
+    }): void {
+      db.prepare(
+        `INSERT INTO sh_run_threads (thread_id, run_id, stage, provider_id, model, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           stage = excluded.stage,
+           provider_id = excluded.provider_id,
+           model = excluded.model`,
+      ).run(
+        input.threadId,
+        input.runId,
+        input.stage,
+        input.providerId,
+        input.model,
+        Date.now(),
+      );
+    },
+
+    isManagedThread(threadId: string): boolean {
+      const row = db
+        .prepare("SELECT 1 AS ok FROM sh_run_threads WHERE thread_id = ? LIMIT 1")
+        .get(threadId) as { ok: number } | undefined;
+      return row?.ok === 1;
+    },
+
+    upsertWave(wave: WaveRecord): void {
+      db.prepare(
+        `INSERT INTO sh_waves (
+           id, run_id, seq, title, task_items_json, allowed_scope_json,
+           exemplars_json, negative_cases_json, status, thread_id, checkpoint_id,
+           fast_gate_json, diff_guard_json, summary, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           task_items_json = excluded.task_items_json,
+           allowed_scope_json = excluded.allowed_scope_json,
+           exemplars_json = excluded.exemplars_json,
+           negative_cases_json = excluded.negative_cases_json,
+           status = excluded.status,
+           thread_id = excluded.thread_id,
+           checkpoint_id = excluded.checkpoint_id,
+           fast_gate_json = excluded.fast_gate_json,
+           diff_guard_json = excluded.diff_guard_json,
+           summary = excluded.summary,
+           updated_at = excluded.updated_at`,
+      ).run(
+        wave.id,
+        wave.runId,
+        wave.seq,
+        wave.title,
+        JSON.stringify(wave.taskItems),
+        JSON.stringify(wave.allowedScope),
+        JSON.stringify(wave.exemplars),
+        JSON.stringify(wave.negativeCases),
+        wave.status,
+        wave.threadId,
+        wave.checkpointId,
+        wave.fastGate ? JSON.stringify(wave.fastGate) : null,
+        wave.diffGuard ? JSON.stringify(wave.diffGuard) : null,
+        wave.summary,
+        wave.createdAt,
+        wave.updatedAt,
+      );
+    },
+
+    listWaves(runId: string): WaveRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_waves WHERE run_id = ? ORDER BY seq ASC")
+        .all(runId) as RawWaveRow[];
+      return rows.map(mapWaveRow);
+    },
+
+    insertCheckpoint(cp: CheckpointRecord): void {
+      db.prepare(
+        `INSERT INTO sh_checkpoints (
+           id, run_id, wave_id, head_sha, stash_tree_sha, branch_name, created_at, restored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        cp.id,
+        cp.runId,
+        cp.waveId,
+        cp.headSha,
+        cp.stashTreeSha,
+        cp.branchName,
+        cp.createdAt,
+        cp.restoredAt,
+      );
+    },
+
+    markCheckpointRestored(checkpointId: string, restoredAt: number): void {
+      db.prepare("UPDATE sh_checkpoints SET restored_at = ? WHERE id = ?").run(
+        restoredAt,
+        checkpointId,
+      );
+    },
+
+    getCheckpoint(checkpointId: string): CheckpointRecord | null {
+      const row = db
+        .prepare("SELECT * FROM sh_checkpoints WHERE id = ?")
+        .get(checkpointId) as RawCheckpointRow | undefined;
+      return row ? mapCheckpointRow(row) : null;
+    },
+
+    listCheckpoints(runId: string): CheckpointRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_checkpoints WHERE run_id = ? ORDER BY created_at DESC")
+        .all(runId) as RawCheckpointRow[];
+      return rows.map(mapCheckpointRow);
+    },
+
+    upsertFindings(findings: readonly FindingRecord[]): void {
+      const stmt = db.prepare(
+        `INSERT INTO sh_findings (
+           id, run_id, chain_key, severity, max_severity, dimension, file, line,
+           title, detail, fix, status, closure_proof, review_round, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           severity = excluded.severity,
+           max_severity = excluded.max_severity,
+           dimension = excluded.dimension,
+           file = excluded.file,
+           line = excluded.line,
+           title = excluded.title,
+           detail = excluded.detail,
+           fix = excluded.fix,
+           status = excluded.status,
+           closure_proof = excluded.closure_proof,
+           review_round = excluded.review_round,
+           updated_at = excluded.updated_at`,
+      );
+      for (const f of findings) {
+        stmt.run(
+          f.id,
+          f.runId,
+          f.chainKey,
+          f.severity,
+          f.maxSeverity,
+          f.dimension,
+          f.file,
+          f.line,
+          f.title,
+          f.detail,
+          f.fix,
+          f.status,
+          f.closureProof,
+          f.reviewRound,
+          f.createdAt,
+          f.updatedAt,
+        );
+      }
+    },
+
+    listFindings(runId: string): FindingRecord[] {
+      const rows = db
+        .prepare(
+          `SELECT * FROM sh_findings
+           WHERE run_id = ?
+           ORDER BY
+             CASE status WHEN 'open' THEN 0 WHEN 'fixed' THEN 1 ELSE 2 END,
+             CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END,
+             updated_at DESC`,
+        )
+        .all(runId) as RawFindingRow[];
+      return rows.map(mapFindingRow);
+    },
+
+    insertAmendment(amendment: AmendmentRecord): void {
+      db.prepare(
+        `INSERT INTO sh_amendments (
+           id, run_id, wave_id, target_file, reason, proposed_change, impact,
+           status, decision_note, created_at, decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        amendment.id,
+        amendment.runId,
+        amendment.waveId,
+        amendment.targetFile,
+        amendment.reason,
+        amendment.proposedChange,
+        amendment.impact,
+        amendment.status,
+        amendment.decisionNote,
+        amendment.createdAt,
+        amendment.decidedAt,
+      );
+    },
+
+    updateAmendmentDecision(input: {
+      readonly id: string;
+      readonly status: "approved" | "rejected";
+      readonly decisionNote: string | null;
+      readonly decidedAt: number;
+    }): void {
+      db.prepare(
+        `UPDATE sh_amendments SET status = ?, decision_note = ?, decided_at = ? WHERE id = ?`,
+      ).run(input.status, input.decisionNote, input.decidedAt, input.id);
+    },
+
+    listAmendments(runId: string): AmendmentRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_amendments WHERE run_id = ? ORDER BY created_at DESC")
+        .all(runId) as RawAmendmentRow[];
+      return rows.map(mapAmendmentRow);
+    },
+
+    upsertModelHealth(record: ModelHealthRecord): void {
+      db.prepare(
+        `INSERT INTO sh_model_health (
+           key, host_id, provider_id, model, quota_pool_key,
+           consecutive_failures, cooldown_until, last_error, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           quota_pool_key = COALESCE(excluded.quota_pool_key, sh_model_health.quota_pool_key),
+           consecutive_failures = excluded.consecutive_failures,
+           cooldown_until = excluded.cooldown_until,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      ).run(
+        record.key,
+        record.hostId,
+        record.providerId,
+        record.model,
+        record.quotaPoolKey,
+        record.consecutiveFailures,
+        record.cooldownUntil,
+        record.lastError,
+        record.updatedAt,
+      );
+    },
+
+    getModelHealth(key: string): ModelHealthRecord | null {
+      const row = db
+        .prepare("SELECT * FROM sh_model_health WHERE key = ?")
+        .get(key) as RawHealthRow | undefined;
+      return row ? mapHealthRow(row) : null;
+    },
+
+    listModelHealth(): ModelHealthRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_model_health ORDER BY updated_at DESC")
+        .all() as RawHealthRow[];
+      return rows.map(mapHealthRow);
+    },
+
+    clearModelCooldown(key?: string | null): number {
+      if (key) {
+        const res = db
+          .prepare(
+            "UPDATE sh_model_health SET cooldown_until = NULL, consecutive_failures = 0, updated_at = ? WHERE key = ?",
+          )
+          .run(Date.now(), key);
+        return Number(res.changes ?? 0);
+      }
+      const res = db
+        .prepare(
+          "UPDATE sh_model_health SET cooldown_until = NULL, consecutive_failures = 0, updated_at = ? WHERE cooldown_until IS NOT NULL OR consecutive_failures > 0",
+        )
+        .run(Date.now());
+      return Number(res.changes ?? 0);
+    },
+
+    appendEvent(input: {
+      readonly runId: string;
+      readonly kind: string;
+      readonly stage: RunStage | null;
+      readonly message: string;
+      readonly payload?: Record<string, unknown>;
+      readonly createdAt?: number;
+    }): AuditEventRecord {
+      const record: AuditEventRecord = {
+        id: `evt_${randomUUID().slice(0, 10)}`,
+        runId: input.runId,
+        kind: input.kind,
+        stage: input.stage,
+        message: input.message,
+        payload: input.payload ?? {},
+        createdAt: input.createdAt ?? Date.now(),
+      };
+      db.prepare(
+        `INSERT INTO sh_events (id, run_id, kind, stage, message, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        record.id,
+        record.runId,
+        record.kind,
+        record.stage,
+        record.message,
+        JSON.stringify(record.payload),
+        record.createdAt,
+      );
+      return record;
+    },
+
+    listEvents(runId: string, limit = 100): AuditEventRecord[] {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sh_events WHERE run_id = ? ORDER BY created_at DESC LIMIT ?",
+        )
+        .all(runId, limit) as RawEventRow[];
+      return rows.map(mapEventRow);
+    },
+  };
+}
+
+export type SpecHarnessStore = ReturnType<typeof createSpecHarnessStore>;

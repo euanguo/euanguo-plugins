@@ -1,0 +1,612 @@
+import { z } from "zod";
+
+export const TRACKS = ["lite", "standard", "strict"] as const;
+export const trackSchema = z.enum(TRACKS);
+export type Track = z.infer<typeof trackSchema>;
+
+export const RUN_STAGES = [
+  "spec_review",
+  "preflight",
+  "waves",
+  "fast_gate",
+  "diff_guard",
+  "holdout_gate",
+  "review",
+  "remediation",
+  "simplify",
+  "milestone_gate",
+  "archive_commit",
+  "completed",
+] as const;
+export const runStageSchema = z.enum(RUN_STAGES);
+export type RunStage = z.infer<typeof runStageSchema>;
+
+export const TRACK_STAGES: Record<Track, readonly RunStage[]> = {
+  lite: [
+    "waves",
+    "fast_gate",
+    "diff_guard",
+    "review",
+    "remediation",
+    "archive_commit",
+    "completed",
+  ],
+  standard: [
+    "preflight",
+    "waves",
+    "fast_gate",
+    "diff_guard",
+    "review",
+    "remediation",
+    "milestone_gate",
+    "archive_commit",
+    "completed",
+  ],
+  strict: [
+    "spec_review",
+    "preflight",
+    "waves",
+    "fast_gate",
+    "diff_guard",
+    "holdout_gate",
+    "review",
+    "remediation",
+    "simplify",
+    "milestone_gate",
+    "archive_commit",
+    "completed",
+  ],
+};
+
+export const RUN_STATUSES = [
+  "running",
+  "waiting_agent",
+  "waiting_approval",
+  "paused",
+  "blocked",
+  "completed",
+  "failed",
+] as const;
+export const runStatusSchema = z.enum(RUN_STATUSES);
+export type RunStatus = z.infer<typeof runStatusSchema>;
+
+export const MODEL_STAGES = [
+  "plan",
+  "spec_review",
+  "preflight",
+  "worker",
+  "diff_review",
+  "simplify",
+  "remediation",
+] as const;
+export const modelStageSchema = z.enum(MODEL_STAGES);
+export type ModelStage = z.infer<typeof modelStageSchema>;
+
+export const PERMISSION_MODES = ["accept-edits", "auto", "full"] as const;
+export const permissionModeSchema = z.enum(PERMISSION_MODES);
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
+
+export const modelCandidateSchema = z.object({
+  id: z.string().min(1),
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+  label: z.string().optional(),
+  reasoningLevel: z.string().optional(),
+  serviceTier: z.string().optional(),
+  permissionMode: permissionModeSchema.optional(),
+  enabled: z.boolean().default(true),
+  compactOnSwitch: z.boolean().optional(),
+  maxRetries: z.number().int().min(0).max(5).optional(),
+  cooldownMs: z.number().int().min(1_000).max(86_400_000).optional(),
+  quotaPoolKey: z.string().optional(),
+});
+export type ModelCandidate = z.infer<typeof modelCandidateSchema>;
+
+export const stageModelCascadesSchema = z.object({
+  plan: z.array(modelCandidateSchema).default([]),
+  spec_review: z.array(modelCandidateSchema).default([]),
+  preflight: z.array(modelCandidateSchema).default([]),
+  worker: z.array(modelCandidateSchema).default([]),
+  diff_review: z.array(modelCandidateSchema).default([]),
+  simplify: z.array(modelCandidateSchema).default([]),
+  remediation: z.array(modelCandidateSchema).default([]),
+});
+export type StageModelCascades = z.infer<typeof stageModelCascadesSchema>;
+
+export const modelHealthRecordSchema = z.object({
+  key: z.string(),
+  hostId: z.string(),
+  providerId: z.string(),
+  model: z.string(),
+  quotaPoolKey: z.string().nullable(),
+  consecutiveFailures: z.number().int().nonnegative(),
+  cooldownUntil: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  updatedAt: z.number().int(),
+});
+export type ModelHealthRecord = z.infer<typeof modelHealthRecordSchema>;
+
+export const providerModelCatalogItemSchema = z.object({
+  model: z.string(),
+  displayName: z.string(),
+  description: z.string().default(""),
+  isDefault: z.boolean().default(false),
+  reasoningLevels: z.array(z.string()).default([]),
+  defaultReasoningLevel: z.string().nullable().default(null),
+  serviceTiers: z.array(z.string()).default([]),
+});
+export type ProviderModelCatalogItem = z.infer<typeof providerModelCatalogItemSchema>;
+
+export const providerCatalogEntrySchema = z.object({
+  providerId: z.string(),
+  name: z.string(),
+  available: z.boolean(),
+  permissionModes: z.array(permissionModeSchema),
+  models: z.array(providerModelCatalogItemSchema),
+  error: z.string().nullable().default(null),
+});
+export type ProviderCatalogEntry = z.infer<typeof providerCatalogEntrySchema>;
+
+export const gateCommandSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  command: z.string().min(1),
+  cwdRelative: z.string().optional(),
+  timeoutSec: z.number().int().min(5).max(1800).default(180),
+  required: z.boolean().default(true),
+  enabled: z.boolean().default(true),
+});
+export type GateCommand = z.infer<typeof gateCommandSchema>;
+
+export const gateCommandResultSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  command: z.string(),
+  passed: z.boolean(),
+  required: z.boolean(),
+  exitCode: z.number().int(),
+  durationMs: z.number().int().nonnegative(),
+  timedOut: z.boolean().default(false),
+  outputTail: z.string(),
+});
+export type GateCommandResult = z.infer<typeof gateCommandResultSchema>;
+
+export const treeFingerprintSchema = z.object({
+  isGit: z.boolean(),
+  branch: z.string().nullable(),
+  headSha: z.string().nullable(),
+  dirtyCount: z.number().int().nonnegative(),
+  statusHash: z.string(),
+  diffHash: z.string(),
+  combinedHash: z.string(),
+});
+export type TreeFingerprint = z.infer<typeof treeFingerprintSchema>;
+
+export const gateRunSummarySchema = z.object({
+  kind: z.enum(["fast", "milestone", "holdout"]),
+  passed: z.boolean(),
+  treeTampered: z.boolean().default(false),
+  beforeFingerprint: treeFingerprintSchema.nullable().default(null),
+  afterFingerprint: treeFingerprintSchema.nullable().default(null),
+  results: z.array(gateCommandResultSchema),
+  ranAt: z.number().int(),
+});
+export type GateRunSummary = z.infer<typeof gateRunSummarySchema>;
+
+export const ANTI_GOODHART_RULE_IDS = [
+  "test-skip-added",
+  "test-file-deleted",
+  "assertion-drop",
+  "threshold-downgrade",
+  "protected-path",
+  "out-of-scope",
+] as const;
+export const antiGoodhartRuleIdSchema = z.enum(ANTI_GOODHART_RULE_IDS);
+export type AntiGoodhartRuleId = z.infer<typeof antiGoodhartRuleIdSchema>;
+
+export const antiGoodhartCustomRuleSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  pattern: z.string().min(1),
+  flags: z.string().default("i"),
+  fileGlob: z.string().optional(),
+  severity: z.enum(["error", "warn"]).default("error"),
+  message: z.string().min(1),
+  enabled: z.boolean().default(true),
+});
+export type AntiGoodhartCustomRule = z.infer<typeof antiGoodhartCustomRuleSchema>;
+
+export const antiGoodhartConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  disabledBuiltins: z.array(antiGoodhartRuleIdSchema).default([]),
+  protectedGlobs: z.array(z.string()).default([]),
+  maxDisableCommentDelta: z.number().int().min(0).max(50).default(2),
+  customRules: z.array(antiGoodhartCustomRuleSchema).default([]),
+});
+export type AntiGoodhartConfig = z.infer<typeof antiGoodhartConfigSchema>;
+
+export const antiGoodhartViolationSchema = z.object({
+  ruleId: z.string(),
+  severity: z.enum(["error", "warn"]),
+  file: z.string(),
+  line: z.number().int().positive().nullable().default(null),
+  message: z.string(),
+  excerpt: z.string().default(""),
+});
+export type AntiGoodhartViolation = z.infer<typeof antiGoodhartViolationSchema>;
+
+export const antiGoodhartReportSchema = z.object({
+  passed: z.boolean(),
+  scannedFiles: z.number().int().nonnegative(),
+  violations: z.array(antiGoodhartViolationSchema),
+  ranAt: z.number().int(),
+});
+export type AntiGoodhartReport = z.infer<typeof antiGoodhartReportSchema>;
+
+export const holdoutSlotSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().default(""),
+  command: z.string().min(1),
+  scriptContent: z.string().default(""),
+  timeoutSec: z.number().int().min(5).max(1800).default(180),
+  enabled: z.boolean().default(true),
+  updatedAt: z.number().int(),
+});
+export type HoldoutSlot = z.infer<typeof holdoutSlotSchema>;
+
+export const budgetConfigSchema = z.object({
+  maxTokens: z.number().int().min(10_000).max(100_000_000).default(1_500_000),
+  maxDurationMin: z.number().int().min(5).max(1_440).default(120),
+  maxReviewRounds: z.number().int().min(1).max(20).default(4),
+  maxPremiseStrikes: z.number().int().min(1).max(10).default(2),
+});
+export type BudgetConfig = z.infer<typeof budgetConfigSchema>;
+
+export const failoverPolicySchema = z.object({
+  defaultMaxRetries: z.number().int().min(0).max(5).default(1),
+  defaultCooldownMs: z.number().int().min(5_000).max(86_400_000).default(300_000),
+  compactOnSameProviderSwitch: z.boolean().default(false),
+  pauseOnMidTurnDirtyFailover: z.boolean().default(false),
+  heterogeneousReview: z.boolean().default(true),
+  handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).default(8_000),
+});
+export type FailoverPolicy = z.infer<typeof failoverPolicySchema>;
+
+export const globalSettingsSchema = z.object({
+  defaultTrack: trackSchema.default("standard"),
+  autoDispatch: z.boolean().default(true),
+  autoAdvanceOnIdle: z.boolean().default(true),
+  autoCommitOnArchive: z.boolean().default(true),
+  cascades: stageModelCascadesSchema.default({
+    plan: [],
+    spec_review: [],
+    preflight: [],
+    worker: [],
+    diff_review: [],
+    simplify: [],
+    remediation: [],
+  }),
+  budget: budgetConfigSchema.default({
+    maxTokens: 1_500_000,
+    maxDurationMin: 120,
+    maxReviewRounds: 4,
+    maxPremiseStrikes: 2,
+  }),
+  failover: failoverPolicySchema.default({
+    defaultMaxRetries: 1,
+    defaultCooldownMs: 300_000,
+    compactOnSameProviderSwitch: false,
+    pauseOnMidTurnDirtyFailover: false,
+    heterogeneousReview: true,
+    handoffTranscriptMaxChars: 8_000,
+  }),
+  antiGoodhart: antiGoodhartConfigSchema.default({
+    enabled: true,
+    disabledBuiltins: [],
+    protectedGlobs: [],
+    maxDisableCommentDelta: 2,
+    customRules: [],
+  }),
+});
+export type GlobalSettings = z.infer<typeof globalSettingsSchema>;
+
+export const projectConfigSchema = z.object({
+  projectKey: z.string().min(1),
+  displayName: z.string().min(1),
+  bbProjectId: z.string().nullable().default(null),
+  identitySource: z.string().default("explicit-directory"),
+  normalizedRemote: z.string().nullable().default(null),
+  commonDir: z.string().nullable().default(null),
+  workspacePath: z.string().nullable().default(null),
+  hostId: z.string().nullable().default(null),
+  defaultTrack: trackSchema.nullable().default(null),
+  openspecRoot: z.string().nullable().default(null),
+  fastGates: z.array(gateCommandSchema).default([]),
+  milestoneGates: z.array(gateCommandSchema).default([]),
+  antiGoodhartOverride: antiGoodhartConfigSchema.nullable().default(null),
+  cascadeOverrides: z
+    .partialRecord(modelStageSchema, z.array(modelCandidateSchema))
+    .default({}),
+  updatedAt: z.number().int(),
+});
+export type ProjectConfig = z.infer<typeof projectConfigSchema>;
+
+export const findingSeveritySchema = z.enum(["P0", "P1", "P2"]);
+export type FindingSeverity = z.infer<typeof findingSeveritySchema>;
+
+export const findingDimensionSchema = z.enum([
+  "spec",
+  "code",
+  "convergence",
+  "security",
+  "goodhart",
+]);
+export type FindingDimension = z.infer<typeof findingDimensionSchema>;
+
+export const findingStatusSchema = z.enum(["open", "fixed", "waived"]);
+export type FindingStatus = z.infer<typeof findingStatusSchema>;
+
+export const findingRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  chainKey: z.string(),
+  severity: findingSeveritySchema,
+  maxSeverity: findingSeveritySchema,
+  dimension: findingDimensionSchema,
+  file: z.string().nullable(),
+  line: z.number().int().positive().nullable(),
+  title: z.string(),
+  detail: z.string(),
+  fix: z.string().default(""),
+  status: findingStatusSchema,
+  closureProof: z.string().nullable(),
+  reviewRound: z.number().int().nonnegative(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type FindingRecord = z.infer<typeof findingRecordSchema>;
+
+export const amendmentStatusSchema = z.enum(["pending", "approved", "rejected"]);
+export type AmendmentStatus = z.infer<typeof amendmentStatusSchema>;
+
+export const amendmentRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  waveId: z.string().nullable(),
+  targetFile: z.string(),
+  reason: z.string(),
+  proposedChange: z.string(),
+  impact: z.string().default(""),
+  status: amendmentStatusSchema,
+  decisionNote: z.string().nullable(),
+  createdAt: z.number().int(),
+  decidedAt: z.number().int().nullable(),
+});
+export type AmendmentRecord = z.infer<typeof amendmentRecordSchema>;
+
+export const checkpointRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  waveId: z.string().nullable(),
+  headSha: z.string(),
+  stashTreeSha: z.string().nullable(),
+  branchName: z.string().nullable(),
+  createdAt: z.number().int(),
+  restoredAt: z.number().int().nullable(),
+});
+export type CheckpointRecord = z.infer<typeof checkpointRecordSchema>;
+
+export const waveStatusSchema = z.enum([
+  "pending",
+  "running",
+  "passed",
+  "failed",
+  "rolled_back",
+]);
+export type WaveStatus = z.infer<typeof waveStatusSchema>;
+
+export const waveRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  seq: z.number().int().positive(),
+  title: z.string(),
+  taskItems: z.array(z.string()).default([]),
+  allowedScope: z.array(z.string()).default([]),
+  exemplars: z.array(z.string()).default([]),
+  negativeCases: z.array(z.string()).default([]),
+  status: waveStatusSchema,
+  threadId: z.string().nullable(),
+  checkpointId: z.string().nullable(),
+  fastGate: gateRunSummarySchema.nullable().default(null),
+  diffGuard: antiGoodhartReportSchema.nullable().default(null),
+  summary: z.string().nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type WaveRecord = z.infer<typeof waveRecordSchema>;
+
+export const auditEventRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  kind: z.string(),
+  stage: runStageSchema.nullable(),
+  message: z.string(),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  createdAt: z.number().int(),
+});
+export type AuditEventRecord = z.infer<typeof auditEventRecordSchema>;
+
+export const preflightReportSchema = z.object({
+  summary: z.string(),
+  exemplars: z.array(z.string()).default([]),
+  callers: z.array(z.string()).default([]),
+  risks: z.array(z.string()).default([]),
+  negativeCases: z.array(z.string()).default([]),
+  recordedAt: z.number().int(),
+});
+export type PreflightReport = z.infer<typeof preflightReportSchema>;
+
+export const runRecordSchema = z.object({
+  id: z.string(),
+  projectKey: z.string(),
+  projectName: z.string(),
+  bbProjectId: z.string(),
+  environmentId: z.string().nullable(),
+  environmentPath: z.string(),
+  hostId: z.string(),
+  changeId: z.string(),
+  title: z.string(),
+  track: trackSchema,
+  stage: runStageSchema,
+  status: runStatusSchema,
+  baseSha: z.string().nullable(),
+  currentWaveIndex: z.number().int().nonnegative(),
+  activeThreadId: z.string().nullable(),
+  activeModelStage: modelStageSchema.nullable(),
+  activeCandidateId: z.string().nullable(),
+  activeProviderId: z.string().nullable(),
+  activeModel: z.string().nullable(),
+  lastWorkerProviderId: z.string().nullable(),
+  lastWorkerModel: z.string().nullable(),
+  reviewPreFingerprint: treeFingerprintSchema.nullable().default(null),
+  reviewRound: z.number().int().nonnegative(),
+  premiseStrikes: z.number().int().nonnegative(),
+  lastPremiseHash: z.string().nullable(),
+  tokensUsed: z.number().int().nonnegative(),
+  preflight: preflightReportSchema.nullable().default(null),
+  holdoutGate: gateRunSummarySchema.nullable().default(null),
+  milestoneGate: gateRunSummarySchema.nullable().default(null),
+  commitSha: z.string().nullable().default(null),
+  blockedReason: z.string().nullable().default(null),
+  startedAt: z.number().int(),
+  updatedAt: z.number().int(),
+  completedAt: z.number().int().nullable().default(null),
+});
+export type RunRecord = z.infer<typeof runRecordSchema>;
+
+export const runSummarySchema = z.object({
+  run: runRecordSchema,
+  openBlockingFindings: z.number().int().nonnegative(),
+  openTotalFindings: z.number().int().nonnegative(),
+  pendingAmendments: z.number().int().nonnegative(),
+  wavesCompleted: z.number().int().nonnegative(),
+  wavesTotal: z.number().int().nonnegative(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+
+export const openspecChangeInfoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  path: z.string(),
+  source: z.enum(["local", "store"]),
+  hasProposal: z.boolean(),
+  hasDesign: z.boolean(),
+  hasSpecs: z.boolean(),
+  hasTasks: z.boolean(),
+  tasksTotal: z.number().int().nonnegative(),
+  tasksCompleted: z.number().int().nonnegative(),
+  taskItems: z.array(z.string()).default([]),
+});
+export type OpenSpecChangeInfo = z.infer<typeof openspecChangeInfoSchema>;
+
+export const gateProgressPayloadSchema = z.object({
+  runId: z.string(),
+  kind: z.enum(["fast", "milestone", "holdout"]),
+  gateId: z.string(),
+  gateName: z.string(),
+  phase: z.enum(["starting", "finished"]),
+  passed: z.boolean().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+});
+export type GateProgressPayload = z.infer<typeof gateProgressPayloadSchema>;
+
+export const runDetailSchema = z.object({
+  run: runRecordSchema,
+  project: projectConfigSchema,
+  waves: z.array(waveRecordSchema),
+  checkpoints: z.array(checkpointRecordSchema),
+  findings: z.array(findingRecordSchema),
+  amendments: z.array(amendmentRecordSchema),
+  events: z.array(auditEventRecordSchema),
+  holdouts: z.array(holdoutSlotSchema),
+  modelHealth: z.array(modelHealthRecordSchema),
+  effectiveCascades: stageModelCascadesSchema,
+});
+export type RunDetail = z.infer<typeof runDetailSchema>;
+
+export const dashboardDataSchema = z.object({
+  settings: globalSettingsSchema,
+  projects: z.array(projectConfigSchema),
+  runs: z.array(runSummarySchema),
+  modelHealth: z.array(modelHealthRecordSchema),
+  totalNeedsAttention: z.number().int().nonnegative(),
+});
+export type DashboardData = z.infer<typeof dashboardDataSchema>;
+
+export const threadHarnessSnapshotSchema = z.object({
+  threadId: z.string(),
+  projectKey: z.string().nullable(),
+  project: projectConfigSchema.nullable(),
+  activeRun: runDetailSchema.nullable(),
+  isManagedThread: z.boolean(),
+  openspecChanges: z.array(openspecChangeInfoSchema).default([]),
+});
+export type ThreadHarnessSnapshot = z.infer<typeof threadHarnessSnapshotSchema>;
+
+export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
+  maxTokens: 1_500_000,
+  maxDurationMin: 120,
+  maxReviewRounds: 4,
+  maxPremiseStrikes: 2,
+};
+
+export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
+  defaultMaxRetries: 1,
+  defaultCooldownMs: 300_000,
+  compactOnSameProviderSwitch: false,
+  pauseOnMidTurnDirtyFailover: false,
+  heterogeneousReview: true,
+  handoffTranscriptMaxChars: 8_000,
+};
+
+export const DEFAULT_ANTI_GOODHART_CONFIG: AntiGoodhartConfig = {
+  enabled: true,
+  disabledBuiltins: [],
+  protectedGlobs: [],
+  maxDisableCommentDelta: 2,
+  customRules: [],
+};
+
+export const DEFAULT_STAGE_MODEL_CASCADES: StageModelCascades = {
+  plan: [],
+  spec_review: [],
+  preflight: [],
+  worker: [],
+  diff_review: [],
+  simplify: [],
+  remediation: [],
+};
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  defaultTrack: "standard",
+  autoDispatch: true,
+  autoAdvanceOnIdle: true,
+  autoCommitOnArchive: true,
+  cascades: DEFAULT_STAGE_MODEL_CASCADES,
+  budget: DEFAULT_BUDGET_CONFIG,
+  failover: DEFAULT_FAILOVER_POLICY,
+  antiGoodhart: DEFAULT_ANTI_GOODHART_CONFIG,
+};
+
+export function createEmptyCascades(): StageModelCascades {
+  return {
+    plan: [],
+    spec_review: [],
+    preflight: [],
+    worker: [],
+    diff_review: [],
+    simplify: [],
+    remediation: [],
+  };
+}

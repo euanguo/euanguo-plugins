@@ -1,0 +1,230 @@
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  type FindingDimension,
+  type FindingRecord,
+  type FindingSeverity,
+  findingDimensionSchema,
+  findingSeveritySchema,
+} from "../lib/schemas.ts";
+
+const SEVERITY_RANK: Record<FindingSeverity, number> = {
+  P0: 3,
+  P1: 2,
+  P2: 1,
+};
+
+export function strongerSeverity(a: FindingSeverity, b: FindingSeverity): FindingSeverity {
+  return SEVERITY_RANK[a] >= SEVERITY_RANK[b] ? a : b;
+}
+
+export function isBlockingSeverity(severity: FindingSeverity): boolean {
+  return severity === "P0" || severity === "P1";
+}
+
+export function listBlockingFindings(findings: readonly FindingRecord[]): FindingRecord[] {
+  return findings.filter((f) => f.status === "open" && isBlockingSeverity(f.severity));
+}
+
+export function hasBlockingFindings(findings: readonly FindingRecord[]): boolean {
+  return listBlockingFindings(findings).length > 0;
+}
+
+export function normalizeChainKey(input: {
+  readonly chainKey?: string | null;
+  readonly dimension: FindingDimension;
+  readonly file?: string | null;
+  readonly title: string;
+}): string {
+  const explicit = input.chainKey?.trim();
+  if (explicit) {
+    return explicit.toLowerCase().replace(/\s+/g, "-").slice(0, 96);
+  }
+  const normalizedFile = (input.file ?? "global").trim().toLowerCase().replace(/\\/g, "/");
+  const normalizedTitle = input.title
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, " ")
+    .trim();
+  const digest = createHash("sha256")
+    .update(`${input.dimension}::${normalizedFile}::${normalizedTitle}`)
+    .digest("hex")
+    .slice(0, 12);
+  return `${input.dimension}:${normalizedFile}:${digest}`;
+}
+
+export const incomingFindingSchema = z.object({
+  chainKey: z.string().optional(),
+  severity: findingSeveritySchema,
+  dimension: findingDimensionSchema.default("code"),
+  file: z.string().nullable().optional(),
+  line: z.number().int().positive().nullable().optional(),
+  title: z.string().min(1),
+  detail: z.string().min(1),
+  fix: z.string().default(""),
+});
+export type IncomingFinding = z.infer<typeof incomingFindingSchema>;
+
+export const findingClosureSchema = z.object({
+  findingId: z.string().min(1),
+  proof: z.string().min(8),
+});
+export type FindingClosure = z.infer<typeof findingClosureSchema>;
+
+export const structuredReviewVerdictSchema = z.object({
+  verdict: z.enum(["pass", "fail"]),
+  summary: z.string().default(""),
+  findings: z.array(incomingFindingSchema).default([]),
+  closures: z.array(findingClosureSchema).default([]),
+});
+export type StructuredReviewVerdict = z.infer<typeof structuredReviewVerdictSchema>;
+
+export interface ApplyVerdictResult {
+  readonly upserts: FindingRecord[];
+  readonly rejectedClosures: Array<{ readonly findingId: string; readonly reason: string }>;
+  readonly openBlockingCount: number;
+  readonly effectivePassed: boolean;
+}
+
+/**
+ * Applies a structured review verdict against the existing findings ledger.
+ *
+ * Hard Fail-Closed invariants:
+ * 1. Silence NEVER closes an existing open finding.
+ * 2. Closing a finding requires an explicit findingId + substantive proof (>= 8 chars).
+ * 3. Re-raised or reopened findings on the same chainKey inherit strongerSeverity(maxSeverity, incoming).
+ * 4. effectivePassed is true ONLY if verdict === "pass" AND zero open P0/P1 findings remain.
+ */
+export function applyReviewVerdict(params: {
+  readonly runId: string;
+  readonly reviewRound: number;
+  readonly existing: readonly FindingRecord[];
+  readonly verdict: StructuredReviewVerdict;
+  readonly now: number;
+}): ApplyVerdictResult {
+  const { runId, reviewRound, existing, verdict, now } = params;
+  const byId = new Map<string, FindingRecord>(existing.map((f) => [f.id, { ...f }]));
+  const byChain = new Map<string, FindingRecord>();
+  for (const item of byId.values()) {
+    byChain.set(item.chainKey, item);
+  }
+
+  const touchedIds = new Set<string>();
+  const rejectedClosures: Array<{ readonly findingId: string; readonly reason: string }> = [];
+
+  for (const closure of verdict.closures) {
+    const record = byId.get(closure.findingId);
+    if (!record) {
+      rejectedClosures.push({
+        findingId: closure.findingId,
+        reason: "Unknown findingId.",
+      });
+      continue;
+    }
+    const cleanProof = closure.proof.trim();
+    if (cleanProof.length < 8) {
+      rejectedClosures.push({
+        findingId: closure.findingId,
+        reason: "Closure proof is too short to substantiate fix.",
+      });
+      continue;
+    }
+    if (record.status === "open") {
+      record.status = "fixed";
+      record.closureProof = cleanProof;
+      record.updatedAt = now;
+      touchedIds.add(record.id);
+    }
+  }
+
+  for (const incoming of verdict.findings) {
+    const chainKey = normalizeChainKey({
+      chainKey: incoming.chainKey,
+      dimension: incoming.dimension,
+      file: incoming.file ?? null,
+      title: incoming.title,
+    });
+    const prev = byChain.get(chainKey);
+    if (prev) {
+      const nextMax = strongerSeverity(prev.maxSeverity, incoming.severity);
+      prev.severity = nextMax;
+      prev.maxSeverity = nextMax;
+      prev.dimension = incoming.dimension;
+      prev.file = incoming.file ?? prev.file;
+      prev.line = incoming.line ?? prev.line;
+      prev.title = incoming.title;
+      prev.detail = incoming.detail;
+      prev.fix = incoming.fix || prev.fix;
+      if (prev.status !== "waived") {
+        prev.status = "open";
+        prev.closureProof = null;
+      }
+      prev.reviewRound = reviewRound;
+      prev.updatedAt = now;
+      touchedIds.add(prev.id);
+    } else {
+      const id = `fnd_${randomUUID().slice(0, 8)}`;
+      const created: FindingRecord = {
+        id,
+        runId,
+        chainKey,
+        severity: incoming.severity,
+        maxSeverity: incoming.severity,
+        dimension: incoming.dimension,
+        file: incoming.file ?? null,
+        line: incoming.line ?? null,
+        title: incoming.title,
+        detail: incoming.detail,
+        fix: incoming.fix,
+        status: "open",
+        closureProof: null,
+        reviewRound,
+        createdAt: now,
+        updatedAt: now,
+      };
+      byId.set(id, created);
+      byChain.set(chainKey, created);
+      touchedIds.add(id);
+    }
+  }
+
+  const allRecords = Array.from(byId.values());
+  const openBlockingCount = listBlockingFindings(allRecords).length;
+  const upserts = allRecords.filter((r) => touchedIds.has(r.id));
+
+  return {
+    upserts,
+    rejectedClosures,
+    openBlockingCount,
+    effectivePassed: verdict.verdict === "pass" && openBlockingCount === 0,
+  };
+}
+
+/**
+ * Fallback parser for assistant text when an agent prints a structured JSON verdict block
+ * instead of invoking spec_harness_submit_review. Fail-Closed: returns null on any ambiguity.
+ */
+export function parseReviewVerdictText(text: string | null | undefined): StructuredReviewVerdict | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const candidates: string[] = [];
+  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null = fencedRegex.exec(trimmed);
+  while (match !== null) {
+    if (match[1]?.trim()) candidates.push(match[1].trim());
+    match = fencedRegex.exec(trimmed);
+  }
+  candidates.push(trimmed);
+
+  for (const raw of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const checked = structuredReviewVerdictSchema.safeParse(parsed);
+      if (checked.success) return checked.data;
+    } catch {
+      // Try next block
+    }
+  }
+  return null;
+}

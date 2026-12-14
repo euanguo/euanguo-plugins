@@ -1,0 +1,299 @@
+import type {
+  ModelCandidate,
+  ModelHealthRecord,
+  ModelStage,
+  PermissionMode,
+  ProjectConfig,
+  ProviderCatalogEntry,
+  StageModelCascades,
+} from "../lib/schemas.ts";
+
+export function makeModelHealthKey(
+  hostId: string,
+  providerId: string,
+  model: string,
+): string {
+  return `${hostId}::${providerId}::${model}`;
+}
+
+export function makeModelSignature(providerId: string, model: string): string {
+  return `${providerId}::${model}`;
+}
+
+export function resolveEffectiveCascades(
+  globalCascades: StageModelCascades,
+  project: Pick<ProjectConfig, "cascadeOverrides"> | null | undefined,
+): StageModelCascades {
+  if (!project) return globalCascades;
+  return {
+    plan: project.cascadeOverrides.plan?.length ? project.cascadeOverrides.plan : globalCascades.plan,
+    spec_review: project.cascadeOverrides.spec_review?.length
+      ? project.cascadeOverrides.spec_review
+      : globalCascades.spec_review,
+    preflight: project.cascadeOverrides.preflight?.length
+      ? project.cascadeOverrides.preflight
+      : globalCascades.preflight,
+    worker: project.cascadeOverrides.worker?.length
+      ? project.cascadeOverrides.worker
+      : globalCascades.worker,
+    diff_review: project.cascadeOverrides.diff_review?.length
+      ? project.cascadeOverrides.diff_review
+      : globalCascades.diff_review,
+    simplify: project.cascadeOverrides.simplify?.length
+      ? project.cascadeOverrides.simplify
+      : globalCascades.simplify,
+    remediation: project.cascadeOverrides.remediation?.length
+      ? project.cascadeOverrides.remediation
+      : globalCascades.remediation,
+  };
+}
+
+export function reorderCandidates(
+  candidates: readonly ModelCandidate[],
+  orderedIds: readonly string[],
+): ModelCandidate[] {
+  const byId = new Map(candidates.map((c) => [c.id, c]));
+  const result: ModelCandidate[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    const found = byId.get(id);
+    if (found && !seen.has(id)) {
+      result.push(found);
+      seen.add(id);
+    }
+  }
+  for (const item of candidates) {
+    if (!seen.has(item.id)) {
+      result.push(item);
+      seen.add(item.id);
+    }
+  }
+  return result;
+}
+
+export function moveCandidate(
+  candidates: readonly ModelCandidate[],
+  candidateId: string,
+  direction: "up" | "down" | "top",
+): ModelCandidate[] {
+  const list = [...candidates];
+  const idx = list.findIndex((c) => c.id === candidateId);
+  if (idx < 0) return list;
+  if (direction === "top") {
+    const [picked] = list.splice(idx, 1);
+    if (picked) list.unshift(picked);
+    return list;
+  }
+  const target = direction === "up" ? idx - 1 : idx + 1;
+  if (target < 0 || target >= list.length) return list;
+  const current = list[idx];
+  const swap = list[target];
+  if (current && swap) {
+    list[idx] = swap;
+    list[target] = current;
+  }
+  return list;
+}
+
+export function resolveEffectivePermissionMode(
+  requested: PermissionMode | undefined,
+  provider: Pick<ProviderCatalogEntry, "permissionModes"> | null | undefined,
+): PermissionMode | undefined {
+  const supported = provider?.permissionModes ?? [];
+  if (supported.length === 0) return requested;
+  if (requested && supported.includes(requested)) return requested;
+  // Negotiate safely against real host provider capabilities (e.g. pi only supports "full").
+  for (const preferred of ["auto", "accept-edits", "full"] as const) {
+    if (supported.includes(preferred)) return preferred;
+  }
+  return supported[0];
+}
+
+export function isCandidateInCooldown(params: {
+  readonly candidate: ModelCandidate;
+  readonly hostId: string;
+  readonly healthRecords: readonly ModelHealthRecord[];
+  readonly now: number;
+}): { readonly inCooldown: boolean; readonly cooldownUntil: number | null; readonly reason: string | null } {
+  const { candidate, hostId, healthRecords, now } = params;
+  const directKey = makeModelHealthKey(hostId, candidate.providerId, candidate.model);
+
+  for (const record of healthRecords) {
+    if (!record.cooldownUntil || record.cooldownUntil <= now) continue;
+    if (record.key === directKey) {
+      return {
+        inCooldown: true,
+        cooldownUntil: record.cooldownUntil,
+        reason: record.lastError ?? "Model is in cooldown",
+      };
+    }
+    // Shared quota pool circuit breaker: cool down sibling candidates on the same quota pool.
+    if (
+      candidate.quotaPoolKey &&
+      record.hostId === hostId &&
+      record.quotaPoolKey &&
+      record.quotaPoolKey === candidate.quotaPoolKey
+    ) {
+      return {
+        inCooldown: true,
+        cooldownUntil: record.cooldownUntil,
+        reason: `Shared quota pool "${candidate.quotaPoolKey}" is in cooldown (${record.lastError ?? "rate limited"})`,
+      };
+    }
+  }
+  return { inCooldown: false, cooldownUntil: null, reason: null };
+}
+
+export interface SelectedCandidateResult {
+  readonly candidate: ModelCandidate | null;
+  readonly resolvedPermissionMode: PermissionMode | undefined;
+  readonly sourceStage: ModelStage;
+  readonly heterogeneousCollisionAvoided: boolean;
+  readonly heterogeneousFallback: boolean;
+  readonly skippedReasons: Array<{ readonly candidateId: string; readonly reason: string }>;
+}
+
+const REVIEW_STAGES: ReadonlySet<ModelStage> = new Set(["diff_review", "spec_review"]);
+
+/**
+ * Selects the highest-priority healthy model candidate for a given stage.
+ *
+ * Guarantees:
+ * - Strictly obeys dynamic cascade ordering.
+ * - Skips disabled, excluded, unavailable-provider, and cooled-down (direct or shared quota pool) models.
+ * - For review stages with heterogeneousReview=true, avoids picking the exact (providerId, model)
+ *   used by the last active worker whenever an alternative healthy candidate exists.
+ * - Negotiates permissionMode against the live host provider catalog.
+ */
+export function selectModelCandidate(params: {
+  readonly stage: ModelStage;
+  readonly hostId: string;
+  readonly cascades: StageModelCascades;
+  readonly healthRecords: readonly ModelHealthRecord[];
+  readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly excludeCandidateIds?: ReadonlySet<string>;
+  readonly lastWorkerSignature?: string | null;
+  readonly heterogeneousReview?: boolean;
+  readonly now: number;
+}): SelectedCandidateResult {
+  const {
+    stage,
+    hostId,
+    cascades,
+    healthRecords,
+    catalog,
+    excludeCandidateIds,
+    lastWorkerSignature,
+    heterogeneousReview = true,
+    now,
+  } = params;
+
+  let sourceStage: ModelStage = stage;
+  let pool = cascades[stage];
+  if (pool.length === 0 && stage !== "worker" && cascades.worker.length > 0) {
+    sourceStage = "worker";
+    pool = cascades.worker;
+  }
+
+  const catalogByProvider = new Map(
+    (catalog ?? []).map((entry) => [entry.providerId, entry]),
+  );
+  const skippedReasons: Array<{ readonly candidateId: string; readonly reason: string }> = [];
+  const healthy: Array<{
+    readonly candidate: ModelCandidate;
+    readonly permissionMode: PermissionMode | undefined;
+  }> = [];
+
+  for (const candidate of pool) {
+    if (!candidate.enabled) {
+      skippedReasons.push({ candidateId: candidate.id, reason: "disabled" });
+      continue;
+    }
+    if (excludeCandidateIds?.has(candidate.id)) {
+      skippedReasons.push({ candidateId: candidate.id, reason: "already attempted" });
+      continue;
+    }
+    const providerEntry = catalogByProvider.get(candidate.providerId);
+    if (catalog && catalog.length > 0 && providerEntry && !providerEntry.available) {
+      skippedReasons.push({
+        candidateId: candidate.id,
+        reason: `provider ${candidate.providerId} unavailable`,
+      });
+      continue;
+    }
+    const cooldown = isCandidateInCooldown({
+      candidate,
+      hostId,
+      healthRecords,
+      now,
+    });
+    if (cooldown.inCooldown) {
+      skippedReasons.push({
+        candidateId: candidate.id,
+        reason: cooldown.reason ?? "cooldown",
+      });
+      continue;
+    }
+    healthy.push({
+      candidate,
+      permissionMode: resolveEffectivePermissionMode(
+        candidate.permissionMode,
+        providerEntry,
+      ),
+    });
+  }
+
+  if (healthy.length === 0) {
+    return {
+      candidate: null,
+      resolvedPermissionMode: undefined,
+      sourceStage,
+      heterogeneousCollisionAvoided: false,
+      heterogeneousFallback: false,
+      skippedReasons,
+    };
+  }
+
+  if (heterogeneousReview && REVIEW_STAGES.has(stage) && lastWorkerSignature) {
+    const first = healthy[0];
+    if (
+      first &&
+      makeModelSignature(first.candidate.providerId, first.candidate.model) ===
+        lastWorkerSignature
+    ) {
+      const distinct = healthy.find(
+        (item) =>
+          makeModelSignature(item.candidate.providerId, item.candidate.model) !==
+          lastWorkerSignature,
+      );
+      if (distinct) {
+        return {
+          candidate: distinct.candidate,
+          resolvedPermissionMode: distinct.permissionMode,
+          sourceStage,
+          heterogeneousCollisionAvoided: true,
+          heterogeneousFallback: false,
+          skippedReasons,
+        };
+      }
+      return {
+        candidate: first.candidate,
+        resolvedPermissionMode: first.permissionMode,
+        sourceStage,
+        heterogeneousCollisionAvoided: false,
+        heterogeneousFallback: true,
+        skippedReasons,
+      };
+    }
+  }
+
+  const chosen = healthy[0];
+  return {
+    candidate: chosen ? chosen.candidate : null,
+    resolvedPermissionMode: chosen?.permissionMode,
+    sourceStage,
+    heterogeneousCollisionAvoided: false,
+    heterogeneousFallback: false,
+    skippedReasons,
+  };
+}

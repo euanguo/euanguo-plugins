@@ -1,0 +1,189 @@
+import { z } from "zod";
+import { defineRpcContract } from "./rpc-contract.ts";
+import {
+  antiGoodhartConfigSchema,
+  antiGoodhartReportSchema,
+  gateCommandSchema,
+  gateProgressPayloadSchema,
+  gateRunSummarySchema,
+  holdoutSlotSchema,
+  openspecChangeInfoSchema,
+  treeFingerprintSchema,
+} from "./schemas.ts";
+
+export const specHarnessHostSignals = {
+  gateProgress: {
+    payload: gateProgressPayloadSchema,
+  },
+} as const;
+
+export const specHarnessHostContract = defineRpcContract({
+  inspectWorkspace: {
+    input: z.object({
+      cwd: z.string().min(1),
+    }),
+    output: z.object({
+      exists: z.boolean(),
+      isGit: z.boolean(),
+      repositoryRoot: z.string().nullable(),
+      commonDir: z.string().nullable(),
+      remoteUrl: z.string().nullable(),
+      branch: z.string().nullable(),
+      headSha: z.string().nullable(),
+      openspecDetected: z.boolean(),
+      openspecCliAvailable: z.boolean(),
+      openspecRoot: z.string().nullable(),
+    }),
+    experimental_retryable: true,
+  },
+  listOpenSpecChanges: {
+    input: z.object({
+      cwd: z.string().min(1),
+      openspecRoot: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      openspecRoot: z.string().nullable(),
+      changes: z.array(openspecChangeInfoSchema),
+    }),
+    experimental_retryable: true,
+  },
+  validateOpenSpec: {
+    input: z.object({
+      cwd: z.string().min(1),
+      changeId: z.string().min(1),
+    }),
+    output: z.object({
+      passed: z.boolean(),
+      exitCode: z.number().int(),
+      output: z.string(),
+    }),
+  },
+  archiveOpenSpec: {
+    input: z.object({
+      cwd: z.string().min(1),
+      changeId: z.string().min(1),
+    }),
+    output: z.object({
+      passed: z.boolean(),
+      exitCode: z.number().int(),
+      output: z.string(),
+    }),
+  },
+  captureTreeFingerprint: {
+    input: z.object({
+      cwd: z.string().min(1),
+    }),
+    output: treeFingerprintSchema,
+    experimental_retryable: true,
+  },
+  createCheckpoint: {
+    input: z.object({
+      cwd: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      headSha: z.string(),
+      stashTreeSha: z.string().nullable(),
+      branchName: z.string().nullable(),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  rollbackCheckpoint: {
+    input: z.object({
+      cwd: z.string().min(1),
+      headSha: z.string().min(1),
+      stashTreeSha: z.string().nullable(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      restoredHeadSha: z.string().nullable(),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  readDiff: {
+    input: z.object({
+      cwd: z.string().min(1),
+      baseSha: z.string().nullable().optional(),
+      maxBytes: z.number().int().min(1_024).max(512_000).default(120_000),
+    }),
+    output: z.object({
+      baseSha: z.string().nullable(),
+      headSha: z.string().nullable(),
+      stat: z.string(),
+      statusShort: z.string(),
+      changedFiles: z.array(z.string()),
+      deletedFiles: z.array(z.string()),
+      unifiedDiff: z.string(),
+      truncated: z.boolean(),
+    }),
+    experimental_retryable: true,
+  },
+  localCommit: {
+    input: z.object({
+      cwd: z.string().min(1),
+      message: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      commitSha: z.string().nullable(),
+      nothingToCommit: z.boolean().default(false),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  runGates: {
+    input: z.object({
+      runId: z.string().min(1),
+      cwd: z.string().min(1),
+      kind: z.enum(["fast", "milestone"]),
+      commands: z.array(gateCommandSchema),
+      verifyCleanTree: z.boolean().default(true),
+    }),
+    output: gateRunSummarySchema,
+  },
+  scanAntiGoodhart: {
+    input: z.object({
+      cwd: z.string().min(1),
+      baseSha: z.string().nullable().optional(),
+      allowedScope: z.array(z.string()).default([]),
+      config: antiGoodhartConfigSchema,
+    }),
+    output: antiGoodhartReportSchema,
+  },
+  listHoldouts: {
+    input: z.object({
+      projectKey: z.string().min(1),
+    }),
+    output: z.object({
+      slots: z.array(holdoutSlotSchema),
+    }),
+    experimental_retryable: true,
+  },
+  saveHoldout: {
+    input: z.object({
+      projectKey: z.string().min(1),
+      slot: holdoutSlotSchema.omit({ updatedAt: true }),
+    }),
+    output: z.object({
+      slot: holdoutSlotSchema,
+    }),
+  },
+  deleteHoldout: {
+    input: z.object({
+      projectKey: z.string().min(1),
+      holdoutId: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+    }),
+  },
+  runHoldouts: {
+    input: z.object({
+      runId: z.string().min(1),
+      projectKey: z.string().min(1),
+      cwd: z.string().min(1),
+    }),
+    output: gateRunSummarySchema,
+  },
+});
+
+export type SpecHarnessHostContract = typeof specHarnessHostContract;

@@ -1,0 +1,2386 @@
+import { randomUUID } from "node:crypto";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  specHarnessHostContract,
+  specHarnessHostSignals,
+} from "../lib/host-contract.ts";
+import { computeProjectIdentity } from "../lib/project-identity.ts";
+import {
+  SPEC_HARNESS_GATE_PROGRESS_CHANNEL,
+  SPEC_HARNESS_RUN_CHANNEL,
+  SPEC_HARNESS_SETTINGS_CHANNEL,
+} from "../lib/realtime-channels.ts";
+import {
+  type AmendmentRecord,
+  type CheckpointRecord,
+  type DashboardData,
+  type FindingRecord,
+  type GateRunSummary,
+  type GlobalSettings,
+  type HoldoutSlot,
+  type ModelCandidate,
+  type ModelStage,
+  type OpenSpecChangeInfo,
+  type PermissionMode,
+  type PreflightReport,
+  type ProjectConfig,
+  type ProviderCatalogEntry,
+  type RunDetail,
+  type RunRecord,
+  type RunSummary,
+  type StageModelCascades,
+  type ThreadHarnessSnapshot,
+  type Track,
+  type WaveRecord,
+  DEFAULT_ANTI_GOODHART_CONFIG,
+  globalSettingsSchema,
+} from "../lib/schemas.ts";
+import type { SpecHarnessStore } from "./db.ts";
+import {
+  type TurnFailureSignal,
+  buildHandoffCapsule,
+  planFailover,
+} from "./failover.ts";
+import {
+  type StructuredReviewVerdict,
+  applyReviewVerdict,
+  hasBlockingFindings,
+  listBlockingFindings,
+  parseReviewVerdictText,
+} from "./findings.ts";
+import {
+  makeModelSignature,
+  reorderCandidates,
+  resolveEffectiveCascades,
+  selectModelCandidate,
+} from "./model-router.ts";
+import {
+  buildDiffReviewPrompt,
+  buildPreflightPrompt,
+  buildRemediationPrompt,
+  buildSimplifyPrompt,
+  buildSpecReviewPrompt,
+  buildWaveWorkerPrompt,
+} from "./prompts.ts";
+import {
+  type TransitionEvent,
+  evaluateTransition,
+  getInitialStage,
+  isHostStage,
+  stageToModelStage,
+} from "./state-machine.ts";
+
+export interface SpecHarnessRuntimeDeps {
+  readonly bb: BbPluginApi;
+  readonly store: SpecHarnessStore;
+}
+
+function asPermissionModes(modes: readonly string[] | undefined): PermissionMode[] {
+  const valid: PermissionMode[] = [];
+  for (const mode of modes ?? []) {
+    if (mode === "accept-edits" || mode === "auto" || mode === "full") {
+      valid.push(mode);
+    }
+  }
+  return valid;
+}
+
+function extractRateLimitResetMs(rateLimits: unknown): number | null {
+  if (!rateLimits || typeof rateLimits !== "object") return null;
+  const obj = rateLimits as Record<string, unknown>;
+  const windows = Array.isArray(obj.windows) ? obj.windows : [];
+  let latest: number | null = null;
+  for (const win of windows) {
+    if (!win || typeof win !== "object") continue;
+    const resetAt = (win as Record<string, unknown>).resetsAt;
+    if (typeof resetAt === "number" && Number.isFinite(resetAt)) {
+      const ms = resetAt < 10_000_000_000 ? resetAt * 1000 : resetAt;
+      if (latest === null || ms > latest) latest = ms;
+    } else if (typeof resetAt === "string") {
+      const parsed = Date.parse(resetAt);
+      if (Number.isFinite(parsed) && (latest === null || parsed > latest)) {
+        latest = parsed;
+      }
+    }
+  }
+  return latest;
+}
+
+export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
+  const { bb, store } = deps;
+  const hostClient = bb.hosts.experimental_client({
+    contract: specHarnessHostContract,
+    experimental_signals: specHarnessHostSignals,
+  });
+
+  // Per-run async mutex to prevent concurrent mutations from overlapping events/RPCs.
+  const runLocks = new Map<string, Promise<void>>();
+  // In-memory tracking of attempted candidate IDs per run+stage+turn cycle.
+  const attemptedByRunStage = new Map<string, Set<string>>();
+  // Deduplicate rapid turn.failed + thread.failed pairs emitted for the exact same failure.
+  const recentFailureHandledAt = new Map<string, { readonly at: number; readonly requestId: string | null }>();
+
+  function attemptKey(runId: string, stage: string): string {
+    return `${runId}::${stage}`;
+  }
+
+  function getAttemptedSet(runId: string, stage: string): Set<string> {
+    const key = attemptKey(runId, stage);
+    let set = attemptedByRunStage.get(key);
+    if (!set) {
+      set = new Set<string>();
+      attemptedByRunStage.set(key, set);
+    }
+    return set;
+  }
+
+  function clearAttemptedSet(runId: string, stage: string): void {
+    attemptedByRunStage.delete(attemptKey(runId, stage));
+  }
+
+  async function withRunLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = runLocks.get(runId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    runLocks.set(runId, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (runLocks.get(runId) === chained) {
+        runLocks.delete(runId);
+      }
+    }
+  }
+
+  function publishRunUpdate(runId: string, reason: string): void {
+    try {
+      bb.realtime.publish(SPEC_HARNESS_RUN_CHANNEL, {
+        runId,
+        reason,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // Ignore realtime errors during teardown
+    }
+  }
+
+  function publishSettingsUpdate(): void {
+    try {
+      bb.realtime.publish(SPEC_HARNESS_SETTINGS_CHANNEL, {
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // Ignore realtime errors during teardown
+    }
+  }
+
+  const unsubGateSignal = hostClient.experimental_onSignal("gateProgress", ({ payload }) => {
+    try {
+      bb.realtime.publish(SPEC_HARNESS_GATE_PROGRESS_CHANNEL, payload);
+    } catch {
+      // Ignore during teardown
+    }
+  });
+
+  async function resolveDefaultHostId(): Promise<string> {
+    const hosts = await bb.sdk.hosts.list();
+    const active = hosts.find((h) => h.lifecycle.phase === "active") ?? hosts[0];
+    if (!active) throw new Error("No BB host is currently connected.");
+    return active.id;
+  }
+
+  async function listProviderCatalog(hostIdInput?: string | null): Promise<{
+    readonly hostId: string | null;
+    readonly providers: ProviderCatalogEntry[];
+  }> {
+    let hostId = hostIdInput ?? null;
+    if (!hostId) {
+      try {
+        hostId = await resolveDefaultHostId();
+      } catch {
+        hostId = null;
+      }
+    }
+
+    const providers = await bb.sdk.providers.list(hostId ? { hostId } : undefined);
+    const entries: ProviderCatalogEntry[] = [];
+
+    for (const provider of providers) {
+      const permissionModes = asPermissionModes(provider.capabilities?.permissionModes);
+      let models: ProviderCatalogEntry["models"] = [];
+      let error: string | null = null;
+      if (provider.available) {
+        try {
+          const opts = hostId
+            ? await bb.sdk.providers.models({
+                providerId: provider.id,
+                hostId,
+                preferCached: true,
+              })
+            : await bb.sdk.providers.models({
+                providerId: provider.id,
+                preferCached: true,
+              });
+          if (opts.modelLoadError) {
+            error = opts.modelLoadError.detail ?? opts.modelLoadError.code;
+          }
+          models = (opts.models ?? []).map((m) => {
+            const raw = m as Record<string, unknown>;
+            const rawLevels = Array.isArray(raw.supportedReasoningEfforts)
+              ? raw.supportedReasoningEfforts
+              : [];
+            const reasoningLevels = rawLevels
+              .map((item) => {
+                if (typeof item === "string") return item;
+                if (item && typeof item === "object" && "reasoningEffort" in item) {
+                  return String((item as { reasoningEffort: unknown }).reasoningEffort);
+                }
+                if (item && typeof item === "object" && "value" in item) {
+                  return String((item as { value: unknown }).value);
+                }
+                return null;
+              })
+              .filter((v): v is string => Boolean(v));
+            const rawTiers = Array.isArray(raw.supportedServiceTiers)
+              ? raw.supportedServiceTiers
+              : [];
+            const serviceTiers = rawTiers
+              .map((t) => (typeof t === "string" ? t : null))
+              .filter((v): v is string => Boolean(v));
+            return {
+              model: m.model,
+              displayName: m.displayName || m.model,
+              description: m.description ?? "",
+              isDefault: Boolean(m.isDefault),
+              reasoningLevels,
+              defaultReasoningLevel: m.defaultReasoningEffort || null,
+              serviceTiers,
+            };
+          });
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+      } else {
+        error = "Provider unavailable on host";
+      }
+
+      entries.push({
+        providerId: provider.id,
+        name: provider.displayName || provider.id,
+        available: Boolean(provider.available),
+        permissionModes,
+        models,
+        error,
+      });
+    }
+
+    return { hostId, providers: entries };
+  }
+
+  async function resolveProjectContext(input: {
+    readonly bbProjectId: string;
+    readonly environmentId?: string | null;
+  }): Promise<{
+    readonly project: ProjectConfig;
+    readonly environmentId: string | null;
+    readonly environmentPath: string;
+    readonly hostId: string;
+    readonly openspecDetected: boolean;
+    readonly openspecCliAvailable: boolean;
+  }> {
+    const bbProject = await bb.sdk.projects.get({ projectId: input.bbProjectId });
+    const envs = await bb.sdk.environments.list({
+      projectId: input.bbProjectId,
+      limit: 100,
+    });
+    const chosenEnv =
+      (input.environmentId ? envs.find((e) => e.id === input.environmentId) : null) ??
+      envs.find((e) => e.path) ??
+      envs[0] ??
+      null;
+    const defaultSource =
+      bbProject.sources.find((s) => s.isDefault) ?? bbProject.sources[0] ?? null;
+
+    const hostId =
+      chosenEnv?.hostId ?? defaultSource?.hostId ?? (await resolveDefaultHostId());
+    const environmentPath = chosenEnv?.path ?? defaultSource?.path ?? "";
+    if (!environmentPath) {
+      throw new Error(
+        `Project "${bbProject.name}" has no resolvable filesystem checkout path.`,
+      );
+    }
+
+    let gitCommonDir: string | null = null;
+    let repositoryRoot: string | null = null;
+    let remoteUrl: string | null = bbProject.gitRemoteUrl ?? null;
+    let openspecDetected = false;
+    let openspecCliAvailable = false;
+    let openspecRoot: string | null = null;
+
+    try {
+      const inspected = await hostClient.call(
+        "inspectWorkspace",
+        { cwd: environmentPath },
+        { hostId, timeoutMs: 15_000 },
+      );
+      gitCommonDir = inspected.commonDir;
+      repositoryRoot = inspected.repositoryRoot;
+      remoteUrl = inspected.remoteUrl ?? remoteUrl;
+      openspecDetected = inspected.openspecDetected;
+      openspecCliAvailable = inspected.openspecCliAvailable;
+      openspecRoot = inspected.openspecRoot;
+    } catch {
+      // Fallback to BB metadata if host inspection fails transiently
+    }
+
+    const identity = computeProjectIdentity({
+      bbProjectId: bbProject.id,
+      bbProjectName: bbProject.name,
+      bbProjectKind: bbProject.kind,
+      gitRemoteUrl: remoteUrl,
+      gitCommonDir,
+      repositoryRoot,
+      environmentPath,
+    });
+
+    const existing = store.getProject(identity.projectKey);
+    const merged: ProjectConfig = {
+      projectKey: identity.projectKey,
+      displayName: existing?.displayName ?? identity.displayName,
+      bbProjectId: bbProject.id,
+      identitySource: identity.source,
+      normalizedRemote: identity.normalizedRemote ?? existing?.normalizedRemote ?? null,
+      commonDir: identity.commonDir ?? existing?.commonDir ?? null,
+      workspacePath: identity.workspacePath ?? existing?.workspacePath ?? environmentPath,
+      hostId,
+      defaultTrack: existing?.defaultTrack ?? null,
+      openspecRoot: existing?.openspecRoot ?? openspecRoot,
+      fastGates: existing?.fastGates ?? [],
+      milestoneGates: existing?.milestoneGates ?? [],
+      antiGoodhartOverride: existing?.antiGoodhartOverride ?? null,
+      cascadeOverrides: existing?.cascadeOverrides ?? {},
+      updatedAt: Date.now(),
+    };
+    store.upsertProject(merged);
+
+    return {
+      project: merged,
+      environmentId: chosenEnv?.id ?? null,
+      environmentPath,
+      hostId,
+      openspecDetected,
+      openspecCliAvailable,
+    };
+  }
+
+  async function listProjectChanges(input: {
+    readonly bbProjectId: string;
+    readonly environmentId?: string | null;
+  }) {
+    const resolved = await resolveProjectContext(input);
+    const listed = await hostClient.call(
+      "listOpenSpecChanges",
+      {
+        cwd: resolved.environmentPath,
+        openspecRoot: resolved.project.openspecRoot,
+      },
+      { hostId: resolved.hostId, timeoutMs: 15_000 },
+    );
+    return {
+      projectKey: resolved.project.projectKey,
+      environmentId: resolved.environmentId,
+      environmentPath: resolved.environmentPath,
+      hostId: resolved.hostId,
+      openspecDetected: resolved.openspecDetected || listed.openspecRoot !== null,
+      openspecCliAvailable: resolved.openspecCliAvailable,
+      changes: listed.changes,
+    };
+  }
+
+  function buildRunSummary(run: RunRecord): RunSummary {
+    const findings = store.listFindings(run.id);
+    const openFindings = findings.filter((f) => f.status === "open");
+    const openBlockingFindings = listBlockingFindings(findings).length;
+    const pendingAmendments = store
+      .listAmendments(run.id)
+      .filter((a) => a.status === "pending").length;
+    const waves = store.listWaves(run.id);
+    const wavesCompleted = waves.filter((w) => w.status === "passed").length;
+    return {
+      run,
+      openBlockingFindings,
+      openTotalFindings: openFindings.length,
+      pendingAmendments,
+      wavesCompleted,
+      wavesTotal: waves.length,
+    };
+  }
+
+  async function getRunDetail(runId: string): Promise<RunDetail> {
+    const run = store.getRun(runId);
+    if (!run) throw new Error(`Spec Harness run not found: ${runId}`);
+    const settings = store.getSettings();
+    const project =
+      store.getProject(run.projectKey) ?? {
+        projectKey: run.projectKey,
+        displayName: run.projectName,
+        bbProjectId: run.bbProjectId,
+        identitySource: "explicit-directory",
+        normalizedRemote: null,
+        commonDir: null,
+        workspacePath: run.environmentPath,
+        hostId: run.hostId,
+        defaultTrack: null,
+        openspecRoot: null,
+        fastGates: [],
+        milestoneGates: [],
+        antiGoodhartOverride: null,
+        cascadeOverrides: {},
+        updatedAt: run.updatedAt,
+      };
+    let holdouts: HoldoutSlot[] = [];
+    try {
+      const res = await hostClient.call(
+        "listHoldouts",
+        { projectKey: run.projectKey },
+        { hostId: run.hostId, timeoutMs: 10_000 },
+      );
+      holdouts = res.slots;
+    } catch {
+      holdouts = [];
+    }
+    return {
+      run,
+      project,
+      waves: store.listWaves(run.id),
+      checkpoints: store.listCheckpoints(run.id),
+      findings: store.listFindings(run.id),
+      amendments: store.listAmendments(run.id),
+      events: store.listEvents(run.id, 100),
+      holdouts,
+      modelHealth: store.listModelHealth(),
+      effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
+    };
+  }
+
+  function getDashboard(): DashboardData {
+    const settings = store.getSettings();
+    const projects = store.listProjects();
+    const runs = store.listRuns(50).map(buildRunSummary);
+    const modelHealth = store.listModelHealth();
+    const totalNeedsAttention = runs.reduce((acc, item) => {
+      if (
+        item.run.status === "blocked" ||
+        item.run.status === "waiting_approval" ||
+        item.run.status === "failed"
+      ) {
+        return acc + 1;
+      }
+      return acc + item.pendingAmendments;
+    }, 0);
+    return {
+      settings,
+      projects,
+      runs,
+      modelHealth,
+      totalNeedsAttention,
+    };
+  }
+
+  async function getThreadSnapshot(input: {
+    readonly threadId: string;
+    readonly projectId?: string | null;
+  }): Promise<ThreadHarnessSnapshot> {
+    const isManaged = store.isManagedThread(input.threadId);
+    let run = store.findRunByActiveThread(input.threadId);
+    let project = run ? store.getProject(run.projectKey) : null;
+    let openspecChanges: OpenSpecChangeInfo[] = [];
+
+    let resolvedBbProjectId = input.projectId ?? run?.bbProjectId ?? null;
+    if (!resolvedBbProjectId) {
+      try {
+        const thread = await bb.sdk.threads.get({ threadId: input.threadId });
+        resolvedBbProjectId = thread.projectId ?? null;
+      } catch {
+        resolvedBbProjectId = null;
+      }
+    }
+
+    if (!project && resolvedBbProjectId) {
+      project = store.findProjectByBbProjectId(resolvedBbProjectId);
+    }
+
+    if (!run && project) {
+      const latest = store.listRunsByProject(project.projectKey, 1)[0] ?? null;
+      if (latest) run = latest;
+    }
+
+    if (!project && resolvedBbProjectId) {
+      try {
+        const resolved = await resolveProjectContext({
+          bbProjectId: resolvedBbProjectId,
+        });
+        project = resolved.project;
+      } catch {
+        project = null;
+      }
+    }
+
+    if (project?.hostId && project.workspacePath) {
+      try {
+        const listed = await hostClient.call(
+          "listOpenSpecChanges",
+          {
+            cwd: project.workspacePath,
+            openspecRoot: project.openspecRoot,
+          },
+          { hostId: project.hostId, timeoutMs: 10_000 },
+        );
+        openspecChanges = listed.changes;
+      } catch {
+        openspecChanges = [];
+      }
+    }
+
+    const activeRun = run ? await getRunDetail(run.id) : null;
+    return {
+      threadId: input.threadId,
+      projectKey: project?.projectKey ?? null,
+      project,
+      activeRun,
+      isManagedThread: isManaged,
+      openspecChanges,
+    };
+  }
+
+  function buildExecutionSources(candidate: ModelCandidate, permissionMode: PermissionMode | undefined) {
+    return {
+      providerId: "explicit" as const,
+      model: "explicit" as const,
+      ...(candidate.reasoningLevel ? { reasoningLevel: "explicit" as const } : {}),
+      ...(candidate.serviceTier ? { serviceTier: "explicit" as const } : {}),
+      ...(permissionMode ? { permissionMode: "explicit" as const } : {}),
+    };
+  }
+
+  async function spawnStageThread(params: {
+    readonly run: RunRecord;
+    readonly candidate: ModelCandidate;
+    readonly permissionMode: PermissionMode | undefined;
+    readonly prompt: string;
+    readonly title: string;
+  }): Promise<string> {
+    const { run, candidate, permissionMode, prompt, title } = params;
+    const environment = run.environmentId
+      ? ({ type: "reuse", environmentId: run.environmentId } as const)
+      : ({ type: "project-default" } as const);
+
+    const spawned = await bb.sdk.threads.spawn({
+      projectId: run.bbProjectId,
+      environment,
+      title,
+      providerId: candidate.providerId,
+      model: candidate.model,
+      ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
+      ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      executionInputSources: buildExecutionSources(candidate, permissionMode),
+      prompt,
+    });
+    const threadId = spawned.id;
+    store.recordRunThread({
+      threadId,
+      runId: run.id,
+      stage: run.stage,
+      providerId: candidate.providerId,
+      model: candidate.model,
+    });
+    return threadId;
+  }
+
+  async function sendSameProviderSwitch(params: {
+    readonly threadId: string;
+    readonly candidate: ModelCandidate;
+    readonly permissionMode: PermissionMode | undefined;
+    readonly compactFirst: boolean;
+    readonly prompt: string;
+  }): Promise<void> {
+    const { threadId, candidate, permissionMode, compactFirst, prompt } = params;
+    await bb.sdk.threads.send({
+      threadId,
+      mode: "auto",
+      model: candidate.model,
+      ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
+      ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(compactFirst ? { compactFirst: true as const } : {}),
+      executionInputSources: {
+        model: "explicit",
+        ...(candidate.reasoningLevel ? { reasoningLevel: "explicit" as const } : {}),
+        ...(candidate.serviceTier ? { serviceTier: "explicit" as const } : {}),
+        ...(permissionMode ? { permissionMode: "explicit" as const } : {}),
+      },
+      input: [{ type: "text", text: prompt, mentions: [] }],
+    });
+  }
+
+  async function dispatchAgentStageLocked(runId: string): Promise<RunRecord> {
+    let run = store.getRun(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const modelStage = stageToModelStage(run.stage);
+    if (!modelStage) return run;
+
+    const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
+    const cascades = resolveEffectiveCascades(settings.cascades, project);
+    const health = store.listModelHealth();
+    let catalog: ProviderCatalogEntry[] = [];
+    try {
+      const res = await listProviderCatalog(run.hostId);
+      catalog = res.providers;
+    } catch {
+      catalog = [];
+    }
+
+    const lastWorkerSignature =
+      run.lastWorkerProviderId && run.lastWorkerModel
+        ? makeModelSignature(run.lastWorkerProviderId, run.lastWorkerModel)
+        : null;
+
+    const selection = selectModelCandidate({
+      stage: modelStage,
+      hostId: run.hostId,
+      cascades,
+      healthRecords: health,
+      catalog,
+      lastWorkerSignature,
+      heterogeneousReview: settings.failover.heterogeneousReview,
+      now: Date.now(),
+    });
+
+    if (!selection.candidate) {
+      run = {
+        ...run,
+        status: "blocked",
+        blockedReason: `No healthy model candidate configured for stage "${modelStage}". Add or enable a model in Spec Harness Model Cascades, or reset cooldowns.`,
+        updatedAt: Date.now(),
+      };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "model.unavailable",
+        stage: run.stage,
+        message: run.blockedReason ?? "No model candidate available",
+        payload: { modelStage, skippedReasons: selection.skippedReasons },
+      });
+      publishRunUpdate(run.id, "model.unavailable");
+      return run;
+    }
+
+    const candidate = selection.candidate;
+    const waves = store.listWaves(run.id);
+    const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    const findings = store.listFindings(run.id);
+
+    // Pre-wave Git checkpoint before worker/remediation writes.
+    if (run.stage === "waves" && activeWave && !activeWave.checkpointId) {
+      try {
+        const cp = await hostClient.call(
+          "createCheckpoint",
+          { cwd: run.environmentPath },
+          { hostId: run.hostId, timeoutMs: 30_000 },
+        );
+        if (cp.ok && cp.headSha) {
+          const checkpoint: CheckpointRecord = {
+            id: `cp_${randomUUID().slice(0, 8)}`,
+            runId: run.id,
+            waveId: activeWave.id,
+            headSha: cp.headSha,
+            stashTreeSha: cp.stashTreeSha,
+            branchName: cp.branchName,
+            createdAt: Date.now(),
+            restoredAt: null,
+          };
+          store.insertCheckpoint(checkpoint);
+          store.upsertWave({
+            ...activeWave,
+            checkpointId: checkpoint.id,
+            status: "running",
+            updatedAt: Date.now(),
+          });
+          store.appendEvent({
+            runId: run.id,
+            kind: "checkpoint.created",
+            stage: run.stage,
+            message: `Captured pre-wave Git checkpoint ${checkpoint.id} (${checkpoint.headSha.slice(0, 8)}).`,
+            payload: { checkpointId: checkpoint.id, headSha: checkpoint.headSha },
+          });
+        }
+      } catch (err) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "checkpoint.warning",
+          stage: run.stage,
+          message: `Pre-wave checkpoint skipped: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+
+    // Physical read-only pre-review tree fingerprint.
+    let reviewPreFingerprint = run.reviewPreFingerprint;
+    if (run.stage === "review" || run.stage === "spec_review") {
+      try {
+        reviewPreFingerprint = await hostClient.call(
+          "captureTreeFingerprint",
+          { cwd: run.environmentPath },
+          { hostId: run.hostId, timeoutMs: 20_000 },
+        );
+      } catch {
+        reviewPreFingerprint = null;
+      }
+    }
+
+    let prompt = "";
+    const titlePrefix = `[SH:${run.changeId}]`;
+    let threadTitle = `${titlePrefix} ${run.stage}`;
+
+    if (run.stage === "spec_review") {
+      prompt = buildSpecReviewPrompt(run);
+      threadTitle = `${titlePrefix} Spec Review`;
+    } else if (run.stage === "preflight") {
+      prompt = buildPreflightPrompt(run, waves);
+      threadTitle = `${titlePrefix} Preflight`;
+    } else if (run.stage === "waves") {
+      const wave = activeWave ?? {
+        id: `wave_${randomUUID().slice(0, 8)}`,
+        runId: run.id,
+        seq: 1,
+        title: `Implement ${run.changeId}`,
+        taskItems: [],
+        allowedScope: [],
+        exemplars: [],
+        negativeCases: [],
+        status: "running" as const,
+        threadId: null,
+        checkpointId: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      prompt = buildWaveWorkerPrompt({ run, wave });
+      threadTitle = `${titlePrefix} Wave #${wave.seq}: ${wave.title}`;
+    } else if (run.stage === "review") {
+      const diff = await hostClient.call(
+        "readDiff",
+        {
+          cwd: run.environmentPath,
+          baseSha: run.baseSha,
+          maxBytes: 120_000,
+        },
+        { hostId: run.hostId, timeoutMs: 30_000 },
+      );
+      prompt = buildDiffReviewPrompt({
+        run,
+        findings,
+        diffStat: diff.stat,
+        unifiedDiff: diff.unifiedDiff,
+        diffTruncated: diff.truncated,
+      });
+      threadTitle = `${titlePrefix} Review #${run.reviewRound + 1}`;
+    } else if (run.stage === "remediation") {
+      const lastGateFailure =
+        run.milestoneGate && (!run.milestoneGate.passed || run.milestoneGate.treeTampered)
+          ? run.milestoneGate
+          : run.holdoutGate && (!run.holdoutGate.passed || run.holdoutGate.treeTampered)
+            ? run.holdoutGate
+            : activeWave?.fastGate ?? null;
+      prompt = buildRemediationPrompt({
+        run,
+        wave: activeWave,
+        findings,
+        lastGateFailure,
+        lastDiffGuard: activeWave?.diffGuard ?? null,
+      });
+      threadTitle = `${titlePrefix} Remediation #${run.reviewRound + 1}`;
+    } else if (run.stage === "simplify") {
+      const diff = await hostClient.call(
+        "readDiff",
+        {
+          cwd: run.environmentPath,
+          baseSha: run.baseSha,
+          maxBytes: 16_000,
+        },
+        { hostId: run.hostId, timeoutMs: 30_000 },
+      );
+      prompt = buildSimplifyPrompt(run, diff.stat);
+      threadTitle = `${titlePrefix} Simplify`;
+    }
+
+    clearAttemptedSet(run.id, run.stage);
+    getAttemptedSet(run.id, run.stage).add(candidate.id);
+
+    const threadId = await spawnStageThread({
+      run,
+      candidate,
+      permissionMode: selection.resolvedPermissionMode,
+      prompt,
+      title: threadTitle,
+    });
+
+    const isWorkerWriteStage = run.stage === "waves" || run.stage === "remediation";
+    const now = Date.now();
+    run = {
+      ...run,
+      status: "waiting_agent",
+      activeThreadId: threadId,
+      activeModelStage: modelStage,
+      activeCandidateId: candidate.id,
+      activeProviderId: candidate.providerId,
+      activeModel: candidate.model,
+      lastWorkerProviderId: isWorkerWriteStage ? candidate.providerId : run.lastWorkerProviderId,
+      lastWorkerModel: isWorkerWriteStage ? candidate.model : run.lastWorkerModel,
+      reviewPreFingerprint,
+      blockedReason: null,
+      updatedAt: now,
+    };
+    store.updateRun(run);
+
+    if (run.stage === "waves" && activeWave) {
+      store.upsertWave({
+        ...activeWave,
+        status: "running",
+        threadId,
+        updatedAt: now,
+      });
+    }
+
+    store.appendEvent({
+      runId: run.id,
+      kind: "stage.dispatched",
+      stage: run.stage,
+      message: `Dispatched ${run.stage} to ${candidate.providerId}/${candidate.model} (thread ${threadId})${selection.heterogeneousCollisionAvoided ? " [heterogeneous anti-collision]" : ""}${selection.heterogeneousFallback ? " [same-model review fallback]" : ""}.`,
+      payload: {
+        threadId,
+        candidateId: candidate.id,
+        providerId: candidate.providerId,
+        model: candidate.model,
+        heterogeneousCollisionAvoided: selection.heterogeneousCollisionAvoided,
+      },
+    });
+    publishRunUpdate(run.id, "stage.dispatched");
+    return run;
+  }
+
+  async function applyTransitionLocked(
+    runId: string,
+    event: TransitionEvent,
+    options?: { readonly autoDrive?: boolean },
+  ): Promise<RunRecord> {
+    let run = store.getRun(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const settings = store.getSettings();
+    const waves = store.listWaves(run.id);
+    const findings = store.listFindings(run.id);
+    const amendments = store.listAmendments(run.id);
+    const now = Date.now();
+
+    const decision = evaluateTransition({
+      run,
+      waves,
+      findings,
+      amendments,
+      budget: settings.budget,
+      event,
+      now,
+    });
+
+    const stageChanged = decision.nextStage !== run.stage;
+    run = {
+      ...run,
+      stage: decision.nextStage,
+      status: decision.nextStatus,
+      currentWaveIndex: decision.nextWaveIndex,
+      reviewRound: decision.nextReviewRound,
+      premiseStrikes: decision.nextPremiseStrikes,
+      lastPremiseHash: decision.nextPremiseHash,
+      blockedReason: decision.blockedReason,
+      ...(stageChanged
+        ? {
+            activeThreadId: null,
+            activeModelStage: null,
+            activeCandidateId: null,
+            reviewPreFingerprint: null,
+          }
+        : {}),
+      ...(decision.nextStage === "completed" ? { completedAt: now } : {}),
+      updatedAt: now,
+    };
+    store.updateRun(run);
+    store.appendEvent({
+      runId: run.id,
+      kind: "stage.transition",
+      stage: run.stage,
+      message: decision.auditMessage,
+      payload: {
+        eventType: event.type,
+        nextStage: decision.nextStage,
+        nextStatus: decision.nextStatus,
+      },
+    });
+    publishRunUpdate(run.id, "stage.transition");
+
+    if (options?.autoDrive !== false && run.status === "running") {
+      run = await driveRunLocked(run.id);
+    }
+    return run;
+  }
+
+  async function executeHostStageLocked(runId: string): Promise<RunRecord> {
+    let run = store.getRun(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
+    const waves = store.listWaves(run.id);
+    const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+
+    if (run.stage === "fast_gate") {
+      const commands = (project?.fastGates ?? []).filter((g) => g.enabled);
+      const report: GateRunSummary = await hostClient.call(
+        "runGates",
+        {
+          runId: run.id,
+          cwd: run.environmentPath,
+          kind: "fast",
+          commands,
+          verifyCleanTree: true,
+        },
+        { hostId: run.hostId, timeoutMs: 600_000 },
+      );
+      if (activeWave) {
+        store.upsertWave({
+          ...activeWave,
+          fastGate: report,
+          updatedAt: Date.now(),
+        });
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "gate.fast",
+        stage: "fast_gate",
+        message: report.passed && !report.treeTampered
+          ? `Fast Gate passed (${report.results.length} check(s)).`
+          : `Fast Gate failed (tampered=${report.treeTampered}).`,
+        payload: { passed: report.passed, treeTampered: report.treeTampered },
+      });
+      return applyTransitionLocked(
+        run.id,
+        { type: "fast_gate_finished", report },
+        { autoDrive: false },
+      );
+    }
+
+    if (run.stage === "diff_guard") {
+      const antiGoodhartConfig =
+        project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+      const report = await hostClient.call(
+        "scanAntiGoodhart",
+        {
+          cwd: run.environmentPath,
+          baseSha: run.baseSha,
+          allowedScope: activeWave?.allowedScope ?? [],
+          config: antiGoodhartConfig,
+        },
+        { hostId: run.hostId, timeoutMs: 60_000 },
+      );
+      if (activeWave) {
+        store.upsertWave({
+          ...activeWave,
+          diffGuard: report,
+          status: report.passed ? "passed" : "failed",
+          updatedAt: Date.now(),
+        });
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "gate.diff_guard",
+        stage: "diff_guard",
+        message: report.passed
+          ? `Anti-Goodhart Diff Guard passed (${report.scannedFiles} file(s) scanned).`
+          : `Anti-Goodhart Diff Guard blocked (${report.violations.length} violation(s)).`,
+        payload: { passed: report.passed, violationCount: report.violations.length },
+      });
+      return applyTransitionLocked(
+        run.id,
+        { type: "diff_guard_finished", report },
+        { autoDrive: false },
+      );
+    }
+
+    if (run.stage === "holdout_gate") {
+      const report = await hostClient.call(
+        "runHoldouts",
+        {
+          runId: run.id,
+          projectKey: run.projectKey,
+          cwd: run.environmentPath,
+        },
+        { hostId: run.hostId, timeoutMs: 600_000 },
+      );
+      run = { ...run, holdoutGate: report, updatedAt: Date.now() };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "gate.holdout",
+        stage: "holdout_gate",
+        message: report.passed && !report.treeTampered
+          ? `External Holdout passed (${report.results.length} slot(s)).`
+          : `External Holdout failed.`,
+        payload: { passed: report.passed, count: report.results.length },
+      });
+      return applyTransitionLocked(
+        run.id,
+        { type: "holdout_gate_finished", report },
+        { autoDrive: false },
+      );
+    }
+
+    if (run.stage === "milestone_gate") {
+      const commands = (project?.milestoneGates ?? []).filter((g) => g.enabled);
+      const report = await hostClient.call(
+        "runGates",
+        {
+          runId: run.id,
+          cwd: run.environmentPath,
+          kind: "milestone",
+          commands,
+          verifyCleanTree: true,
+        },
+        { hostId: run.hostId, timeoutMs: 1_800_000 },
+      );
+      run = { ...run, milestoneGate: report, updatedAt: Date.now() };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "gate.milestone",
+        stage: "milestone_gate",
+        message: report.passed && !report.treeTampered
+          ? `Milestone Gate passed (${report.results.length} check(s)).`
+          : `Milestone Gate failed.`,
+        payload: { passed: report.passed, treeTampered: report.treeTampered },
+      });
+      return applyTransitionLocked(
+        run.id,
+        { type: "milestone_gate_finished", report },
+        { autoDrive: false },
+      );
+    }
+
+    if (run.stage === "archive_commit") {
+      const findings = store.listFindings(run.id);
+      if (hasBlockingFindings(findings)) {
+        return applyTransitionLocked(
+          run.id,
+          {
+            type: "archive_commit_finished",
+            passed: false,
+            reason: "Open P0/P1 findings physically block archive & commit.",
+          },
+          { autoDrive: false },
+        );
+      }
+
+      const validate = await hostClient.call(
+        "validateOpenSpec",
+        {
+          cwd: run.environmentPath,
+          changeId: run.changeId,
+        },
+        { hostId: run.hostId, timeoutMs: 90_000 },
+      );
+      if (!validate.passed) {
+        return applyTransitionLocked(
+          run.id,
+          {
+            type: "archive_commit_finished",
+            passed: false,
+            reason: `openspec validate --strict failed: ${validate.output.slice(0, 400)}`,
+          },
+          { autoDrive: false },
+        );
+      }
+
+      const archived = await hostClient.call(
+        "archiveOpenSpec",
+        {
+          cwd: run.environmentPath,
+          changeId: run.changeId,
+        },
+        { hostId: run.hostId, timeoutMs: 120_000 },
+      );
+      if (!archived.passed) {
+        return applyTransitionLocked(
+          run.id,
+          {
+            type: "archive_commit_finished",
+            passed: false,
+            reason: `openspec archive failed: ${archived.output.slice(0, 400)}`,
+          },
+          { autoDrive: false },
+        );
+      }
+
+      let commitSha: string | null = null;
+      if (settings.autoCommitOnArchive) {
+        // Strictly local commit ONLY — git push is physically forbidden.
+        const committed = await hostClient.call(
+          "localCommit",
+          {
+            cwd: run.environmentPath,
+            message: `feat(${run.changeId}): archive verified spec-harness delivery`,
+          },
+          { hostId: run.hostId, timeoutMs: 60_000 },
+        );
+        if (!committed.ok) {
+          return applyTransitionLocked(
+            run.id,
+            {
+              type: "archive_commit_finished",
+              passed: false,
+              reason: `Local git commit failed: ${committed.error ?? "unknown error"}`,
+            },
+            { autoDrive: false },
+          );
+        }
+        commitSha = committed.commitSha;
+      }
+
+      run = { ...run, commitSha, updatedAt: Date.now() };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "archive.committed",
+        stage: "archive_commit",
+        message: commitSha
+          ? `OpenSpec archived and committed locally (${commitSha.slice(0, 8)}). No git push executed.`
+          : "OpenSpec archived (auto-commit disabled).",
+        payload: { commitSha },
+      });
+      return applyTransitionLocked(
+        run.id,
+        { type: "archive_commit_finished", passed: true },
+        { autoDrive: false },
+      );
+    }
+
+    return run;
+  }
+
+  async function driveRunLocked(
+    runId: string,
+    options?: { readonly forceDispatch?: boolean },
+  ): Promise<RunRecord> {
+    let run = store.getRun(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const settings = store.getSettings();
+    let hops = 0;
+
+    while (run.status === "running" && hops < 8) {
+      hops += 1;
+      if (isHostStage(run.stage)) {
+        run = await executeHostStageLocked(run.id);
+        continue;
+      }
+      if (stageToModelStage(run.stage) !== null) {
+        if (options?.forceDispatch || settings.autoDispatch) {
+          run = await dispatchAgentStageLocked(run.id);
+        }
+        break;
+      }
+      break;
+    }
+
+    return run;
+  }
+
+  async function startRun(input: {
+    readonly bbProjectId: string;
+    readonly environmentId?: string | null;
+    readonly changeId: string;
+    readonly title?: string;
+    readonly track?: Track;
+    readonly autoDispatch?: boolean;
+    readonly waves?: ReadonlyArray<{
+      readonly title: string;
+      readonly taskItems?: readonly string[];
+      readonly allowedScope?: readonly string[];
+      readonly exemplars?: readonly string[];
+      readonly negativeCases?: readonly string[];
+    }>;
+  }): Promise<RunDetail> {
+    const resolved = await resolveProjectContext({
+      bbProjectId: input.bbProjectId,
+      environmentId: input.environmentId,
+    });
+    const settings = store.getSettings();
+    const track: Track =
+      input.track ?? resolved.project.defaultTrack ?? settings.defaultTrack;
+    const now = Date.now();
+    const runId = `run_${randomUUID().slice(0, 10)}`;
+
+    let baseSha: string | null = null;
+    try {
+      const fp = await hostClient.call(
+        "captureTreeFingerprint",
+        { cwd: resolved.environmentPath },
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      baseSha = fp.headSha;
+    } catch {
+      baseSha = null;
+    }
+
+    let changeInfo: OpenSpecChangeInfo | null = null;
+    try {
+      const listed = await hostClient.call(
+        "listOpenSpecChanges",
+        {
+          cwd: resolved.environmentPath,
+          openspecRoot: resolved.project.openspecRoot,
+        },
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      changeInfo = listed.changes.find((c) => c.id === input.changeId) ?? null;
+    } catch {
+      changeInfo = null;
+    }
+
+    const initialStage = getInitialStage(track);
+    const run: RunRecord = {
+      id: runId,
+      projectKey: resolved.project.projectKey,
+      projectName: resolved.project.displayName,
+      bbProjectId: input.bbProjectId,
+      environmentId: resolved.environmentId,
+      environmentPath: resolved.environmentPath,
+      hostId: resolved.hostId,
+      changeId: input.changeId,
+      title: input.title?.trim() || changeInfo?.title || input.changeId,
+      track,
+      stage: initialStage,
+      status: "running",
+      baseSha,
+      currentWaveIndex: 0,
+      activeThreadId: null,
+      activeModelStage: null,
+      activeCandidateId: null,
+      activeProviderId: null,
+      activeModel: null,
+      lastWorkerProviderId: null,
+      lastWorkerModel: null,
+      reviewPreFingerprint: null,
+      reviewRound: 0,
+      premiseStrikes: 0,
+      lastPremiseHash: null,
+      tokensUsed: 0,
+      preflight: null,
+      holdoutGate: null,
+      milestoneGate: null,
+      commitSha: null,
+      blockedReason: null,
+      startedAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+
+    store.insertRun(run);
+
+    const waveDefs =
+      input.waves && input.waves.length > 0
+        ? input.waves
+        : [
+            {
+              title: changeInfo?.title || `Implement ${input.changeId}`,
+              taskItems: changeInfo?.taskItems ?? [],
+              allowedScope: [],
+              exemplars: [],
+              negativeCases: [],
+            },
+          ];
+
+    waveDefs.forEach((def, idx) => {
+      const wave: WaveRecord = {
+        id: `wave_${randomUUID().slice(0, 8)}`,
+        runId,
+        seq: idx + 1,
+        title: def.title,
+        taskItems: [...(def.taskItems ?? [])],
+        allowedScope: [...(def.allowedScope ?? [])],
+        exemplars: [...(def.exemplars ?? [])],
+        negativeCases: [...(def.negativeCases ?? [])],
+        status: "pending",
+        threadId: null,
+        checkpointId: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.upsertWave(wave);
+    });
+
+    store.appendEvent({
+      runId,
+      kind: "run.started",
+      stage: initialStage,
+      message: `Started ${track} track run for OpenSpec change "${input.changeId}" (${waveDefs.length} wave(s)).`,
+      payload: { track, changeId: input.changeId, baseSha },
+    });
+    publishRunUpdate(runId, "run.started");
+
+    if (input.autoDispatch !== false) {
+      await withRunLock(runId, () => driveRunLocked(runId));
+    }
+    return getRunDetail(runId);
+  }
+
+  async function recordPreflight(input: {
+    readonly runId: string;
+    readonly report: Omit<PreflightReport, "recordedAt">;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const now = Date.now();
+      const preflight: PreflightReport = {
+        ...input.report,
+        recordedAt: now,
+      };
+      store.updateRun({
+        ...run,
+        preflight,
+        updatedAt: now,
+      });
+      // Enrich pending waves with discovered exemplars / negative cases if empty.
+      for (const wave of store.listWaves(run.id)) {
+        if (wave.exemplars.length === 0 || wave.negativeCases.length === 0) {
+          store.upsertWave({
+            ...wave,
+            exemplars: wave.exemplars.length ? wave.exemplars : preflight.exemplars,
+            negativeCases: wave.negativeCases.length
+              ? wave.negativeCases
+              : preflight.negativeCases,
+            updatedAt: now,
+          });
+        }
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "preflight.recorded",
+        stage: run.stage,
+        message: `Preflight recorded (${preflight.exemplars.length} exemplar(s), ${preflight.negativeCases.length} negative case(s)).`,
+      });
+      if (run.stage === "preflight") {
+        await applyTransitionLocked(run.id, { type: "preflight_completed" });
+      }
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function submitWave(input: {
+    readonly runId: string;
+    readonly summary: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const waves = store.listWaves(run.id);
+      const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+      if (activeWave) {
+        store.upsertWave({
+          ...activeWave,
+          summary: input.summary,
+          updatedAt: Date.now(),
+        });
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "wave.submitted",
+        stage: run.stage,
+        message: `Agent submitted ${run.stage}: ${input.summary.slice(0, 200)}`,
+      });
+
+      if (run.stage === "waves") {
+        await applyTransitionLocked(run.id, { type: "wave_submitted" });
+      } else if (run.stage === "remediation") {
+        await applyTransitionLocked(run.id, { type: "remediation_submitted" });
+      } else if (run.stage === "simplify") {
+        await applyTransitionLocked(run.id, { type: "simplify_completed" });
+      }
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function submitReview(input: {
+    readonly runId: string;
+    readonly verdict: StructuredReviewVerdict;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage !== "review" && run.stage !== "spec_review") {
+        throw new Error(
+          `Cannot submit review verdict while run is in stage "${run.stage}".`,
+        );
+      }
+
+      // Physical read-only check: verify workspace tree hash did not mutate during review.
+      let treeTampered = false;
+      if (run.reviewPreFingerprint) {
+        try {
+          const after = await hostClient.call(
+            "captureTreeFingerprint",
+            { cwd: run.environmentPath },
+            { hostId: run.hostId, timeoutMs: 20_000 },
+          );
+          if (after.combinedHash !== run.reviewPreFingerprint.combinedHash) {
+            treeTampered = true;
+          }
+        } catch {
+          // If host fingerprint cannot be read, fail closed
+          treeTampered = true;
+        }
+      }
+
+      const existingFindings = store.listFindings(run.id);
+      const applied = applyReviewVerdict({
+        runId: run.id,
+        reviewRound: run.reviewRound + 1,
+        existing: existingFindings,
+        verdict: input.verdict,
+        now: Date.now(),
+      });
+      if (applied.upserts.length > 0) {
+        store.upsertFindings(applied.upserts);
+      }
+
+      store.appendEvent({
+        runId: run.id,
+        kind: "review.verdict",
+        stage: run.stage,
+        message: `Review verdict=${input.verdict.verdict} (effectivePassed=${applied.effectivePassed}, openBlocking=${applied.openBlockingCount}, treeTampered=${treeTampered}).`,
+        payload: {
+          verdict: input.verdict.verdict,
+          upsertsCount: applied.upserts.length,
+          rejectedClosures: applied.rejectedClosures,
+          openBlockingCount: applied.openBlockingCount,
+          treeTampered,
+        },
+      });
+
+      if (run.stage === "spec_review") {
+        if (treeTampered) {
+          await applyTransitionLocked(run.id, {
+            type: "spec_review_failed",
+            reason: "Workspace mutated during read-only spec_review.",
+          });
+        } else if (applied.effectivePassed) {
+          await applyTransitionLocked(run.id, { type: "spec_review_passed" });
+        } else {
+          await applyTransitionLocked(run.id, {
+            type: "spec_review_failed",
+            reason:
+              input.verdict.summary ||
+              `${applied.openBlockingCount} blocking spec finding(s) require resolution.`,
+          });
+        }
+      } else {
+        await applyTransitionLocked(run.id, {
+          type: "review_finished",
+          passed: applied.effectivePassed,
+          treeTampered,
+        });
+      }
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function proposeAmendment(input: {
+    readonly runId: string;
+    readonly targetFile: string;
+    readonly reason: string;
+    readonly proposedChange: string;
+    readonly impact?: string;
+  }): Promise<AmendmentRecord> {
+    let created!: AmendmentRecord;
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const waves = store.listWaves(run.id);
+      const activeWave = waves[run.currentWaveIndex] ?? null;
+      const now = Date.now();
+      created = {
+        id: `amd_${randomUUID().slice(0, 8)}`,
+        runId: run.id,
+        waveId: activeWave?.id ?? null,
+        targetFile: input.targetFile,
+        reason: input.reason,
+        proposedChange: input.proposedChange,
+        impact: input.impact ?? "",
+        status: "pending",
+        decisionNote: null,
+        createdAt: now,
+        decidedAt: null,
+      };
+      store.insertAmendment(created);
+      store.updateRun({
+        ...run,
+        status: "waiting_approval",
+        blockedReason: `Pending spec amendment ${created.id} for ${created.targetFile} awaits approval.`,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "amendment.proposed",
+        stage: run.stage,
+        message: `Proposed spec amendment ${created.id} on ${created.targetFile}: ${created.reason}`,
+        payload: { amendmentId: created.id, targetFile: created.targetFile },
+      });
+      publishRunUpdate(run.id, "amendment.proposed");
+    });
+    return created;
+  }
+
+  async function decideAmendment(input: {
+    readonly runId: string;
+    readonly amendmentId: string;
+    readonly status: "approved" | "rejected";
+    readonly note?: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const now = Date.now();
+      store.updateAmendmentDecision({
+        id: input.amendmentId,
+        status: input.status,
+        decisionNote: input.note?.trim() || null,
+        decidedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: `amendment.${input.status}`,
+        stage: run.stage,
+        message: `Spec amendment ${input.amendmentId} ${input.status}${input.note ? `: ${input.note}` : ""}.`,
+      });
+      const stillPending = store
+        .listAmendments(run.id)
+        .some((a) => a.status === "pending");
+      if (!stillPending && run.status === "waiting_approval") {
+        store.updateRun({
+          ...run,
+          status: run.activeThreadId ? "waiting_agent" : "running",
+          blockedReason: null,
+          updatedAt: now,
+        });
+      }
+      publishRunUpdate(run.id, `amendment.${input.status}`);
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function handleTurnFailed(
+    signal: TurnFailureSignal & { readonly sourceEvent?: "turn.failed" | "thread.failed" },
+  ): Promise<void> {
+    const existingRun = store.findRunByActiveThread(signal.threadId);
+    if (!existingRun || existingRun.activeThreadId !== signal.threadId) return;
+
+    await withRunLock(existingRun.id, async () => {
+      let run = store.getRun(existingRun.id);
+      if (!run || run.activeThreadId !== signal.threadId) return;
+      if (run.status === "paused" || run.status === "completed") return;
+
+      const now = Date.now();
+      const prevHandled = recentFailureHandledAt.get(signal.threadId);
+      if (prevHandled) {
+        if (signal.requestId && prevHandled.requestId === signal.requestId) {
+          return;
+        }
+        // BB emits thread.failed immediately after turn.failed for the same error.
+        // Avoid double-failing or cooling down a freshly switched same-provider model.
+        if (signal.sourceEvent === "thread.failed" && now - prevHandled.at < 4_000) {
+          return;
+        }
+      }
+      recentFailureHandledAt.set(signal.threadId, {
+        at: now,
+        requestId: signal.requestId ?? null,
+      });
+
+      const modelStage = run.activeModelStage ?? stageToModelStage(run.stage);
+      if (!modelStage) return;
+
+      const settings = store.getSettings();
+      const project = store.getProject(run.projectKey);
+      const cascades = resolveEffectiveCascades(settings.cascades, project);
+      const stagePool =
+        cascades[modelStage].length > 0 ? cascades[modelStage] : cascades.worker;
+      const currentCandidate =
+        stagePool.find((c) => c.id === run?.activeCandidateId) ??
+        stagePool.find(
+          (c) => c.providerId === run?.activeProviderId && c.model === run?.activeModel,
+        ) ??
+        null;
+
+      let catalog: ProviderCatalogEntry[] = [];
+      try {
+        const res = await listProviderCatalog(run.hostId);
+        catalog = res.providers;
+      } catch {
+        catalog = [];
+      }
+
+      const attempted = getAttemptedSet(run.id, run.stage);
+      const plan = planFailover({
+        run,
+        stage: modelStage,
+        currentCandidate,
+        signal,
+        cascades,
+        healthRecords: store.listModelHealth(),
+        catalog,
+        policy: settings.failover,
+        attemptedCandidateIds: attempted,
+        now,
+      });
+
+      if ("cooldownCandidate" in plan && plan.cooldownCandidate) {
+        store.upsertModelHealth(plan.cooldownCandidate);
+      }
+
+      if (plan.action === "retry_in_place") {
+        store.appendEvent({
+          runId: run.id,
+          kind: "failover.retry",
+          stage: run.stage,
+          message: plan.reason,
+        });
+        await bb.sdk.threads.retry({
+          threadId: plan.threadId,
+          ...(plan.turnRequestId ? { turnRequestId: plan.turnRequestId } : {}),
+          sendAt: now + plan.delayMs,
+        });
+        publishRunUpdate(run.id, "failover.retry");
+        return;
+      }
+
+      if (plan.action === "compact_and_retry_same_thread") {
+        store.appendEvent({
+          runId: run.id,
+          kind: "failover.compact",
+          stage: run.stage,
+          message: plan.reason,
+        });
+        await sendSameProviderSwitch({
+          threadId: plan.threadId,
+          candidate: plan.candidate,
+          permissionMode: plan.resolvedPermissionMode,
+          compactFirst: true,
+          prompt:
+            "Context window was compacted automatically by Spec Harness. Continue from your exact current state and submit via the stage tool when finished.",
+        });
+        publishRunUpdate(run.id, "failover.compact");
+        return;
+      }
+
+      if (plan.action === "switch_same_provider_same_thread") {
+        attempted.add(plan.toCandidate.id);
+        await sendSameProviderSwitch({
+          threadId: plan.threadId,
+          candidate: plan.toCandidate,
+          permissionMode: plan.resolvedPermissionMode,
+          compactFirst: plan.compactFirst,
+          prompt: `[Spec Harness — Seamless Same-Provider Model Fallback]\nPrevious model (${run.activeModel ?? "unknown"}) encountered an error (${signal.errorMessage ?? signal.errorCategory ?? "failure"}). You are continuing inside the exact same thread and conversation context on model \`${plan.toCandidate.model}\`. Pick up seamlessly from the prior state and call the required \`spec_harness_*\` tool when finished.`,
+        });
+
+        const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
+        run = {
+          ...run,
+          status: "waiting_agent",
+          activeCandidateId: plan.toCandidate.id,
+          activeProviderId: plan.toCandidate.providerId,
+          activeModel: plan.toCandidate.model,
+          lastWorkerProviderId: isWorkerStage
+            ? plan.toCandidate.providerId
+            : run.lastWorkerProviderId,
+          lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
+          blockedReason: null,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        store.appendEvent({
+          runId: run.id,
+          kind: "failover.same_provider",
+          stage: run.stage,
+          message: plan.reason,
+          payload: {
+            threadId: plan.threadId,
+            toModel: plan.toCandidate.model,
+            compactFirst: plan.compactFirst,
+          },
+        });
+        publishRunUpdate(run.id, "failover.same_provider");
+        return;
+      }
+
+      if (plan.action === "handoff_cross_provider_new_thread") {
+        attempted.add(plan.toCandidate.id);
+
+        let transcriptDigest = "";
+        try {
+          const out = await bb.sdk.threads.output({ threadId: plan.previousThreadId });
+          transcriptDigest = typeof out.output === "string" ? out.output : "";
+        } catch {
+          transcriptDigest = "";
+        }
+
+        let gitStatusShort: string | null = null;
+        let gitDiffStat: string | null = null;
+        if (plan.includeLiveGitSnapshot) {
+          try {
+            const diff = await hostClient.call(
+              "readDiff",
+              {
+                cwd: run.environmentPath,
+                baseSha: run.baseSha,
+                maxBytes: 16_000,
+              },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            gitStatusShort = diff.statusShort;
+            gitDiffStat = diff.stat;
+          } catch {
+            gitStatusShort = null;
+          }
+        }
+
+        const waves = store.listWaves(run.id);
+        const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+        const capsule = buildHandoffCapsule({
+          run,
+          wave: activeWave,
+          previousThreadId: plan.previousThreadId,
+          previousProviderId: run.activeProviderId,
+          previousModel: run.activeModel,
+          failureReason:
+            signal.errorMessage ?? signal.errorCategory ?? "provider failure",
+          inputAccepted: signal.inputAccepted,
+          transcriptDigest,
+          gitStatusShort,
+          gitDiffStat,
+          maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
+        });
+
+        const newThreadId = await spawnStageThread({
+          run,
+          candidate: plan.toCandidate,
+          permissionMode: plan.resolvedPermissionMode,
+          prompt: capsule,
+          title: `[SH:${run.changeId}] Handoff -> ${plan.toCandidate.providerId}/${plan.toCandidate.model}`,
+        });
+
+        const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
+        run = {
+          ...run,
+          status: "waiting_agent",
+          activeThreadId: newThreadId,
+          activeCandidateId: plan.toCandidate.id,
+          activeProviderId: plan.toCandidate.providerId,
+          activeModel: plan.toCandidate.model,
+          lastWorkerProviderId: isWorkerStage
+            ? plan.toCandidate.providerId
+            : run.lastWorkerProviderId,
+          lastWorkerModel: isWorkerStage ? plan.toCandidate.model : run.lastWorkerModel,
+          blockedReason: null,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        if (run.stage === "waves" && activeWave) {
+          store.upsertWave({
+            ...activeWave,
+            threadId: newThreadId,
+            updatedAt: Date.now(),
+          });
+        }
+        store.appendEvent({
+          runId: run.id,
+          kind: "failover.cross_provider",
+          stage: run.stage,
+          message: `${plan.reason} (new thread: ${newThreadId})`,
+          payload: {
+            previousThreadId: plan.previousThreadId,
+            newThreadId,
+            toProviderId: plan.toCandidate.providerId,
+            toModel: plan.toCandidate.model,
+            inputAccepted: signal.inputAccepted,
+          },
+        });
+        publishRunUpdate(run.id, "failover.cross_provider");
+        return;
+      }
+
+      // pause_for_human
+      run = {
+        ...run,
+        status: "blocked",
+        blockedReason: plan.reason,
+        updatedAt: Date.now(),
+      };
+      store.updateRun(run);
+      store.appendEvent({
+        runId: run.id,
+        kind: "failover.exhausted",
+        stage: run.stage,
+        message: plan.reason,
+      });
+      publishRunUpdate(run.id, "failover.exhausted");
+    });
+  }
+
+  async function handleThreadIdle(params: {
+    readonly threadId: string;
+    readonly lastAssistantText: string | null;
+  }): Promise<void> {
+    const existingRun = store.findRunByActiveThread(params.threadId);
+    if (!existingRun || existingRun.activeThreadId !== params.threadId) return;
+    const settings = store.getSettings();
+    if (!settings.autoAdvanceOnIdle) return;
+
+    // Best-effort token usage sync from live thread headState for budget enforcement.
+    try {
+      const head = await bb.sdk.threads.experimental_headState({
+        threadId: params.threadId,
+      });
+      const usage = (head as Record<string, unknown>).contextUsage as
+        | { totalTokens?: number; usedTokens?: number }
+        | null
+        | undefined;
+      const delta = Number(usage?.totalTokens ?? usage?.usedTokens ?? 0);
+      if (Number.isFinite(delta) && delta > existingRun.tokensUsed) {
+        store.updateRun({
+          ...existingRun,
+          tokensUsed: Math.round(delta),
+          updatedAt: Date.now(),
+        });
+      }
+    } catch {
+      // Ignore if headState is unavailable
+    }
+
+    // Only auto-consume idle threads when we are still waiting on this exact thread.
+    if (existingRun.status !== "waiting_agent") return;
+
+    if (existingRun.stage === "review" || existingRun.stage === "spec_review") {
+      const parsed = parseReviewVerdictText(params.lastAssistantText);
+      if (parsed) {
+        await submitReview({ runId: existingRun.id, verdict: parsed });
+      } else {
+        // Fail-Closed: reviewer went idle without calling submit tool OR outputting strict JSON.
+        await withRunLock(existingRun.id, async () => {
+          const latest = store.getRun(existingRun.id);
+          if (!latest || latest.activeThreadId !== params.threadId || latest.status !== "waiting_agent") {
+            return;
+          }
+          if (latest.stage === "spec_review") {
+            await applyTransitionLocked(latest.id, {
+              type: "spec_review_failed",
+              reason:
+                "Spec reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
+            });
+          } else {
+            await applyTransitionLocked(latest.id, {
+              type: "review_finished",
+              passed: false,
+              treeTampered: false,
+              parseError:
+                "Reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
+            });
+          }
+        });
+      }
+      return;
+    }
+
+    if (
+      existingRun.stage === "waves" ||
+      existingRun.stage === "remediation" ||
+      existingRun.stage === "simplify"
+    ) {
+      const summary =
+        params.lastAssistantText?.trim().slice(0, 600) ||
+        `Thread ${params.threadId} reached idle.`;
+      await submitWave({ runId: existingRun.id, summary });
+      return;
+    }
+
+    if (existingRun.stage === "preflight") {
+      await recordPreflight({
+        runId: existingRun.id,
+        report: {
+          summary:
+            params.lastAssistantText?.trim().slice(0, 800) ||
+            "Preflight completed (captured from thread output).",
+          exemplars: [],
+          callers: [],
+          risks: [],
+          negativeCases: [],
+        },
+      });
+    }
+  }
+
+  async function rollbackWave(input: {
+    readonly runId: string;
+    readonly checkpointId: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const cp = store.getCheckpoint(input.checkpointId);
+      if (!cp || cp.runId !== run.id) {
+        throw new Error(`Checkpoint not found: ${input.checkpointId}`);
+      }
+
+      const res = await hostClient.call(
+        "rollbackCheckpoint",
+        {
+          cwd: run.environmentPath,
+          headSha: cp.headSha,
+          stashTreeSha: cp.stashTreeSha,
+        },
+        { hostId: run.hostId, timeoutMs: 60_000 },
+      );
+      if (!res.ok) {
+        throw new Error(`Git rollback failed: ${res.error ?? "unknown error"}`);
+      }
+
+      const now = Date.now();
+      store.markCheckpointRestored(cp.id, now);
+      if (cp.waveId) {
+        const wave = store.listWaves(run.id).find((w) => w.id === cp.waveId);
+        if (wave) {
+          store.upsertWave({
+            ...wave,
+            status: "rolled_back",
+            updatedAt: now,
+          });
+        }
+      }
+      store.updateRun({
+        ...run,
+        stage: "waves",
+        status: "paused",
+        activeThreadId: null,
+        blockedReason: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}). Resume when ready.`,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "checkpoint.restored",
+        stage: "waves",
+        message: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}).`,
+      });
+      publishRunUpdate(run.id, "checkpoint.restored");
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function runGatesNow(input: {
+    readonly runId: string;
+    readonly kind: "fast" | "milestone" | "holdout";
+  }): Promise<{ readonly summary: GateRunSummary; readonly detail: RunDetail }> {
+    let summary!: GateRunSummary;
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const project = store.getProject(run.projectKey);
+      if (input.kind === "holdout") {
+        summary = await hostClient.call(
+          "runHoldouts",
+          {
+            runId: run.id,
+            projectKey: run.projectKey,
+            cwd: run.environmentPath,
+          },
+          { hostId: run.hostId, timeoutMs: 600_000 },
+        );
+        store.updateRun({ ...run, holdoutGate: summary, updatedAt: Date.now() });
+      } else {
+        const commands =
+          input.kind === "fast"
+            ? (project?.fastGates ?? []).filter((c) => c.enabled)
+            : (project?.milestoneGates ?? []).filter((c) => c.enabled);
+        summary = await hostClient.call(
+          "runGates",
+          {
+            runId: run.id,
+            cwd: run.environmentPath,
+            kind: input.kind,
+            commands,
+            verifyCleanTree: true,
+          },
+          { hostId: run.hostId, timeoutMs: 1_800_000 },
+        );
+        if (input.kind === "milestone") {
+          store.updateRun({ ...run, milestoneGate: summary, updatedAt: Date.now() });
+        } else {
+          const waves = store.listWaves(run.id);
+          const wave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+          if (wave) {
+            store.upsertWave({ ...wave, fastGate: summary, updatedAt: Date.now() });
+          }
+        }
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: `gate.manual.${input.kind}`,
+        stage: run.stage,
+        message: `Manual ${input.kind} gate run: ${summary.passed && !summary.treeTampered ? "PASSED" : "FAILED"} (${summary.results.length} command(s)).`,
+      });
+      publishRunUpdate(run.id, `gate.manual.${input.kind}`);
+    });
+    return { summary, detail: await getRunDetail(input.runId) };
+  }
+
+  async function mutateCascade(
+    stage: ModelStage,
+    projectKey: string | null | undefined,
+    mutate: (current: readonly ModelCandidate[]) => ModelCandidate[],
+  ): Promise<{ readonly settings: GlobalSettings; readonly project: ProjectConfig | null }> {
+    const settings = store.getSettings();
+    if (projectKey) {
+      const project = store.getProject(projectKey);
+      if (!project) throw new Error(`Project not found: ${projectKey}`);
+      const base =
+        project.cascadeOverrides[stage] && project.cascadeOverrides[stage].length > 0
+          ? project.cascadeOverrides[stage]
+          : settings.cascades[stage];
+      const nextList = mutate(base);
+      const updatedProject: ProjectConfig = {
+        ...project,
+        cascadeOverrides: {
+          ...project.cascadeOverrides,
+          [stage]: nextList,
+        },
+        updatedAt: Date.now(),
+      };
+      store.upsertProject(updatedProject);
+      publishSettingsUpdate();
+      return { settings, project: updatedProject };
+    }
+
+    const nextCascades: StageModelCascades = {
+      ...settings.cascades,
+      [stage]: mutate(settings.cascades[stage]),
+    };
+    const updated = store.saveSettings({
+      ...settings,
+      cascades: nextCascades,
+    });
+    publishSettingsUpdate();
+    return { settings: updated, project: null };
+  }
+
+  async function reconcileOnStartup(): Promise<void> {
+    const runs = store.listRuns(30);
+    for (const run of runs) {
+      if (run.status !== "waiting_agent" || !run.activeThreadId) continue;
+      try {
+        const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
+        if (thread.status === "idle") {
+          const out = await bb.sdk.threads.output({ threadId: run.activeThreadId });
+          await handleThreadIdle({
+            threadId: run.activeThreadId,
+            lastAssistantText: typeof out.output === "string" ? out.output : null,
+          });
+        } else if (thread.status === "error") {
+          await handleTurnFailed({
+            threadId: run.activeThreadId,
+            attemptNumber: 1,
+            inputAccepted: true,
+            errorCategory: "unknown",
+            errorMessage: "Recovered failed thread on plugin startup reconcile",
+          });
+        }
+      } catch {
+        // Leave state untouched if thread lookup fails during cold boot
+      }
+    }
+  }
+
+  return {
+    hostClient,
+    store,
+    getDashboard,
+    getRunDetail,
+    getThreadSnapshot,
+    listProjectChanges,
+    listProviderCatalog,
+    startRun,
+    recordPreflight,
+    submitWave,
+    submitReview,
+    proposeAmendment,
+    decideAmendment,
+    rollbackWave,
+    runGatesNow,
+    handleTurnFailed,
+    handleThreadIdle,
+    reconcileOnStartup,
+    extractRateLimitResetMs,
+
+    async advanceRun(runId: string, forceDispatch = true): Promise<RunDetail> {
+      await withRunLock(runId, async () => {
+        const run = store.getRun(runId);
+        if (!run) throw new Error(`Run not found: ${runId}`);
+        if (run.status === "paused" || run.status === "blocked") {
+          store.updateRun({
+            ...run,
+            status: "running",
+            blockedReason: null,
+            updatedAt: Date.now(),
+          });
+        }
+        await driveRunLocked(runId, { forceDispatch });
+      });
+      return getRunDetail(runId);
+    },
+
+    async pauseRun(runId: string, reason?: string): Promise<RunDetail> {
+      await withRunLock(runId, async () => {
+        const run = store.getRun(runId);
+        if (!run) throw new Error(`Run not found: ${runId}`);
+        store.updateRun({
+          ...run,
+          status: "paused",
+          blockedReason: reason?.trim() || "Paused by operator.",
+          updatedAt: Date.now(),
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "run.paused",
+          stage: run.stage,
+          message: reason?.trim() || "Paused by operator.",
+        });
+        publishRunUpdate(run.id, "run.paused");
+      });
+      return getRunDetail(runId);
+    },
+
+    async resumeRun(runId: string, resetPremiseStrikes = true): Promise<RunDetail> {
+      await withRunLock(runId, async () => {
+        const run = store.getRun(runId);
+        if (!run) throw new Error(`Run not found: ${runId}`);
+        store.updateRun({
+          ...run,
+          status: "running",
+          blockedReason: null,
+          ...(resetPremiseStrikes ? { premiseStrikes: 0, lastPremiseHash: null } : {}),
+          updatedAt: Date.now(),
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "run.resumed",
+          stage: run.stage,
+          message: "Run resumed by operator.",
+        });
+        await driveRunLocked(run.id, { forceDispatch: true });
+      });
+      return getRunDetail(runId);
+    },
+
+    async waiveFinding(input: {
+      readonly runId: string;
+      readonly findingId: string;
+      readonly reason: string;
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const findings = store.listFindings(input.runId);
+        const found = findings.find((f) => f.id === input.findingId);
+        if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+        const updated: FindingRecord = {
+          ...found,
+          status: "waived",
+          closureProof: `Waived by operator: ${input.reason.trim()}`,
+          updatedAt: Date.now(),
+        };
+        store.upsertFindings([updated]);
+        store.appendEvent({
+          runId: input.runId,
+          kind: "finding.waived",
+          stage: store.getRun(input.runId)?.stage ?? null,
+          message: `Operator waived ${found.severity} finding ${found.id}: ${input.reason}`,
+        });
+        publishRunUpdate(input.runId, "finding.waived");
+      });
+      return getRunDetail(input.runId);
+    },
+
+    async reopenFinding(input: {
+      readonly runId: string;
+      readonly findingId: string;
+      readonly note?: string;
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const findings = store.listFindings(input.runId);
+        const found = findings.find((f) => f.id === input.findingId);
+        if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+        const updated: FindingRecord = {
+          ...found,
+          status: "open",
+          closureProof: null,
+          updatedAt: Date.now(),
+        };
+        store.upsertFindings([updated]);
+        store.appendEvent({
+          runId: input.runId,
+          kind: "finding.reopened",
+          stage: store.getRun(input.runId)?.stage ?? null,
+          message: `Reopened finding ${found.id}${input.note ? `: ${input.note}` : ""}.`,
+        });
+        publishRunUpdate(input.runId, "finding.reopened");
+      });
+      return getRunDetail(input.runId);
+    },
+
+    updateSettings(settings: GlobalSettings): GlobalSettings {
+      const saved = store.saveSettings(globalSettingsSchema.parse(settings));
+      publishSettingsUpdate();
+      return saved;
+    },
+
+    updateProjectConfig(input: {
+      readonly projectKey: string;
+      readonly defaultTrack?: Track | null;
+      readonly openspecRoot?: string | null;
+      readonly fastGates?: ProjectConfig["fastGates"];
+      readonly milestoneGates?: ProjectConfig["milestoneGates"];
+      readonly antiGoodhartOverride?: ProjectConfig["antiGoodhartOverride"];
+    }): ProjectConfig {
+      const existing = store.getProject(input.projectKey);
+      if (!existing) throw new Error(`Project not found: ${input.projectKey}`);
+      const updated: ProjectConfig = {
+        ...existing,
+        ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
+        ...(input.openspecRoot !== undefined ? { openspecRoot: input.openspecRoot } : {}),
+        ...(input.fastGates !== undefined ? { fastGates: input.fastGates } : {}),
+        ...(input.milestoneGates !== undefined ? { milestoneGates: input.milestoneGates } : {}),
+        ...(input.antiGoodhartOverride !== undefined
+          ? { antiGoodhartOverride: input.antiGoodhartOverride }
+          : {}),
+        updatedAt: Date.now(),
+      };
+      store.upsertProject(updated);
+      publishSettingsUpdate();
+      return updated;
+    },
+
+    reorderModelCascade(input: {
+      readonly stage: ModelStage;
+      readonly orderedIds: readonly string[];
+      readonly projectKey?: string | null;
+    }) {
+      return mutateCascade(input.stage, input.projectKey, (list) =>
+        reorderCandidates(list, input.orderedIds),
+      );
+    },
+
+    upsertModelCandidate(input: {
+      readonly stage: ModelStage;
+      readonly candidate: ModelCandidate;
+      readonly projectKey?: string | null;
+    }) {
+      return mutateCascade(input.stage, input.projectKey, (list) => {
+        const idx = list.findIndex((c) => c.id === input.candidate.id);
+        if (idx >= 0) {
+          const copy = [...list];
+          copy[idx] = input.candidate;
+          return copy;
+        }
+        return [...list, input.candidate];
+      });
+    },
+
+    toggleModelCandidate(input: {
+      readonly stage: ModelStage;
+      readonly candidateId: string;
+      readonly enabled: boolean;
+      readonly projectKey?: string | null;
+    }) {
+      return mutateCascade(input.stage, input.projectKey, (list) =>
+        list.map((c) =>
+          c.id === input.candidateId ? { ...c, enabled: input.enabled } : c,
+        ),
+      );
+    },
+
+    removeModelCandidate(input: {
+      readonly stage: ModelStage;
+      readonly candidateId: string;
+      readonly projectKey?: string | null;
+    }) {
+      return mutateCascade(input.stage, input.projectKey, (list) =>
+        list.filter((c) => c.id !== input.candidateId),
+      );
+    },
+
+    resetModelCooldown(key?: string | null): number {
+      const cleared = store.clearModelCooldown(key);
+      publishSettingsUpdate();
+      return cleared;
+    },
+
+    async saveHoldout(input: {
+      readonly projectKey: string;
+      readonly slot: Omit<HoldoutSlot, "updatedAt">;
+    }): Promise<HoldoutSlot> {
+      const project = store.getProject(input.projectKey);
+      const hostId = project?.hostId ?? (await resolveDefaultHostId());
+      const res = await hostClient.call("saveHoldout", input, {
+        hostId,
+        timeoutMs: 15_000,
+      });
+      publishSettingsUpdate();
+      return res.slot;
+    },
+
+    async deleteHoldout(input: {
+      readonly projectKey: string;
+      readonly holdoutId: string;
+    }): Promise<boolean> {
+      const project = store.getProject(input.projectKey);
+      const hostId = project?.hostId ?? (await resolveDefaultHostId());
+      const res = await hostClient.call("deleteHoldout", input, {
+        hostId,
+        timeoutMs: 15_000,
+      });
+      publishSettingsUpdate();
+      return res.ok;
+    },
+
+    dispose(): void {
+      unsubGateSignal();
+      attemptedByRunStage.clear();
+      recentFailureHandledAt.clear();
+    },
+  };
+}
+
+export type SpecHarnessRuntime = ReturnType<typeof createSpecHarnessRuntime>;

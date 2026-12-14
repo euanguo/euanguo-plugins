@@ -1,0 +1,650 @@
+import { createHash } from "node:crypto";
+import {
+  type AmendmentRecord,
+  type AntiGoodhartReport,
+  type BudgetConfig,
+  type FindingRecord,
+  type GateRunSummary,
+  type ModelStage,
+  type RunRecord,
+  type RunStage,
+  type RunStatus,
+  TRACK_STAGES,
+  type Track,
+  type WaveRecord,
+} from "../lib/schemas.ts";
+import { hasBlockingFindings } from "./findings.ts";
+
+export function getTrackStages(track: Track): readonly RunStage[] {
+  return TRACK_STAGES[track];
+}
+
+export function getInitialStage(track: Track): RunStage {
+  return TRACK_STAGES[track][0] ?? "waves";
+}
+
+export function trackHasStage(track: Track, stage: RunStage): boolean {
+  return TRACK_STAGES[track].includes(stage);
+}
+
+export function stageToModelStage(stage: RunStage): ModelStage | null {
+  switch (stage) {
+    case "spec_review":
+      return "spec_review";
+    case "preflight":
+      return "preflight";
+    case "waves":
+      return "worker";
+    case "review":
+      return "diff_review";
+    case "remediation":
+      return "remediation";
+    case "simplify":
+      return "simplify";
+    case "fast_gate":
+    case "diff_guard":
+    case "holdout_gate":
+    case "milestone_gate":
+    case "archive_commit":
+    case "completed":
+      return null;
+  }
+}
+
+export function isHostStage(stage: RunStage): boolean {
+  return stageToModelStage(stage) === null && stage !== "completed";
+}
+
+export function computePremiseHash(stage: RunStage, reason: string): string {
+  const normalized = reason
+    .toLowerCase()
+    .replace(/0x[0-9a-f]+/g, "<hex>")
+    .replace(/\b[0-9a-f]{7,40}\b/g, "<sha>")
+    .replace(/\b\d+\b/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim();
+  return createHash("sha256")
+    .update(`${stage}::${normalized}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export interface BudgetCheckResult {
+  readonly exceeded: boolean;
+  readonly reason: string | null;
+}
+
+export function evaluateBudget(
+  run: Pick<RunRecord, "tokensUsed" | "startedAt" | "reviewRound" | "premiseStrikes">,
+  budget: BudgetConfig,
+  now: number,
+): BudgetCheckResult {
+  if (run.tokensUsed >= budget.maxTokens) {
+    return {
+      exceeded: true,
+      reason: `Token budget exceeded (${run.tokensUsed.toLocaleString()} / ${budget.maxTokens.toLocaleString()}).`,
+    };
+  }
+  const elapsedMin = Math.floor(Math.max(0, now - run.startedAt) / 60_000);
+  if (elapsedMin >= budget.maxDurationMin) {
+    return {
+      exceeded: true,
+      reason: `Duration ceiling reached (${elapsedMin}m / ${budget.maxDurationMin}m).`,
+    };
+  }
+  if (run.reviewRound > budget.maxReviewRounds) {
+    return {
+      exceeded: true,
+      reason: `Maximum review rounds exceeded (${run.reviewRound} / ${budget.maxReviewRounds}).`,
+    };
+  }
+  if (run.premiseStrikes >= budget.maxPremiseStrikes) {
+    return {
+      exceeded: true,
+      reason: `2-strike premise circuit breaker tripped (${run.premiseStrikes}/${budget.maxPremiseStrikes} repeated failures on same root cause).`,
+    };
+  }
+  return { exceeded: false, reason: null };
+}
+
+export type TransitionEvent =
+  | { readonly type: "spec_review_passed" }
+  | { readonly type: "spec_review_failed"; readonly reason: string }
+  | { readonly type: "preflight_completed" }
+  | { readonly type: "wave_submitted" }
+  | { readonly type: "fast_gate_finished"; readonly report: GateRunSummary }
+  | { readonly type: "diff_guard_finished"; readonly report: AntiGoodhartReport }
+  | { readonly type: "holdout_gate_finished"; readonly report: GateRunSummary }
+  | {
+      readonly type: "review_finished";
+      readonly passed: boolean;
+      readonly treeTampered: boolean;
+      readonly parseError?: string | null;
+    }
+  | { readonly type: "remediation_submitted" }
+  | { readonly type: "simplify_completed" }
+  | { readonly type: "milestone_gate_finished"; readonly report: GateRunSummary }
+  | {
+      readonly type: "archive_commit_finished";
+      readonly passed: boolean;
+      readonly reason?: string | null;
+    };
+
+export interface TransitionDecision {
+  readonly nextStage: RunStage;
+  readonly nextStatus: RunStatus;
+  readonly nextWaveIndex: number;
+  readonly nextReviewRound: number;
+  readonly nextPremiseStrikes: number;
+  readonly nextPremiseHash: string | null;
+  readonly blockedReason: string | null;
+  readonly auditMessage: string;
+}
+
+function recordFailureStrike(
+  run: RunRecord,
+  budget: BudgetConfig,
+  reason: string,
+): {
+  readonly strikes: number;
+  readonly hash: string;
+  readonly tripped: boolean;
+} {
+  const hash = computePremiseHash(run.stage, reason);
+  const strikes = run.lastPremiseHash === hash ? run.premiseStrikes + 1 : 1;
+  return {
+    strikes,
+    hash,
+    tripped: strikes >= budget.maxPremiseStrikes,
+  };
+}
+
+function hasPendingAmendments(amendments: readonly AmendmentRecord[]): boolean {
+  return amendments.some((a) => a.status === "pending");
+}
+
+function postReviewPassedStage(track: Track): RunStage {
+  if (trackHasStage(track, "simplify")) return "simplify";
+  if (trackHasStage(track, "milestone_gate")) return "milestone_gate";
+  return "archive_commit";
+}
+
+function postDiffGuardStage(
+  run: RunRecord,
+  waves: readonly WaveRecord[],
+): { readonly nextStage: RunStage; readonly nextWaveIndex: number } {
+  const nextWaveIndex = run.currentWaveIndex + 1;
+  // During initial wave sweep, move to the next pending wave before review.
+  if (nextWaveIndex < waves.length && waves[nextWaveIndex]?.status === "pending") {
+    return { nextStage: "waves", nextWaveIndex };
+  }
+  if (trackHasStage(run.track, "holdout_gate")) {
+    return { nextStage: "holdout_gate", nextWaveIndex: run.currentWaveIndex };
+  }
+  return { nextStage: "review", nextWaveIndex: run.currentWaveIndex };
+}
+
+export function evaluateTransition(params: {
+  readonly run: RunRecord;
+  readonly waves: readonly WaveRecord[];
+  readonly findings: readonly FindingRecord[];
+  readonly amendments: readonly AmendmentRecord[];
+  readonly budget: BudgetConfig;
+  readonly event: TransitionEvent;
+  readonly now: number;
+}): TransitionDecision {
+  const { run, waves, findings, amendments, budget, event, now } = params;
+
+  const base = {
+    nextWaveIndex: run.currentWaveIndex,
+    nextReviewRound: run.reviewRound,
+    nextPremiseStrikes: run.premiseStrikes,
+    nextPremiseHash: run.lastPremiseHash,
+  };
+
+  if (run.stage === "completed") {
+    return {
+      ...base,
+      nextStage: "completed",
+      nextStatus: "completed",
+      blockedReason: null,
+      auditMessage: "Run is already completed.",
+    };
+  }
+
+  // Pending spec amendments always halt automatic progression until decided.
+  if (hasPendingAmendments(amendments)) {
+    return {
+      ...base,
+      nextStage: run.stage,
+      nextStatus: "waiting_approval",
+      blockedReason: "Pending spec amendment requires operator approval before advancing.",
+      auditMessage: "Paused progression: pending spec amendment awaiting approval.",
+    };
+  }
+
+  const budgetCheck = evaluateBudget(run, budget, now);
+  if (budgetCheck.exceeded) {
+    return {
+      ...base,
+      nextStage: run.stage,
+      nextStatus: "blocked",
+      blockedReason: budgetCheck.reason,
+      auditMessage: `Budget/circuit breaker halted run: ${budgetCheck.reason}`,
+    };
+  }
+
+  switch (event.type) {
+    case "spec_review_passed": {
+      if (run.stage !== "spec_review") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected spec_review_passed in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition spec_review_passed from ${run.stage}.`,
+        };
+      }
+      const nextStage = trackHasStage(run.track, "preflight") ? "preflight" : "waves";
+      return {
+        ...base,
+        nextStage,
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: `Spec review passed; advancing to ${nextStage}.`,
+      };
+    }
+
+    case "spec_review_failed": {
+      const strike = recordFailureStrike(run, budget, event.reason);
+      return {
+        ...base,
+        nextStage: "spec_review",
+        nextStatus: "blocked",
+        nextPremiseStrikes: strike.strikes,
+        nextPremiseHash: strike.hash,
+        blockedReason: `Spec review blocked: ${event.reason}`,
+        auditMessage: `Spec review failed: ${event.reason}`,
+      };
+    }
+
+    case "preflight_completed": {
+      if (run.stage !== "preflight") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected preflight_completed in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition preflight_completed from ${run.stage}.`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "waves",
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "Preflight inspection recorded; starting wave execution.",
+      };
+    }
+
+    case "wave_submitted": {
+      if (run.stage !== "waves") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected wave_submitted in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition wave_submitted from ${run.stage}.`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "fast_gate",
+        nextStatus: "running",
+        blockedReason: null,
+        auditMessage: `Wave #${run.currentWaveIndex + 1} submitted; running host Fast Gates.`,
+      };
+    }
+
+    case "fast_gate_finished": {
+      if (run.stage !== "fast_gate") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected fast_gate_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid fast_gate_finished from ${run.stage}.`,
+        };
+      }
+      if (!event.report.passed || event.report.treeTampered) {
+        const reason = event.report.treeTampered
+          ? "Workspace tree mutated unexpectedly during Fast Gate execution."
+          : `Fast Gate failed (${event.report.results
+              .filter((r) => r.required && !r.passed)
+              .map((r) => `${r.name} exit=${r.exitCode}`)
+              .join(", ") || "check failed"}).`;
+        const strike = recordFailureStrike(run, budget, reason);
+        return {
+          ...base,
+          nextStage: strike.tripped ? "fast_gate" : "remediation",
+          nextStatus: strike.tripped ? "blocked" : "running",
+          nextPremiseStrikes: strike.strikes,
+          nextPremiseHash: strike.hash,
+          blockedReason: strike.tripped
+            ? `2-strike breaker tripped on Fast Gate: ${reason}`
+            : null,
+          auditMessage: strike.tripped
+            ? `Blocked by 2-strike breaker on Fast Gate: ${reason}`
+            : `Fast Gate failed; routing to remediation. ${reason}`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "diff_guard",
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "Fast Gates passed; running Anti-Goodhart Diff Guard.",
+      };
+    }
+
+    case "diff_guard_finished": {
+      if (run.stage !== "diff_guard") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected diff_guard_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid diff_guard_finished from ${run.stage}.`,
+        };
+      }
+      if (!event.report.passed) {
+        const errorViolations = event.report.violations.filter((v) => v.severity === "error");
+        const reason = `Anti-Goodhart Diff Guard blocked (${errorViolations.length} error violation(s): ${errorViolations
+          .slice(0, 3)
+          .map((v) => `${v.ruleId}@${v.file}`)
+          .join(", ")}).`;
+        const strike = recordFailureStrike(run, budget, reason);
+        return {
+          ...base,
+          nextStage: strike.tripped ? "diff_guard" : "remediation",
+          nextStatus: strike.tripped ? "blocked" : "running",
+          nextPremiseStrikes: strike.strikes,
+          nextPremiseHash: strike.hash,
+          blockedReason: strike.tripped ? `2-strike breaker tripped on Diff Guard: ${reason}` : null,
+          auditMessage: strike.tripped
+            ? `Blocked by 2-strike breaker on Diff Guard: ${reason}`
+            : `Anti-Goodhart Diff Guard detected violations; routing to remediation.`,
+        };
+      }
+      const next = postDiffGuardStage(run, waves);
+      return {
+        ...base,
+        nextStage: next.nextStage,
+        nextWaveIndex: next.nextWaveIndex,
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage:
+          next.nextStage === "waves"
+            ? `Diff Guard passed; advancing to Wave #${next.nextWaveIndex + 1}.`
+            : `Diff Guard passed; advancing to ${next.nextStage}.`,
+      };
+    }
+
+    case "holdout_gate_finished": {
+      if (run.stage !== "holdout_gate") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected holdout_gate_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid holdout_gate_finished from ${run.stage}.`,
+        };
+      }
+      if (!event.report.passed || event.report.treeTampered) {
+        const reason = event.report.treeTampered
+          ? "Workspace tree mutated unexpectedly during external Holdout verification."
+          : `External Holdout verification failed (${event.report.results
+              .filter((r) => !r.passed)
+              .map((r) => `${r.name} exit=${r.exitCode}`)
+              .join(", ") || "holdout failed"}).`;
+        const strike = recordFailureStrike(run, budget, reason);
+        return {
+          ...base,
+          nextStage: strike.tripped ? "holdout_gate" : "remediation",
+          nextStatus: strike.tripped ? "blocked" : "running",
+          nextPremiseStrikes: strike.strikes,
+          nextPremiseHash: strike.hash,
+          blockedReason: strike.tripped ? `2-strike breaker tripped on Holdout: ${reason}` : null,
+          auditMessage: strike.tripped
+            ? `Blocked by 2-strike breaker on Holdout: ${reason}`
+            : `External Holdout failed; routing to remediation.`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "review",
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "External Holdout slots passed; advancing to heterogeneous review.",
+      };
+    }
+
+    case "review_finished": {
+      if (run.stage !== "review") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected review_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid review_finished from ${run.stage}.`,
+        };
+      }
+      if (event.treeTampered) {
+        return {
+          ...base,
+          nextStage: "review",
+          nextStatus: "blocked",
+          blockedReason:
+            "Fail-Closed: workspace Git tree changed during read-only review pass. Roll back or inspect changes before retrying review.",
+          auditMessage: "Fail-Closed: read-only review violated tree fingerprint invariant.",
+        };
+      }
+      if (event.parseError) {
+        return {
+          ...base,
+          nextStage: "review",
+          nextStatus: "blocked",
+          blockedReason: `Fail-Closed: review verdict was missing or malformed (${event.parseError}).`,
+          auditMessage: `Fail-Closed review error: ${event.parseError}`,
+        };
+      }
+
+      const nextRound = run.reviewRound + 1;
+      const blockingOpen = hasBlockingFindings(findings);
+
+      // Fail-Closed invariant: NEVER pass review while any P0 or P1 finding remains open.
+      if (!event.passed || blockingOpen) {
+        if (nextRound >= budget.maxReviewRounds) {
+          return {
+            ...base,
+            nextStage: "review",
+            nextStatus: "blocked",
+            nextReviewRound: nextRound,
+            blockedReason: `Review failed with open blocking findings and reached maxReviewRounds (${nextRound}/${budget.maxReviewRounds}).`,
+            auditMessage: `Halted: max review rounds (${budget.maxReviewRounds}) reached with open P0/P1 findings.`,
+          };
+        }
+        return {
+          ...base,
+          nextStage: "remediation",
+          nextStatus: "running",
+          nextReviewRound: nextRound,
+          blockedReason: null,
+          auditMessage: `Review round #${nextRound} found blocking issues; routing to remediation.`,
+        };
+      }
+
+      const nextStage = postReviewPassedStage(run.track);
+      return {
+        ...base,
+        nextStage,
+        nextStatus: "running",
+        nextReviewRound: nextRound,
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: `Review round #${nextRound} passed with zero blocking P0/P1 findings; advancing to ${nextStage}.`,
+      };
+    }
+
+    case "remediation_submitted": {
+      if (run.stage !== "remediation") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected remediation_submitted in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid remediation_submitted from ${run.stage}.`,
+        };
+      }
+      // Remediation MUST re-enter host verification gates before review.
+      return {
+        ...base,
+        nextStage: "fast_gate",
+        nextStatus: "running",
+        blockedReason: null,
+        auditMessage: "Remediation submitted; re-running Fast Gates and Diff Guard.",
+      };
+    }
+
+    case "simplify_completed": {
+      if (run.stage !== "simplify") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected simplify_completed in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid simplify_completed from ${run.stage}.`,
+        };
+      }
+      if (hasBlockingFindings(findings)) {
+        return {
+          ...base,
+          nextStage: "remediation",
+          nextStatus: "running",
+          blockedReason: null,
+          auditMessage: "Blocking findings reopened before milestone gate; returning to remediation.",
+        };
+      }
+      const nextStage = trackHasStage(run.track, "milestone_gate")
+        ? "milestone_gate"
+        : "archive_commit";
+      return {
+        ...base,
+        nextStage,
+        nextStatus: "running",
+        blockedReason: null,
+        auditMessage: `Simplify pass completed; advancing to ${nextStage}.`,
+      };
+    }
+
+    case "milestone_gate_finished": {
+      if (run.stage !== "milestone_gate") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected milestone_gate_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid milestone_gate_finished from ${run.stage}.`,
+        };
+      }
+      if (hasBlockingFindings(findings)) {
+        return {
+          ...base,
+          nextStage: "remediation",
+          nextStatus: "running",
+          blockedReason: null,
+          auditMessage: "Fail-Closed: open P0/P1 findings prohibit archive; returning to remediation.",
+        };
+      }
+      if (!event.report.passed || event.report.treeTampered) {
+        const reason = event.report.treeTampered
+          ? "Workspace tree mutated unexpectedly during Milestone Gate."
+          : `Milestone Gate failed (${event.report.results
+              .filter((r) => r.required && !r.passed)
+              .map((r) => `${r.name} exit=${r.exitCode}`)
+              .join(", ") || "milestone check failed"}).`;
+        const strike = recordFailureStrike(run, budget, reason);
+        return {
+          ...base,
+          nextStage: strike.tripped ? "milestone_gate" : "remediation",
+          nextStatus: strike.tripped ? "blocked" : "running",
+          nextPremiseStrikes: strike.strikes,
+          nextPremiseHash: strike.hash,
+          blockedReason: strike.tripped ? `2-strike breaker tripped on Milestone Gate: ${reason}` : null,
+          auditMessage: strike.tripped
+            ? `Blocked by 2-strike breaker on Milestone Gate: ${reason}`
+            : `Milestone Gate failed; routing to remediation.`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "archive_commit",
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "Milestone Gates passed; advancing to OpenSpec archive and local commit.",
+      };
+    }
+
+    case "archive_commit_finished": {
+      if (run.stage !== "archive_commit") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected archive_commit_finished in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid archive_commit_finished from ${run.stage}.`,
+        };
+      }
+      if (hasBlockingFindings(findings)) {
+        return {
+          ...base,
+          nextStage: "archive_commit",
+          nextStatus: "blocked",
+          blockedReason: "Fail-Closed: cannot complete archive_commit while P0/P1 findings remain open.",
+          auditMessage: "Fail-Closed: blocked completion due to open P0/P1 findings.",
+        };
+      }
+      if (!event.passed) {
+        return {
+          ...base,
+          nextStage: "archive_commit",
+          nextStatus: "blocked",
+          blockedReason: event.reason ?? "OpenSpec archive or local commit failed.",
+          auditMessage: `Archive/commit failed: ${event.reason ?? "unknown error"}`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "completed",
+        nextStatus: "completed",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "OpenSpec archive validated and local Git commit completed.",
+      };
+    }
+  }
+}

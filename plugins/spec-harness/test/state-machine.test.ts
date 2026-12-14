@@ -1,0 +1,352 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  DEFAULT_BUDGET_CONFIG,
+  type AmendmentRecord,
+  type AntiGoodhartReport,
+  type FindingRecord,
+  type GateRunSummary,
+  type RunRecord,
+  type Track,
+  type WaveRecord,
+} from "../lib/schemas.ts";
+import {
+  computePremiseHash,
+  evaluateBudget,
+  evaluateTransition,
+  getInitialStage,
+} from "../server/state-machine.ts";
+
+function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
+  const track: Track = overrides.track ?? "standard";
+  const now = 1_700_000_000_000;
+  return {
+    id: "run_sample001",
+    projectKey: "gitdir_sample0001",
+    projectName: "acme-app",
+    bbProjectId: "proj_sample0001",
+    environmentId: "env_primary",
+    environmentPath: "/repos/acme-app",
+    hostId: "host_local",
+    changeId: "add-retry-policy",
+    title: "Add Retry Policy",
+    track,
+    stage: overrides.stage ?? getInitialStage(track),
+    status: "running",
+    baseSha: "abc1234",
+    currentWaveIndex: 0,
+    activeThreadId: null,
+    activeModelStage: null,
+    activeCandidateId: null,
+    activeProviderId: null,
+    activeModel: null,
+    lastWorkerProviderId: null,
+    lastWorkerModel: null,
+    reviewPreFingerprint: null,
+    reviewRound: 0,
+    premiseStrikes: 0,
+    lastPremiseHash: null,
+    tokensUsed: 0,
+    preflight: null,
+    holdoutGate: null,
+    milestoneGate: null,
+    commitSha: null,
+    blockedReason: null,
+    startedAt: now,
+    updatedAt: now,
+    completedAt: null,
+    ...overrides,
+  };
+}
+
+function makeWave(seq: number, status: WaveRecord["status"] = "pending"): WaveRecord {
+  const now = 1_700_000_000_000;
+  return {
+    id: `wave_${seq}`,
+    runId: "run_sample001",
+    seq,
+    title: `Wave ${seq}`,
+    taskItems: [],
+    allowedScope: [],
+    exemplars: [],
+    negativeCases: [],
+    status,
+    threadId: null,
+    checkpointId: null,
+    fastGate: null,
+    diffGuard: null,
+    summary: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+const PASS_GATE = (kind: "fast" | "milestone" | "holdout"): GateRunSummary => ({
+  kind,
+  passed: true,
+  treeTampered: false,
+  beforeFingerprint: null,
+  afterFingerprint: null,
+  results: [],
+  ranAt: 1_700_000_001_000,
+});
+
+const FAIL_GATE = (kind: "fast" | "milestone" | "holdout", name = "unit"): GateRunSummary => ({
+  kind,
+  passed: false,
+  treeTampered: false,
+  beforeFingerprint: null,
+  afterFingerprint: null,
+  results: [
+    {
+      id: "g1",
+      name,
+      command: "npm test",
+      passed: false,
+      required: true,
+      exitCode: 1,
+      durationMs: 1200,
+      timedOut: false,
+      outputTail: "AssertionError at line 42",
+    },
+  ],
+  ranAt: 1_700_000_001_000,
+});
+
+const PASS_GUARD: AntiGoodhartReport = {
+  passed: true,
+  scannedFiles: 3,
+  violations: [],
+  ranAt: 1_700_000_001_000,
+};
+
+describe("state-machine", () => {
+  it("completes lite track end-to-end without preflight or milestone gate", () => {
+    const waves = [makeWave(1, "running")];
+    let run = makeRun({ track: "lite" });
+    assert.equal(run.stage, "waves");
+
+    const now = run.startedAt + 10_000;
+    const step = (event: Parameters<typeof evaluateTransition>[0]["event"]) => {
+      const dec = evaluateTransition({
+        run,
+        waves,
+        findings: [],
+        amendments: [],
+        budget: DEFAULT_BUDGET_CONFIG,
+        event,
+        now,
+      });
+      run = {
+        ...run,
+        stage: dec.nextStage,
+        status: dec.nextStatus,
+        currentWaveIndex: dec.nextWaveIndex,
+        reviewRound: dec.nextReviewRound,
+        premiseStrikes: dec.nextPremiseStrikes,
+        lastPremiseHash: dec.nextPremiseHash,
+      };
+      return dec;
+    };
+
+    assert.equal(step({ type: "wave_submitted" }).nextStage, "fast_gate");
+    assert.equal(step({ type: "fast_gate_finished", report: PASS_GATE("fast") }).nextStage, "diff_guard");
+    assert.equal(step({ type: "diff_guard_finished", report: PASS_GUARD }).nextStage, "review");
+    assert.equal(
+      step({ type: "review_finished", passed: true, treeTampered: false }).nextStage,
+      "archive_commit",
+    );
+    assert.equal(
+      step({ type: "archive_commit_finished", passed: true }).nextStage,
+      "completed",
+    );
+    assert.equal(run.status, "completed");
+  });
+
+  it("advances strict track across multiple waves, holdout, simplify, and milestone gate", () => {
+    const waves = [makeWave(1, "running"), makeWave(2, "pending")];
+    let run = makeRun({ track: "strict" });
+    assert.equal(run.stage, "spec_review");
+
+    const now = run.startedAt + 10_000;
+    const step = (event: Parameters<typeof evaluateTransition>[0]["event"]) => {
+      const dec = evaluateTransition({
+        run,
+        waves,
+        findings: [],
+        amendments: [],
+        budget: DEFAULT_BUDGET_CONFIG,
+        event,
+        now,
+      });
+      run = {
+        ...run,
+        stage: dec.nextStage,
+        status: dec.nextStatus,
+        currentWaveIndex: dec.nextWaveIndex,
+        reviewRound: dec.nextReviewRound,
+      };
+      return dec;
+    };
+
+    assert.equal(step({ type: "spec_review_passed" }).nextStage, "preflight");
+    assert.equal(step({ type: "preflight_completed" }).nextStage, "waves");
+    assert.equal(step({ type: "wave_submitted" }).nextStage, "fast_gate");
+    assert.equal(step({ type: "fast_gate_finished", report: PASS_GATE("fast") }).nextStage, "diff_guard");
+
+    // Wave 1 done -> advances to Wave 2
+    waves[0].status = "passed";
+    const toWave2 = step({ type: "diff_guard_finished", report: PASS_GUARD });
+    assert.equal(toWave2.nextStage, "waves");
+    assert.equal(toWave2.nextWaveIndex, 1);
+
+    waves[1].status = "running";
+    assert.equal(step({ type: "wave_submitted" }).nextStage, "fast_gate");
+    assert.equal(step({ type: "fast_gate_finished", report: PASS_GATE("fast") }).nextStage, "diff_guard");
+    waves[1].status = "passed";
+    assert.equal(step({ type: "diff_guard_finished", report: PASS_GUARD }).nextStage, "holdout_gate");
+    assert.equal(step({ type: "holdout_gate_finished", report: PASS_GATE("holdout") }).nextStage, "review");
+    assert.equal(
+      step({ type: "review_finished", passed: true, treeTampered: false }).nextStage,
+      "simplify",
+    );
+    assert.equal(step({ type: "simplify_completed" }).nextStage, "milestone_gate");
+    assert.equal(
+      step({ type: "milestone_gate_finished", report: PASS_GATE("milestone") }).nextStage,
+      "archive_commit",
+    );
+    assert.equal(step({ type: "archive_commit_finished", passed: true }).nextStage, "completed");
+  });
+
+  it("enforces Fail-Closed invariants: open P0/P1 findings and review tree tampering block advancement", () => {
+    const run = makeRun({ stage: "review", track: "standard" });
+    const blocking: FindingRecord[] = [
+      {
+        id: "fnd_1",
+        runId: run.id,
+        chainKey: "code:src/a.ts:123",
+        severity: "P1",
+        maxSeverity: "P1",
+        dimension: "code",
+        file: "src/a.ts",
+        line: 12,
+        title: "Missing error boundary",
+        detail: "Unhandled rejection",
+        fix: "Catch and surface error",
+        status: "open",
+        closureProof: null,
+        reviewRound: 1,
+        createdAt: run.startedAt,
+        updatedAt: run.startedAt,
+      },
+    ];
+
+    // Even if passed=true was passed in error, open P1 forces remediation!
+    const dec = evaluateTransition({
+      run,
+      waves: [makeWave(1, "passed")],
+      findings: blocking,
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now: run.startedAt + 1000,
+    });
+    assert.equal(dec.nextStage, "remediation");
+    assert.equal(dec.nextStatus, "running");
+
+    // Read-only review mutating workspace immediately blocks run
+    const tampered = evaluateTransition({
+      run,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "review_finished", passed: true, treeTampered: true },
+      now: run.startedAt + 1000,
+    });
+    assert.equal(tampered.nextStatus, "blocked");
+    assert.match(tampered.blockedReason ?? "", /tree changed/i);
+  });
+
+  it("halts progression when a pending spec amendment awaits approval", () => {
+    const run = makeRun({ stage: "waves" });
+    const pending: AmendmentRecord[] = [
+      {
+        id: "amd_1",
+        runId: run.id,
+        waveId: "wave_1",
+        targetFile: "openspec/changes/add-retry-policy/design.md",
+        reason: "API signature changed",
+        proposedChange: "Update timeout field to milliseconds",
+        impact: "Client retry helper",
+        status: "pending",
+        decisionNote: null,
+        createdAt: run.startedAt,
+        decidedAt: null,
+      },
+    ];
+
+    const dec = evaluateTransition({
+      run,
+      waves: [makeWave(1, "running")],
+      findings: [],
+      amendments: pending,
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "wave_submitted" },
+      now: run.startedAt + 1000,
+    });
+    assert.equal(dec.nextStatus, "waiting_approval");
+    assert.equal(dec.nextStage, "waves");
+  });
+
+  it("trips 2-strike premise circuit breaker on repeated identical gate failure", () => {
+    let run = makeRun({ stage: "fast_gate" });
+    const waves = [makeWave(1, "running")];
+    const now = run.startedAt + 5000;
+
+    // Strike 1 routes to remediation
+    const first = evaluateTransition({
+      run,
+      waves,
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxPremiseStrikes: 2 },
+      event: { type: "fast_gate_finished", report: FAIL_GATE("fast", "typecheck") },
+      now,
+    });
+    assert.equal(first.nextStage, "remediation");
+    assert.equal(first.nextPremiseStrikes, 1);
+
+    // Strike 2 with same normalized failure trips circuit breaker
+    run = {
+      ...run,
+      stage: "fast_gate",
+      premiseStrikes: first.nextPremiseStrikes,
+      lastPremiseHash: first.nextPremiseHash,
+    };
+    const second = evaluateTransition({
+      run,
+      waves,
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxPremiseStrikes: 2 },
+      event: { type: "fast_gate_finished", report: FAIL_GATE("fast", "typecheck") },
+      now: now + 5000,
+    });
+    assert.equal(second.nextStatus, "blocked");
+    assert.equal(second.nextPremiseStrikes, 2);
+    assert.match(second.blockedReason ?? "", /2-strike/i);
+
+    assert.equal(
+      computePremiseHash("fast_gate", "Failed at line 12 sha abcdef1234"),
+      computePremiseHash("fast_gate", "Failed at line 99 sha 9876543210"),
+    );
+  });
+
+  it("enforces token and wall-clock budget ceilings", () => {
+    const run = makeRun({ tokensUsed: 2_000_000 });
+    const check = evaluateBudget(run, DEFAULT_BUDGET_CONFIG, run.startedAt + 1000);
+    assert.equal(check.exceeded, true);
+    assert.match(check.reason ?? "", /Token budget/i);
+  });
+});

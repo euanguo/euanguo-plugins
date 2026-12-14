@@ -1,0 +1,381 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { TreeFingerprint } from "../lib/schemas.ts";
+
+const execFileAsync = promisify(execFile);
+
+interface GitExecResult {
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+}
+
+async function runGit(
+  cwd: string,
+  args: readonly string[],
+  timeoutMs = 30_000,
+): Promise<GitExecResult> {
+  // Security invariant: git push is physically forbidden in Spec Harness.
+  if (args.some((arg) => arg.trim().toLowerCase() === "push")) {
+    throw new Error("Spec Harness physically forbids git push.");
+  }
+  try {
+    const { stdout, stderr } = await execFileAsync("git", [...args], {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return { ok: true, stdout: String(stdout), stderr: String(stderr), exitCode: 0 };
+  } catch (err) {
+    const e = err as {
+      stdout?: string | Buffer;
+      stderr?: string | Buffer;
+      code?: number | string;
+      message?: string;
+    };
+    return {
+      ok: false,
+      stdout: e.stdout ? String(e.stdout) : "",
+      stderr: e.stderr ? String(e.stderr) : (e.message ?? "git failed"),
+      exitCode: typeof e.code === "number" ? e.code : 1,
+    };
+  }
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export async function inspectGitWorkspace(cwd: string): Promise<{
+  readonly exists: boolean;
+  readonly isGit: boolean;
+  readonly repositoryRoot: string | null;
+  readonly commonDir: string | null;
+  readonly remoteUrl: string | null;
+  readonly branch: string | null;
+  readonly headSha: string | null;
+}> {
+  if (!existsSync(cwd)) {
+    return {
+      exists: false,
+      isGit: false,
+      repositoryRoot: null,
+      commonDir: null,
+      remoteUrl: null,
+      branch: null,
+      headSha: null,
+    };
+  }
+
+  const topRes = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!topRes.ok) {
+    return {
+      exists: true,
+      isGit: false,
+      repositoryRoot: null,
+      commonDir: null,
+      remoteUrl: null,
+      branch: null,
+      headSha: null,
+    };
+  }
+
+  const repositoryRoot = topRes.stdout.trim() || null;
+  const [commonRes, remoteRes, branchRes, headRes] = await Promise.all([
+    runGit(cwd, ["rev-parse", "--git-common-dir"]),
+    runGit(cwd, ["config", "--get", "remote.origin.url"]),
+    runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    runGit(cwd, ["rev-parse", "HEAD"]),
+  ]);
+
+  const rawCommon = commonRes.ok ? commonRes.stdout.trim() : "";
+  const commonDir = rawCommon
+    ? path.resolve(cwd, rawCommon)
+    : repositoryRoot
+      ? path.join(repositoryRoot, ".git")
+      : null;
+
+  return {
+    exists: true,
+    isGit: true,
+    repositoryRoot,
+    commonDir,
+    remoteUrl: remoteRes.ok ? remoteRes.stdout.trim() || null : null,
+    branch: branchRes.ok ? branchRes.stdout.trim() || null : null,
+    headSha: headRes.ok ? headRes.stdout.trim() || null : null,
+  };
+}
+
+export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerprint> {
+  const info = await inspectGitWorkspace(cwd);
+  if (!info.isGit) {
+    const fallbackHash = sha256(`non-git:${cwd}`);
+    return {
+      isGit: false,
+      branch: null,
+      headSha: null,
+      dirtyCount: 0,
+      statusHash: fallbackHash,
+      diffHash: fallbackHash,
+      combinedHash: fallbackHash,
+    };
+  }
+
+  const [statusRes, diffRes] = await Promise.all([
+    runGit(cwd, ["status", "--porcelain=v1", "-uall"]),
+    info.headSha
+      ? runGit(cwd, ["diff", "--no-ext-diff", "HEAD"])
+      : runGit(cwd, ["diff", "--no-ext-diff"]),
+  ]);
+
+  const statusText = statusRes.stdout;
+  const dirtyLines = statusText
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 0);
+  const statusHash = sha256(statusText);
+  const diffHash = sha256(diffRes.stdout);
+  const combinedHash = sha256(
+    `${info.headSha ?? "unborn"}::${statusHash}::${diffHash}`,
+  );
+
+  return {
+    isGit: true,
+    branch: info.branch,
+    headSha: info.headSha,
+    dirtyCount: dirtyLines.length,
+    statusHash,
+    diffHash,
+    combinedHash,
+  };
+}
+
+export async function createCheckpoint(cwd: string): Promise<{
+  readonly ok: boolean;
+  readonly headSha: string;
+  readonly stashTreeSha: string | null;
+  readonly branchName: string | null;
+  readonly error: string | null;
+}> {
+  const info = await inspectGitWorkspace(cwd);
+  if (!info.isGit || !info.headSha) {
+    return {
+      ok: false,
+      headSha: "",
+      stashTreeSha: null,
+      branchName: info.branch,
+      error: info.isGit
+        ? "Repository has no HEAD commit yet; create an initial commit to enable checkpoints."
+        : "Workspace is not a Git repository.",
+    };
+  }
+
+  // `git stash create` produces a dangling commit object representing dirty tracked changes
+  // WITHOUT modifying the working tree or the user's stash stack.
+  const stashRes = await runGit(cwd, ["stash", "create", "spec-harness-checkpoint"]);
+  const stashTreeSha = stashRes.ok && stashRes.stdout.trim() ? stashRes.stdout.trim() : null;
+
+  return {
+    ok: true,
+    headSha: info.headSha,
+    stashTreeSha,
+    branchName: info.branch,
+    error: null,
+  };
+}
+
+export async function rollbackCheckpoint(params: {
+  readonly cwd: string;
+  readonly headSha: string;
+  readonly stashTreeSha: string | null;
+}): Promise<{
+  readonly ok: boolean;
+  readonly restoredHeadSha: string | null;
+  readonly error: string | null;
+}> {
+  const resetRes = await runGit(params.cwd, ["reset", "--hard", params.headSha]);
+  if (!resetRes.ok) {
+    return {
+      ok: false,
+      restoredHeadSha: null,
+      error: `git reset --hard failed: ${resetRes.stderr}`,
+    };
+  }
+
+  const cleanRes = await runGit(params.cwd, ["clean", "-fd"]);
+  if (!cleanRes.ok) {
+    return {
+      ok: false,
+      restoredHeadSha: null,
+      error: `git clean -fd failed: ${cleanRes.stderr}`,
+    };
+  }
+
+  if (params.stashTreeSha) {
+    const applyRes = await runGit(params.cwd, ["stash", "apply", "--index", params.stashTreeSha]);
+    if (!applyRes.ok) {
+      const fallback = await runGit(params.cwd, ["stash", "apply", params.stashTreeSha]);
+      if (!fallback.ok) {
+        return {
+          ok: false,
+          restoredHeadSha: params.headSha,
+          error: `Reset to ${params.headSha} succeeded, but restoring pre-wave dirty tree failed: ${fallback.stderr}`,
+        };
+      }
+    }
+  }
+
+  const headRes = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+  return {
+    ok: true,
+    restoredHeadSha: headRes.ok ? headRes.stdout.trim() : params.headSha,
+    error: null,
+  };
+}
+
+export async function readWorkspaceDiff(params: {
+  readonly cwd: string;
+  readonly baseSha?: string | null;
+  readonly maxBytes?: number;
+}): Promise<{
+  readonly baseSha: string | null;
+  readonly headSha: string | null;
+  readonly stat: string;
+  readonly statusShort: string;
+  readonly changedFiles: string[];
+  readonly deletedFiles: string[];
+  readonly unifiedDiff: string;
+  readonly truncated: boolean;
+}> {
+  const maxBytes = params.maxBytes ?? 120_000;
+  const info = await inspectGitWorkspace(params.cwd);
+  if (!info.isGit) {
+    return {
+      baseSha: null,
+      headSha: null,
+      stat: "",
+      statusShort: "",
+      changedFiles: [],
+      deletedFiles: [],
+      unifiedDiff: "",
+      truncated: false,
+    };
+  }
+
+  const ref = params.baseSha?.trim() || info.headSha;
+  const diffArgs = ref ? ["diff", "--no-ext-diff", ref] : ["diff", "--no-ext-diff"];
+  const statArgs = ref ? ["diff", "--stat", ref] : ["diff", "--stat"];
+  const nameStatusArgs = ref ? ["diff", "--name-status", ref] : ["diff", "--name-status"];
+
+  const [statusRes, statRes, nameStatusRes, diffRes, untrackedRes] = await Promise.all([
+    runGit(params.cwd, ["status", "--short"]),
+    runGit(params.cwd, statArgs),
+    runGit(params.cwd, nameStatusArgs),
+    runGit(params.cwd, diffArgs),
+    runGit(params.cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
+
+  const changedFiles = new Set<string>();
+  const deletedFiles = new Set<string>();
+
+  for (const line of nameStatusRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split("\t");
+    const status = parts[0] ?? "";
+    const filePath = parts[parts.length - 1] ?? "";
+    if (!filePath) continue;
+    changedFiles.add(filePath);
+    if (status.startsWith("D")) {
+      deletedFiles.add(filePath);
+    }
+  }
+
+  for (const line of untrackedRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) changedFiles.add(trimmed);
+  }
+
+  let unifiedDiff = diffRes.stdout;
+  let truncated = false;
+  if (Buffer.byteLength(unifiedDiff, "utf8") > maxBytes) {
+    unifiedDiff = Buffer.from(unifiedDiff, "utf8").subarray(0, maxBytes).toString("utf8");
+    truncated = true;
+  }
+
+  return {
+    baseSha: ref ?? null,
+    headSha: info.headSha,
+    stat: statRes.stdout.trim(),
+    statusShort: statusRes.stdout.trim(),
+    changedFiles: Array.from(changedFiles).sort(),
+    deletedFiles: Array.from(deletedFiles).sort(),
+    unifiedDiff,
+    truncated,
+  };
+}
+
+/**
+ * Performs a strictly LOCAL git commit. Never touches remotes or executes `git push`.
+ */
+export async function localCommitOnly(params: {
+  readonly cwd: string;
+  readonly message: string;
+}): Promise<{
+  readonly ok: boolean;
+  readonly commitSha: string | null;
+  readonly nothingToCommit: boolean;
+  readonly error: string | null;
+}> {
+  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1"]);
+  if (!statusRes.ok) {
+    return {
+      ok: false,
+      commitSha: null,
+      nothingToCommit: false,
+      error: statusRes.stderr,
+    };
+  }
+  if (!statusRes.stdout.trim()) {
+    const head = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+    return {
+      ok: true,
+      commitSha: head.ok ? head.stdout.trim() : null,
+      nothingToCommit: true,
+      error: null,
+    };
+  }
+
+  const addRes = await runGit(params.cwd, ["add", "-A"]);
+  if (!addRes.ok) {
+    return {
+      ok: false,
+      commitSha: null,
+      nothingToCommit: false,
+      error: `git add -A failed: ${addRes.stderr}`,
+    };
+  }
+
+  const commitRes = await runGit(params.cwd, ["commit", "-m", params.message]);
+  if (!commitRes.ok) {
+    return {
+      ok: false,
+      commitSha: null,
+      nothingToCommit: false,
+      error: `git commit failed: ${commitRes.stderr || commitRes.stdout}`,
+    };
+  }
+
+  const head = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+  return {
+    ok: true,
+    commitSha: head.ok ? head.stdout.trim() : null,
+    nothingToCommit: false,
+    error: null,
+  };
+}
