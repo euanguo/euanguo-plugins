@@ -87,10 +87,10 @@ export function buildSpecReviewPrompt(params: {
     lines.push(
       ``,
       `### Previously Open Spec Findings (Silence NEVER Closes Them)`,
-      `To close any finding below, you MUST include its \`findingId\` and concrete verification \`proof\` in \`closures\` when calling \`spec_harness_submit_review\`:`,
+      `To close any finding below, include its \`findingId\` and concrete verification \`proof\` in \`closures\`. If a finding is STILL unresolved, re-raise it in \`findings\` referencing its \`findingId\` (and \`chainKey\`) so consensus tracking preserves its chain:`,
       ...openFindings.map(
         (f) =>
-          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+          `- [${f.id} | chainKey=${f.chainKey}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
       ),
     );
   }
@@ -363,10 +363,10 @@ export function buildDiffReviewPrompt(params: {
     lines.push(
       "",
       "### Previously Open Findings (Silence NEVER Closes Them)",
-      "To close any finding below, you MUST include its `findingId` and concrete verification `proof` in `closures` when calling `spec_harness_submit_review`:",
+      "To close any finding below, include its `findingId` and concrete verification `proof` in `closures`. If a finding is STILL unresolved, re-raise it in `findings` carrying its `findingId` (and `chainKey`) so panel consensus tracks it accurately:",
       ...openFindings.map(
         (f) =>
-          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+          `- [${f.id} | chainKey=${f.chainKey}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
       ),
     );
   }
@@ -386,7 +386,7 @@ export function buildDiffReviewPrompt(params: {
     "### Submission Protocol",
     "Call `spec_harness_submit_review` with:",
     '- `verdict`: "pass" ONLY if there are zero open P0/P1 defects; otherwise "fail".',
-    "- `findings`: array of `{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file, line, title, detail, fix, chainKey? }`.",
+    "- `findings`: array of `{ findingId?, chainKey?, severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file, line, title, detail, fix }`.",
     "- `closures`: array of `{ findingId, proof }` for previously open findings that are verifiably fixed.",
     "- `summary`: concise objective rationale.",
   );

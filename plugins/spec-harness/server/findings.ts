@@ -53,6 +53,7 @@ export function normalizeChainKey(input: {
 }
 
 export const incomingFindingSchema = z.object({
+  findingId: z.string().min(1).optional(),
   chainKey: z.string().optional(),
   severity: findingSeveritySchema,
   dimension: findingDimensionSchema.default("code"),
@@ -137,13 +138,16 @@ export function applyReviewVerdict(params: {
   }
 
   for (const incoming of verdict.findings) {
-    const chainKey = normalizeChainKey({
-      chainKey: incoming.chainKey,
-      dimension: incoming.dimension,
-      file: incoming.file ?? null,
-      title: incoming.title,
-    });
-    const prev = byChain.get(chainKey);
+    const byExplicitId = incoming.findingId ? byId.get(incoming.findingId.trim()) : undefined;
+    const chainKey = byExplicitId
+      ? byExplicitId.chainKey
+      : normalizeChainKey({
+          chainKey: incoming.chainKey,
+          dimension: incoming.dimension,
+          file: incoming.file ?? null,
+          title: incoming.title,
+        });
+    const prev = byExplicitId ?? byChain.get(chainKey);
     if (prev) {
       const nextMax = strongerSeverity(prev.maxSeverity, incoming.severity);
       prev.severity = nextMax;

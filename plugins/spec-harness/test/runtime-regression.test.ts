@@ -105,6 +105,12 @@ function createMockEnv(options?: {
                 ranAt: Date.now(),
               };
             }
+            if (method === "validateOpenSpec" || method === "archiveOpenSpec") {
+              return { passed: true, output: "ok" };
+            }
+            if (method === "localCommit") {
+              return { ok: true, commitSha: "deadbeef1234", error: null };
+            }
             throw new Error(`Unexpected host method in mock: ${method}`);
           },
         };
@@ -821,6 +827,93 @@ describe("runtime regression suite", () => {
       assert.equal(approved.run.status, "waiting_agent");
       assert.equal(approved.run.planStatus, "approved");
       assert.equal(calls.spawns.length, 1);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("M1 review P1-1 & P2-2: single-reviewer cross-provider failover syncs sh_review_votes and approvePlan/rejectPlan enforce draft guard", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          heterogeneousReview: true,
+          parallelReviewers: 1,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [
+            { id: "r_pi", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "r_codex", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+
+      // P2-2: approvePlan & rejectPlan reject un-drafted waiting_agent plan stage!
+      const planningRun = seedActiveRun(store, {
+        id: "run_plan_guard",
+        track: "standard",
+        stage: "plan",
+        status: "waiting_agent",
+        planStatus: "none",
+        activeThreadId: "thr_planner_live",
+      });
+      await assert.rejects(
+        () => runtime.approvePlan({ runId: planningRun.id }),
+        /expected draft \+ waiting_approval/i,
+      );
+      await assert.rejects(
+        () => runtime.rejectPlan({ runId: planningRun.id, feedback: "premature" }),
+        /Cannot reject plan/i,
+      );
+
+      // P1-1: Lite track (1 reviewer) fails over cross-provider -> sh_review_votes updates to new threadId and accepts verdict!
+      const liteRun = seedActiveRun(store, {
+        id: "run_lite_failover",
+        track: "lite",
+        stage: "review",
+        status: "running",
+        activeThreadId: null,
+        lastWorkerProviderId: "antigravity-pro",
+        lastWorkerModel: "gemini-4-hydrogen",
+      });
+
+      const dispatched = await runtime.advanceRun(liteRun.id, true);
+      assert.equal(dispatched.reviewVotes.length, 1);
+      const origThreadId = dispatched.reviewVotes[0]?.threadId;
+      assert.ok(origThreadId);
+      assert.equal(dispatched.run.activeThreadId, origThreadId);
+
+      // Primary reviewer (pi) hits 401 -> cross-provider handoff spawns codex thread B
+      await runtime.handleTurnFailed({
+        sourceEvent: "turn.failed",
+        threadId: origThreadId,
+        requestId: "req_rev_401",
+        attemptNumber: 1,
+        inputAccepted: false,
+        httpStatusCode: 401,
+        errorMessage: "unauthorized",
+      });
+
+      const afterFailover = await runtime.getRunDetail(liteRun.id);
+      const newThreadId = afterFailover.run.activeThreadId;
+      assert.ok(newThreadId && newThreadId !== origThreadId);
+      assert.equal(afterFailover.reviewVotes[0]?.threadId, newThreadId);
+      assert.equal(afterFailover.reviewVotes[0]?.providerId, "codex");
+      assert.equal(afterFailover.reviewVotes[0]?.vendorFamily, "openai");
+      assert.equal(calls.spawns.length, 2);
+
+      // New reviewer thread B submits PASS verdict cleanly without throwing "No matching active review vote found"
+      const finalized = await runtime.submitReview({
+        runId: liteRun.id,
+        callerThreadId: newThreadId,
+        verdict: { verdict: "pass", summary: "Clean after cross-provider handoff", findings: [], closures: [] },
+      });
+      assert.equal(finalized.run.stage, "completed");
+      assert.equal(finalized.run.commitSha, "deadbeef1234");
     } finally {
       runtime.dispose();
       db.close();

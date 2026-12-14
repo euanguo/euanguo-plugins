@@ -67,11 +67,13 @@ export function aggregateReviewPanel(params: {
   const gapErrors: string[] = [];
   const mergedFindings: IncomingFinding[] = [];
   const raisedChainKeys = new Set<string>();
+  const raisedFindingIds = new Set<string>();
   const rawClosures: FindingClosure[] = [];
   const summaries: string[] = [];
   let allSubmitted = true;
   let allVotesPass = true;
   const multiReviewer = votes.length > 1;
+  const existingById = new Map(existingFindings.map((f) => [f.id, f]));
 
   for (const entry of votes) {
     const { vote, payload } = entry;
@@ -93,12 +95,19 @@ export function aggregateReviewPanel(params: {
     }
 
     for (const f of payload.findings) {
-      const ck = normalizeChainKey({
-        chainKey: f.chainKey,
-        dimension: f.dimension,
-        file: f.file ?? null,
-        title: f.title,
-      });
+      const explicitId = f.findingId?.trim() || null;
+      const existingByExplicitId = explicitId ? existingById.get(explicitId) : undefined;
+      if (explicitId) {
+        raisedFindingIds.add(explicitId);
+      }
+      const ck = existingByExplicitId
+        ? existingByExplicitId.chainKey
+        : normalizeChainKey({
+            chainKey: f.chainKey,
+            dimension: f.dimension,
+            file: f.file ?? null,
+            title: f.title,
+          });
       raisedChainKeys.add(ck);
       mergedFindings.push({
         ...f,
@@ -112,7 +121,6 @@ export function aggregateReviewPanel(params: {
     }
   }
 
-  const existingById = new Map(existingFindings.map((f) => [f.id, f]));
   const rejectedConsensusClosures: Array<{ readonly findingId: string; readonly reason: string }> =
     [];
   const acceptedClosures: FindingClosure[] = [];
@@ -121,7 +129,10 @@ export function aggregateReviewPanel(params: {
   for (const closure of rawClosures) {
     if (seenClosureIds.has(closure.findingId)) continue;
     const existing = existingById.get(closure.findingId);
-    if (existing && raisedChainKeys.has(existing.chainKey)) {
+    if (
+      raisedFindingIds.has(closure.findingId) ||
+      (existing && raisedChainKeys.has(existing.chainKey))
+    ) {
       rejectedConsensusClosures.push({
         findingId: closure.findingId,
         reason: "Closure rejected by panel consensus: another reviewer re-raised this finding in the same round.",

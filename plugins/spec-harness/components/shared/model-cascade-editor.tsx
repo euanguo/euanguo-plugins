@@ -51,6 +51,7 @@ import {
   type ProjectConfig,
   type StageModelCascades,
 } from "../../lib/schemas.ts";
+import { inferVendorFamily } from "../../lib/vendor-family.ts";
 import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
 import { ResponsiveModal } from "./responsive-modal.tsx";
 import {
@@ -154,19 +155,9 @@ export function ModelCascadeEditor({
     if (!workerPrimary) return null;
     const reviewEnabled = activeList.filter((c) => c.enabled);
     if (reviewEnabled.length === 0) return null;
-    const inferFamily = (p: string, m: string): string => {
-      const s = `${p} ${m}`.toLowerCase();
-      if (/(claude|anthropic|sonnet|opus|haiku)/.test(s)) return "anthropic";
-      if (/(gemini|google|antigravity|hydrogen|neon|helium)/.test(s)) return "google";
-      if (/(gpt-|o1|o3|o4|codex|openai)/.test(s)) return "openai";
-      if (/deepseek/.test(s)) return "deepseek";
-      if (/(grok|xai)/.test(s)) return "xai";
-      if (/qwen/.test(s)) return "qwen";
-      return p.toLowerCase();
-    };
-    const workerFamily = inferFamily(workerPrimary.providerId, workerPrimary.model);
+    const workerFamily = inferVendorFamily(workerPrimary.providerId, workerPrimary.model);
     const distinctFamilyCount = reviewEnabled.filter(
-      (c) => inferFamily(c.providerId, c.model) !== workerFamily,
+      (c) => inferVendorFamily(c.providerId, c.model) !== workerFamily,
     ).length;
     if (distinctFamilyCount === 0) {
       return `当前审查队列均与主实现首选属于同一模型家族 (${workerFamily}: ${workerPrimary.providerId}/${workerPrimary.model})，建议追加其他家族模型以启用真正的异构盲审防碰撞与并行盲审。`;

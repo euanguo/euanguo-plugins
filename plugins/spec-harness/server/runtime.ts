@@ -1939,6 +1939,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (run.stage !== "plan") {
         throw new Error(`Cannot approve plan while run ${run.id} is in stage "${run.stage}".`);
       }
+      if (run.planStatus !== "draft" || run.status !== "waiting_approval") {
+        throw new Error(
+          `Cannot approve plan: run ${run.id} has planStatus="${run.planStatus}" and status="${run.status}" (expected draft + waiting_approval).`,
+        );
+      }
+      if (store.listClarifications(run.id).some((c) => c.status === "pending")) {
+        throw new Error(
+          `Cannot approve plan while pending clarification questions remain unanswered for run ${run.id}.`,
+        );
+      }
+      if (store.listAmendments(run.id).some((a) => a.status === "pending")) {
+        throw new Error(
+          `Cannot approve plan while pending spec amendments remain unresolved for run ${run.id}.`,
+        );
+      }
       const now = Date.now();
       if (input.waves && input.waves.length > 0) {
         const validation = validateWaveDag(input.waves);
@@ -1972,6 +1987,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (!run) throw new Error(`Run not found: ${input.runId}`);
       if (run.stage !== "plan") {
         throw new Error(`Cannot reject plan while run ${run.id} is in stage "${run.stage}".`);
+      }
+      const canReject =
+        (run.planStatus === "draft" && run.status === "waiting_approval") ||
+        run.status === "blocked";
+      if (!canReject) {
+        throw new Error(
+          `Cannot reject plan while run ${run.id} is planStatus="${run.planStatus}" and status="${run.status}".`,
+        );
       }
       const feedback = input.feedback.trim();
       const now = Date.now();
@@ -2612,6 +2635,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  function syncActiveReviewVoteOnSwitch(params: {
+    readonly run: RunRecord;
+    readonly previousThreadId: string | null;
+    readonly nextThreadId: string;
+    readonly nextCandidate: ModelCandidate;
+  }): void {
+    if (params.run.stage !== "review" || !params.previousThreadId) return;
+    const vote = store.findRunningReviewVoteByThread(params.previousThreadId);
+    if (!vote || vote.runId !== params.run.id) return;
+    store.upsertReviewVote({
+      ...vote,
+      threadId: params.nextThreadId,
+      candidateId: params.nextCandidate.id,
+      providerId: params.nextCandidate.providerId,
+      model: params.nextCandidate.model,
+      vendorFamily: inferVendorFamily(
+        params.nextCandidate.providerId,
+        params.nextCandidate.model,
+      ),
+      status: "running",
+      error: null,
+    });
+  }
+
   async function handleTurnFailed(
     signal: TurnFailureSignal & { readonly sourceEvent?: "turn.failed" | "thread.failed" },
   ): Promise<void> {
@@ -2935,6 +2982,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             updatedAt: Date.now(),
           };
           store.updateRun(run);
+          syncActiveReviewVoteOnSwitch({
+            run,
+            previousThreadId: plan.threadId,
+            nextThreadId: plan.threadId,
+            nextCandidate: plan.toCandidate,
+          });
           store.appendEvent({
             runId: run.id,
             kind: "failover.same_provider",
@@ -3023,6 +3076,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             updatedAt: Date.now(),
           };
           store.updateRun(run);
+          syncActiveReviewVoteOnSwitch({
+            run,
+            previousThreadId: plan.previousThreadId,
+            nextThreadId: newThreadId,
+            nextCandidate: plan.toCandidate,
+          });
           if (run.stage === "waves" && activeWave) {
             store.upsertWave({
               ...activeWave,
@@ -3835,11 +3894,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
 
         if (sameProvider && run.activeThreadId) {
+          const sameThreadId = run.activeThreadId;
           const compactFirst =
             Boolean(nextCandidate.compactOnSwitch) ||
             settings.failover.compactOnSameProviderSwitch;
           await sendSameProviderSwitch({
-            threadId: run.activeThreadId,
+            threadId: sameThreadId,
             candidate: nextCandidate,
             permissionMode: picked.resolvedPermissionMode,
             compactFirst,
@@ -3861,6 +3921,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             updatedAt: Date.now(),
           };
           store.updateRun(run);
+          syncActiveReviewVoteOnSwitch({
+            run,
+            previousThreadId: sameThreadId,
+            nextThreadId: sameThreadId,
+            nextCandidate,
+          });
           store.appendEvent({
             runId: run.id,
             kind: "failover.manual",
@@ -3947,6 +4013,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           updatedAt: Date.now(),
         };
         store.updateRun(run);
+        syncActiveReviewVoteOnSwitch({
+          run,
+          previousThreadId: previousThreadId === "none" ? null : previousThreadId,
+          nextThreadId: newThreadId,
+          nextCandidate,
+        });
         if (run.stage === "waves" && activeWave) {
           store.upsertWave({
             ...activeWave,

@@ -6,6 +6,7 @@ import {
   type ReviewVoteRecord,
   createEmptyCascades,
 } from "../lib/schemas.ts";
+import { inferVendorFamily as inferSharedVendorFamily } from "../lib/vendor-family.ts";
 import {
   inferVendorFamily,
   makeModelSignature,
@@ -197,6 +198,64 @@ describe("vendor-family & parallel review panel", () => {
     assert.equal(conflictRes.openBlockingCount, 1);
     assert.equal(conflictRes.rejectedClosures.length, 1);
     assert.equal(conflictRes.upserts[0]?.severity, "P0");
+
+    // Case 3 (P2-1): Reviewer #2 re-raises by findingId with reworded title & no chainKey -> STILL blocks Reviewer #1 closure!
+    const byIdConflict = aggregateReviewPanel({
+      runId: "run_panel_1",
+      reviewRound: 2,
+      existingFindings: [existingOpen],
+      votes: [
+        {
+          vote: makeVote(0),
+          payload: {
+            verdict: "pass",
+            summary: "Looks fixed",
+            findings: [],
+            closures: [{ findingId: "fnd_existing", proof: "Added auth guard in router" }],
+          },
+        },
+        {
+          vote: makeVote(1, { verdict: "fail", findingsCount: 1 }),
+          payload: {
+            verdict: "fail",
+            summary: "Auth check still bypassable",
+            findings: [
+              {
+                findingId: "fnd_existing",
+                severity: "P1",
+                dimension: "code",
+                file: "src/router.ts",
+                line: 40,
+                title: "Reworded auth bypass title",
+                detail: "Unauthenticated request still reaches handler",
+                fix: "Apply verifyToken before route dispatch",
+              },
+            ],
+            closures: [],
+          },
+        },
+      ],
+      treeTampered: false,
+      now: NOW,
+    });
+    assert.equal(byIdConflict.effectivePassed, false);
+    assert.equal(byIdConflict.openBlockingCount, 1);
+    assert.equal(byIdConflict.rejectedClosures.length, 1);
+    // Re-raising by findingId updates existing finding rather than creating duplicate
+    assert.equal(byIdConflict.upserts.length, 1);
+    assert.equal(byIdConflict.upserts[0]?.id, "fnd_existing");
+
+    // P2-3: Shared lib/vendor-family.ts is single source of truth for both server and UI
+    assert.equal(inferVendorFamily, inferSharedVendorFamily);
+    for (const [provider, model, expected] of [
+      ["pi", "moonshot/kimi-k2", "moonshot"],
+      ["pi", "zhipu/glm-4.7", "zhipu"],
+      ["pi", "mistral/devstral-2", "mistral"],
+      ["pi", "meta/llama-4-maverick", "meta"],
+      ["pi", "google/gemma-3-27b", "google"],
+    ] as const) {
+      assert.equal(inferSharedVendorFamily(provider, model), expected);
+    }
   });
 
   it("resolves effective per-stage skills with explicit empty project override", () => {

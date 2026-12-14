@@ -9,6 +9,10 @@ import type {
   StageSkillsConfig,
 } from "../lib/schemas.ts";
 
+import { inferVendorFamily } from "../lib/vendor-family.ts";
+
+export { inferVendorFamily };
+
 export function makeModelHealthKey(
   hostId: string,
   providerId: string,
@@ -19,27 +23,6 @@ export function makeModelHealthKey(
 
 export function makeModelSignature(providerId: string, model: string): string {
   return `${providerId}::${model}`;
-}
-
-/**
- * Infers the underlying model vendor family for true heterogeneous anti-collision.
- * Prevents "claude-code/claude-sonnet" and "pi/anthropic/claude-opus" from being
- * mistaken as independent model families during blind review.
- */
-export function inferVendorFamily(providerId: string, model: string): string {
-  const combined = `${providerId} ${model}`.toLowerCase();
-  if (/(claude|anthropic|sonnet|opus|haiku)/.test(combined)) return "anthropic";
-  if (/(gemini|google|antigravity|hydrogen|neon|helium|gemma)/.test(combined)) return "google";
-  if (/(gpt-|o1|o3|o4|codex|openai)/.test(combined)) return "openai";
-  if (/deepseek/.test(combined)) return "deepseek";
-  if (/(grok|xai)/.test(combined)) return "xai";
-  if (/qwen/.test(combined)) return "qwen";
-  if (/(kimi|moonshot)/.test(combined)) return "moonshot";
-  if (/(glm|zhipu)/.test(combined)) return "zhipu";
-  if (/minimax/.test(combined)) return "minimax";
-  if (/(mistral|devstral|codestral)/.test(combined)) return "mistral";
-  if (/llama/.test(combined)) return "meta";
-  return providerId.trim().toLowerCase() || "unknown";
 }
 
 export function resolveEffectiveStageSkills(

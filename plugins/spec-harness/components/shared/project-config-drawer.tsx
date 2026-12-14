@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -103,6 +103,7 @@ export function ProjectConfigDrawer({
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const loadReqIdRef = useRef(0);
 
   // Add custom gate state
   const [gateKind, setGateKind] = useState<"fast" | "milestone">("fast");
@@ -134,8 +135,10 @@ export function ProjectConfigDrawer({
 
   const loadWorkspace = useCallback(
     async (bbId: string) => {
+      const reqId = ++loadReqIdRef.current;
       if (!bbId) {
         setInfo(null);
+        setLoading(false);
         return;
       }
       setLoading(true);
@@ -144,13 +147,17 @@ export function ProjectConfigDrawer({
         const res = await rpc.call("getProjectWorkspaceInfo", {
           bbProjectId: bbId,
         });
+        if (reqId !== loadReqIdRef.current) return;
         setInfo(res);
         setOpenspecRoot(res.project.openspecRoot ?? "");
       } catch (err) {
+        if (reqId !== loadReqIdRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
         setInfo(null);
       } finally {
-        setLoading(false);
+        if (reqId === loadReqIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [rpc],
@@ -161,7 +168,12 @@ export function ProjectConfigDrawer({
     void loadWorkspace(selectedBbId);
   }, [loadWorkspace, open, selectedBbId]);
 
+  const activeInfoMatchesSelection = Boolean(
+    info && (!selectedBbId || info.project.bbProjectId === selectedBbId),
+  );
+
   const runMutation = async (key: string, fn: () => Promise<unknown>) => {
+    if (!activeInfoMatchesSelection) return;
     setBusy(key);
     setError(null);
     try {
@@ -692,7 +704,7 @@ export function ProjectConfigDrawer({
                     value={info.effectiveStageSkills}
                     projectOverrides={info.project.stageSkillsOverrides}
                     bbProjectId={info.project.bbProjectId}
-                    disabled={busy !== null}
+                    disabled={busy !== null || loading || !activeInfoMatchesSelection}
                     onChangeStageSkills={(st, skills) =>
                       runMutation(`proj-skills-${st}`, () =>
                         rpc.call("updateProjectConfig", {
