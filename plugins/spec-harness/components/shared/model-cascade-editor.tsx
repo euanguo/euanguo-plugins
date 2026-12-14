@@ -70,6 +70,19 @@ export interface ModelCascadeEditorProps {
   readonly onChanged?: () => void;
 }
 
+const CORE_MODEL_STAGES: readonly ModelStage[] = [
+  "worker",
+  "diff_review",
+  "plan",
+];
+
+const ADVANCED_MODEL_STAGES: readonly ModelStage[] = [
+  "spec_review",
+  "preflight",
+  "simplify",
+  "remediation",
+];
+
 function findCandidateCooldown(
   candidate: ModelCandidate,
   health: readonly ModelHealthRecord[],
@@ -108,6 +121,7 @@ export function ModelCascadeEditor({
   const { providers, loading: catalogLoading, refresh: refreshCatalog } =
     useProviderCatalog(hostId);
   const [stage, setStage] = useState<ModelStage>("worker");
+  const [showAdvancedStages, setShowAdvancedStages] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -129,6 +143,22 @@ export function ModelCascadeEditor({
   const [deleteTarget, setDeleteTarget] = useState<ModelCandidate | null>(null);
 
   const activeList = cascades[stage] ?? [];
+  const advancedConfiguredCount = useMemo(
+    () =>
+      ADVANCED_MODEL_STAGES.filter(
+        (st) =>
+          (cascades[st] ?? []).some((c) => c.enabled) ||
+          Boolean(projectKey && projectOverrides && projectOverrides[st] !== undefined),
+      ).length,
+    [cascades, projectKey, projectOverrides],
+  );
+  const visibleStages = useMemo(
+    () =>
+      showAdvancedStages || ADVANCED_MODEL_STAGES.includes(stage)
+        ? [...CORE_MODEL_STAGES, ...ADVANCED_MODEL_STAGES]
+        : CORE_MODEL_STAGES,
+    [showAdvancedStages, stage],
+  );
   const totalConfigured = useMemo(
     () =>
       MODEL_STAGES.reduce(
@@ -418,10 +448,10 @@ export function ModelCascadeEditor({
   return (
     <TooltipProvider>
       <div className="space-y-3" data-bb-plugin="spec-harness">
-        {/* Single-row touch-scrollable stage selector with native OverflowFade */}
+        {/* Core 3 stages by default; toggle expands 4 advanced stages on demand */}
         <HorizontalFadeStrip tone={surfaceTone}>
           <div className="flex w-max items-center gap-1.5 pb-1">
-            {MODEL_STAGES.map((st) => {
+            {visibleStages.map((st) => {
               const count = (cascades[st] ?? []).filter((c) => c.enabled).length;
               const active = st === stage;
               const overridden = Boolean(
@@ -455,6 +485,26 @@ export function ModelCascadeEditor({
                 </Button>
               );
             })}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setShowAdvancedStages((prev) => {
+                  const next = !prev;
+                  if (!next && ADVANCED_MODEL_STAGES.includes(stage)) {
+                    setStage("worker");
+                  }
+                  return next;
+                });
+              }}
+              className="shrink-0 text-muted-foreground"
+            >
+              <Icon name={showAdvancedStages ? "ChevronLeft" : "SlidersHorizontal"} />
+              {showAdvancedStages
+                ? "收起高级阶段"
+                : `高级阶段 (${advancedConfiguredCount}/${ADVANCED_MODEL_STAGES.length})`}
+            </Button>
           </div>
         </HorizontalFadeStrip>
 

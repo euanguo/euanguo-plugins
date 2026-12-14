@@ -20,7 +20,8 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 - **Fail-Closed Multi-Finding Ledger & Controlled Spec Amendments**:
   - Tracks multiple structured `P0` / `P1` / `P2` findings with anti-downgrade severity chains (`strongerSeverity`), explicit per-ID proof closure, and Fail-Closed blocking of milestone gates and archiving.
   - Supports controlled bidirectional spec amendment proposals (`spec_harness_propose_amendment`) so discovered premise changes are reviewed and synced instead of causing silent drift.
-- **Desktop & Mobile-First Responsive UI**: Native `@bb-ui/*` Workbench, Sidebar, Thread Panel Tab, and Settings with touch-friendly `↑` / `↓` model cascade reordering, card-first narrow layouts, and zero horizontal overflow.
+- **Chat-First Invocation (`@Spec Harness` / `#` / `/spec-harness` / `⌘⇧H`)**: Start and drive the entire delivery flow directly inside any BB conversation via `@` / `#` mention autocomplete, composer `+` menu quick insertion (`" 我要开始走这个流程了。"`), `/spec-harness` skill, and operator tools — with strict Zero-Trust isolation preventing managed worker/reviewer threads from invoking operator controls.
+- **Zero-Flicker Cached Desktop & Mobile UI**: Unified `useSyncExternalStore` client cache with `localStorage` warm-start, TTL stale-while-revalidate, and `@bb-ui/delayed-loading`, paired with an Action-First 3-tab Workbench (`执行进度` / `审查与缺陷` / `记录与回滚`), Core-3 stage `ModelCascadeEditor` (expandable to all 7 stages), and touch-friendly narrow-viewport layouts.
 
 ## Install
 
@@ -32,7 +33,13 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 
 ```sh
 bb spec-harness status [--run <runId>] [--json]
-bb spec-harness start --change <changeId> [--track lite|standard|strict] [--project <projectId>]
+bb spec-harness changes [--project <projectId>] [--json]
+bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan]
+bb spec-harness plan <approve|reject> <runId> [--note <text> | --feedback <text>]
+bb spec-harness clarify <answer|dismiss> <runId> [--id <clarificationId>] --answer <text>
+bb spec-harness amendment <approve|reject> <runId> [--id <amendmentId>] [--note <text>]
+bb spec-harness wave <retry|probe|cleanup> <runId> [--wave <waveId>] [--force]
+bb spec-harness switch <runId> [--reason <text>]
 bb spec-harness cascade list [--stage <stage>]
 bb spec-harness cascade move --stage <stage> --id <entryId> --to <index>
 bb spec-harness gates run --run <runId> --kind fast|milestone|holdout

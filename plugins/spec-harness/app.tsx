@@ -44,6 +44,69 @@ export default definePluginApp((app) => {
     component: SpecHarnessMarkGlyph,
   });
 
+  const insertFlowMention = (composer: {
+    insert: (
+      parts: readonly (
+        | string
+        | { readonly provider: string; readonly id: string; readonly label: string }
+      )[],
+    ) => void;
+    focus: () => void;
+  }) => {
+    composer.insert([
+      {
+        provider: "spec-harness",
+        id: "flow:standard",
+        label: "Spec Harness · 启动标准交付",
+      },
+      " 我要开始走这个流程了。",
+    ]);
+    composer.focus();
+  };
+
+  app.composer.experimental_registerCommand({
+    id: "spec-harness-insert-flow",
+    title: "插入 Spec Harness 交付流程提及",
+    defaultShortcut: { key: "h", mod: true, shift: true },
+    scopes: ["thread", "new-thread", "queued-message", "threads"],
+    run: ({ composer }) => {
+      insertFlowMention(composer);
+    },
+  });
+
+  app.composer.customize({
+    id: "spec-harness-composer",
+    scopes: ["thread", "new-thread", "queued-message", "threads"],
+    plusMenu: [
+      {
+        id: "start-spec-harness-flow",
+        label: "启动 Spec Harness 交付流程",
+        description: "插入 @Spec Harness 流程引用，对话直接驱动拆波、门禁与盲审",
+        icon: SPEC_HARNESS_ICON_NAME,
+        run: ({ composer }) => {
+          insertFlowMention(composer);
+        },
+      },
+      {
+        id: "inspect-spec-harness-status",
+        label: "查看 Spec Harness 状态与待审",
+        description: "插入状态引用，在对话里检查进度、待审批 Plan 与澄清项",
+        icon: SPEC_HARNESS_ICON_NAME,
+        run: ({ composer }) => {
+          composer.insert([
+            {
+              provider: "spec-harness",
+              id: "overview",
+              label: "Spec Harness · 查看状态",
+            },
+            " 请帮我查看当前项目的 Spec Harness 进度和待审项。",
+          ]);
+          composer.focus();
+        },
+      },
+    ],
+  });
+
   app.slots.navPanel({
     id: "spec-harness",
     title: "Spec Harness",

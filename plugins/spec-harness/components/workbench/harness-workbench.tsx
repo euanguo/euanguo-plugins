@@ -24,6 +24,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
 } from "@bb-ui/confirm-delete-dialog";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,7 +34,6 @@ import {
 } from "@bb-ui/dropdown-menu";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
-import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
 import { Progress } from "@bb-ui/progress";
@@ -52,32 +52,29 @@ import {
 import { Skeleton } from "@bb-ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@bb-ui/tooltip";
+import { TooltipProvider } from "@bb-ui/tooltip";
 import {
   useHarnessDashboard,
   useHarnessRunDetail,
   useLiveGateProgress,
   useRunWorkspacePreview,
 } from "../../hooks/use-harness-data.ts";
+import { getSpecHarnessClientStore } from "../../lib/client-cache.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import { SPEC_HARNESS_PANEL_PATH } from "../../lib/realtime-channels.ts";
 import {
   type CheckpointRecord,
-  type GateCommand,
+  type FindingRecord,
   type GateRunSummary,
-  type HoldoutSlot,
   TRACK_STAGES,
   type WaveRecord,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
-import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
-import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
+import {
+  ProjectConfigDrawer,
+  type ProjectConfigDrawerTab,
+} from "../shared/project-config-drawer.tsx";
 import { ResponsiveModal } from "../shared/responsive-modal.tsx";
 import {
   RUN_STAGE_LABELS,
@@ -96,6 +93,14 @@ import {
   ReviewPanelVotesCard,
   SettledDecisionsCard,
 } from "./plan-and-clarification-panel.tsx";
+
+type WorkbenchTab = "progress" | "review" | "activity";
+
+const SEVERITY_ORDER: Record<FindingRecord["severity"], number> = {
+  P0: 0,
+  P1: 1,
+  P2: 2,
+};
 
 function GateResultCard({
   title,
@@ -182,6 +187,96 @@ function GateResultCard({
   );
 }
 
+function FindingCard({
+  finding,
+  busy,
+  onWaive,
+  onReopen,
+}: {
+  readonly finding: FindingRecord;
+  readonly busy: string | null;
+  readonly onWaive: (findingId: string) => void;
+  readonly onReopen: (findingId: string) => void;
+}) {
+  return (
+    <Card>
+      <CardContent className="space-y-2.5 p-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <SeverityBadge severity={finding.severity} />
+              <Pill variant="outline" size="sm">
+                {finding.dimension}
+              </Pill>
+              <Pill
+                variant="secondary"
+                size="sm"
+                className={
+                  finding.status === "open"
+                    ? "sh-badge-danger"
+                    : finding.status === "fixed"
+                      ? "sh-badge-success"
+                      : undefined
+                }
+              >
+                {finding.status}
+              </Pill>
+              <span className="sh-wrap-safe text-sm font-semibold">
+                {finding.title}
+              </span>
+            </div>
+            {finding.file ? (
+              <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
+                {finding.file}
+                {finding.line ? `:${finding.line}` : ""}
+              </div>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {finding.status === "open" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onWaive(finding.id)}
+              >
+                人工豁免
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busy !== null}
+                onClick={() => onReopen(finding.id)}
+              >
+                重新打开
+              </Button>
+            )}
+          </div>
+        </div>
+        <p className="sh-wrap-safe text-sm text-muted-foreground">
+          {finding.detail}
+        </p>
+        {finding.fix ? (
+          <div className="sh-wrap-safe rounded-md bg-muted/50 px-3 py-2 text-xs">
+            <span className="font-medium text-foreground">建议修复：</span>
+            {finding.fix}
+          </div>
+        ) : null}
+        {finding.closureProof ? (
+          <Alert className="sh-surface-success">
+            <AlertDescription className="sh-wrap-safe text-xs">
+              <span className="font-medium">关闭证据：</span>
+              {finding.closureProof}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 function extractEventThreadId(payload: Record<string, unknown>): string | null {
   for (const key of ["newThreadId", "threadId", "previousThreadId"]) {
     const val = payload[key];
@@ -199,10 +294,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const routeRunId = subPath?.replace(/^\/+/, "").split("/")[0] || null;
   const activeRunId = routeRunId ?? dash?.runs[0]?.run.id ?? null;
 
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>("progress");
   const { data: detail, loading, error, refresh } =
     useHarnessRunDetail(activeRunId);
   const gateProgress = useLiveGateProgress(activeRunId);
-  const preview = useRunWorkspacePreview(activeRunId);
+  // Lazy-load git diff & OpenSpec tasks preview only when inspecting Activity tab
+  const preview = useRunWorkspacePreview(activeRunId, activeTab === "activity");
 
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -210,19 +307,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [newRunOpen, setNewRunOpen] = useState(false);
   const [projectConfigOpen, setProjectConfigOpen] = useState(false);
   const [projectConfigBbId, setProjectConfigBbId] = useState<string | null>(null);
-
-  // Holdout modal state
-  const [holdoutOpen, setHoldoutOpen] = useState(false);
-  const [holdoutName, setHoldoutName] = useState("");
-  const [holdoutCmd, setHoldoutCmd] = useState('sh "$HOLDOUT_SCRIPT"');
-  const [holdoutScript, setHoldoutScript] = useState("#!/usr/bin/env sh\nset -e\n");
-  const [holdoutDesc, setHoldoutDesc] = useState("");
-
-  // Project Gate modal state
-  const [gateModalOpen, setGateModalOpen] = useState(false);
-  const [gateKind, setGateKind] = useState<"fast" | "milestone">("fast");
-  const [gateName, setGateName] = useState("");
-  const [gateCommand, setGateCommand] = useState("");
+  const [projectConfigTab, setProjectConfigTab] =
+    useState<ProjectConfigDrawerTab>("gates");
 
   // Waive finding dialog state
   const [waiveTargetId, setWaiveTargetId] = useState<string | null>(null);
@@ -241,18 +327,21 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     | { readonly type: "rollback"; readonly checkpoint: CheckpointRecord }
     | { readonly type: "delete-run"; readonly runId: string; readonly changeId: string }
     | {
-        readonly type: "delete-gate";
-        readonly kind: "fast" | "milestone";
-        readonly gate: GateCommand;
-      }
-    | { readonly type: "delete-holdout"; readonly slot: HoldoutSlot }
-    | {
         readonly type: "cleanup-worktree";
         readonly wave: WaveRecord;
         readonly force: boolean;
       }
     | null
   >(null);
+
+  const openProjectConfig = (
+    bbProjectId: string | null,
+    tab: ProjectConfigDrawerTab = "gates",
+  ) => {
+    setProjectConfigBbId(bbProjectId);
+    setProjectConfigTab(tab);
+    setProjectConfigOpen(true);
+  };
 
   const runAction = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -262,7 +351,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       await fn();
       refresh();
       refreshDash();
-      preview.refresh();
+      if (activeTab === "activity") {
+        preview.refresh();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -277,16 +368,53 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     stages.length > 1
       ? Math.round((currentStageIndex / (stages.length - 1)) * 100)
       : 0;
-  const openBlocking = (detail?.findings ?? []).filter(
-    (f) => f.status === "open" && (f.severity === "P0" || f.severity === "P1"),
+
+  const { openFindings, resolvedFindings, openBlocking } = useMemo(() => {
+    const all = detail?.findings ?? [];
+    const open = all
+      .filter((f) => f.status === "open")
+      .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+    const resolved = all.filter((f) => f.status !== "open");
+    const blocking = open.filter(
+      (f) => f.severity === "P0" || f.severity === "P1",
+    );
+    return { openFindings: open, resolvedFindings: resolved, openBlocking: blocking };
+  }, [detail?.findings]);
+
+  const pendingAmendments = useMemo(
+    () => (detail?.amendments ?? []).filter((a) => a.status === "pending"),
+    [detail?.amendments],
   );
-  const pendingAmendments = (detail?.amendments ?? []).filter(
-    (a) => a.status === "pending",
+  const pendingClarifications = useMemo(
+    () => (detail?.clarifications ?? []).filter((c) => c.status === "pending"),
+    [detail?.clarifications],
   );
+  const awaitingPlanApproval = Boolean(
+    run &&
+      run.stage === "plan" &&
+      run.planStatus === "draft" &&
+      run.status === "waiting_approval",
+  );
+  const awaitingHumanAction =
+    pendingClarifications.length > 0 ||
+    awaitingPlanApproval ||
+    pendingAmendments.length > 0;
+
   const activeWave =
     detail && detail.waves.length > 0
       ? (detail.waves[detail.run.currentWaveIndex] ?? detail.waves[0])
       : null;
+  const failedWaves = useMemo(
+    () =>
+      (detail?.waves ?? []).filter(
+        (w) => w.status === "failed" || w.status === "rolled_back",
+      ),
+    [detail?.waves],
+  );
+  const runningWaves = useMemo(
+    () => (detail?.waves ?? []).filter((w) => w.status === "running"),
+    [detail?.waves],
+  );
 
   const attentionRuns = useMemo(
     () =>
@@ -335,64 +463,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       100,
       Math.round((elapsedMs / Math.max(1, maxDurationMs)) * 100),
     );
-    return {
-      elapsedMs,
-      tokenPct,
-      timePct,
-    };
+    return { elapsedMs, tokenPct, timePct };
   }, [detail, run]);
-
-  const handleSaveHoldout = async () => {
-    if (!detail || !holdoutName.trim() || !holdoutCmd.trim()) return;
-    await runAction("save-holdout", async () => {
-      await rpc.call("saveHoldout", {
-        projectKey: detail.project.projectKey,
-        slot: {
-          id: `ho_${Date.now().toString(36)}`,
-          name: holdoutName.trim(),
-          description: holdoutDesc.trim(),
-          command: holdoutCmd.trim(),
-          scriptContent: holdoutScript,
-          timeoutSec: 180,
-          enabled: true,
-        },
-      });
-      setHoldoutOpen(false);
-      setHoldoutName("");
-      setHoldoutDesc("");
-    });
-  };
-
-  const handleAddProjectGate = async () => {
-    if (!detail || !gateName.trim() || !gateCommand.trim()) return;
-    const nextItem: GateCommand = {
-      id: `gate_${Date.now().toString(36)}`,
-      name: gateName.trim(),
-      command: gateCommand.trim(),
-      timeoutSec: 180,
-      required: true,
-      enabled: true,
-    };
-    const nextFast =
-      gateKind === "fast"
-        ? [...detail.project.fastGates, nextItem]
-        : detail.project.fastGates;
-    const nextMilestone =
-      gateKind === "milestone"
-        ? [...detail.project.milestoneGates, nextItem]
-        : detail.project.milestoneGates;
-
-    await runAction("add-gate", async () => {
-      await rpc.call("updateProjectConfig", {
-        projectKey: detail.project.projectKey,
-        fastGates: nextFast,
-        milestoneGates: nextMilestone,
-      });
-      setGateModalOpen(false);
-      setGateName("");
-      setGateCommand("");
-    });
-  };
 
   const handleExecuteConfirmAction = async () => {
     if (!confirmAction) return;
@@ -411,40 +483,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       const targetId = confirmAction.runId;
       await runAction(`delete-run-${targetId}`, async () => {
         await rpc.call("deleteRun", { runId: targetId });
+        getSpecHarnessClientStore().evictRun(targetId);
         const nextRun = (dash?.runs ?? []).find((s) => s.run.id !== targetId);
         navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, {
           subPath: nextRun?.run.id,
         });
       });
-      setConfirmAction(null);
-      return;
-    }
-    if (confirmAction.type === "delete-gate" && detail) {
-      const { kind, gate } = confirmAction;
-      await runAction(`del-gate-${gate.id}`, () =>
-        rpc.call("updateProjectConfig", {
-          projectKey: detail.project.projectKey,
-          fastGates:
-            kind === "fast"
-              ? detail.project.fastGates.filter((g) => g.id !== gate.id)
-              : detail.project.fastGates,
-          milestoneGates:
-            kind === "milestone"
-              ? detail.project.milestoneGates.filter((g) => g.id !== gate.id)
-              : detail.project.milestoneGates,
-        }),
-      );
-      setConfirmAction(null);
-      return;
-    }
-    if (confirmAction.type === "delete-holdout" && detail) {
-      const { slot } = confirmAction;
-      await runAction(`del-ho-${slot.id}`, () =>
-        rpc.call("deleteHoldout", {
-          projectKey: detail.project.projectKey,
-          holdoutId: slot.id,
-        }),
-      );
       setConfirmAction(null);
       return;
     }
@@ -457,7 +501,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           force,
         });
         if (res.removed) {
-          setActionNotice(`已清理波次 ${wave.waveKey || `w${wave.seq}`} 的隔离 Worktree。`);
+          setActionNotice(
+            `已清理波次 ${wave.waveKey || `w${wave.seq}`} 的隔离 Worktree。`,
+          );
         } else {
           setActionError(
             res.retainedReason ??
@@ -469,6 +515,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     }
   };
 
+  const totalRuns = dash?.runs.length ?? 0;
+
   return (
     <TooltipProvider>
       <div
@@ -479,7 +527,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2 lg:hidden">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <SpecHarnessMarkGlyph className="size-4 shrink-0 text-primary" />
-            {(dash?.runs.length ?? 0) > 0 ? (
+            {totalRuns > 0 ? (
               <Select
                 value={activeRunId ?? ""}
                 onValueChange={(id) =>
@@ -507,28 +555,27 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
               size="icon"
               variant="outline"
               aria-label="项目门禁与配置"
-              onClick={() => {
-                setProjectConfigBbId(run?.bbProjectId ?? null);
-                setProjectConfigOpen(true);
-              }}
+              onClick={() => openProjectConfig(run?.bbProjectId ?? null, "gates")}
               className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
             >
               <Icon name="SlidersHorizontal" />
             </Button>
-            <Button
-              type="button"
-              onClick={() => setNewRunOpen(true)}
-              className="shrink-0"
-            >
-              <Icon name="Plus" />
-              新建
-            </Button>
+            {totalRuns > 0 ? (
+              <Button
+                type="button"
+                onClick={() => setNewRunOpen(true)}
+                className="shrink-0"
+              >
+                <Icon name="Plus" />
+                新建
+              </Button>
+            ) : null}
           </div>
         </div>
 
         {/* Mobile Global Attention Bar when another Run is blocked or waiting approval */}
         {otherAttentionRun ? (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2 lg:hidden sh-surface-warning">
+          <div className="sh-surface-warning flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2 lg:hidden">
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <Icon name="AlertTriangle" className="size-4 shrink-0" />
               <span className="truncate">
@@ -554,11 +601,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
           <div className="mx-auto min-w-0 max-w-5xl space-y-4">
             {loading && !detail ? (
-              <div className="space-y-4">
-                <Skeleton className="h-44 w-full rounded-lg" />
-                <Skeleton className="h-9 w-full max-w-md rounded-lg" />
-                <Skeleton className="h-48 w-full rounded-lg" />
-              </div>
+              <DelayedLoading>
+                <div className="space-y-4">
+                  <Skeleton className="h-36 w-full rounded-lg" />
+                  <Skeleton className="h-9 w-full max-w-sm rounded-lg" />
+                  <Skeleton className="h-44 w-full rounded-lg" />
+                </div>
+              </DelayedLoading>
             ) : error ? (
               <Alert variant="destructive">
                 <Icon name="AlertCircle" className="size-4" />
@@ -569,13 +618,17 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
               <EmptyStatePanel className="space-y-4 py-12">
                 <SpecHarnessMarkGlyph className="mx-auto size-8 text-primary/80" />
                 <div className="text-base font-semibold text-foreground">
-                  欢迎使用 Spec Harness 确定性交付硬闸门
+                  Spec Harness 确定性交付硬闸门
                 </div>
                 <p className="mx-auto max-w-lg text-sm text-muted-foreground">
-                  桥接 OpenSpec 规格与 BB 线程编排：三档自适应轨、每阶段有序模型池热调、同供应商无损切模 / 跨供应商 Handoff、Host 独立验收与 Anti-Goodhart Diff 守卫。
+                  无需离开对话：在任意 BB 对话中输入{" "}
+                  <span className="font-mono text-foreground">@Spec Harness</span>、
+                  <span className="font-mono text-foreground">#</span> 或{" "}
+                  <span className="font-mono text-foreground">/spec-harness</span>{" "}
+                  即可直接发起；或点击下方从工作台启动。
                 </p>
                 {actionNotice ? (
-                  <Alert className="mx-auto max-w-md text-left sh-surface-success">
+                  <Alert className="sh-surface-success mx-auto max-w-md text-left">
                     <Icon name="Info" className="size-4" />
                     <AlertDescription>{actionNotice}</AlertDescription>
                   </Alert>
@@ -594,18 +647,15 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
                   <Button type="button" onClick={() => setNewRunOpen(true)}>
                     <Icon name="Plus" />
-                    启动第一个硬闸门交付
+                    启动首次交付
                   </Button>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      setProjectConfigBbId(null);
-                      setProjectConfigOpen(true);
-                    }}
+                    onClick={() => openProjectConfig(null, "gates")}
                   >
                     <Icon name="SlidersHorizontal" />
-                    配置项目门禁与模型
+                    配置项目与模型
                   </Button>
                   {globalWorkerCount === 0 ? (
                     <Button
@@ -624,7 +674,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       <Icon name="Play" />
                       {busy === "seed-global"
                         ? "初始化中..."
-                        : "一键按在线模型初始化默认队列"}
+                        : "一键初始化推荐模型池"}
                     </Button>
                   ) : null}
                 </div>
@@ -646,11 +696,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </Alert>
                 ) : null}
 
-                {/* Hero Header Card */}
+                {/* Compact Hero Header Card */}
                 <Card>
-                  <CardHeader className="space-y-4">
+                  <CardHeader className="space-y-3">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0 space-y-1.5">
+                      <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h1 className="sh-wrap-safe text-base font-semibold text-foreground">
                             {run.title}
@@ -658,40 +708,31 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           <TrackBadge track={run.track} />
                           <RunStatusBadge status={run.status} />
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                          <span>项目: {run.projectName}</span>
-                          <span className="font-mono">Change: {run.changeId}</span>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                          <span>{run.projectName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{run.changeId}</span>
                           {run.activeProviderId && run.activeModel ? (
-                            <span className="sh-wrap-safe">
-                              活跃模型: {run.activeProviderId}/{run.activeModel}
-                            </span>
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="sh-wrap-safe font-mono">
+                                {run.activeProviderId}/{run.activeModel}
+                              </span>
+                            </>
                           ) : null}
                           {run.commitSha ? (
-                            <span className="font-mono">
-                              本地 Commit: {run.commitSha.slice(0, 8)}
-                            </span>
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">
+                                commit {run.commitSha.slice(0, 8)}
+                              </span>
+                            </>
                           ) : null}
                         </div>
                       </div>
 
-                      {/* Responsive Action Controls */}
-                      <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {run.activeThreadId ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              if (run.activeThreadId) {
-                                navigate.toThread(run.activeThreadId);
-                              }
-                            }}
-                          >
-                            <Icon name="ExternalLink" />
-                            打开线程
-                          </Button>
-                        ) : null}
-
+                      {/* Focused Header Controls (Single Primary CTA + Secondary + Overflow) */}
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         {run.status === "paused" || run.status === "blocked" ? (
                           <Button
                             type="button"
@@ -708,37 +749,56 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           >
                             {busy === "resume" ? "恢复中..." : "恢复推进"}
                           </Button>
-                        ) : run.status !== "completed" ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={busy !== null}
-                              onClick={() =>
-                                void runAction("advance", () =>
-                                  rpc.call("advanceRun", {
-                                    runId: run.id,
-                                    forceDispatch: true,
-                                  }),
-                                )
+                        ) : run.status !== "completed" && !awaitingHumanAction ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("advance", () =>
+                                rpc.call("advanceRun", {
+                                  runId: run.id,
+                                  forceDispatch: true,
+                                }),
+                              )
+                            }
+                          >
+                            {busy === "advance" ? "推进中..." : "手动推进"}
+                          </Button>
+                        ) : null}
+
+                        {run.activeThreadId ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              if (run.activeThreadId) {
+                                navigate.toThread(run.activeThreadId);
                               }
-                            >
-                              {busy === "advance" ? "推进中..." : "手动推进"}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busy !== null}
-                              onClick={() =>
-                                void runAction("pause", () =>
-                                  rpc.call("pauseRun", { runId: run.id }),
-                                )
-                              }
-                            >
-                              安全暂停
-                            </Button>
-                          </>
+                            }}
+                          >
+                            <Icon name="ExternalLink" />
+                            打开线程
+                          </Button>
+                        ) : null}
+
+                        {run.status !== "completed" &&
+                        run.status !== "paused" &&
+                        run.status !== "blocked" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("pause", () =>
+                                rpc.call("pauseRun", { runId: run.id }),
+                              )
+                            }
+                          >
+                            安全暂停
+                          </Button>
                         ) : null}
 
                         <DropdownMenu>
@@ -795,10 +855,17 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               </DropdownMenuItem>
                             ) : null}
                             <DropdownMenuItem
-                              onSelect={() => {
-                                setProjectConfigBbId(run.bbProjectId);
-                                setProjectConfigOpen(true);
-                              }}
+                              onSelect={() =>
+                                openProjectConfig(run.bbProjectId, "models")
+                              }
+                            >
+                              <Icon name="Settings" className="mr-2 size-4" />
+                              热调项目模型池
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                openProjectConfig(run.bbProjectId, "gates")
+                              }
                             >
                               <Icon
                                 name="SlidersHorizontal"
@@ -831,17 +898,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </div>
                     </div>
 
-                    {/* Blocked / Attention Alert */}
-                    {run.blockedReason ? (
-                      <Alert variant="destructive">
-                        <Icon name="AlertTriangle" className="size-4" />
-                        <AlertTitle>阻塞 / 熔断原因</AlertTitle>
-                        <AlertDescription className="sh-wrap-safe">
-                          {run.blockedReason}
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-
                     {/* Live Host Gate Progress */}
                     {gateProgress && gateProgress.phase === "starting" ? (
                       <Alert className="sh-surface-warning">
@@ -853,140 +909,355 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </Alert>
                     ) : null}
 
-                    {/* Live Budget & Circuit Breaker Strip */}
-                    {budgetMetrics ? (
-                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                        <div className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5">
-                          <div className="flex items-center justify-between text-xs text-muted-foreground">
-                            <span>Token 预算</span>
-                            <span className="sh-tabular">
-                              {budgetMetrics.tokenPct}%
+                    {/* Compact Inline Budget & Stage Strip (expandable for full bars) */}
+                    <Collapsible defaultOpen={false}>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="font-medium text-foreground">
+                              {RUN_STAGE_LABELS[run.stage]} ({currentStageIndex + 1}/
+                              {stages.length})
                             </span>
-                          </div>
-                          <div className="sh-tabular text-sm font-semibold text-foreground">
-                            {formatTokens(run.tokensUsed)}{" "}
-                            <span className="text-xs font-normal text-muted-foreground">
-                              / {formatTokens(detail.budget.maxTokens)}
-                            </span>
-                          </div>
-                          <Progress value={budgetMetrics.tokenPct} className="h-1" />
-                        </div>
-
-                        <div className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5">
-                          <div className="flex items-center justify-between text-xs text-muted-foreground">
-                            <span>累计耗时</span>
-                            <span className="sh-tabular">
-                              {budgetMetrics.timePct}%
-                            </span>
-                          </div>
-                          <div className="sh-tabular text-sm font-semibold text-foreground">
-                            {formatDurationMs(budgetMetrics.elapsedMs)}{" "}
-                            <span className="text-xs font-normal text-muted-foreground">
-                              / {detail.budget.maxDurationMin}m
-                            </span>
-                          </div>
-                          <Progress value={budgetMetrics.timePct} className="h-1" />
-                        </div>
-
-                        <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
-                          <div className="text-xs text-muted-foreground">
-                            审查修复轮次
-                          </div>
-                          <div className="sh-tabular text-sm font-semibold text-foreground">
-                            {run.reviewRound}{" "}
-                            <span className="text-xs font-normal text-muted-foreground">
-                              / {detail.budget.maxReviewRounds} 轮
-                            </span>
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            未关闭阻断: {openBlocking.length}
-                          </div>
-                        </div>
-
-                        <div
-                          className={`space-y-1 rounded-md border p-2.5 ${
-                            run.premiseStrikes > 0
-                              ? "sh-surface-warning"
-                              : "border-border bg-muted/20"
-                          }`}
-                        >
-                          <div className="text-xs text-muted-foreground">
-                            2-Strike 同前提熔断
-                          </div>
-                          <div className="sh-tabular text-sm font-semibold text-foreground">
-                            {run.premiseStrikes}{" "}
-                            <span className="text-xs font-normal text-muted-foreground">
-                              / {detail.budget.maxPremiseStrikes} 次
-                            </span>
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            托管线程: {detail.threads.length}
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {/* Stage Stepper with native OverflowFade */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>阶段进度 · {RUN_STAGE_LABELS[run.stage]}</span>
-                        <span className="sh-tabular">
-                          {currentStageIndex + 1} / {stages.length} ({progressPct}%)
-                        </span>
-                      </div>
-                      <Progress value={progressPct} className="h-1.5" />
-                      <HorizontalFadeStrip tone="surface-raised">
-                        <div className="flex w-max items-center gap-1.5 pt-0.5">
-                          {stages.map((st, idx) => {
-                            const isDone =
-                              idx < currentStageIndex ||
-                              run.stage === "completed";
-                            const isCurrent =
-                              idx === currentStageIndex &&
-                              run.stage !== "completed";
-                            return (
+                            {budgetMetrics ? (
+                              <>
+                                <span className="sh-tabular">
+                                  Token {formatTokens(run.tokensUsed)}/
+                                  {formatTokens(detail.budget.maxTokens)}
+                                </span>
+                                <span className="sh-tabular">
+                                  耗时 {formatDurationMs(budgetMetrics.elapsedMs)}/
+                                  {detail.budget.maxDurationMin}m
+                                </span>
+                                <span className="sh-tabular">
+                                  审查 {run.reviewRound}/
+                                  {detail.budget.maxReviewRounds}
+                                </span>
+                              </>
+                            ) : null}
+                            {run.premiseStrikes > 0 ? (
                               <Pill
-                                key={st}
-                                size="default"
-                                variant={
-                                  isCurrent
-                                    ? "emphasis"
-                                    : isDone
-                                      ? "secondary"
-                                      : "outline"
-                                }
-                                className={
-                                  isDone && !isCurrent
-                                    ? "sh-badge-success shrink-0"
-                                    : "shrink-0"
-                                }
+                                variant="secondary"
+                                size="sm"
+                                className="sh-badge-warning sh-tabular"
                               >
-                                {idx + 1}. {RUN_STAGE_LABELS[st]}
+                                同前提连败 {run.premiseStrikes}/
+                                {detail.budget.maxPremiseStrikes}
                               </Pill>
-                            );
-                          })}
+                            ) : null}
+                            {run.effectiveConcurrency < run.maxWaveConcurrency ? (
+                              <Pill
+                                variant="secondary"
+                                size="sm"
+                                className="sh-badge-warning sh-tabular"
+                              >
+                                429 退避 {run.effectiveConcurrency}/
+                                {run.maxWaveConcurrency}
+                              </Pill>
+                            ) : null}
+                          </div>
+                          {budgetMetrics ? (
+                            <CollapsibleTrigger asChild>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="shrink-0"
+                              >
+                                预算详情
+                              </Button>
+                            </CollapsibleTrigger>
+                          ) : null}
                         </div>
-                      </HorizontalFadeStrip>
-                    </div>
+
+                        <Progress value={progressPct} className="h-1.5" />
+
+                        <HorizontalFadeStrip tone="surface-raised">
+                          <div className="flex w-max items-center gap-1.5 pt-0.5">
+                            {stages.map((st, idx) => {
+                              const isDone =
+                                idx < currentStageIndex ||
+                                run.stage === "completed";
+                              const isCurrent =
+                                idx === currentStageIndex &&
+                                run.stage !== "completed";
+                              return (
+                                <Pill
+                                  key={st}
+                                  size="sm"
+                                  variant={
+                                    isCurrent
+                                      ? "emphasis"
+                                      : isDone
+                                        ? "secondary"
+                                        : "outline"
+                                  }
+                                  className={
+                                    isDone && !isCurrent
+                                      ? "sh-badge-success shrink-0"
+                                      : "shrink-0"
+                                  }
+                                >
+                                  {idx + 1}. {RUN_STAGE_LABELS[st]}
+                                </Pill>
+                              );
+                            })}
+                          </div>
+                        </HorizontalFadeStrip>
+
+                        {budgetMetrics ? (
+                          <CollapsibleContent>
+                            <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-3">
+                              <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
+                                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                                  <span>Token 预算</span>
+                                  <span className="sh-tabular">
+                                    {budgetMetrics.tokenPct}%
+                                  </span>
+                                </div>
+                                <Progress
+                                  value={budgetMetrics.tokenPct}
+                                  className="h-1"
+                                />
+                              </div>
+                              <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
+                                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                                  <span>累计耗时</span>
+                                  <span className="sh-tabular">
+                                    {budgetMetrics.timePct}%
+                                  </span>
+                                </div>
+                                <Progress
+                                  value={budgetMetrics.timePct}
+                                  className="h-1"
+                                />
+                              </div>
+                              <div className="flex items-center justify-between rounded-md border border-border bg-muted/20 p-2.5 text-xs text-muted-foreground">
+                                <span>
+                                  阻断缺陷:{" "}
+                                  <strong className="sh-tabular text-foreground">
+                                    {openBlocking.length}
+                                  </strong>
+                                </span>
+                                <span>
+                                  托管线程:{" "}
+                                  <strong className="sh-tabular text-foreground">
+                                    {detail.threads.length}
+                                  </strong>
+                                </span>
+                              </div>
+                            </div>
+                          </CollapsibleContent>
+                        ) : null}
+                      </div>
+                    </Collapsible>
                   </CardHeader>
                 </Card>
 
-                {/* M1 Action Surfaces: Clarification Gate & Wave DAG Plan Approval */}
+                {/* ACTION-FIRST FOCUS AREA: Surface the single blocking action immediately above tabs */}
                 <PlanAndClarificationPanel
                   detail={detail}
                   busy={busy}
                   onRunAction={runAction}
                 />
 
-                {/* Main Tabs with native OverflowFade */}
-                <Tabs defaultValue="pipeline" className="space-y-3">
+                {pendingAmendments.length > 0 ? (
+                  <Card className="sh-surface-warning">
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <CardTitle className="flex items-center gap-1.5 text-sm">
+                          <Icon name="AlertTriangle" className="size-4" />
+                          待审批 Spec 双向修订提案 ({pendingAmendments.length})
+                        </CardTitle>
+                        <Pill variant="secondary" size="sm" className="sh-badge-warning">
+                          需确认后继续
+                        </Pill>
+                      </div>
+                      <CardDescription>
+                        实现线程发现代码与 OpenSpec 存在冲突，审批结论会直接回传唤醒等待中的线程。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3 pt-0">
+                      {pendingAmendments.map((a) => (
+                        <div
+                          key={a.id}
+                          className="space-y-2 rounded-md border border-border/80 bg-background/90 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="sh-wrap-safe font-mono text-xs font-semibold">
+                              {a.targetFile}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {formatRelativeTime(a.createdAt)}
+                            </span>
+                          </div>
+                          <p className="sh-wrap-safe text-xs text-muted-foreground">
+                            {a.reason}
+                          </p>
+                          <pre className="max-h-36 max-w-full overflow-auto rounded bg-muted/60 p-2.5 font-mono text-xs leading-relaxed">
+                            {a.proposedChange}
+                          </pre>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={busy !== null}
+                              onClick={() => {
+                                setAmendmentNote("");
+                                setAmendmentDecision({
+                                  amendmentId: a.id,
+                                  action: "approve",
+                                  targetFile: a.targetFile,
+                                });
+                              }}
+                            >
+                              批准修订并解除阻塞
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busy !== null}
+                              onClick={() => {
+                                setAmendmentNote("");
+                                setAmendmentDecision({
+                                  amendmentId: a.id,
+                                  action: "reject",
+                                  targetFile: a.targetFile,
+                                });
+                              }}
+                            >
+                              驳回修订
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                ) : null}
+
+                {run.blockedReason ? (
+                  <Alert variant="destructive">
+                    <Icon name="AlertTriangle" className="size-4" />
+                    <AlertTitle>阻塞 / 熔断原因</AlertTitle>
+                    <AlertDescription className="space-y-2.5">
+                      <p className="sh-wrap-safe">{run.blockedReason}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy !== null}
+                          onClick={() =>
+                            void runAction("resume", () =>
+                              rpc.call("resumeRun", {
+                                runId: run.id,
+                                resetPremiseStrikes: true,
+                              }),
+                            )
+                          }
+                        >
+                          恢复推进
+                        </Button>
+                        {isAgentStage ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("switch-next", () =>
+                                rpc.call("switchNextModel", { runId: run.id }),
+                              )
+                            }
+                          >
+                            <Icon name="RotateCcw" />
+                            切换下一个模型
+                          </Button>
+                        ) : null}
+                        {failedWaves.length === 1 && failedWaves[0] ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null}
+                            onClick={() => {
+                              const target = failedWaves[0];
+                              if (!target) return;
+                              void runAction(`retry-wave-${target.id}`, () =>
+                                rpc.call("retryFailedWave", {
+                                  runId: run.id,
+                                  waveId: target.id,
+                                }),
+                              );
+                            }}
+                          >
+                            重试失败波次 ({failedWaves[0].waveKey || `w${failedWaves[0].seq}`})
+                          </Button>
+                        ) : null}
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {/* Concise Active Parallel Execution Summary when running smoothly */}
+                {!awaitingHumanAction &&
+                !run.blockedReason &&
+                run.status === "waiting_agent" &&
+                runningWaves.length > 1 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Pill variant="secondary" size="sm" className="sh-badge-info">
+                        并行中 ×{runningWaves.length}
+                      </Pill>
+                      <span className="text-muted-foreground">
+                        {runningWaves
+                          .map((w) => w.waveKey || `w${w.seq}`)
+                          .join(" · ")}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void runAction("probe-liveness", async () => {
+                          const res = await rpc.call("probeWaveLiveness", {
+                            runId: run.id,
+                          });
+                          setActionNotice(
+                            res.stalledWaveIds.length > 0
+                              ? `探活完成：发现 ${res.stalledWaveIds.length} 个疑似停滞波次。`
+                              : `探活完成：${res.checked} 个运行中波次状态正常。`,
+                          );
+                        })
+                      }
+                    >
+                      <Icon name="Activity" />
+                      探活检查
+                    </Button>
+                  </div>
+                ) : null}
+
+                {/* Streamlined 3 Focused Tabs (Project Config moved cleanly to ProjectConfigDrawer) */}
+                <Tabs
+                  value={activeTab}
+                  onValueChange={(v) => setActiveTab(v as WorkbenchTab)}
+                  className="space-y-3"
+                >
                   <HorizontalFadeStrip>
                     <TabsList className="inline-flex w-max min-w-full justify-start sm:w-fit sm:min-w-0">
-                      <TabsTrigger value="pipeline" className="shrink-0">
-                        流水线与检查点
+                      <TabsTrigger value="progress" className="shrink-0 gap-1.5">
+                        执行进度
+                        <Badge
+                          variant="outline"
+                          className="sh-tabular px-1.5 py-0"
+                        >
+                          {detail.waves.filter((w) => w.status === "passed").length}/
+                          {detail.waves.length}
+                        </Badge>
                       </TabsTrigger>
-                      <TabsTrigger value="findings" className="shrink-0 gap-1.5">
-                        缺陷账本
+                      <TabsTrigger value="review" className="shrink-0 gap-1.5">
+                        审查与缺陷
                         {openBlocking.length > 0 ? (
                           <Badge
                             variant="secondary"
@@ -994,38 +1265,394 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           >
                             {openBlocking.length}
                           </Badge>
-                        ) : null}
-                      </TabsTrigger>
-                      <TabsTrigger value="models" className="shrink-0">
-                        模型池热调
-                      </TabsTrigger>
-                      <TabsTrigger value="gates" className="shrink-0">
-                        门禁与 Holdout
-                      </TabsTrigger>
-                      <TabsTrigger value="amendments" className="shrink-0 gap-1.5">
-                        规格修订
-                        {pendingAmendments.length > 0 ? (
+                        ) : openFindings.length > 0 ? (
                           <Badge
-                            variant="secondary"
-                            className="sh-badge-warning border-0 px-1.5 py-0"
+                            variant="outline"
+                            className="sh-tabular px-1.5 py-0"
                           >
-                            {pendingAmendments.length}
+                            {openFindings.length}
                           </Badge>
                         ) : null}
+                      </TabsTrigger>
+                      <TabsTrigger value="activity" className="shrink-0">
+                        记录与回滚
                       </TabsTrigger>
                     </TabsList>
                   </HorizontalFadeStrip>
 
-                  {/* Tab 1: Pipeline, Workspace Preview, Waves, Threads, Checkpoints & Audit Log */}
-                  <TabsContent value="pipeline" className="space-y-4">
-                    {/* Embedded OpenSpec Tasks & Live Git Diff Preview */}
+                  {/* Tab 1: Execution Progress (Wave DAG + Worktrees + Diff Guard) */}
+                  <TabsContent value="progress" className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-semibold text-foreground">
+                        Wave DAG 波次规划 ({detail.waves.length})
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {run.stage === "waves" &&
+                        run.status === "waiting_agent" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("probe-liveness", async () => {
+                                const res = await rpc.call(
+                                  "probeWaveLiveness",
+                                  { runId: run.id },
+                                );
+                                setActionNotice(
+                                  res.stalledWaveIds.length > 0
+                                    ? `探活完成：检查 ${res.checked} 个波次，发现 ${res.stalledWaveIds.length} 个疑似停滞。`
+                                    : `探活完成：${res.checked} 个运行中波次状态正常。`,
+                                );
+                              })
+                            }
+                          >
+                            <Icon name="Activity" />
+                            {busy === "probe-liveness" ? "探活中..." : "探活检查"}
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            openProjectConfig(run.bbProjectId, "models")
+                          }
+                        >
+                          <Icon name="SlidersHorizontal" />
+                          模型池与门禁配置
+                        </Button>
+                      </div>
+                    </div>
+
+                    {detail.waves.map((w) => (
+                      <Card key={w.id}>
+                        <CardContent className="space-y-2.5 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
+                              <Pill variant="outline" size="sm" className="font-mono">
+                                {w.waveKey || `w${w.seq}`}
+                              </Pill>
+                              <span className="sh-wrap-safe">
+                                Wave #{w.seq}: {w.title}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              <Pill
+                                variant="secondary"
+                                size="sm"
+                                className={
+                                  w.executionMode === "parallel_slices"
+                                    ? "sh-badge-info"
+                                    : w.executionMode === "exclusive_singleton"
+                                      ? "sh-badge-warning"
+                                      : undefined
+                                }
+                              >
+                                {WAVE_EXECUTION_MODE_LABELS[w.executionMode]}
+                                {w.executionMode === "parallel_slices"
+                                  ? ` ×${w.maxConcurrency}`
+                                  : ""}
+                              </Pill>
+                              <WaveMergeStatusBadge status={w.mergeStatus} />
+                              {w.stalledAt ? (
+                                <Pill
+                                  variant="secondary"
+                                  size="sm"
+                                  className="sh-badge-warning"
+                                >
+                                  疑似停滞
+                                </Pill>
+                              ) : null}
+                              {w.activeModel ? (
+                                <Pill
+                                  variant="outline"
+                                  size="sm"
+                                  className="max-w-[200px] truncate font-mono"
+                                >
+                                  {w.activeProviderId}/{w.activeModel}
+                                </Pill>
+                              ) : null}
+                              {w.dependsOn.length > 0 ? (
+                                <Pill
+                                  variant="outline"
+                                  size="sm"
+                                  className="font-mono"
+                                >
+                                  依赖: {w.dependsOn.join(", ")}
+                                </Pill>
+                              ) : null}
+                              {w.threadId ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    if (w.threadId) navigate.toThread(w.threadId);
+                                  }}
+                                >
+                                  <Icon name="ExternalLink" />
+                                  线程
+                                </Button>
+                              ) : null}
+                              <Pill
+                                variant="outline"
+                                size="sm"
+                                className="uppercase"
+                              >
+                                {w.status}
+                              </Pill>
+                            </div>
+                          </div>
+
+                          {w.allowedScope.length > 0 ? (
+                            <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
+                              Scope: {w.allowedScope.join(", ")}
+                            </div>
+                          ) : null}
+
+                          {w.worktreePath || w.branchName || w.mergedSha ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
+                              <div className="min-w-0 space-y-0.5 font-mono text-muted-foreground">
+                                {w.branchName ? (
+                                  <div className="sh-wrap-safe">
+                                    分支: {w.branchName}
+                                    {w.mergedSha
+                                      ? ` · 已合并 ${w.mergedSha.slice(0, 8)}`
+                                      : ""}
+                                  </div>
+                                ) : null}
+                                {w.worktreePath ? (
+                                  <div className="sh-wrap-safe">
+                                    Worktree: {w.worktreePath}
+                                  </div>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                {w.status === "failed" ||
+                                w.status === "rolled_back" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={busy !== null}
+                                    onClick={() =>
+                                      void runAction(`retry-wave-${w.id}`, () =>
+                                        rpc.call("retryFailedWave", {
+                                          runId: run.id,
+                                          waveId: w.id,
+                                        }),
+                                      )
+                                    }
+                                  >
+                                    <Icon name="RotateCcw" />
+                                    {busy === `retry-wave-${w.id}`
+                                      ? "重试中..."
+                                      : "重试此波次"}
+                                  </Button>
+                                ) : null}
+                                {w.worktreePath && w.status !== "running" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy !== null}
+                                    onClick={() =>
+                                      setConfirmAction({
+                                        type: "cleanup-worktree",
+                                        wave: w,
+                                        force: w.status !== "passed",
+                                      })
+                                    }
+                                  >
+                                    <Icon name="Trash2" />
+                                    清理 Worktree
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : w.status === "failed" ||
+                            w.status === "rolled_back" ? (
+                            <div className="flex justify-end">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={busy !== null}
+                                onClick={() =>
+                                  void runAction(`retry-wave-${w.id}`, () =>
+                                    rpc.call("retryFailedWave", {
+                                      runId: run.id,
+                                      waveId: w.id,
+                                    }),
+                                  )
+                                }
+                              >
+                                <Icon name="RotateCcw" />
+                                {busy === `retry-wave-${w.id}`
+                                  ? "重试中..."
+                                  : "重试此波次"}
+                              </Button>
+                            </div>
+                          ) : null}
+
+                          {w.summary ? (
+                            <p className="sh-wrap-safe text-xs text-muted-foreground">
+                              {w.summary}
+                            </p>
+                          ) : null}
+
+                          {w.diffGuard && !w.diffGuard.passed ? (
+                            <Alert variant="destructive">
+                              <Icon name="AlertTriangle" className="size-4" />
+                              <AlertTitle>
+                                Anti-Goodhart Diff Guard 拦截 (
+                                {w.diffGuard.violations.length})
+                              </AlertTitle>
+                              <AlertDescription className="space-y-1">
+                                {w.diffGuard.violations.slice(0, 5).map((v) => (
+                                  <div
+                                    key={`${v.ruleId}-${v.file}-${v.line ?? "x"}-${v.message}`}
+                                    className="sh-wrap-safe text-xs"
+                                  >
+                                    [{v.ruleId}] {v.file}
+                                    {v.line ? `:${v.line}` : ""} — {v.message}
+                                  </div>
+                                ))}
+                              </AlertDescription>
+                            </Alert>
+                          ) : null}
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </TabsContent>
+
+                  {/* Tab 2: Review Votes, Findings Ledger & Amendments History */}
+                  <TabsContent value="review" className="space-y-4">
+                    <ReviewPanelVotesCard votes={detail.reviewVotes} />
+
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm font-semibold text-foreground">
+                          未关闭缺陷 ({openFindings.length})
+                        </div>
+                        {resolvedFindings.length > 0 ? (
+                          <span className="text-xs text-muted-foreground">
+                            已闭环/豁免 {resolvedFindings.length} 条
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {openFindings.length === 0 ? (
+                        <EmptyStatePanel className="py-6">
+                          {detail.findings.length === 0
+                            ? "尚无审查缺陷记录。独立异构盲审会将所有结构化缺陷写入此账本。"
+                            : "所有缺陷均已闭环或豁免。"}
+                        </EmptyStatePanel>
+                      ) : (
+                        openFindings.map((f) => (
+                          <FindingCard
+                            key={f.id}
+                            finding={f}
+                            busy={busy}
+                            onWaive={(id) => {
+                              setWaiveTargetId(id);
+                              setWaiveReason("");
+                            }}
+                            onReopen={(id) =>
+                              void runAction(`reopen-${id}`, () =>
+                                rpc.call("reopenFinding", {
+                                  runId: run.id,
+                                  findingId: id,
+                                }),
+                              )
+                            }
+                          />
+                        ))
+                      )}
+
+                      {resolvedFindings.length > 0 ? (
+                        <Collapsible defaultOpen={openFindings.length === 0}>
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-xs font-medium text-muted-foreground">
+                              已修复 / 已豁免缺陷 ({resolvedFindings.length})
+                            </span>
+                            <CollapsibleTrigger asChild>
+                              <Button type="button" size="sm" variant="ghost">
+                                展开 / 收起
+                              </Button>
+                            </CollapsibleTrigger>
+                          </div>
+                          <CollapsibleContent className="space-y-2 pt-2">
+                            {resolvedFindings.map((f) => (
+                              <FindingCard
+                                key={f.id}
+                                finding={f}
+                                busy={busy}
+                                onWaive={(id) => {
+                                  setWaiveTargetId(id);
+                                  setWaiveReason("");
+                                }}
+                                onReopen={(id) =>
+                                  void runAction(`reopen-${id}`, () =>
+                                    rpc.call("reopenFinding", {
+                                      runId: run.id,
+                                      findingId: id,
+                                    }),
+                                  )
+                                }
+                              />
+                            ))}
+                          </CollapsibleContent>
+                        </Collapsible>
+                      ) : null}
+                    </div>
+
+                    {/* Spec Amendments Ledger */}
+                    {detail.amendments.length > 0 ? (
+                      <div className="space-y-2">
+                        <div className="text-sm font-semibold text-foreground">
+                          Spec 双向修订记录 ({detail.amendments.length})
+                        </div>
+                        <div className={SETTINGS_CARD_CLASS}>
+                          <SettingsListRows label="Spec 修订历史">
+                            {detail.amendments.map((a) => (
+                              <SettingsListItem
+                                key={a.id}
+                                title={
+                                  <span className="sh-wrap-safe font-mono">
+                                    {a.targetFile}
+                                  </span>
+                                }
+                                badge={a.status}
+                                meta={[formatRelativeTime(a.createdAt)]}
+                                description={
+                                  <div className="space-y-0.5">
+                                    <div className="sh-wrap-safe">{a.reason}</div>
+                                    {a.decisionNote ? (
+                                      <div className="sh-wrap-safe">
+                                        审批备注: {a.decisionNote}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                }
+                              />
+                            ))}
+                          </SettingsListRows>
+                        </div>
+                      </div>
+                    ) : null}
+                  </TabsContent>
+
+                  {/* Tab 3: Activity, Lazy Workspace Diff, Host Gates, Decisions, Threads & Rollback */}
+                  <TabsContent value="activity" className="space-y-4">
+                    {/* Lazy-Loaded OpenSpec Tasks & Live Git Diff Preview */}
                     <Collapsible defaultOpen={false}>
                       <Card>
                         <CardHeader className="pb-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="min-w-0 space-y-1">
                               <CardTitle className="text-sm">
-                                OpenSpec 任务进度 & 实时工作区 Diff 速览
+                                OpenSpec 任务进度 & 实时工作区 Diff
                               </CardTitle>
                               <CardDescription className="flex flex-wrap items-center gap-2">
                                 {preview.data?.changeInfo ? (
@@ -1048,13 +1675,19 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                 type="button"
                                 size="sm"
                                 variant="ghost"
-                                disabled={preview.loading}
+                                disabled={preview.loading || preview.refreshing}
                                 onClick={() => preview.refresh()}
                               >
                                 <Icon
-                                  name={preview.loading ? "Loading" : "RotateCcw"}
+                                  name={
+                                    preview.loading || preview.refreshing
+                                      ? "Loading"
+                                      : "RotateCcw"
+                                  }
                                   className={
-                                    preview.loading ? "animate-spin" : undefined
+                                    preview.loading || preview.refreshing
+                                      ? "animate-spin"
+                                      : undefined
                                   }
                                 />
                                 刷新
@@ -1070,14 +1703,17 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                         <CollapsibleContent>
                           <CardContent className="space-y-3 pt-0">
                             {preview.loading && !preview.data ? (
-                              <Skeleton className="h-24 w-full" />
+                              <DelayedLoading>
+                                <Skeleton className="h-24 w-full" />
+                              </DelayedLoading>
                             ) : preview.data ? (
                               <>
                                 {preview.data.changeInfo &&
                                 preview.data.changeInfo.taskItems.length > 0 ? (
                                   <div className="space-y-1.5">
                                     <div className="text-xs font-medium text-muted-foreground">
-                                      OpenSpec 任务清单 ({preview.data.changeInfo.tasksCompleted}/
+                                      OpenSpec 任务清单 (
+                                      {preview.data.changeInfo.tasksCompleted}/
                                       {preview.data.changeInfo.tasksTotal})
                                     </div>
                                     <ul className="space-y-1 rounded-md border border-border bg-muted/25 p-2.5 text-xs">
@@ -1129,8 +1765,91 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </Card>
                     </Collapsible>
 
-                    {/* Parallel Blind Review Panel Votes */}
-                    <ReviewPanelVotesCard votes={detail.reviewVotes} />
+                    {/* Host Gates On-Demand Runner & Reports */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-sm font-semibold text-foreground">
+                          Host 独立验收门禁报告
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("run-fast", () =>
+                                rpc.call("runGatesNow", {
+                                  runId: run.id,
+                                  kind: "fast",
+                                }),
+                              )
+                            }
+                          >
+                            {busy === "run-fast" ? "运行中..." : "跑 Fast"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("run-holdout", () =>
+                                rpc.call("runGatesNow", {
+                                  runId: run.id,
+                                  kind: "holdout",
+                                }),
+                              )
+                            }
+                          >
+                            {busy === "run-holdout" ? "运行中..." : "跑 Holdout"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("run-milestone", () =>
+                                rpc.call("runGatesNow", {
+                                  runId: run.id,
+                                  kind: "milestone",
+                                }),
+                              )
+                            }
+                          >
+                            {busy === "run-milestone"
+                              ? "运行中..."
+                              : "跑 Milestone"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              openProjectConfig(run.bbProjectId, "gates")
+                            }
+                          >
+                            <Icon name="SlidersHorizontal" />
+                            配置门禁
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <GateResultCard
+                          title="最新 Fast Gate 报告"
+                          summary={activeWave?.fastGate ?? null}
+                        />
+                        <GateResultCard
+                          title="最新外置 Holdout 报告"
+                          summary={run.holdoutGate}
+                        />
+                      </div>
+                      <GateResultCard
+                        title="最新 Milestone 里程碑验收报告"
+                        summary={run.milestoneGate}
+                      />
+                    </div>
 
                     {/* Settled Decisions Ledger */}
                     <SettledDecisionsCard
@@ -1139,238 +1858,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       busy={busy}
                       onRunAction={runAction}
                     />
-
-                    {/* Waves */}
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <div className="text-sm font-semibold text-foreground">
-                            Wave DAG 波次规划 ({detail.waves.length})
-                          </div>
-                          {run.effectiveConcurrency < run.maxWaveConcurrency ? (
-                            <Pill
-                              variant="secondary"
-                              size="sm"
-                              className="sh-badge-warning sh-tabular"
-                            >
-                              429 并发退避: {run.effectiveConcurrency} /{" "}
-                              {run.maxWaveConcurrency}
-                            </Pill>
-                          ) : null}
-                        </div>
-                        {run.stage === "waves" &&
-                        run.status === "waiting_agent" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busy !== null}
-                            onClick={() =>
-                              void runAction("probe-liveness", async () => {
-                                const res = await rpc.call(
-                                  "probeWaveLiveness",
-                                  { runId: run.id },
-                                );
-                                setActionNotice(
-                                  res.stalledWaveIds.length > 0
-                                    ? `探活完成：检查 ${res.checked} 个波次，发现 ${res.stalledWaveIds.length} 个疑似停滞。`
-                                    : `探活完成：${res.checked} 个运行中波次状态正常。`,
-                                );
-                              })
-                            }
-                          >
-                            <Icon name="Activity" />
-                            {busy === "probe-liveness" ? "探活中..." : "探活检查"}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {detail.waves.map((w) => (
-                        <Card key={w.id}>
-                          <CardContent className="space-y-2.5 p-4">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
-                                <Pill variant="outline" size="sm" className="font-mono">
-                                  {w.waveKey || `w${w.seq}`}
-                                </Pill>
-                                <span className="sh-wrap-safe">
-                                  Wave #{w.seq}: {w.title}
-                                </span>
-                              </div>
-                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                <Pill
-                                  variant="secondary"
-                                  size="sm"
-                                  className={
-                                    w.executionMode === "parallel_slices"
-                                      ? "sh-badge-info"
-                                      : w.executionMode === "exclusive_singleton"
-                                        ? "sh-badge-warning"
-                                        : undefined
-                                  }
-                                >
-                                  {WAVE_EXECUTION_MODE_LABELS[w.executionMode]}
-                                  {w.executionMode === "parallel_slices"
-                                    ? ` ×${w.maxConcurrency}`
-                                    : ""}
-                                </Pill>
-                                <WaveMergeStatusBadge status={w.mergeStatus} />
-                                {w.stalledAt ? (
-                                  <Pill
-                                    variant="secondary"
-                                    size="sm"
-                                    className="sh-badge-warning"
-                                  >
-                                    疑似停滞
-                                  </Pill>
-                                ) : null}
-                                {w.activeModel ? (
-                                  <Pill
-                                    variant="outline"
-                                    size="sm"
-                                    className="max-w-[200px] truncate font-mono"
-                                  >
-                                    {w.activeProviderId}/{w.activeModel}
-                                  </Pill>
-                                ) : null}
-                                {w.dependsOn.length > 0 ? (
-                                  <Pill variant="outline" size="sm" className="font-mono">
-                                    依赖: {w.dependsOn.join(", ")}
-                                  </Pill>
-                                ) : null}
-                                {w.threadId ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => {
-                                      if (w.threadId) navigate.toThread(w.threadId);
-                                    }}
-                                  >
-                                    <Icon name="ExternalLink" />
-                                    查看线程
-                                  </Button>
-                                ) : null}
-                                <Pill variant="outline" size="sm" className="uppercase">
-                                  {w.status}
-                                </Pill>
-                              </div>
-                            </div>
-                            {w.allowedScope.length > 0 ? (
-                              <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
-                                Scope: {w.allowedScope.join(", ")}
-                              </div>
-                            ) : null}
-                            {w.worktreePath || w.branchName || w.mergedSha ? (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
-                                <div className="min-w-0 space-y-0.5 font-mono text-muted-foreground">
-                                  {w.branchName ? (
-                                    <div className="sh-wrap-safe">
-                                      分支: {w.branchName}
-                                      {w.mergedSha
-                                        ? ` · 已合并 ${w.mergedSha.slice(0, 8)}`
-                                        : ""}
-                                    </div>
-                                  ) : null}
-                                  {w.worktreePath ? (
-                                    <div className="sh-wrap-safe">
-                                      Worktree: {w.worktreePath}
-                                    </div>
-                                  ) : null}
-                                </div>
-                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                  {w.status === "failed" ||
-                                  w.status === "rolled_back" ? (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      disabled={busy !== null}
-                                      onClick={() =>
-                                        void runAction(`retry-wave-${w.id}`, () =>
-                                          rpc.call("retryFailedWave", {
-                                            runId: run.id,
-                                            waveId: w.id,
-                                          }),
-                                        )
-                                      }
-                                    >
-                                      <Icon name="RotateCcw" />
-                                      {busy === `retry-wave-${w.id}`
-                                        ? "重试中..."
-                                        : "重试此波次"}
-                                    </Button>
-                                  ) : null}
-                                  {w.worktreePath && w.status !== "running" ? (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={busy !== null}
-                                      onClick={() =>
-                                        setConfirmAction({
-                                          type: "cleanup-worktree",
-                                          wave: w,
-                                          force: w.status !== "passed",
-                                        })
-                                      }
-                                    >
-                                      <Icon name="Trash2" />
-                                      清理 Worktree
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              </div>
-                            ) : w.status === "failed" ||
-                              w.status === "rolled_back" ? (
-                              <div className="flex justify-end">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={busy !== null}
-                                  onClick={() =>
-                                    void runAction(`retry-wave-${w.id}`, () =>
-                                      rpc.call("retryFailedWave", {
-                                        runId: run.id,
-                                        waveId: w.id,
-                                      }),
-                                    )
-                                  }
-                                >
-                                  <Icon name="RotateCcw" />
-                                  {busy === `retry-wave-${w.id}`
-                                    ? "重试中..."
-                                    : "重试此波次"}
-                                </Button>
-                              </div>
-                            ) : null}
-                            {w.summary ? (
-                              <p className="sh-wrap-safe text-xs text-muted-foreground">
-                                {w.summary}
-                              </p>
-                            ) : null}
-                            {w.diffGuard && !w.diffGuard.passed ? (
-                              <Alert variant="destructive">
-                                <Icon name="AlertTriangle" className="size-4" />
-                                <AlertTitle>
-                                  Anti-Goodhart Diff Guard 拦截 (
-                                  {w.diffGuard.violations.length})
-                                </AlertTitle>
-                                <AlertDescription className="space-y-1">
-                                  {w.diffGuard.violations.slice(0, 5).map((v) => (
-                                    <div
-                                      key={`${v.ruleId}-${v.file}-${v.line ?? "x"}-${v.message}`}
-                                      className="sh-wrap-safe text-xs"
-                                    >
-                                      [{v.ruleId}] {v.file}
-                                      {v.line ? `:${v.line}` : ""} — {v.message}
-                                    </div>
-                                  ))}
-                                </AlertDescription>
-                              </Alert>
-                            ) : null}
-                          </CardContent>
-                        </Card>
-                      ))}
-                    </div>
 
                     {/* Managed Thread Chain */}
                     {detail.threads.length > 0 ? (
@@ -1524,475 +2011,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </div>
                     </div>
                   </TabsContent>
-
-                  {/* Tab 2: Fail-Closed Multi-Finding Ledger */}
-                  <TabsContent value="findings" className="space-y-2.5">
-                    {detail.findings.length === 0 ? (
-                      <EmptyStatePanel className="py-8">
-                        尚无审查缺陷记录。独立异构盲审会将所有 P0/P1/P2 结构化缺陷写入此账本。
-                      </EmptyStatePanel>
-                    ) : (
-                      detail.findings.map((f) => (
-                        <Card key={f.id}>
-                          <CardContent className="space-y-2.5 p-4">
-                            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <SeverityBadge severity={f.severity} />
-                                  <Pill variant="outline" size="sm">
-                                    {f.dimension}
-                                  </Pill>
-                                  <Pill
-                                    variant="secondary"
-                                    size="sm"
-                                    className={
-                                      f.status === "open"
-                                        ? "sh-badge-danger"
-                                        : f.status === "fixed"
-                                          ? "sh-badge-success"
-                                          : undefined
-                                    }
-                                  >
-                                    {f.status}
-                                  </Pill>
-                                  <span className="sh-wrap-safe text-sm font-semibold">
-                                    {f.title}
-                                  </span>
-                                </div>
-                                {f.file ? (
-                                  <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
-                                    {f.file}
-                                    {f.line ? `:${f.line}` : ""}
-                                  </div>
-                                ) : null}
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {f.status === "open" ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      setWaiveTargetId(f.id);
-                                      setWaiveReason("");
-                                    }}
-                                  >
-                                    人工豁免
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={busy !== null}
-                                    onClick={() =>
-                                      void runAction(`reopen-${f.id}`, () =>
-                                        rpc.call("reopenFinding", {
-                                          runId: run.id,
-                                          findingId: f.id,
-                                        }),
-                                      )
-                                    }
-                                  >
-                                    重开
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                            <p className="sh-wrap-safe text-sm text-muted-foreground">
-                              {f.detail}
-                            </p>
-                            {f.fix ? (
-                              <div className="sh-wrap-safe rounded-md bg-muted/50 px-3 py-2 text-xs">
-                                <span className="font-medium text-foreground">
-                                  建议修复：
-                                </span>
-                                {f.fix}
-                              </div>
-                            ) : null}
-                            {f.closureProof ? (
-                              <Alert className="sh-surface-success">
-                                <AlertDescription className="sh-wrap-safe text-xs">
-                                  <span className="font-medium">关闭证据：</span>
-                                  {f.closureProof}
-                                </AlertDescription>
-                              </Alert>
-                            ) : null}
-                          </CardContent>
-                        </Card>
-                      ))
-                    )}
-                  </TabsContent>
-
-                  {/* Tab 3: Hot-Reorderable Per-Stage Model Cascades */}
-                  <TabsContent value="models">
-                    <Card>
-                      <CardHeader>
-                        <CardTitle className="text-base">
-                          项目实时模型池热调 ({detail.project.displayName})
-                        </CardTitle>
-                        <CardDescription>
-                          调整顺序即刻对下一次派发与故障切换生效；盲审阶段会自动避开与主 Worker 相同的模型。
-                        </CardDescription>
-                      </CardHeader>
-                      <CardContent>
-                        <ModelCascadeEditor
-                          cascades={detail.effectiveCascades}
-                          modelHealth={detail.modelHealth}
-                          projectKey={detail.project.projectKey}
-                          projectOverrides={detail.project.cascadeOverrides}
-                          hostId={run.hostId}
-                          surfaceTone="surface-raised"
-                          onChanged={() => {
-                            refresh();
-                            refreshDash();
-                          }}
-                        />
-                      </CardContent>
-                    </Card>
-                  </TabsContent>
-
-                  {/* Tab 4: Host Gates & External Holdout Slots */}
-                  <TabsContent value="gates" className="space-y-4">
-                    {/* Action Bar */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={() =>
-                          void runAction("run-fast", () =>
-                            rpc.call("runGatesNow", {
-                              runId: run.id,
-                              kind: "fast",
-                            }),
-                          )
-                        }
-                      >
-                        {busy === "run-fast" ? "运行中..." : "立即跑 Fast 门禁"}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={() =>
-                          void runAction("run-holdout", () =>
-                            rpc.call("runGatesNow", {
-                              runId: run.id,
-                              kind: "holdout",
-                            }),
-                          )
-                        }
-                      >
-                        {busy === "run-holdout"
-                          ? "运行中..."
-                          : "立即跑外置 Holdout"}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={() =>
-                          void runAction("run-milestone", () =>
-                            rpc.call("runGatesNow", {
-                              runId: run.id,
-                              kind: "milestone",
-                            }),
-                          )
-                        }
-                      >
-                        {busy === "run-milestone"
-                          ? "运行中..."
-                          : "立即跑里程碑验收"}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setProjectConfigBbId(run.bbProjectId);
-                          setProjectConfigOpen(true);
-                        }}
-                      >
-                        <Icon name="SlidersHorizontal" />
-                        自动探测推荐命令
-                      </Button>
-                    </div>
-
-                    {/* Configured Fast / Milestone Gates */}
-                    <Card>
-                      <CardHeader>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="space-y-1">
-                            <CardTitle className="text-base">
-                              项目级 Host 验收命令（外置配置，不侵入仓库）
-                            </CardTitle>
-                            <CardDescription>
-                              Fast 门禁每波次运行；Milestone 门禁在审查收敛后统一执行。
-                            </CardDescription>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setGateModalOpen(true)}
-                          >
-                            <Icon name="Plus" />
-                            添加检查命令
-                          </Button>
-                        </div>
-                      </CardHeader>
-                      <CardContent className="space-y-4">
-                        {(["fast", "milestone"] as const).map((kind) => {
-                          const list =
-                            kind === "fast"
-                              ? detail.project.fastGates
-                              : detail.project.milestoneGates;
-                          return (
-                            <div key={kind} className="space-y-2">
-                              <div className="text-xs font-medium text-muted-foreground">
-                                {kind === "fast"
-                                  ? "Fast 门禁命令"
-                                  : "Milestone 里程碑命令"}{" "}
-                                ({list.length})
-                              </div>
-                              {list.length === 0 ? (
-                                <div className="text-xs text-muted-foreground">
-                                  尚未配置，可点击右上角手动添加或使用“自动探测推荐命令”。
-                                </div>
-                              ) : (
-                                <div className="rounded-lg border border-border px-3.5 py-1">
-                                  <SettingsListRows label={`${kind} 门禁命令`}>
-                                    {list.map((g) => (
-                                      <SettingsListItem
-                                        key={g.id}
-                                        title={g.name}
-                                        description={
-                                          <span className="sh-wrap-safe font-mono">
-                                            $ {g.command}
-                                          </span>
-                                        }
-                                        control={
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <Button
-                                                type="button"
-                                                size="icon"
-                                                variant="ghost"
-                                                aria-label={`删除 ${g.name}`}
-                                                disabled={busy !== null}
-                                                onClick={() =>
-                                                  setConfirmAction({
-                                                    type: "delete-gate",
-                                                    kind,
-                                                    gate: g,
-                                                  })
-                                                }
-                                                className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
-                                              >
-                                                <Icon name="Trash2" />
-                                              </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>删除检查命令</TooltipContent>
-                                          </Tooltip>
-                                        }
-                                      />
-                                    ))}
-                                  </SettingsListRows>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </CardContent>
-                    </Card>
-
-                    {/* External Holdout Slots */}
-                    <Card>
-                      <CardHeader>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="space-y-1">
-                            <CardTitle className="text-base">
-                              外置 Holdout 验收场景槽 ({detail.holdouts.length})
-                            </CardTitle>
-                            <CardDescription>
-                              存放于插件私有 Host 目录，目标仓库与 Worker 均不可见，彻底杜绝面向测试硬编码作弊。
-                            </CardDescription>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setHoldoutOpen(true)}
-                          >
-                            <Icon name="Plus" />
-                            新增 Holdout 槽
-                          </Button>
-                        </div>
-                      </CardHeader>
-                      <CardContent>
-                        {detail.holdouts.length === 0 ? (
-                          <EmptyStatePanel className="py-5">
-                            尚未配置外置 Holdout 脚本（Strict 轨会自动执行所有启用的 Holdout 槽）。
-                          </EmptyStatePanel>
-                        ) : (
-                          <div className="rounded-lg border border-border px-3.5 py-1">
-                            <SettingsListRows label="外置 Holdout 槽">
-                              {detail.holdouts.map((slot) => (
-                                <SettingsListItem
-                                  key={slot.id}
-                                  title={slot.name}
-                                  description={
-                                    <div className="space-y-0.5">
-                                      {slot.description ? (
-                                        <div className="sh-wrap-safe">
-                                          {slot.description}
-                                        </div>
-                                      ) : null}
-                                      <div className="sh-wrap-safe font-mono">
-                                        $ {slot.command}
-                                      </div>
-                                    </div>
-                                  }
-                                  control={
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
-                                        <Button
-                                          type="button"
-                                          size="icon"
-                                          variant="ghost"
-                                          aria-label={`删除 ${slot.name}`}
-                                          disabled={busy !== null}
-                                          onClick={() =>
-                                            setConfirmAction({
-                                              type: "delete-holdout",
-                                              slot,
-                                            })
-                                          }
-                                          className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
-                                        >
-                                          <Icon name="Trash2" />
-                                        </Button>
-                                      </TooltipTrigger>
-                                      <TooltipContent>删除 Holdout 槽</TooltipContent>
-                                    </Tooltip>
-                                  }
-                                />
-                              ))}
-                            </SettingsListRows>
-                          </div>
-                        )}
-                      </CardContent>
-                    </Card>
-
-                    {/* Latest Gate Reports */}
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <GateResultCard
-                        title="最新 Fast Gate 报告"
-                        summary={activeWave?.fastGate ?? null}
-                      />
-                      <GateResultCard
-                        title="最新外置 Holdout 报告"
-                        summary={run.holdoutGate}
-                      />
-                    </div>
-                    <GateResultCard
-                      title="最新 Milestone 里程碑验收报告"
-                      summary={run.milestoneGate}
-                    />
-                  </TabsContent>
-
-                  {/* Tab 5: Controlled Spec Bidirectional Amendments */}
-                  <TabsContent value="amendments" className="space-y-2.5">
-                    {detail.amendments.length === 0 ? (
-                      <EmptyStatePanel className="py-8">
-                        暂无 Spec 双向修订提案。当 Worker 发现现实代码与 OpenSpec 存在冲突时，会通过 `spec_harness_propose_amendment` 提交审批。
-                      </EmptyStatePanel>
-                    ) : (
-                      detail.amendments.map((a) => (
-                        <Card key={a.id} className="min-w-0">
-                          <CardContent className="min-w-0 space-y-2.5 p-4">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="sh-wrap-safe font-mono text-sm font-semibold">
-                                {a.targetFile}
-                              </span>
-                              <Pill
-                                variant="secondary"
-                                size="sm"
-                                className={
-                                  a.status === "pending"
-                                    ? "sh-badge-warning"
-                                    : a.status === "approved"
-                                      ? "sh-badge-success"
-                                      : "sh-badge-danger"
-                                }
-                              >
-                                {a.status}
-                              </Pill>
-                            </div>
-                            <div className="sh-wrap-safe text-sm text-muted-foreground">
-                              <span className="font-medium text-foreground">
-                                原因：
-                              </span>
-                              {a.reason}
-                            </div>
-                            <pre className="max-h-48 max-w-full overflow-auto rounded-md bg-muted/60 p-3 font-mono text-xs leading-relaxed">
-                              {a.proposedChange}
-                            </pre>
-                            {a.impact ? (
-                              <div className="sh-wrap-safe text-xs text-muted-foreground">
-                                影响范围: {a.impact}
-                              </div>
-                            ) : null}
-                            {a.status === "pending" ? (
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={busy !== null}
-                                  onClick={() => {
-                                    setAmendmentNote("");
-                                    setAmendmentDecision({
-                                      amendmentId: a.id,
-                                      action: "approve",
-                                      targetFile: a.targetFile,
-                                    });
-                                  }}
-                                  className="flex-1 sm:flex-none"
-                                >
-                                  批准修订并解除阻塞
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busy !== null}
-                                  onClick={() => {
-                                    setAmendmentNote("");
-                                    setAmendmentDecision({
-                                      amendmentId: a.id,
-                                      action: "reject",
-                                      targetFile: a.targetFile,
-                                    });
-                                  }}
-                                  className="flex-1 sm:flex-none"
-                                >
-                                  驳回修订
-                                </Button>
-                              </div>
-                            ) : a.decisionNote ? (
-                              <div className="text-xs text-muted-foreground">
-                                审批备注: {a.decisionNote}
-                              </div>
-                            ) : null}
-                          </CardContent>
-                        </Card>
-                      ))
-                    )}
-                  </TabsContent>
                 </Tabs>
               </>
             )}
@@ -2090,17 +2108,14 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
             refreshDash();
             refresh();
           }}
-          onOpenProjectConfig={(bbId) => {
-            setProjectConfigBbId(bbId);
-            setProjectConfigOpen(true);
-          }}
+          onOpenProjectConfig={(bbId) => openProjectConfig(bbId, "gates")}
           onCreated={(runId) => {
             refreshDash();
             navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, { subPath: runId });
           }}
         />
 
-        {/* Standalone Project Config Drawer */}
+        {/* Standalone Project Config Drawer (Models, Gates, Holdouts, Skills, Basics) */}
         <ProjectConfigDrawer
           open={projectConfigOpen}
           onOpenChange={setProjectConfigOpen}
@@ -2108,6 +2123,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           bbProjects={dash?.bbProjects ?? []}
           modelHealth={dash?.modelHealth ?? []}
           initialBbProjectId={projectConfigBbId}
+          initialTab={projectConfigTab}
           onChanged={() => {
             refreshDash();
             refresh();
@@ -2127,26 +2143,18 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 ? "确认回滚工作区到检查点"
                 : confirmAction?.type === "delete-run"
                   ? "删除交付 Run 记录"
-                  : confirmAction?.type === "delete-gate"
-                    ? "删除 Host 检查命令"
-                    : confirmAction?.type === "cleanup-worktree"
-                      ? "清理隔离切片 Worktree"
-                      : "删除外置 Holdout 槽"
+                  : "清理隔离切片 Worktree"
             }
             description={
               confirmAction?.type === "rollback"
                 ? `将把工作区重置回 ${confirmAction.checkpoint.headSha.slice(0, 10)} 并清理该波次新增的未跟踪文件（波次前原有未跟踪文件会安全保留），Run 将暂停在波次起点。确认继续？`
                 : confirmAction?.type === "delete-run"
                   ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？将同时停止仍在运行中的托管线程，并清理已合并/干净的隔离 Worktree（含未合并改动的 Worktree 将安全保留在磁盘上）；目标代码仓库和 BB 历史对话不会被删除。`
-                  : confirmAction?.type === "delete-gate"
-                    ? `确认删除检查命令“${confirmAction.gate.name}”？`
-                    : confirmAction?.type === "cleanup-worktree"
-                      ? confirmAction.force
-                        ? `波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 尚未合并通过。强制清理将删除其隔离 Worktree (${confirmAction.wave.worktreePath ?? ""}) 及其未合并修改，不可恢复。确认继续？`
-                        : `确认移除已合并波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 的隔离 Worktree？`
-                      : confirmAction?.type === "delete-holdout"
-                        ? `确认永久删除外置 Holdout 场景槽“${confirmAction.slot.name}”？`
-                        : ""
+                  : confirmAction?.type === "cleanup-worktree"
+                    ? confirmAction.force
+                      ? `波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 尚未合并通过。强制清理将删除其隔离 Worktree (${confirmAction.wave.worktreePath ?? ""}) 及其未合并修改，不可恢复。确认继续？`
+                      : `确认移除已合并波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 的隔离 Worktree？`
+                    : ""
             }
             confirmLabel={
               busy !== null
@@ -2247,132 +2255,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
               }
               rows={3}
             />
-          </div>
-        </ResponsiveModal>
-
-        {/* Add Project Gate Modal */}
-        <ResponsiveModal
-          open={gateModalOpen}
-          onOpenChange={setGateModalOpen}
-          title="添加项目 Host 检查命令"
-          description="命令仅保存在插件 SQLite 中，由 Host 独立执行并校验工作区未被篡改。"
-          desktopMaxWidthClass="sm:max-w-md"
-          footer={
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setGateModalOpen(false)}
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                disabled={busy === "add-gate"}
-                onClick={() => void handleAddProjectGate()}
-              >
-                保存命令
-              </Button>
-            </>
-          }
-        >
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label>门禁阶段</Label>
-              <Select
-                value={gateKind}
-                onValueChange={(v) => setGateKind(v as "fast" | "milestone")}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="spec-harness">
-                  <SelectItem value="fast">Fast 门禁（每波次后快速运行）</SelectItem>
-                  <SelectItem value="milestone">
-                    Milestone 门禁（审查收敛后统一验收）
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>名称</Label>
-              <Input
-                value={gateName}
-                onChange={(e) => setGateName(e.target.value)}
-                placeholder="例如: Typecheck / Unit Tests"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Shell 命令</Label>
-              <Input
-                value={gateCommand}
-                onChange={(e) => setGateCommand(e.target.value)}
-                placeholder="例如: npm run typecheck"
-                className="font-mono"
-              />
-            </div>
-          </div>
-        </ResponsiveModal>
-
-        {/* Add External Holdout Modal */}
-        <ResponsiveModal
-          open={holdoutOpen}
-          onOpenChange={setHoldoutOpen}
-          title="新增外置 Holdout 验收场景槽"
-          description="脚本持久化在插件 Host 私有目录，实现 Agent 不可见，支持用 `$HOLDOUT_SCRIPT` 引用。"
-          footer={
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setHoldoutOpen(false)}
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                disabled={busy === "save-holdout"}
-                onClick={() => void handleSaveHoldout()}
-              >
-                保存 Holdout 槽
-              </Button>
-            </>
-          }
-        >
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label>场景名称</Label>
-              <Input
-                value={holdoutName}
-                onChange={(e) => setHoldoutName(e.target.value)}
-                placeholder="例如: Boundary Contract Smoke"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>说明 (可选)</Label>
-              <Input
-                value={holdoutDesc}
-                onChange={(e) => setHoldoutDesc(e.target.value)}
-                placeholder="验证目标行为与边界约束"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>执行命令</Label>
-              <Input
-                value={holdoutCmd}
-                onChange={(e) => setHoldoutCmd(e.target.value)}
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>外置验收脚本内容 ($HOLDOUT_SCRIPT)</Label>
-              <Textarea
-                value={holdoutScript}
-                onChange={(e) => setHoldoutScript(e.target.value)}
-                rows={6}
-                className="font-mono"
-              />
-            </div>
           </div>
         </ResponsiveModal>
 

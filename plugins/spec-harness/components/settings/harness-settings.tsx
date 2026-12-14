@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import {
@@ -76,16 +77,18 @@ export function HarnessSettingsSection() {
 
   if (loading && !draft) {
     return (
-      <div className="space-y-6 pb-8" data-bb-plugin="spec-harness">
-        <div className="space-y-3">
-          <Skeleton className="h-5 w-56" />
-          <Skeleton className="h-44 w-full rounded-lg" />
+      <DelayedLoading>
+        <div className="space-y-6 pb-8" data-bb-plugin="spec-harness">
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-56" />
+            <Skeleton className="h-44 w-full rounded-lg" />
+          </div>
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-44" />
+            <Skeleton className="h-36 w-full rounded-lg" />
+          </div>
         </div>
-        <div className="space-y-3">
-          <Skeleton className="h-5 w-44" />
-          <Skeleton className="h-36 w-full rounded-lg" />
-        </div>
-      </div>
+      </DelayedLoading>
     );
   }
   if (!draft) return null;
@@ -154,6 +157,16 @@ export function HarnessSettingsSection() {
           <AlertDescription>{message}</AlertDescription>
         </Alert>
       ) : null}
+
+      <Alert>
+        <Icon name="Info" className="size-4" />
+        <AlertDescription className="sh-wrap-safe">
+          支持在任意 BB 对话中输入 <span className="font-mono">@Spec Harness</span>、
+          <span className="font-mono">#</span>、<span className="font-mono">/spec-harness</span>{" "}
+          或点击输入框 <span className="font-mono">+</span> 菜单（快捷键{" "}
+          <span className="font-mono">⌘⇧H</span>）直接驱动交付、审批与模型配置。
+        </AlertDescription>
+      </Alert>
 
       {/* Section 1: Ordered Per-Stage Model Cascades (auto-saved on each change) */}
       <SettingsSection

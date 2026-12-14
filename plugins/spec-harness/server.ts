@@ -6,11 +6,15 @@ import {
   createSpecHarnessStore,
 } from "./server/db.ts";
 import { listBlockingFindings } from "./server/findings.ts";
+import { registerSpecHarnessMentionProvider } from "./server/mention-provider.ts";
 import { resolveEffectiveStageSkills } from "./server/model-router.ts";
 import { buildManagedThreadInstructions } from "./server/prompts.ts";
 import { createSpecHarnessRuntime } from "./server/runtime.ts";
 import { stageToModelStage } from "./server/state-machine.ts";
-import { registerSpecHarnessToolsAndCli } from "./server/tools-and-cli.ts";
+import {
+  OPERATOR_TOOL_NAMES,
+  registerSpecHarnessToolsAndCli,
+} from "./server/tools-and-cli.ts";
 
 function toolsForStage(stage: RunStage): string[] {
   switch (stage) {
@@ -55,12 +59,14 @@ export default function register(bb: BbPluginApi): void {
   const runtime = createSpecHarnessRuntime({ bb, store });
 
   registerSpecHarnessToolsAndCli(bb, runtime);
+  registerSpecHarnessMentionProvider(bb, runtime);
 
-  // Contextual agent injection with least-privilege per-stage tool scoping:
+  // Contextual agent injection with strict privilege separation:
   // - Side-chat forks (ctx.origin.kind === "fork") always get read-only status only.
-  // - Supports first-turn spawn recognition via pluginMetadata.managed/runId (treating
-  //   pluginMetadata strictly as an index into our trusted local SQLite store).
-  // - Historical non-active threads get read-only status only to prevent cross-stage tampering.
+  // - Active managed execution threads get ONLY their stage-scoped submission tools.
+  // - Historical non-active managed threads get read-only status only (prevents cross-stage tampering).
+  // - Regular user chat threads get Operator Control Tools so users can start & control runs
+  //   directly in conversation via @Spec Harness, #, /spec-harness, or plain natural language.
   bb.agents.configure((ctx) => {
     if (ctx.origin.kind === "fork") {
       return {
@@ -101,8 +107,16 @@ export default function register(bb: BbPluginApi): void {
     const run = activeRun ?? metaRun;
 
     if (!run) {
+      // Historical managed thread: lock down to read-only status only.
+      if (store.isManagedThread(ctx.thread.id)) {
+        return {
+          tools: ["spec_harness_status"],
+          skills: ["spec-harness"],
+        };
+      }
+      // Regular user chat thread: expose Operator Control Tools for Chat-First usage.
       return {
-        tools: ["spec_harness_status"],
+        tools: [...OPERATOR_TOOL_NAMES],
         skills: ["spec-harness"],
       };
     }

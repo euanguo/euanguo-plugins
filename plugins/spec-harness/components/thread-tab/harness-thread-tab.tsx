@@ -7,6 +7,7 @@ import {
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Label } from "@bb-ui/label";
@@ -179,11 +180,13 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
         {/* Single Main Scroll Container */}
         <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
           {loading && !data ? (
-            <div className="space-y-3">
-              <Skeleton className="h-28 w-full rounded-lg" />
-              <Skeleton className="h-9 w-full rounded-lg" />
-              <Skeleton className="h-24 w-full rounded-lg" />
-            </div>
+            <DelayedLoading>
+              <div className="space-y-3">
+                <Skeleton className="h-28 w-full rounded-lg" />
+                <Skeleton className="h-9 w-full rounded-lg" />
+                <Skeleton className="h-24 w-full rounded-lg" />
+              </div>
+            </DelayedLoading>
           ) : error ? (
             <Alert variant="destructive">
               <Icon name="AlertCircle" className="size-4" />
@@ -196,8 +199,8 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
               </div>
               <div className="text-xs text-muted-foreground">
                 {data?.openspecChanges.length
-                  ? `检测到 ${data.openspecChanges.length} 个活跃 OpenSpec 变更，可直接启动确定性硬闸门。`
-                  : "可随时基于 OpenSpec 变更启动受控交付流水线。"}
+                  ? `检测到 ${data.openspecChanges.length} 个活跃 OpenSpec 变更，可直接在此对话输入 @Spec Harness 或点击下方启动。`
+                  : "可在此对话直接输入 @Spec Harness / /spec-harness，或点击下方启动确定性交付。"}
               </div>
               <div className="flex flex-wrap justify-center gap-2 pt-1">
                 <Button type="button" onClick={() => setNewRunOpen(true)}>

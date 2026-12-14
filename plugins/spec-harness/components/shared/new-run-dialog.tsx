@@ -17,10 +17,10 @@ import {
 import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
+import { useProjectChanges } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   type BbProjectOption,
-  type OpenSpecChangeInfo,
   type ProjectConfig,
   type StageModelCascades,
   TRACKS,
@@ -81,9 +81,12 @@ export function NewRunDialog({
   const [bbProjectId, setBbProjectId] = useState(
     defaultBbProjectId ?? projectChoices[0]?.id ?? "",
   );
-  const [changes, setChanges] = useState<OpenSpecChangeInfo[]>([]);
-  const [openspecDetected, setOpenspecDetected] = useState<boolean | null>(null);
-  const [loadingChanges, setLoadingChanges] = useState(false);
+  const { data: changesData, loading: loadingChanges } = useProjectChanges(
+    bbProjectId || null,
+    open,
+  );
+  const changes = changesData?.changes ?? [];
+  const openspecDetected = changesData ? changesData.openspecDetected : null;
   const [changeId, setChangeId] = useState("");
   const [title, setTitle] = useState("");
   const [track, setTrack] = useState<Track>(defaultTrack);
@@ -110,41 +113,22 @@ export function NewRunDialog({
     setNotice(null);
   }, [defaultAutoApprovePlan, defaultBbProjectId, defaultTrack, open]);
 
+  const prevProjectRef = useRef(bbProjectId);
   useEffect(() => {
-    if (!open || !bbProjectId) {
-      setChanges([]);
-      setOpenspecDetected(null);
+    if (!open || !bbProjectId) return;
+    const projectSwitched = prevProjectRef.current !== bbProjectId;
+    prevProjectRef.current = bbProjectId;
+    const firstChange = changesData?.changes[0];
+    if (projectSwitched) {
+      setChangeId(firstChange?.id ?? "");
+      setTitle(firstChange?.title ?? "");
       return;
     }
-    let cancelled = false;
-    setLoadingChanges(true);
-    setChangeId("");
-    setTitle("");
-    void rpc
-      .call("listProjectChanges", { bbProjectId })
-      .then((res) => {
-        if (cancelled) return;
-        setChanges(res.changes);
-        setOpenspecDetected(res.openspecDetected);
-        const firstChange = res.changes[0];
-        if (firstChange) {
-          setChangeId(firstChange.id);
-          setTitle(firstChange.title);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setChanges([]);
-          setOpenspecDetected(false);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingChanges(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [bbProjectId, open, rpc]);
+    if (firstChange) {
+      setChangeId((prev) => prev || firstChange.id);
+      setTitle((prev) => prev || firstChange.title);
+    }
+  }, [bbProjectId, changesData, open]);
 
   const selectedProjectConfig = useMemo(
     () => projects.find((p) => p.bbProjectId === bbProjectId) ?? null,

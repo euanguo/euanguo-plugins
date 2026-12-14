@@ -5,6 +5,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -140,16 +141,18 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
               </TooltipTrigger>
               <TooltipContent>项目门禁与覆盖配置</TooltipContent>
             </Tooltip>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => setNewRunOpen(true)}
-              className="shrink-0"
-            >
-              <Icon name="Plus" />
-              新建
-            </Button>
+            {runs.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setNewRunOpen(true)}
+                className="shrink-0"
+              >
+                <Icon name="Plus" />
+                新建
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -244,16 +247,18 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
         >
           <div className="space-y-1.5 px-2.5 pb-2">
             {loading && runs.length === 0 ? (
-              <div className="space-y-2 py-1">
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-5/6 rounded-lg" />
-              </div>
+              <DelayedLoading>
+                <div className="space-y-2 py-1">
+                  <Skeleton className="h-16 w-full rounded-lg" />
+                  <Skeleton className="h-16 w-full rounded-lg" />
+                  <Skeleton className="h-16 w-5/6 rounded-lg" />
+                </div>
+              </DelayedLoading>
             ) : filtered.length === 0 ? (
               <EmptyStatePanel className="space-y-2.5 py-6">
                 <p className="text-xs text-muted-foreground">
                   {runs.length === 0
-                    ? "暂无交付 Run，新建一个开始确定性硬闸门交付。"
+                    ? "暂无交付 Run。可点击下方启动，或在任意对话输入 @Spec Harness 直接开始。"
                     : "当前筛选条件下没有匹配的交付 Run。"}
                 </p>
                 {runs.length === 0 ? (

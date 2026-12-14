@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -7,6 +7,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
 } from "@bb-ui/confirm-delete-dialog";
+import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -31,17 +32,14 @@ import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
+import { useProjectWorkspaceInfo } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   type BbProjectOption,
-  type DetectedGateSuggestion,
   type GateCommand,
   type HoldoutSlot,
   type ModelHealthRecord,
-  type OpenSpecChangeInfo,
   type ProjectConfig,
-  type StageModelCascades,
-  type StageSkillsConfig,
   TRACKS,
   type Track,
 } from "../../lib/schemas.ts";
@@ -51,6 +49,13 @@ import { ResponsiveModal } from "./responsive-modal.tsx";
 import { StageSkillsEditor } from "./stage-skills-editor.tsx";
 import { TRACK_LABELS } from "./status-badges.tsx";
 
+export type ProjectConfigDrawerTab =
+  | "gates"
+  | "holdouts"
+  | "models"
+  | "skills"
+  | "basics";
+
 export interface ProjectConfigDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -58,18 +63,8 @@ export interface ProjectConfigDrawerProps {
   readonly bbProjects?: readonly BbProjectOption[];
   readonly modelHealth: readonly ModelHealthRecord[];
   readonly initialBbProjectId?: string | null;
+  readonly initialTab?: ProjectConfigDrawerTab;
   readonly onChanged?: () => void;
-}
-
-interface LoadedWorkspaceInfo {
-  readonly project: ProjectConfig;
-  readonly holdouts: HoldoutSlot[];
-  readonly effectiveCascades: StageModelCascades;
-  readonly effectiveStageSkills: StageSkillsConfig;
-  readonly detectedGates: DetectedGateSuggestion[];
-  readonly openspecDetected: boolean;
-  readonly openspecCliAvailable: boolean;
-  readonly changes: OpenSpecChangeInfo[];
 }
 
 export function ProjectConfigDrawer({
@@ -79,6 +74,7 @@ export function ProjectConfigDrawer({
   bbProjects = [],
   modelHealth,
   initialBbProjectId = null,
+  initialTab = "gates",
   onChanged,
 }: ProjectConfigDrawerProps) {
   const rpc = useRpc<SpecHarnessRpcContract>();
@@ -99,11 +95,16 @@ export function ProjectConfigDrawer({
   const [selectedBbId, setSelectedBbId] = useState(
     initialBbProjectId ?? projectChoices[0]?.id ?? "",
   );
-  const [info, setInfo] = useState<LoadedWorkspaceInfo | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<ProjectConfigDrawerTab>(initialTab);
+  const {
+    data: info,
+    loading,
+    error: loadError,
+    refresh: refreshWorkspace,
+  } = useProjectWorkspaceInfo(selectedBbId || null, open);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const loadReqIdRef = useRef(0);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const error = mutationError ?? loadError;
 
   // Add custom gate state
   const [gateKind, setGateKind] = useState<"fast" | "milestone">("fast");
@@ -130,43 +131,15 @@ export function ProjectConfigDrawer({
     if (!open) return;
     const next = initialBbProjectId ?? projectChoices[0]?.id ?? "";
     setSelectedBbId(next);
-    setError(null);
-  }, [initialBbProjectId, open, projectChoices]);
-
-  const loadWorkspace = useCallback(
-    async (bbId: string) => {
-      const reqId = ++loadReqIdRef.current;
-      if (!bbId) {
-        setInfo(null);
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await rpc.call("getProjectWorkspaceInfo", {
-          bbProjectId: bbId,
-        });
-        if (reqId !== loadReqIdRef.current) return;
-        setInfo(res);
-        setOpenspecRoot(res.project.openspecRoot ?? "");
-      } catch (err) {
-        if (reqId !== loadReqIdRef.current) return;
-        setError(err instanceof Error ? err.message : String(err));
-        setInfo(null);
-      } finally {
-        if (reqId === loadReqIdRef.current) {
-          setLoading(false);
-        }
-      }
-    },
-    [rpc],
-  );
+    setActiveTab(initialTab);
+    setMutationError(null);
+  }, [initialBbProjectId, initialTab, open, projectChoices]);
 
   useEffect(() => {
-    if (!open || !selectedBbId) return;
-    void loadWorkspace(selectedBbId);
-  }, [loadWorkspace, open, selectedBbId]);
+    if (info && (!selectedBbId || info.project.bbProjectId === selectedBbId)) {
+      setOpenspecRoot(info.project.openspecRoot ?? "");
+    }
+  }, [info, selectedBbId]);
 
   const activeInfoMatchesSelection = Boolean(
     info && (!selectedBbId || info.project.bbProjectId === selectedBbId),
@@ -175,13 +148,13 @@ export function ProjectConfigDrawer({
   const runMutation = async (key: string, fn: () => Promise<unknown>) => {
     if (!activeInfoMatchesSelection) return;
     setBusy(key);
-    setError(null);
+    setMutationError(null);
     try {
       await fn();
-      if (selectedBbId) await loadWorkspace(selectedBbId);
+      await refreshWorkspace();
       onChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setMutationError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
     }
@@ -318,11 +291,13 @@ export function ProjectConfigDrawer({
             </Alert>
           ) : null}
 
-          {loading ? (
-            <div className="space-y-3">
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-32 w-full rounded-lg" />
-            </div>
+          {loading && !info ? (
+            <DelayedLoading>
+              <div className="space-y-3">
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-32 w-full rounded-lg" />
+              </div>
+            </DelayedLoading>
           ) : info ? (
             <>
               {/* Workspace Readiness Pills */}
@@ -356,7 +331,11 @@ export function ProjectConfigDrawer({
                 </Pill>
               </div>
 
-              <Tabs defaultValue="gates" className="space-y-3">
+              <Tabs
+                value={activeTab}
+                onValueChange={(v) => setActiveTab(v as ProjectConfigDrawerTab)}
+                className="space-y-3"
+              >
                 <HorizontalFadeStrip>
                   <TabsList className="inline-flex w-max min-w-full justify-start sm:w-fit sm:min-w-0">
                     <TabsTrigger value="gates" className="shrink-0">
@@ -692,7 +671,7 @@ export function ProjectConfigDrawer({
                     projectOverrides={info.project.cascadeOverrides}
                     hostId={info.project.hostId}
                     onChanged={() => {
-                      if (selectedBbId) void loadWorkspace(selectedBbId);
+                      void refreshWorkspace();
                       onChanged?.();
                     }}
                   />

@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useMemo, useState } from "react";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
@@ -14,9 +13,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
+import { useAvailableSkills } from "../../hooks/use-harness-data.ts";
 import {
-  type AvailableSkillItem,
   MODEL_STAGES,
   type ModelStage,
   type StageSkillsConfig,
@@ -56,31 +54,11 @@ export function StageSkillsEditor({
   onChangeStageSkills,
   onResetStageOverride,
 }: StageSkillsEditorProps) {
-  const rpc = useRpc<SpecHarnessRpcContract>();
   const [stage, setStage] = useState<ModelStage>("diff_review");
-  const [available, setAvailable] = useState<AvailableSkillItem[]>([]);
+  const { skills: available, loading: loadingSkills } =
+    useAvailableSkills(bbProjectId);
   const [pickedSkill, setPickedSkill] = useState("");
   const [manualSkill, setManualSkill] = useState("");
-  const [loadingSkills, setLoadingSkills] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoadingSkills(true);
-    void rpc
-      .call("listAvailableSkills", { bbProjectId })
-      .then((res) => {
-        if (!cancelled) setAvailable(res.skills);
-      })
-      .catch(() => {
-        if (!cancelled) setAvailable([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSkills(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [bbProjectId, rpc]);
 
   const currentList = value[stage] ?? [];
   const hasOverride = Boolean(
