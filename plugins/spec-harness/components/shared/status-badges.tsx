@@ -7,6 +7,7 @@ import type {
   RunStatus,
   Track,
   WaveExecutionMode,
+  WaveMergeStatus,
 } from "../../lib/schemas.ts";
 
 export const TRACK_LABELS: Record<Track, string> = {
@@ -36,6 +37,35 @@ export const WAVE_EXECUTION_MODE_LABELS: Record<WaveExecutionMode, string> = {
   parallel_slices: "可并行切片",
   exclusive_singleton: "独占单通道",
 };
+
+export const WAVE_MERGE_STATUS_META: Record<
+  WaveMergeStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  none: { label: "未合并", className: "" },
+  merging: { label: "合并验证中", className: "sh-badge-info" },
+  merged: { label: "已合并通过", className: "sh-badge-success" },
+  conflict: { label: "合并冲突", className: "sh-badge-warning" },
+  rolled_back: { label: "门禁失败已回退", className: "sh-badge-danger" },
+};
+
+export function WaveMergeStatusBadge({
+  status,
+}: {
+  readonly status: WaveMergeStatus;
+}) {
+  if (status === "none") return null;
+  const meta = WAVE_MERGE_STATUS_META[status];
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
+    >
+      {meta.label}
+    </Pill>
+  );
+}
 
 export const REVIEW_LENS_LABELS: Record<ReviewLens, string> = {
   general: "综合盲审",

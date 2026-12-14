@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   type WaveExecutionMode,
+  type WaveRecord,
   waveExecutionModeSchema,
 } from "../lib/schemas.ts";
 
@@ -322,4 +323,179 @@ export function parsePlanSubmissionText(
   }
   if (valid.length !== 1) return null;
   return valid[0] ?? null;
+}
+
+/**
+ * Dynamic 429 concurrency backoff: 4 -> 2 -> 1.
+ */
+export function stepDownConcurrencyOn429(current: number): number {
+  if (current > 2) return 2;
+  return 1;
+}
+
+export interface WaveFrontierResult {
+  readonly runningWaves: WaveRecord[];
+  readonly readyToDispatch: WaveRecord[];
+  readonly useWorktree: boolean;
+  readonly allPassed: boolean;
+  readonly hasFailedWaves: boolean;
+}
+
+function wavesHaveScopeOverlap(a: WaveRecord, b: WaveRecord): boolean {
+  if (a.allowedScope.length === 0 || b.allowedScope.length === 0) {
+    return true;
+  }
+  for (const sa of a.allowedScope) {
+    for (const sb of b.allowedScope) {
+      if (scopesPotentiallyOverlap(sa, sb)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes the next set of waves eligible to dispatch under Dynamic Frontier DAG rules:
+ * - Never runs anything concurrently with a running `serial` or `exclusive_singleton` wave.
+ * - Unlocks pending waves as soon as every waveKey in `dependsOn` has `status === "passed"`.
+ * - For parallel_slices waves (when enableParallelWorktrees=true): dispatches up to
+ *   `min(effectiveConcurrency, MAX_WAVE_CONCURRENCY)` pairwise scope-disjoint slices in
+ *   isolated worktrees whenever >= 2 parallel slices can run concurrently (or a sibling is
+ *   already running in worktree mode).
+ */
+export function computeReadyWaveFrontier(params: {
+  readonly waves: readonly WaveRecord[];
+  readonly effectiveConcurrency: number;
+  readonly enableParallelWorktrees: boolean;
+}): WaveFrontierResult {
+  const { waves, effectiveConcurrency, enableParallelWorktrees } = params;
+  const runningWaves = waves.filter((w) => w.status === "running");
+  const passedKeys = new Set(
+    waves
+      .filter((w) => w.status === "passed")
+      .map((w) => w.waveKey || `w${w.seq}`),
+  );
+  const allPassed = waves.length > 0 && waves.every((w) => w.status === "passed");
+  const hasFailedWaves = waves.some((w) => w.status === "failed");
+
+  if (allPassed) {
+    return {
+      runningWaves,
+      readyToDispatch: [],
+      useWorktree: false,
+      allPassed: true,
+      hasFailedWaves,
+    };
+  }
+
+  const maxConc = Math.max(1, Math.min(MAX_WAVE_CONCURRENCY, Math.floor(effectiveConcurrency)));
+
+  // Any running serial/singleton wave or non-worktree wave holds exclusive integration checkout access.
+  const exclusiveRunning = runningWaves.some(
+    (w) =>
+      w.executionMode !== "parallel_slices" ||
+      !w.worktreePath ||
+      !enableParallelWorktrees,
+  );
+  if (exclusiveRunning) {
+    return {
+      runningWaves,
+      readyToDispatch: [],
+      useWorktree: false,
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  const pendingReady = waves.filter((w) => {
+    if (w.status !== "pending" && w.status !== "rolled_back") return false;
+    return w.dependsOn.every((dep) => passedKeys.has(dep));
+  });
+
+  if (pendingReady.length === 0) {
+    return {
+      runningWaves,
+      readyToDispatch: [],
+      useWorktree: runningWaves.length > 0,
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  // If parallel worktrees are already active, we can only admit additional disjoint parallel_slices waves.
+  if (runningWaves.length > 0) {
+    const slotsAvailable = Math.max(0, maxConc - runningWaves.length);
+    if (slotsAvailable === 0) {
+      return {
+        runningWaves,
+        readyToDispatch: [],
+        useWorktree: true,
+        allPassed: false,
+        hasFailedWaves,
+      };
+    }
+    const picked: WaveRecord[] = [];
+    for (const candidate of pendingReady) {
+      if (picked.length >= slotsAvailable) break;
+      if (candidate.executionMode !== "parallel_slices") continue;
+      const cap = Math.min(maxConc, candidate.maxConcurrency || maxConc);
+      if (runningWaves.length + picked.length >= cap) continue;
+      const conflictsRunning = runningWaves.some((r) => wavesHaveScopeOverlap(r, candidate));
+      const conflictsPicked = picked.some((p) => wavesHaveScopeOverlap(p, candidate));
+      if (conflictsRunning || conflictsPicked) continue;
+      picked.push(candidate);
+    }
+    return {
+      runningWaves,
+      readyToDispatch: picked,
+      useWorktree: true,
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  // Zero waves currently running:
+  if (!enableParallelWorktrees || maxConc <= 1) {
+    const first = pendingReady[0];
+    return {
+      runningWaves,
+      readyToDispatch: first ? [first] : [],
+      useWorktree: Boolean(first?.worktreePath),
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  // Try building a pairwise-disjoint parallel_slices batch
+  const parallelCandidates = pendingReady.filter(
+    (w) => w.executionMode === "parallel_slices" && w.allowedScope.length > 0,
+  );
+  if (parallelCandidates.length >= 2) {
+    const picked: WaveRecord[] = [];
+    for (const candidate of parallelCandidates) {
+      if (picked.length >= maxConc) break;
+      const conflictsPicked = picked.some((p) => wavesHaveScopeOverlap(p, candidate));
+      if (conflictsPicked) continue;
+      picked.push(candidate);
+    }
+    if (picked.length >= 2) {
+      return {
+        runningWaves,
+        readyToDispatch: picked,
+        useWorktree: true,
+        allPassed: false,
+        hasFailedWaves,
+      };
+    }
+  }
+
+  // Fallback: single wave runs directly in integration checkout unless it already
+  // owns a preserved worktree (e.g., retrying a previously failed parallel slice).
+  const first = pendingReady[0];
+  return {
+    runningWaves,
+    readyToDispatch: first ? [first] : [],
+    useWorktree: Boolean(first?.worktreePath),
+    allPassed: false,
+    hasFailedWaves,
+  };
 }

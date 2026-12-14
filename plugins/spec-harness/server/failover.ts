@@ -365,7 +365,12 @@ export function buildHandoffCapsule(params: {
   ];
 
   if (wave) {
-    lines.push(`- Active Wave: #${wave.seq} — ${wave.title}`);
+    lines.push(`- Active Wave: #${wave.seq} (${wave.waveKey || `w${wave.seq}`}) — ${wave.title}`);
+    if (wave.worktreePath) {
+      lines.push(
+        `- Isolated Worktree: ${wave.worktreePath}${wave.branchName ? ` (branch: ${wave.branchName})` : ""}`,
+      );
+    }
     if (wave.allowedScope.length > 0) {
       lines.push(`- Allowed Scope: ${wave.allowedScope.join(", ")}`);
     }

@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   type PlannedWaveInput,
+  computeReadyWaveFrontier,
   parsePlanSubmissionText,
   scopesPotentiallyOverlap,
+  stepDownConcurrencyOn429,
   validateWaveDag,
 } from "../server/wave-dag.ts";
+import type { WaveRecord } from "../lib/schemas.ts";
 
 function wave(
   waveKey: string,
@@ -140,5 +143,118 @@ describe("wave-dag", () => {
       '```json\n{"summary":"First plan","waves":[{"waveKey":"w1","title":"A"}]}\n```\n```json\n{"summary":"Second plan","waves":[{"waveKey":"w1","title":"B"}]}\n```',
     );
     assert.equal(ambiguous, null);
+  });
+
+  it("computes Dynamic Frontier DAG batches, respects scope/serial exclusivity, and steps down concurrency on 429", () => {
+    assert.equal(stepDownConcurrencyOn429(4), 2);
+    assert.equal(stepDownConcurrencyOn429(3), 2);
+    assert.equal(stepDownConcurrencyOn429(2), 1);
+    assert.equal(stepDownConcurrencyOn429(1), 1);
+
+    const makeWaveRecord = (
+      seq: number,
+      waveKey: string,
+      overrides: Partial<WaveRecord> = {},
+    ): WaveRecord => ({
+      id: `wave_${waveKey}`,
+      runId: "run_dag_1",
+      seq,
+      waveKey,
+      title: `Wave ${waveKey}`,
+      dependsOn: [],
+      executionMode: "serial",
+      maxConcurrency: 1,
+      taskItems: [],
+      allowedScope: [],
+      exemplars: [],
+      negativeCases: [],
+      verifyCommands: [],
+      status: "pending",
+      threadId: null,
+      checkpointId: null,
+      worktreePath: null,
+      branchName: null,
+      baseSha: null,
+      mergedSha: null,
+      mergeStatus: "none",
+      activeCandidateId: null,
+      activeProviderId: null,
+      activeModel: null,
+      attemptedCandidateIds: [],
+      lastActivityAt: null,
+      lastSideEffectHash: null,
+      stalledAt: null,
+      fastGate: null,
+      diffGuard: null,
+      summary: null,
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    });
+
+    const w1 = makeWaveRecord(1, "w1", { status: "passed", allowedScope: ["src/core/**"] });
+    const w2 = makeWaveRecord(2, "w2", {
+      dependsOn: ["w1"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/api/**"],
+    });
+    const w3 = makeWaveRecord(3, "w3", {
+      dependsOn: ["w1"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/ui/**"],
+    });
+    const w4 = makeWaveRecord(4, "w4", {
+      dependsOn: ["w2"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/docs/**"],
+    });
+
+    // Two disjoint parallel slices ready -> dispatches both in worktrees
+    const f1 = computeReadyWaveFrontier({
+      waves: [w1, w2, w3, w4],
+      effectiveConcurrency: 4,
+      enableParallelWorktrees: true,
+    });
+    assert.equal(f1.useWorktree, true);
+    assert.deepEqual(
+      f1.readyToDispatch.map((w) => w.waveKey),
+      ["w2", "w3"],
+    );
+
+    // Dynamic Frontier unlock: once w2 passes while w3 is still running in worktree, w4 unlocks immediately!
+    const f2 = computeReadyWaveFrontier({
+      waves: [
+        w1,
+        { ...w2, status: "passed" },
+        { ...w3, status: "running", worktreePath: "/work/wt/w3" },
+        w4,
+      ],
+      effectiveConcurrency: 2,
+      enableParallelWorktrees: true,
+    });
+    assert.equal(f2.useWorktree, true);
+    assert.deepEqual(
+      f2.readyToDispatch.map((w) => w.waveKey),
+      ["w4"],
+    );
+
+    // Single retried slice with preserved worktree still uses worktree mode!
+    const fRetry = computeReadyWaveFrontier({
+      waves: [
+        w1,
+        { ...w2, status: "pending", worktreePath: "/work/wt/w2" },
+        { ...w3, status: "passed" },
+      ],
+      effectiveConcurrency: 2,
+      enableParallelWorktrees: true,
+    });
+    assert.equal(fRetry.useWorktree, true);
+    assert.deepEqual(
+      fRetry.readyToDispatch.map((w) => w.waveKey),
+      ["w2"],
+    );
   });
 });

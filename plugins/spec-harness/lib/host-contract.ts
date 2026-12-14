@@ -196,6 +196,93 @@ export const specHarnessHostContract = defineRpcContract({
     }),
     experimental_retryable: true,
   },
+  createSliceWorktree: {
+    input: z.object({
+      cwd: z.string().min(1),
+      runId: z.string().min(1),
+      waveKey: z.string().min(1),
+      baseRef: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      worktreePath: z.string().nullable(),
+      branchName: z.string().nullable(),
+      baseSha: z.string().nullable(),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  inspectSliceWorktree: {
+    input: z.object({
+      worktreePath: z.string().min(1),
+      baseSha: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      exists: z.boolean(),
+      branch: z.string().nullable(),
+      headSha: z.string().nullable(),
+      dirtyCount: z.number().int().nonnegative(),
+      statusShort: z.string(),
+      commitsAhead: z.number().int().nonnegative(),
+      sideEffectHash: z.string(),
+      changedFiles: z.array(z.string()),
+      error: z.string().nullable().default(null),
+    }),
+    experimental_retryable: true,
+  },
+  prepareAndReverseMergeSlice: {
+    input: z.object({
+      cwd: z.string().min(1),
+      worktreePath: z.string().min(1),
+      commitMessage: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      sliceHeadSha: z.string().nullable(),
+      integrationHeadSha: z.string().nullable(),
+      reverseMerged: z.boolean(),
+      hasConflicts: z.boolean(),
+      conflictFiles: z.array(z.string()),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  mergeSliceIntoIntegration: {
+    input: z.object({
+      cwd: z.string().min(1),
+      sliceRef: z.string().min(1),
+      waveKey: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      beforeSha: z.string().nullable(),
+      mergedSha: z.string().nullable(),
+      conflictFiles: z.array(z.string()),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  rollbackIntegrationMerge: {
+    input: z.object({
+      cwd: z.string().min(1),
+      beforeSha: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      restoredSha: z.string().nullable(),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  cleanupSliceWorktree: {
+    input: z.object({
+      cwd: z.string().min(1),
+      worktreePath: z.string().min(1),
+      branchName: z.string().nullable().optional(),
+      force: z.boolean().optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      removed: z.boolean(),
+      retainedReason: z.string().nullable().default(null),
+    }),
+  },
 });
 
 export type SpecHarnessHostContract = typeof specHarnessHostContract;

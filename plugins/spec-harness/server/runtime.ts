@@ -50,6 +50,7 @@ import type { SpecHarnessStore } from "./db.ts";
 import {
   type TurnFailureSignal,
   buildHandoffCapsule,
+  classifyTurnFailure,
   planFailover,
 } from "./failover.ts";
 import {
@@ -68,6 +69,7 @@ import {
   resolveEffectiveStageSkills,
   selectModelCandidate,
   selectParallelReviewPanel,
+  selectParallelWaveCandidates,
 } from "./model-router.ts";
 import {
   type MountedSkillDirective,
@@ -94,7 +96,9 @@ import {
 import {
   type PlannedWaveInput,
   type StructuredPlanSubmission,
+  computeReadyWaveFrontier,
   parsePlanSubmissionText,
+  stepDownConcurrencyOn429,
   validateWaveDag,
 } from "./wave-dag.ts";
 
@@ -134,6 +138,23 @@ function extractRateLimitResetMs(rateLimits: unknown): number | null {
   return latest;
 }
 
+function defaultWaveM2Fields() {
+  return {
+    worktreePath: null as string | null,
+    branchName: null as string | null,
+    baseSha: null as string | null,
+    mergedSha: null as string | null,
+    mergeStatus: "none" as const,
+    activeCandidateId: null as string | null,
+    activeProviderId: null as string | null,
+    activeModel: null as string | null,
+    attemptedCandidateIds: [] as string[],
+    lastActivityAt: null as number | null,
+    lastSideEffectHash: null as string | null,
+    stalledAt: null as number | null,
+  };
+}
+
 export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   const { bb, store } = deps;
   const hostClient = bb.hosts.experimental_client({
@@ -167,7 +188,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const isActiveReviewVote =
         run.stage === "review" &&
         store.findRunningReviewVoteByThread(callerThreadId)?.runId === run.id;
-      if (run.activeThreadId !== callerThreadId && !isActiveReviewVote) {
+      const isActiveWaveThread =
+        run.stage === "waves" &&
+        store.findRunningWaveByThread(callerThreadId)?.runId === run.id;
+      if (
+        run.activeThreadId !== callerThreadId &&
+        !isActiveReviewVote &&
+        !isActiveWaveThread
+      ) {
         throw new Error(
           `Unauthorized caller thread ${callerThreadId}: run ${run.id} active thread is ${run.activeThreadId ?? "none"}.`,
         );
@@ -745,11 +773,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly permissionMode: PermissionMode | undefined;
     readonly prompt: string;
     readonly title: string;
+    readonly worktreePath?: string | null;
+    readonly waveId?: string | null;
   }): Promise<string> {
-    const { run, candidate, permissionMode, prompt, title } = params;
-    const environment = run.environmentId
-      ? ({ type: "reuse", environmentId: run.environmentId } as const)
-      : ({ type: "project-default" } as const);
+    const { run, candidate, permissionMode, prompt, title, worktreePath, waveId } = params;
+    const environment = worktreePath
+      ? ({
+          type: "host",
+          hostId: run.hostId,
+          workspace: { type: "unmanaged", path: worktreePath },
+        } as const)
+      : run.environmentId
+        ? ({ type: "reuse", environmentId: run.environmentId } as const)
+        : ({ type: "project-default" } as const);
 
     const nonce = `spn_${randomUUID()}`;
     pendingSpawnNonces.set(nonce, { runId: run.id, stage: run.stage });
@@ -770,6 +806,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           runId: run.id,
           stage: run.stage,
           spawnNonce: nonce,
+          ...(waveId ? { waveId } : {}),
         },
         prompt,
       });
@@ -1040,6 +1077,384 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       return run;
     }
 
+    // Dynamic Frontier DAG scheduler for stage === "waves" (supports parallel worktrees + serial fallback)
+    let serialTargetWave: WaveRecord | null = null;
+    if (run.stage === "waves") {
+      let waves = store.listWaves(run.id);
+      if (waves.length === 0) {
+        const now = Date.now();
+        const fallbackWave: WaveRecord = {
+          id: `wave_${randomUUID().slice(0, 8)}`,
+          runId: run.id,
+          seq: 1,
+          waveKey: "w1",
+          title: `Implement ${run.changeId}`,
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          taskItems: [],
+          allowedScope: [],
+          exemplars: [...(run.preflight?.exemplars ?? [])],
+          negativeCases: [...(run.preflight?.negativeCases ?? [])],
+          verifyCommands: [],
+          status: "pending",
+          threadId: null,
+          checkpointId: null,
+          ...defaultWaveM2Fields(),
+          fastGate: null,
+          diffGuard: null,
+          summary: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.upsertWave(fallbackWave);
+        waves = [fallbackWave];
+      }
+      const frontier = computeReadyWaveFrontier({
+        waves,
+        effectiveConcurrency: run.effectiveConcurrency,
+        enableParallelWorktrees: settings.failover.enableParallelWorktrees,
+      });
+
+      if (frontier.allPassed) {
+        return applyTransitionLocked(run.id, { type: "all_waves_passed" }, { autoDrive: false });
+      }
+
+      if (frontier.readyToDispatch.length === 0) {
+        if (frontier.runningWaves.length > 0) {
+          const primaryRunning = frontier.runningWaves[0];
+          if (primaryRunning && run.status !== "waiting_agent") {
+            run = {
+              ...run,
+              status: "waiting_agent",
+              activeThreadId: primaryRunning.threadId ?? run.activeThreadId,
+              updatedAt: Date.now(),
+            };
+            store.updateRun(run);
+            publishRunUpdate(run.id, "waves.waiting");
+          }
+          return run;
+        }
+
+        const failedDesc = waves
+          .filter((w) => w.status === "failed")
+          .map((w) => `${w.waveKey || `w${w.seq}`}${w.worktreePath ? ` (worktree: ${w.worktreePath})` : ""}`)
+          .join(", ");
+        run = {
+          ...run,
+          status: "blocked",
+          activeThreadId: null,
+          blockedReason: failedDesc
+            ? `No ready waves can proceed while failed wave(s) remain: ${failedDesc}. Retry or inspect preserved worktree(s).`
+            : "No ready DAG waves can be dispatched (check unmet wave dependencies).",
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        store.appendEvent({
+          runId: run.id,
+          kind: "waves.blocked",
+          stage: "waves",
+          message: run.blockedReason ?? "Waves blocked",
+        });
+        publishRunUpdate(run.id, "waves.blocked");
+        return run;
+      }
+
+      if (frontier.useWorktree) {
+        const picks = selectParallelWaveCandidates({
+          count: frontier.readyToDispatch.length,
+          hostId: run.hostId,
+          cascades,
+          healthRecords: health,
+          catalog,
+          now: Date.now(),
+        });
+
+        if (picks.length === 0) {
+          run = {
+            ...run,
+            status: "blocked",
+            blockedReason:
+              'No healthy model candidate configured for stage "worker". Add or enable a model in Spec Harness Model Cascades, or reset cooldowns.',
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "model.unavailable",
+            stage: "waves",
+            message: run.blockedReason ?? "No worker model available",
+          });
+          publishRunUpdate(run.id, "model.unavailable");
+          return run;
+        }
+
+        // Sequentially prepare isolated slice worktrees on integration checkout to avoid git lock contention.
+        const prepared: Array<{
+          readonly wave: WaveRecord;
+          readonly pick: (typeof picks)[number];
+          readonly worktreePath: string;
+          readonly branchName: string | null;
+          readonly baseSha: string | null;
+          readonly sideEffectHash: string | null;
+        }> = [];
+        const prepErrors: string[] = [];
+
+        for (let i = 0; i < frontier.readyToDispatch.length; i += 1) {
+          const targetWave = frontier.readyToDispatch[i];
+          const pick = picks[i % picks.length];
+          if (!targetWave || !pick) continue;
+          const waveKey = targetWave.waveKey || `w${targetWave.seq}`;
+          try {
+            const wt = await hostClient.call(
+              "createSliceWorktree",
+              {
+                cwd: run.environmentPath,
+                runId: run.id,
+                waveKey,
+              },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            if (!wt.ok || !wt.worktreePath) {
+              prepErrors.push(`${waveKey}: ${wt.error ?? "worktree creation failed"}`);
+              if (prepared.length === 0 && frontier.runningWaves.length === 0) {
+                break;
+              }
+              continue;
+            }
+            let sideEffectHash: string | null = null;
+            try {
+              const inspected = await hostClient.call(
+                "inspectSliceWorktree",
+                { worktreePath: wt.worktreePath, baseSha: wt.baseSha },
+                { hostId: run.hostId, timeoutMs: 15_000 },
+              );
+              if (inspected.exists) {
+                sideEffectHash = inspected.sideEffectHash;
+              }
+            } catch {
+              sideEffectHash = null;
+            }
+            prepared.push({
+              wave: targetWave,
+              pick,
+              worktreePath: wt.worktreePath,
+              branchName: wt.branchName,
+              baseSha: wt.baseSha,
+              sideEffectHash,
+            });
+          } catch (err) {
+            prepErrors.push(`${waveKey}: ${err instanceof Error ? err.message : String(err)}`);
+            if (prepared.length === 0 && frontier.runningWaves.length === 0) {
+              break;
+            }
+          }
+        }
+
+        if (prepared.length === 0) {
+          if (frontier.runningWaves.length > 0) {
+            store.appendEvent({
+              runId: run.id,
+              kind: "worktree.warning",
+              stage: "waves",
+              message: `Could not prepare additional parallel slice(s): ${prepErrors.join("; ")}`,
+            });
+            publishRunUpdate(run.id, "worktree.warning");
+            return run;
+          }
+          run = {
+            ...run,
+            status: "blocked",
+            blockedReason: `Failed to prepare parallel slice worktree(s): ${prepErrors.join("; ") || "unknown error"}`,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "worktree.error",
+            stage: "waves",
+            message: run.blockedReason ?? "Worktree preparation failed",
+          });
+          publishRunUpdate(run.id, "worktree.error");
+          return run;
+        }
+
+        const now = Date.now();
+        const titlePrefix = `[SH:${run.changeId}]`;
+        const currentRunSnapshot = run;
+
+        const spawnedSlices = await Promise.all(
+          prepared.map(async (item) => {
+            const waveWithWt: WaveRecord = {
+              ...item.wave,
+              worktreePath: item.worktreePath,
+              branchName: item.branchName,
+              baseSha: item.baseSha,
+              mergeStatus: "none",
+              status: "running",
+              updatedAt: now,
+            };
+            const prompt = buildWaveWorkerPrompt({
+              run: currentRunSnapshot,
+              wave: waveWithWt,
+              settledDecisions,
+              mountedSkills,
+            });
+            const waveKey = item.wave.waveKey || `w${item.wave.seq}`;
+            try {
+              const threadId = await spawnStageThread({
+                run: currentRunSnapshot,
+                candidate: item.pick.candidate,
+                permissionMode: item.pick.resolvedPermissionMode,
+                prompt,
+                title: `${titlePrefix} Slice ${waveKey}: ${item.wave.title}`,
+                worktreePath: item.worktreePath,
+                waveId: item.wave.id,
+              });
+              return { ok: true as const, item, waveWithWt, threadId };
+            } catch (err) {
+              return {
+                ok: false as const,
+                item,
+                waveWithWt,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
+          }),
+        );
+
+        const dispatchedRunning: Array<{
+          readonly wave: WaveRecord;
+          readonly candidate: ModelCandidate;
+          readonly threadId: string;
+        }> = [];
+        for (const res of spawnedSlices) {
+          if (res.ok) {
+            const updatedWave: WaveRecord = {
+              ...res.waveWithWt,
+              status: "running",
+              threadId: res.threadId,
+              activeCandidateId: res.item.pick.candidate.id,
+              activeProviderId: res.item.pick.candidate.providerId,
+              activeModel: res.item.pick.candidate.model,
+              attemptedCandidateIds: Array.from(
+                new Set([
+                  ...(res.item.wave.attemptedCandidateIds ?? []),
+                  res.item.pick.candidate.id,
+                ]),
+              ),
+              lastActivityAt: now,
+              lastSideEffectHash: res.item.sideEffectHash,
+              stalledAt: null,
+              updatedAt: now,
+            };
+            store.upsertWave(updatedWave);
+            dispatchedRunning.push({
+              wave: updatedWave,
+              candidate: res.item.pick.candidate,
+              threadId: res.threadId,
+            });
+          } else {
+            store.upsertWave({
+              ...res.waveWithWt,
+              status: "failed",
+              threadId: null,
+              summary: `Spawn failed: ${res.error}`,
+              updatedAt: now,
+            });
+          }
+        }
+
+        const refreshedWaves = store.listWaves(run.id);
+        const allRunning = refreshedWaves.filter((w) => w.status === "running");
+        if (allRunning.length === 0) {
+          const errMsg = spawnedSlices
+            .map((r) => (!r.ok ? r.error : ""))
+            .filter(Boolean)
+            .join("; ");
+          run = {
+            ...run,
+            status: "blocked",
+            blockedReason: `Failed to spawn parallel wave slice thread(s): ${errMsg || "unknown error"}`,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "stage.dispatch_error",
+            stage: "waves",
+            message: run.blockedReason ?? "Parallel wave spawn failed",
+          });
+          publishRunUpdate(run.id, "stage.dispatch_error");
+          return run;
+        }
+
+        const lead = dispatchedRunning[0];
+        const leadWave = lead?.wave ?? allRunning[0];
+        const leadWaveIdx = leadWave
+          ? Math.max(
+              0,
+              refreshedWaves.findIndex((w) => w.id === leadWave.id),
+            )
+          : run.currentWaveIndex;
+
+        run = {
+          ...run,
+          status: "waiting_agent",
+          currentWaveIndex: leadWaveIdx,
+          activeThreadId: lead?.threadId ?? leadWave?.threadId ?? run.activeThreadId,
+          activeModelStage: "worker",
+          activeCandidateId: lead?.candidate.id ?? leadWave?.activeCandidateId ?? run.activeCandidateId,
+          activeProviderId:
+            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.activeProviderId,
+          activeModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.activeModel,
+          lastWorkerProviderId:
+            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.lastWorkerProviderId,
+          lastWorkerModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.lastWorkerModel,
+          blockedReason: null,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+
+        const sliceDesc = dispatchedRunning
+          .map(
+            (s) =>
+              `${s.wave.waveKey || `w${s.wave.seq}`}@${s.candidate.providerId}/${s.candidate.model}`,
+          )
+          .join(" + ");
+        store.appendEvent({
+          runId: run.id,
+          kind: "stage.dispatched",
+          stage: "waves",
+          message: `Dispatched ${dispatchedRunning.length} parallel worktree slice(s) (concurrency ${allRunning.length}/${run.effectiveConcurrency}): ${sliceDesc}.${prepErrors.length ? ` Warnings: ${prepErrors.join("; ")}` : ""}`,
+          payload: {
+            parallelWorktree: true,
+            slices: dispatchedRunning.map((s) => ({
+              waveId: s.wave.id,
+              waveKey: s.wave.waveKey,
+              threadId: s.threadId,
+              worktreePath: s.wave.worktreePath,
+              branchName: s.wave.branchName,
+              providerId: s.candidate.providerId,
+              model: s.candidate.model,
+            })),
+          },
+        });
+        publishRunUpdate(run.id, "stage.dispatched");
+        return run;
+      }
+
+      // Single-wave serial execution in integration checkout: align currentWaveIndex to the frontier pick.
+      serialTargetWave = frontier.readyToDispatch[0] ?? null;
+      if (serialTargetWave) {
+        const targetIdx = waves.findIndex((w) => w.id === serialTargetWave?.id);
+        if (targetIdx >= 0 && targetIdx !== run.currentWaveIndex) {
+          run = { ...run, currentWaveIndex: targetIdx, updatedAt: Date.now() };
+          store.updateRun(run);
+        }
+      }
+    }
+
     const selection = selectModelCandidate({
       stage: modelStage,
       hostId: run.hostId,
@@ -1072,7 +1487,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     const candidate = selection.candidate;
     const waves = store.listWaves(run.id);
-    const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    const activeWave = serialTargetWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
     const findings = store.listFindings(run.id);
 
     // Pre-wave Git checkpoint before worker/remediation writes.
@@ -1187,6 +1602,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         status: "running" as const,
         threadId: null,
         checkpointId: null,
+        ...defaultWaveM2Fields(),
         fastGate: null,
         diffGuard: null,
         summary: null,
@@ -1242,6 +1658,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       permissionMode: selection.resolvedPermissionMode,
       prompt,
       title: threadTitle,
+      waveId: run.stage === "waves" ? (activeWave?.id ?? null) : null,
     });
 
     const isWorkerWriteStage = run.stage === "waves" || run.stage === "remediation";
@@ -1264,10 +1681,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     store.updateRun(run);
 
     if (run.stage === "waves" && activeWave) {
+      let initialSideEffectHash = activeWave.lastSideEffectHash;
+      try {
+        const fp = await hostClient.call(
+          "captureTreeFingerprint",
+          { cwd: run.environmentPath },
+          { hostId: run.hostId, timeoutMs: 15_000 },
+        );
+        initialSideEffectHash = fp.combinedHash;
+      } catch {
+        // Best-effort baseline for liveness probe
+      }
       store.upsertWave({
         ...activeWave,
         status: "running",
         threadId,
+        activeCandidateId: candidate.id,
+        activeProviderId: candidate.providerId,
+        activeModel: candidate.model,
+        attemptedCandidateIds: Array.from(
+          new Set([...(activeWave.attemptedCandidateIds ?? []), candidate.id]),
+        ),
+        lastActivityAt: now,
+        lastSideEffectHash: initialSideEffectHash,
+        stalledAt: null,
         updatedAt: now,
       });
     }
@@ -1359,8 +1796,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   }
 
   async function executeHostStageLocked(runId: string): Promise<RunRecord> {
-    let run = store.getRun(runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
+    const initialRun = store.getRun(runId);
+    if (!initialRun) throw new Error(`Run not found: ${runId}`);
+    let run: RunRecord = initialRun;
     const settings = store.getSettings();
     const project = store.getProject(run.projectKey);
     const waves = store.listWaves(run.id);
@@ -1405,9 +1843,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (run.stage === "diff_guard") {
       const antiGoodhartConfig =
         project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
-      // Merge allowedScope across all waves activated up to currentWaveIndex so Wave 2 / remediation
-      // never false-positives on legitimate Wave 1 files still present in baseSha..HEAD.
-      const activatedWaves = waves.slice(0, Math.max(1, run.currentWaveIndex + 1));
+      // Merge allowedScope across all passed/activated waves so Wave 2+ or remediation
+      // never false-positives on legitimate prior wave files still present in baseSha..HEAD.
+      const activatedWaves = waves.filter(
+        (w, idx) => w.status === "passed" || idx <= run.currentWaveIndex,
+      );
       const allActivatedScoped =
         activatedWaves.length > 0 &&
         activatedWaves.every((w) => w.allowedScope.length > 0);
@@ -1732,6 +2172,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       autoApprovePlan,
       planStatus: hasPlanStage ? "none" : "skipped",
       planSummary: null,
+      maxWaveConcurrency: settings.failover.maxWaveConcurrency,
+      effectiveConcurrency: settings.failover.maxWaveConcurrency,
       preflight: null,
       holdoutGate: null,
       milestoneGate: null,
@@ -1780,6 +2222,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         status: "pending",
         threadId: null,
         checkpointId: null,
+        ...defaultWaveM2Fields(),
         fastGate: null,
         diffGuard: null,
         summary: null,
@@ -1873,6 +2316,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       status: "pending",
       threadId: null,
       checkpointId: null,
+      ...defaultWaveM2Fields(),
       fastGate: null,
       diffGuard: null,
       summary: null,
@@ -2027,15 +2471,397 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly summary: string;
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
-      const run = store.getRun(input.runId);
-      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const initialRun = store.getRun(input.runId);
+      if (!initialRun) throw new Error(`Run not found: ${input.runId}`);
+      let run: RunRecord = initialRun;
       assertActiveCaller(run, input.callerThreadId, ["waves", "remediation", "simplify"]);
       const waves = store.listWaves(run.id);
-      const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
-      if (activeWave) {
+      const callerWave =
+        (input.callerThreadId ? store.findRunningWaveByThread(input.callerThreadId) : null) ??
+        waves[run.currentWaveIndex] ??
+        waves[0] ??
+        null;
+
+      // Parallel worktree slice submission: serialize reverse-merge -> integration merge ->
+      // per-merge Fast Gate & Diff Guard -> safe cleanup & Dynamic Frontier unlock (or rollback).
+      if (run.stage === "waves" && callerWave?.worktreePath) {
+        const now = Date.now();
+        const waveKey = callerWave.waveKey || `w${callerWave.seq}`;
+        const sliceWorktreePath = callerWave.worktreePath;
+        const settings = store.getSettings();
+        const project = store.getProject(run.projectKey);
+
         store.upsertWave({
-          ...activeWave,
+          ...callerWave,
+          mergeStatus: "merging",
           summary: input.summary,
+          lastActivityAt: now,
+          stalledAt: null,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "wave.submitted",
+          stage: "waves",
+          message: `Slice ${waveKey} submitted from worktree; starting reverse-merge & per-merge verification.`,
+          payload: { waveId: callerWave.id, waveKey, worktreePath: sliceWorktreePath },
+        });
+
+        const failSliceAndSyncRun = (params: {
+          readonly mergeStatus: WaveRecord["mergeStatus"];
+          readonly reason: string;
+          readonly fastGate?: GateRunSummary | null;
+          readonly diffGuard?: WaveRecord["diffGuard"];
+          readonly eventKind: string;
+        }): void => {
+          const ts = Date.now();
+          store.upsertWave({
+            ...callerWave,
+            status: "failed",
+            mergeStatus: params.mergeStatus,
+            summary: input.summary,
+            ...(params.fastGate !== undefined ? { fastGate: params.fastGate } : {}),
+            ...(params.diffGuard !== undefined ? { diffGuard: params.diffGuard } : {}),
+            stalledAt: null,
+            updatedAt: ts,
+          });
+          store.appendEvent({
+            runId: run.id,
+            kind: params.eventKind,
+            stage: "waves",
+            message: params.reason,
+            payload: {
+              waveId: callerWave.id,
+              waveKey,
+              worktreePath: sliceWorktreePath,
+            },
+          });
+          const latestWaves = store.listWaves(run.id);
+          const remainingRunning = latestWaves.filter((w) => w.status === "running");
+          if (remainingRunning.length > 0) {
+            const nextPrimary = remainingRunning[0];
+            if (nextPrimary && run.activeThreadId === callerWave.threadId) {
+              run = {
+                ...run,
+                activeThreadId: nextPrimary.threadId ?? run.activeThreadId,
+                activeCandidateId: nextPrimary.activeCandidateId ?? run.activeCandidateId,
+                activeProviderId: nextPrimary.activeProviderId ?? run.activeProviderId,
+                activeModel: nextPrimary.activeModel ?? run.activeModel,
+                updatedAt: ts,
+              };
+              store.updateRun(run);
+            }
+          } else {
+            run = {
+              ...run,
+              status: "blocked",
+              activeThreadId: null,
+              blockedReason: params.reason,
+              updatedAt: ts,
+            };
+            store.updateRun(run);
+          }
+          publishRunUpdate(run.id, params.eventKind);
+        };
+
+        const notifySliceConflict = async (params: {
+          readonly conflictFiles: readonly string[];
+          readonly integrationRef: string | null;
+          readonly detail: string;
+        }): Promise<void> => {
+          const ts = Date.now();
+          const conflictText =
+            params.conflictFiles.length > 0
+              ? params.conflictFiles.join(", ")
+              : "(inspect git status)";
+          store.upsertWave({
+            ...callerWave,
+            status: "running",
+            mergeStatus: "conflict",
+            summary: input.summary,
+            lastActivityAt: ts,
+            stalledAt: null,
+            updatedAt: ts,
+          });
+          store.appendEvent({
+            runId: run.id,
+            kind: "wave.merge_conflict",
+            stage: "waves",
+            message: `Slice ${waveKey} encountered merge conflict (${conflictText}); returning to slice worker to resolve inside worktree.`,
+            payload: {
+              waveId: callerWave.id,
+              waveKey,
+              conflictFiles: params.conflictFiles,
+              integrationRef: params.integrationRef,
+            },
+          });
+          if (callerWave.threadId) {
+            try {
+              await bb.sdk.threads.send({
+                threadId: callerWave.threadId,
+                mode: "auto",
+                input: [
+                  {
+                    type: "text",
+                    text: `[Spec Harness — Reverse-Merge Conflict in Slice ${waveKey}]\n${params.detail}\nConflicting file(s): ${conflictText}\nPlease run \`git merge ${params.integrationRef ?? "HEAD"}\` inside your worktree (\`${sliceWorktreePath}\`), resolve conflicts cleanly while staying within your Allowed Scope, verify locally, and call \`spec_harness_submit_wave\` again.`,
+                    mentions: [],
+                  },
+                ],
+              });
+              publishRunUpdate(run.id, "wave.merge_conflict");
+              return;
+            } catch {
+              // Fall through to mark failed with preserved worktree if thread cannot be messaged
+            }
+          }
+          failSliceAndSyncRun({
+            mergeStatus: "conflict",
+            reason: `Slice ${waveKey} merge conflict (${conflictText}) could not be delivered back to worker. Worktree preserved at ${sliceWorktreePath}.`,
+            eventKind: "wave.merge_conflict",
+          });
+        };
+
+        // 1. Commit local slice edits & reverse-merge latest integration tip inside slice worktree.
+        const prep = await hostClient.call(
+          "prepareAndReverseMergeSlice",
+          {
+            cwd: run.environmentPath,
+            worktreePath: sliceWorktreePath,
+            commitMessage: `chore(spec-harness): slice ${waveKey} snapshot`,
+          },
+          { hostId: run.hostId, timeoutMs: 60_000 },
+        );
+        if (!prep.ok) {
+          if (prep.hasConflicts || prep.conflictFiles.length > 0) {
+            await notifySliceConflict({
+              conflictFiles: prep.conflictFiles,
+              integrationRef: prep.integrationHeadSha,
+              detail:
+                prep.error ??
+                "Reverse-merging latest integration tip into slice worktree produced conflicts.",
+            });
+            return;
+          }
+          failSliceAndSyncRun({
+            mergeStatus: "conflict",
+            reason: `Slice ${waveKey} reverse-merge preparation failed: ${prep.error ?? "unknown error"}. Worktree preserved at ${sliceWorktreePath}.`,
+            eventKind: "wave.merge_error",
+          });
+          return;
+        }
+
+        // 2. Merge slice commit into integration checkout (--no-ff).
+        const sliceRef = prep.sliceHeadSha ?? callerWave.branchName ?? "HEAD";
+        const merge = await hostClient.call(
+          "mergeSliceIntoIntegration",
+          {
+            cwd: run.environmentPath,
+            sliceRef,
+            waveKey,
+          },
+          { hostId: run.hostId, timeoutMs: 60_000 },
+        );
+        if (!merge.ok) {
+          if (merge.conflictFiles.length > 0) {
+            await notifySliceConflict({
+              conflictFiles: merge.conflictFiles,
+              integrationRef: merge.beforeSha ?? prep.integrationHeadSha,
+              detail:
+                merge.error ?? "Integration merge encountered conflicts against latest tip.",
+            });
+            return;
+          }
+          failSliceAndSyncRun({
+            mergeStatus: "conflict",
+            reason: `Slice ${waveKey} integration merge failed: ${merge.error ?? "unknown error"}. Worktree preserved at ${sliceWorktreePath}.`,
+            eventKind: "wave.merge_error",
+          });
+          return;
+        }
+
+        // 3. Per-merge Host Fast Gate + Anti-Goodhart Diff Guard scoped strictly to this slice's merge diff.
+        const fastCommands = (project?.fastGates ?? []).filter((g) => g.enabled);
+        const fastGate: GateRunSummary = await hostClient.call(
+          "runGates",
+          {
+            runId: run.id,
+            cwd: run.environmentPath,
+            kind: "fast",
+            commands: fastCommands,
+            verifyCleanTree: true,
+          },
+          { hostId: run.hostId, timeoutMs: 600_000 },
+        );
+        const antiGoodhartConfig =
+          project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+        const sliceAllowedScope =
+          callerWave.allowedScope.length > 0
+            ? Array.from(new Set([...callerWave.allowedScope, "openspec/**"]))
+            : [];
+        const diffGuard = await hostClient.call(
+          "scanAntiGoodhart",
+          {
+            cwd: run.environmentPath,
+            baseSha: merge.beforeSha ?? run.baseSha,
+            allowedScope: sliceAllowedScope,
+            config: antiGoodhartConfig,
+          },
+          { hostId: run.hostId, timeoutMs: 60_000 },
+        );
+
+        const fastOk = fastGate.passed && !fastGate.treeTampered;
+        const diffOk = diffGuard.passed;
+
+        if (!fastOk || !diffOk) {
+          let rollbackNote = "";
+          if (merge.beforeSha) {
+            try {
+              const rb = await hostClient.call(
+                "rollbackIntegrationMerge",
+                {
+                  cwd: run.environmentPath,
+                  beforeSha: merge.beforeSha,
+                },
+                { hostId: run.hostId, timeoutMs: 60_000 },
+              );
+              rollbackNote = rb.ok
+                ? `Integration rolled back cleanly to ${merge.beforeSha.slice(0, 8)}.`
+                : `WARNING: integration rollback error (${rb.error ?? "unknown"}).`;
+            } catch (err) {
+              rollbackNote = `WARNING: integration rollback threw (${err instanceof Error ? err.message : String(err)}).`;
+            }
+          }
+          const failureParts: string[] = [];
+          if (!fastOk) {
+            failureParts.push(
+              fastGate.treeTampered
+                ? "Fast Gate tree tampered"
+                : `Fast Gate failed (${fastGate.results
+                    .filter((r) => r.required && !r.passed)
+                    .map((r) => `${r.name} exit=${r.exitCode}`)
+                    .join(", ") || "check failed"})`,
+            );
+          }
+          if (!diffOk) {
+            failureParts.push(
+              `Anti-Goodhart Diff Guard blocked (${diffGuard.violations.length} violation(s))`,
+            );
+          }
+          failSliceAndSyncRun({
+            mergeStatus: "rolled_back",
+            fastGate,
+            diffGuard,
+            reason: `Slice ${waveKey} failed per-merge verification: ${failureParts.join(" + ")}. ${rollbackNote} Worktree preserved at ${sliceWorktreePath}.`,
+            eventKind: "wave.merge_rolled_back",
+          });
+          return;
+        }
+
+        // 4. Both Fast Gate & Diff Guard passed -> mark merged & safely clean up worktree.
+        let cleanedWorktree = false;
+        let retainedReason: string | null = null;
+        try {
+          const cleaned = await hostClient.call(
+            "cleanupSliceWorktree",
+            {
+              cwd: run.environmentPath,
+              worktreePath: sliceWorktreePath,
+              branchName: callerWave.branchName,
+              force: false,
+            },
+            { hostId: run.hostId, timeoutMs: 30_000 },
+          );
+          cleanedWorktree = cleaned.removed;
+          retainedReason = cleaned.retainedReason;
+        } catch (err) {
+          retainedReason = err instanceof Error ? err.message : String(err);
+        }
+
+        const passedTs = Date.now();
+        store.upsertWave({
+          ...callerWave,
+          status: "passed",
+          mergeStatus: "merged",
+          mergedSha: merge.mergedSha,
+          worktreePath: cleanedWorktree ? null : sliceWorktreePath,
+          fastGate,
+          diffGuard,
+          summary: input.summary,
+          lastActivityAt: passedTs,
+          stalledAt: null,
+          updatedAt: passedTs,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "wave.merged",
+          stage: "waves",
+          message: `Slice ${waveKey} merged into integration (${merge.mergedSha?.slice(0, 8) ?? "ok"}) and passed Fast Gate + Diff Guard.${cleanedWorktree ? " Worktree cleaned." : ` Worktree retained (${retainedReason ?? "safety check"}).`}`,
+          payload: {
+            waveId: callerWave.id,
+            waveKey,
+            mergedSha: merge.mergedSha,
+            worktreeRemoved: cleanedWorktree,
+            retainedReason,
+          },
+        });
+
+        // 5. Dynamic Frontier DAG unlock: advance immediately when all waves pass or unlock downstream waves.
+        const freshWaves = store.listWaves(run.id);
+        const nextFrontier = computeReadyWaveFrontier({
+          waves: freshWaves,
+          effectiveConcurrency: run.effectiveConcurrency,
+          enableParallelWorktrees: settings.failover.enableParallelWorktrees,
+        });
+
+        if (nextFrontier.allPassed) {
+          await applyTransitionLocked(run.id, { type: "all_waves_passed" });
+          return;
+        }
+        if (nextFrontier.readyToDispatch.length > 0) {
+          await dispatchAgentStageLocked(run.id);
+          return;
+        }
+        if (nextFrontier.runningWaves.length > 0) {
+          const nextPrimary = nextFrontier.runningWaves[0];
+          if (nextPrimary && run.activeThreadId === callerWave.threadId) {
+            run = {
+              ...run,
+              activeThreadId: nextPrimary.threadId ?? run.activeThreadId,
+              activeCandidateId: nextPrimary.activeCandidateId ?? run.activeCandidateId,
+              activeProviderId: nextPrimary.activeProviderId ?? run.activeProviderId,
+              activeModel: nextPrimary.activeModel ?? run.activeModel,
+              updatedAt: Date.now(),
+            };
+            store.updateRun(run);
+          }
+          publishRunUpdate(run.id, "wave.merged");
+          return;
+        }
+
+        const failedKeys = freshWaves
+          .filter((w) => w.status === "failed")
+          .map((w) => w.waveKey || `w${w.seq}`)
+          .join(", ");
+        run = {
+          ...run,
+          status: "blocked",
+          activeThreadId: null,
+          blockedReason: failedKeys
+            ? `Slice ${waveKey} merged, but run is paused awaiting retry/inspection of failed slice(s): ${failedKeys}.`
+            : `Slice ${waveKey} merged, but remaining waves cannot be dispatched.`,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        publishRunUpdate(run.id, "waves.blocked");
+        return;
+      }
+
+      if (callerWave) {
+        store.upsertWave({
+          ...callerWave,
+          summary: input.summary,
+          lastActivityAt: Date.now(),
+          stalledAt: null,
           updatedAt: Date.now(),
         });
       }
@@ -2663,26 +3489,46 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     signal: TurnFailureSignal & { readonly sourceEvent?: "turn.failed" | "thread.failed" },
   ): Promise<void> {
     const runningVote = store.findRunningReviewVoteByThread(signal.threadId);
+    const runningWave = store.findRunningWaveByThread(signal.threadId);
     const existingRun =
       store.findRunByCurrentActiveThread(signal.threadId) ??
-      (runningVote ? store.getRun(runningVote.runId) : null);
+      (runningVote ? store.getRun(runningVote.runId) : null) ??
+      (runningWave ? store.getRun(runningWave.runId) : null);
     if (!existingRun) return;
     const isParallelReviewSlot =
       Boolean(runningVote) &&
       existingRun.stage === "review" &&
       store.listReviewVotesForRound(existingRun.id, existingRun.reviewRound + 1).length > 1;
-    if (existingRun.activeThreadId !== signal.threadId && !isParallelReviewSlot) return;
+    const isParallelWaveThread =
+      Boolean(runningWave) && existingRun.stage === "waves";
+    if (
+      existingRun.activeThreadId !== signal.threadId &&
+      !isParallelReviewSlot &&
+      !isParallelWaveThread
+    ) {
+      return;
+    }
 
     await withRunLock(existingRun.id, async () => {
-      let run = store.getRun(existingRun.id);
-      if (!run) return;
+      const initialRun = store.getRun(existingRun.id);
+      if (!initialRun) return;
+      let run: RunRecord = initialRun;
       const activeVote = store.findRunningReviewVoteByThread(signal.threadId);
       const roundVotes =
         run.stage === "review"
           ? store.listReviewVotesForRound(run.id, run.reviewRound + 1)
           : [];
       const isParallelSlot = Boolean(activeVote) && roundVotes.length > 1;
-      if (run.activeThreadId !== signal.threadId && !isParallelSlot) return;
+      const activeWave =
+        run.stage === "waves" ? store.findRunningWaveByThread(signal.threadId) : null;
+      const isWorktreeSlice = Boolean(activeWave?.worktreePath);
+      if (
+        run.activeThreadId !== signal.threadId &&
+        !isParallelSlot &&
+        !activeWave
+      ) {
+        return;
+      }
       if (run.status === "paused" || run.status === "completed") return;
 
       const now = Date.now();
@@ -2701,6 +3547,325 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         at: now,
         requestId: signal.requestId ?? null,
       });
+
+      // Dynamic 429 concurrency backoff during waves stage: 4 -> 2 -> 1
+      if (
+        run.stage === "waves" &&
+        classifyTurnFailure(signal) === "rate_limit" &&
+        run.effectiveConcurrency > 1
+      ) {
+        const prevConcurrency = run.effectiveConcurrency;
+        const nextConcurrency = stepDownConcurrencyOn429(prevConcurrency);
+        if (nextConcurrency !== prevConcurrency) {
+          run = {
+            ...run,
+            effectiveConcurrency: nextConcurrency,
+            updatedAt: now,
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "concurrency.backoff",
+            stage: "waves",
+            message: `429 rate-limit detected on thread ${signal.threadId}; stepped down effective wave concurrency ${prevConcurrency} -> ${nextConcurrency}.`,
+            payload: {
+              threadId: signal.threadId,
+              previousConcurrency: prevConcurrency,
+              effectiveConcurrency: nextConcurrency,
+            },
+          });
+        }
+      }
+
+      // Parallel worktree slice failover: keep worktree intact and isolate failure from healthy siblings.
+      if (isWorktreeSlice && activeWave?.worktreePath) {
+        const sliceWorktreePath = activeWave.worktreePath;
+        const waveKey = activeWave.waveKey || `w${activeWave.seq}`;
+        const settings = store.getSettings();
+        const project = store.getProject(run.projectKey);
+        const cascades = resolveEffectiveCascades(settings.cascades, project);
+        const workerPool = cascades.worker;
+        const currentCandidate =
+          workerPool.find((c) => c.id === activeWave.activeCandidateId) ??
+          workerPool.find(
+            (c) =>
+              c.providerId === activeWave.activeProviderId &&
+              c.model === activeWave.activeModel,
+          ) ??
+          null;
+
+        let catalog: ProviderCatalogEntry[] = [];
+        try {
+          const res = await listProviderCatalog(run.hostId);
+          catalog = res.providers;
+        } catch {
+          catalog = [];
+        }
+
+        const attempted = new Set<string>(activeWave.attemptedCandidateIds ?? []);
+        if (activeWave.activeCandidateId) attempted.add(activeWave.activeCandidateId);
+        const alreadyCompactedThread = (run.compactedThreadIds ?? []).includes(signal.threadId);
+        const sliceRunView: RunRecord = {
+          ...run,
+          activeThreadId: signal.threadId,
+          activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
+          activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
+          activeModel: activeWave.activeModel ?? run.activeModel,
+        };
+        const slicePlan = planFailover({
+          run: sliceRunView,
+          stage: "worker",
+          currentCandidate,
+          signal,
+          cascades,
+          healthRecords: store.listModelHealth(),
+          catalog,
+          policy: settings.failover,
+          attemptedCandidateIds: attempted,
+          alreadyCompactedThread,
+          now,
+        });
+
+        if ("cooldownCandidate" in slicePlan && slicePlan.cooldownCandidate) {
+          store.upsertModelHealth(slicePlan.cooldownCandidate);
+        }
+
+        const markSliceExhausted = (reason: string): void => {
+          const ts = Date.now();
+          store.upsertWave({
+            ...activeWave,
+            status: "failed",
+            stalledAt: null,
+            updatedAt: ts,
+          });
+          store.appendEvent({
+            runId: run.id,
+            kind: "wave.slice_failed",
+            stage: "waves",
+            message: `Slice ${waveKey} failover halted (${reason}). Worktree preserved at ${sliceWorktreePath}.`,
+            payload: {
+              waveId: activeWave.id,
+              waveKey,
+              worktreePath: sliceWorktreePath,
+            },
+          });
+          const remainingRunning = store
+            .listWaves(run.id)
+            .filter((w) => w.status === "running");
+          if (remainingRunning.length > 0) {
+            const nextPrimary = remainingRunning[0];
+            if (nextPrimary && run.activeThreadId === signal.threadId) {
+              run = {
+                ...run,
+                activeThreadId: nextPrimary.threadId ?? run.activeThreadId,
+                activeCandidateId: nextPrimary.activeCandidateId ?? run.activeCandidateId,
+                activeProviderId: nextPrimary.activeProviderId ?? run.activeProviderId,
+                activeModel: nextPrimary.activeModel ?? run.activeModel,
+                updatedAt: ts,
+              };
+              store.updateRun(run);
+            }
+          } else {
+            run = {
+              ...run,
+              status: "blocked",
+              activeThreadId: null,
+              blockedReason: `Slice ${waveKey} failed (${reason}). Worktree preserved at ${sliceWorktreePath}.`,
+              updatedAt: ts,
+            };
+            store.updateRun(run);
+          }
+          publishRunUpdate(run.id, "wave.slice_failed");
+        };
+
+        try {
+          if (slicePlan.action === "retry_in_place") {
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.retry",
+              stage: "waves",
+              message: `[Slice ${waveKey}] ${slicePlan.reason}`,
+            });
+            await bb.sdk.threads.retry({
+              threadId: slicePlan.threadId,
+              ...(slicePlan.turnRequestId ? { turnRequestId: slicePlan.turnRequestId } : {}),
+              sendAt: now + slicePlan.delayMs,
+            });
+            publishRunUpdate(run.id, "failover.retry");
+            return;
+          }
+
+          if (slicePlan.action === "compact_and_retry_same_thread") {
+            const nextCompacted = Array.from(
+              new Set([...(run.compactedThreadIds ?? []), slicePlan.threadId]),
+            );
+            run = { ...run, compactedThreadIds: nextCompacted, updatedAt: Date.now() };
+            store.updateRun(run);
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.compact",
+              stage: "waves",
+              message: `[Slice ${waveKey}] ${slicePlan.reason}`,
+            });
+            await sendSameProviderSwitch({
+              threadId: slicePlan.threadId,
+              candidate: slicePlan.candidate,
+              permissionMode: slicePlan.resolvedPermissionMode,
+              compactFirst: true,
+              prompt:
+                "Context window was compacted automatically by Spec Harness. Continue working in your slice worktree and call spec_harness_submit_wave when finished.",
+            });
+            publishRunUpdate(run.id, "failover.compact");
+            return;
+          }
+
+          if (slicePlan.action === "switch_same_provider_same_thread") {
+            attempted.add(slicePlan.toCandidate.id);
+            await sendSameProviderSwitch({
+              threadId: slicePlan.threadId,
+              candidate: slicePlan.toCandidate,
+              permissionMode: slicePlan.resolvedPermissionMode,
+              compactFirst: slicePlan.compactFirst,
+              prompt: `[Spec Harness — Slice ${waveKey} Same-Provider Model Fallback]\nPrevious model (${activeWave.activeModel ?? "unknown"}) encountered an error (${signal.errorMessage ?? signal.errorCategory ?? "failure"}). Continue seamlessly inside your isolated worktree (\`${sliceWorktreePath}\`) on \`${slicePlan.toCandidate.model}\` and call \`spec_harness_submit_wave\` when finished.`,
+            });
+            const ts = Date.now();
+            store.upsertWave({
+              ...activeWave,
+              activeCandidateId: slicePlan.toCandidate.id,
+              activeProviderId: slicePlan.toCandidate.providerId,
+              activeModel: slicePlan.toCandidate.model,
+              attemptedCandidateIds: Array.from(attempted),
+              lastActivityAt: ts,
+              stalledAt: null,
+              updatedAt: ts,
+            });
+            if (run.activeThreadId === signal.threadId) {
+              run = {
+                ...run,
+                activeCandidateId: slicePlan.toCandidate.id,
+                activeProviderId: slicePlan.toCandidate.providerId,
+                activeModel: slicePlan.toCandidate.model,
+                lastWorkerProviderId: slicePlan.toCandidate.providerId,
+                lastWorkerModel: slicePlan.toCandidate.model,
+                updatedAt: ts,
+              };
+              store.updateRun(run);
+            }
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.same_provider",
+              stage: "waves",
+              message: `[Slice ${waveKey}] ${slicePlan.reason}`,
+              payload: {
+                waveId: activeWave.id,
+                waveKey,
+                threadId: slicePlan.threadId,
+                toModel: slicePlan.toCandidate.model,
+              },
+            });
+            publishRunUpdate(run.id, "failover.same_provider");
+            return;
+          }
+
+          if (slicePlan.action === "handoff_cross_provider_new_thread") {
+            attempted.add(slicePlan.toCandidate.id);
+            let transcriptDigest = "";
+            try {
+              const out = await bb.sdk.threads.output({ threadId: slicePlan.previousThreadId });
+              transcriptDigest = typeof out.output === "string" ? out.output : "";
+            } catch {
+              transcriptDigest = "";
+            }
+            let gitStatusShort: string | null = null;
+            let gitDiffStat: string | null = null;
+            if (slicePlan.includeLiveGitSnapshot) {
+              try {
+                const diff = await hostClient.call(
+                  "readDiff",
+                  {
+                    cwd: sliceWorktreePath,
+                    baseSha: activeWave.baseSha,
+                    maxBytes: 16_000,
+                  },
+                  { hostId: run.hostId, timeoutMs: 30_000 },
+                );
+                gitStatusShort = diff.statusShort;
+                gitDiffStat = diff.stat;
+              } catch {
+                gitStatusShort = null;
+              }
+            }
+            const capsule = buildHandoffCapsule({
+              run,
+              wave: activeWave,
+              previousThreadId: slicePlan.previousThreadId,
+              previousProviderId: activeWave.activeProviderId,
+              previousModel: activeWave.activeModel,
+              failureReason: signal.errorMessage ?? signal.errorCategory ?? "provider failure",
+              inputAccepted: signal.inputAccepted,
+              transcriptDigest,
+              gitStatusShort,
+              gitDiffStat,
+              maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
+            });
+            const newThreadId = await spawnStageThread({
+              run,
+              candidate: slicePlan.toCandidate,
+              permissionMode: slicePlan.resolvedPermissionMode,
+              prompt: capsule,
+              title: `[SH:${run.changeId}] Slice ${waveKey} Handoff -> ${slicePlan.toCandidate.providerId}/${slicePlan.toCandidate.model}`,
+              worktreePath: sliceWorktreePath,
+              waveId: activeWave.id,
+            });
+            const ts = Date.now();
+            store.upsertWave({
+              ...activeWave,
+              threadId: newThreadId,
+              activeCandidateId: slicePlan.toCandidate.id,
+              activeProviderId: slicePlan.toCandidate.providerId,
+              activeModel: slicePlan.toCandidate.model,
+              attemptedCandidateIds: Array.from(attempted),
+              lastActivityAt: ts,
+              stalledAt: null,
+              updatedAt: ts,
+            });
+            if (run.activeThreadId === signal.threadId) {
+              run = {
+                ...run,
+                activeThreadId: newThreadId,
+                activeCandidateId: slicePlan.toCandidate.id,
+                activeProviderId: slicePlan.toCandidate.providerId,
+                activeModel: slicePlan.toCandidate.model,
+                lastWorkerProviderId: slicePlan.toCandidate.providerId,
+                lastWorkerModel: slicePlan.toCandidate.model,
+                updatedAt: ts,
+              };
+              store.updateRun(run);
+            }
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.cross_provider",
+              stage: "waves",
+              message: `[Slice ${waveKey}] ${slicePlan.reason} (same worktree: ${sliceWorktreePath}, new thread: ${newThreadId})`,
+              payload: {
+                waveId: activeWave.id,
+                waveKey,
+                worktreePath: sliceWorktreePath,
+                previousThreadId: slicePlan.previousThreadId,
+                newThreadId,
+              },
+            });
+            publishRunUpdate(run.id, "failover.cross_provider");
+            return;
+          }
+        } catch (err) {
+          markSliceExhausted(err instanceof Error ? err.message : String(err));
+          return;
+        }
+
+        markSliceExhausted(slicePlan.reason);
+        return;
+      }
 
       // Parallel blind review slot failover: replace this slot independently or record GAP.
       if (isParallelSlot && activeVote) {
@@ -3086,6 +4251,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             store.upsertWave({
               ...activeWave,
               threadId: newThreadId,
+              activeCandidateId: plan.toCandidate.id,
+              activeProviderId: plan.toCandidate.providerId,
+              activeModel: plan.toCandidate.model,
+              attemptedCandidateIds: Array.from(attempted),
+              lastActivityAt: Date.now(),
+              stalledAt: null,
               updatedAt: Date.now(),
             });
           }
@@ -3171,7 +4342,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const matchesActive =
           latest &&
           (latest.activeThreadId === params.threadId ||
-            store.findRunningReviewVoteByThread(params.threadId)?.runId === latest.id);
+            store.findRunningReviewVoteByThread(params.threadId)?.runId === latest.id ||
+            store.findRunningWaveByThread(params.threadId)?.runId === latest.id);
         if (!latest || !matchesActive) return;
         const nextTokens = Math.max(latest.tokensUsed, reportedTokens);
         if (nextTokens > latest.tokensUsed) {
@@ -3186,11 +4358,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     const currentRun = store.getRun(existingRun.id);
     const activeReviewVote = store.findRunningReviewVoteByThread(params.threadId);
+    const activeWaveThread = store.findRunningWaveByThread(params.threadId);
     const isActiveMatch =
       currentRun &&
       currentRun.status === "waiting_agent" &&
       (currentRun.activeThreadId === params.threadId ||
-        activeReviewVote?.runId === currentRun.id);
+        activeReviewVote?.runId === currentRun.id ||
+        activeWaveThread?.runId === currentRun.id);
     if (!currentRun || !isActiveMatch) {
       return;
     }
@@ -3365,6 +4539,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               status: i === rolledIdx ? "rolled_back" : "pending",
               checkpointId: null,
               threadId: null,
+              mergeStatus: "none",
+              mergedSha: null,
+              stalledAt: null,
               fastGate: null,
               diffGuard: null,
               updatedAt: now,
@@ -3511,6 +4688,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
         }
       }
+      if (run.stage === "waves") {
+        for (const w of store.listWaves(run.id)) {
+          if (w.status === "running" && w.threadId) {
+            threadIdsToCheck.add(w.threadId);
+          }
+        }
+      }
       for (const tid of threadIdsToCheck) {
         try {
           const thread = await bb.sdk.threads.get({ threadId: tid });
@@ -3534,6 +4718,218 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
       }
     }
+  }
+
+  async function probeWaveLivenessForRunLocked(
+    runId: string,
+  ): Promise<{ readonly checked: number; readonly stalledWaveIds: string[] }> {
+    const run = store.getRun(runId);
+    if (run?.stage !== "waves" || run.status !== "waiting_agent") {
+      return { checked: 0, stalledWaveIds: [] };
+    }
+    const settings = store.getSettings();
+    const timeoutMs = settings.failover.waveStuckTimeoutSec * 1000;
+    const runningWaves = store.listWaves(run.id).filter((w) => w.status === "running");
+    let checked = 0;
+    const stalledWaveIds: string[] = [];
+    let mutated = false;
+
+    for (const wave of runningWaves) {
+      let currentHash: string | null = null;
+      try {
+        if (wave.worktreePath) {
+          const inspected = await hostClient.call(
+            "inspectSliceWorktree",
+            { worktreePath: wave.worktreePath, baseSha: wave.baseSha },
+            { hostId: run.hostId, timeoutMs: 15_000 },
+          );
+          if (inspected.exists) {
+            currentHash = inspected.sideEffectHash;
+          }
+        } else {
+          const fp = await hostClient.call(
+            "captureTreeFingerprint",
+            { cwd: run.environmentPath },
+            { hostId: run.hostId, timeoutMs: 15_000 },
+          );
+          currentHash = fp.combinedHash;
+        }
+      } catch {
+        continue;
+      }
+      if (!currentHash) continue;
+      checked += 1;
+      const now = Date.now();
+      if (wave.lastSideEffectHash === null || currentHash !== wave.lastSideEffectHash) {
+        store.upsertWave({
+          ...wave,
+          lastSideEffectHash: currentHash,
+          lastActivityAt: now,
+          stalledAt: null,
+          updatedAt: now,
+        });
+        mutated = true;
+      } else {
+        const anchor = wave.lastActivityAt ?? wave.updatedAt;
+        if (now - anchor >= timeoutMs) {
+          stalledWaveIds.push(wave.id);
+          if (!wave.stalledAt) {
+            store.upsertWave({
+              ...wave,
+              stalledAt: now,
+              updatedAt: now,
+            });
+            store.appendEvent({
+              runId: run.id,
+              kind: "wave.stalled",
+              stage: "waves",
+              message: `Wave ${wave.waveKey || `w${wave.seq}`} has shown no git/file side-effect changes for >= ${settings.failover.waveStuckTimeoutSec}s.`,
+              payload: {
+                waveId: wave.id,
+                waveKey: wave.waveKey,
+                threadId: wave.threadId,
+                worktreePath: wave.worktreePath,
+              },
+            });
+            mutated = true;
+          }
+        }
+      }
+    }
+
+    if (mutated) {
+      publishRunUpdate(run.id, "wave.liveness");
+    }
+    return { checked, stalledWaveIds };
+  }
+
+  async function probeWaveLiveness(runId: string): Promise<{
+    readonly checked: number;
+    readonly stalledWaveIds: string[];
+    readonly detail: RunDetail;
+  }> {
+    const result = await withRunLock(runId, () => probeWaveLivenessForRunLocked(runId));
+    return {
+      ...result,
+      detail: await getRunDetail(runId),
+    };
+  }
+
+  async function cleanupWaveWorktree(input: {
+    readonly runId: string;
+    readonly waveId: string;
+    readonly force?: boolean;
+  }): Promise<{
+    readonly removed: boolean;
+    readonly retainedReason: string | null;
+    readonly detail: RunDetail;
+  }> {
+    let removed = false;
+    let retainedReason: string | null = null;
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const wave = store.listWaves(run.id).find((w) => w.id === input.waveId);
+      if (!wave) throw new Error(`Wave not found: ${input.waveId}`);
+      if (!wave.worktreePath) {
+        removed = false;
+        retainedReason = "No managed worktree attached to this wave.";
+        return;
+      }
+      if (wave.status === "running") {
+        throw new Error(
+          `Cannot clean up worktree while wave ${wave.waveKey || `w${wave.seq}`} is still running. Pause safely first.`,
+        );
+      }
+      const res = await hostClient.call(
+        "cleanupSliceWorktree",
+        {
+          cwd: run.environmentPath,
+          worktreePath: wave.worktreePath,
+          branchName: wave.branchName,
+          force: Boolean(input.force),
+        },
+        { hostId: run.hostId, timeoutMs: 30_000 },
+      );
+      removed = res.removed;
+      retainedReason = res.retainedReason;
+      if (res.removed) {
+        store.upsertWave({
+          ...wave,
+          worktreePath: null,
+          updatedAt: Date.now(),
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "worktree.cleaned",
+          stage: run.stage,
+          message: `Cleaned slice worktree for ${wave.waveKey || `w${wave.seq}`}${input.force ? " (force)" : ""}.`,
+          payload: { waveId: wave.id, force: Boolean(input.force) },
+        });
+        publishRunUpdate(run.id, "worktree.cleaned");
+      }
+    });
+    return {
+      removed,
+      retainedReason,
+      detail: await getRunDetail(input.runId),
+    };
+  }
+
+  async function retryFailedWave(input: {
+    readonly runId: string;
+    readonly waveId: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const wave = store.listWaves(run.id).find((w) => w.id === input.waveId);
+      if (!wave) throw new Error(`Wave not found: ${input.waveId}`);
+      if (wave.status !== "failed" && wave.status !== "rolled_back") {
+        throw new Error(
+          `Wave ${wave.waveKey || `w${wave.seq}`} has status "${wave.status}" and does not require retry.`,
+        );
+      }
+      const now = Date.now();
+      store.upsertWave({
+        ...wave,
+        status: "pending",
+        mergeStatus: "none",
+        threadId: null,
+        stalledAt: null,
+        updatedAt: now,
+      });
+      store.updateRun({
+        ...run,
+        stage: "waves",
+        status: "running",
+        blockedReason: null,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "wave.retried",
+        stage: "waves",
+        message: `Operator queued retry for wave ${wave.waveKey || `w${wave.seq}`}${wave.worktreePath ? ` (reusing worktree ${wave.worktreePath})` : ""}.`,
+        payload: { waveId: wave.id, worktreePath: wave.worktreePath },
+      });
+      publishRunUpdate(run.id, "wave.retried");
+      await driveRunLocked(run.id, { forceDispatch: true });
+    });
+    return getRunDetail(input.runId);
+  }
+
+  // Periodic side-effect liveness sweep every 60s for active waves (unreffed so tests exit cleanly).
+  const livenessTimer = setInterval(() => {
+    const activeRuns = store
+      .listRuns(30)
+      .filter((r) => r.stage === "waves" && r.status === "waiting_agent");
+    for (const r of activeRuns) {
+      void withRunLock(r.id, () => probeWaveLivenessForRunLocked(r.id)).catch(() => {});
+    }
+  }, 60_000);
+  if (typeof livenessTimer.unref === "function") {
+    livenessTimer.unref();
   }
 
   return {
@@ -3561,6 +4957,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     addSettledDecision,
     rollbackWave,
     runGatesNow,
+    probeWaveLiveness,
+    cleanupWaveWorktree,
+    retryFailedWave,
     handleTurnFailed,
     handleThreadIdle,
     reconcileOnStartup,
@@ -3571,13 +4970,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
         if (run.status === "paused" || run.status === "blocked") {
+          const now = Date.now();
+          if (run.stage === "waves" && run.status === "paused") {
+            for (const w of store.listWaves(run.id)) {
+              if (w.status === "running") {
+                store.upsertWave({
+                  ...w,
+                  status: "pending",
+                  threadId: null,
+                  stalledAt: null,
+                  updatedAt: now,
+                });
+              }
+            }
+          }
           store.updateRun({
             ...run,
             status: "running",
             premiseStrikes: 0,
             lastPremiseHash: null,
             blockedReason: null,
-            updatedAt: Date.now(),
+            updatedAt: now,
           });
         }
         await driveRunLocked(runId, { forceDispatch });
@@ -3589,17 +5002,48 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
+
+        // Collect all active managed threads before flipping status to paused.
+        const threadsToStop = new Set<string>();
+        if (run.activeThreadId) threadsToStop.add(run.activeThreadId);
+        for (const w of store.listWaves(run.id)) {
+          if (w.status === "running" && w.threadId) {
+            threadsToStop.add(w.threadId);
+          }
+        }
+        if (run.stage === "review") {
+          for (const entry of store.listReviewVotesForRound(run.id, run.reviewRound + 1)) {
+            if (entry.vote.status === "running" && entry.vote.threadId) {
+              threadsToStop.add(entry.vote.threadId);
+            }
+          }
+        }
+
+        const now = Date.now();
         store.updateRun({
           ...run,
           status: "paused",
-          blockedReason: reason?.trim() || "Paused by operator.",
-          updatedAt: Date.now(),
+          blockedReason: reason?.trim() || "Paused safely by operator (worktrees preserved).",
+          updatedAt: now,
         });
+
+        let stoppedCount = 0;
+        if (typeof bb.sdk.threads.stop === "function" && threadsToStop.size > 0) {
+          const results = await Promise.allSettled(
+            Array.from(threadsToStop).map((threadId) => bb.sdk.threads.stop({ threadId })),
+          );
+          stoppedCount = results.filter((r) => r.status === "fulfilled").length;
+        }
+
         store.appendEvent({
           runId: run.id,
           kind: "run.paused",
           stage: run.stage,
-          message: reason?.trim() || "Paused by operator.",
+          message: `${reason?.trim() || "Paused safely by operator."} Stopped ${stoppedCount}/${threadsToStop.size} active thread(s); all slice worktrees preserved.`,
+          payload: {
+            stoppedCount,
+            attemptedThreads: Array.from(threadsToStop),
+          },
         });
         publishRunUpdate(run.id, "run.paused");
       });
@@ -3610,12 +5054,28 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
+        const now = Date.now();
+        // When resuming from Pause Safely during waves, return stopped running waves back to pending
+        // while keeping their preserved worktreePath/branchName intact so dispatch reuses them.
+        if (run.stage === "waves" && run.status === "paused") {
+          for (const w of store.listWaves(run.id)) {
+            if (w.status === "running") {
+              store.upsertWave({
+                ...w,
+                status: "pending",
+                threadId: null,
+                stalledAt: null,
+                updatedAt: now,
+              });
+            }
+          }
+        }
         store.updateRun({
           ...run,
           status: "running",
           blockedReason: null,
           ...(resetPremiseStrikes ? { premiseStrikes: 0, lastPremiseHash: null } : {}),
-          updatedAt: Date.now(),
+          updatedAt: now,
         });
         store.appendEvent({
           runId: run.id,
@@ -3927,6 +5387,26 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             nextThreadId: sameThreadId,
             nextCandidate,
           });
+          if (run.stage === "waves") {
+            const activeWave =
+              store.findRunningWaveByThread(sameThreadId) ??
+              store.listWaves(run.id)[run.currentWaveIndex] ??
+              null;
+            if (activeWave) {
+              store.upsertWave({
+                ...activeWave,
+                activeCandidateId: nextCandidate.id,
+                activeProviderId: nextCandidate.providerId,
+                activeModel: nextCandidate.model,
+                attemptedCandidateIds: Array.from(
+                  new Set([...(activeWave.attemptedCandidateIds ?? []), nextCandidate.id]),
+                ),
+                lastActivityAt: Date.now(),
+                stalledAt: null,
+                updatedAt: Date.now(),
+              });
+            }
+          }
           store.appendEvent({
             runId: run.id,
             kind: "failover.manual",
@@ -3953,14 +5433,29 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
         }
 
+        const waves = store.listWaves(run.id);
+        const activeWave =
+          (run.activeThreadId ? store.findRunningWaveByThread(run.activeThreadId) : null) ??
+          waves[run.currentWaveIndex] ??
+          waves[0] ??
+          null;
+        const switchCwd =
+          run.stage === "waves" && activeWave?.worktreePath
+            ? activeWave.worktreePath
+            : run.environmentPath;
+        const switchBaseSha =
+          run.stage === "waves" && activeWave?.worktreePath
+            ? activeWave.baseSha
+            : run.baseSha;
+
         let gitStatusShort: string | null = null;
         let gitDiffStat: string | null = null;
         try {
           const diff = await hostClient.call(
             "readDiff",
             {
-              cwd: run.environmentPath,
-              baseSha: run.baseSha,
+              cwd: switchCwd,
+              baseSha: switchBaseSha,
               maxBytes: 16_000,
             },
             { hostId: run.hostId, timeoutMs: 30_000 },
@@ -3971,8 +5466,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           gitStatusShort = null;
         }
 
-        const waves = store.listWaves(run.id);
-        const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
         const previousThreadId = run.activeThreadId ?? "none";
         const capsule = buildHandoffCapsule({
           run,
@@ -3994,6 +5487,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           permissionMode: picked.resolvedPermissionMode,
           prompt: capsule,
           title: `[SH:${run.changeId}] Switch -> ${nextCandidate.providerId}/${nextCandidate.model}`,
+          worktreePath: run.stage === "waves" ? (activeWave?.worktreePath ?? null) : null,
+          waveId: run.stage === "waves" ? (activeWave?.id ?? null) : null,
         });
 
         run = {
@@ -4023,6 +5518,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           store.upsertWave({
             ...activeWave,
             threadId: newThreadId,
+            activeCandidateId: nextCandidate.id,
+            activeProviderId: nextCandidate.providerId,
+            activeModel: nextCandidate.model,
+            attemptedCandidateIds: Array.from(
+              new Set([...(activeWave.attemptedCandidateIds ?? []), nextCandidate.id]),
+            ),
+            lastActivityAt: Date.now(),
+            stalledAt: null,
             updatedAt: Date.now(),
           });
         }
@@ -4371,6 +5874,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     },
 
     dispose(): void {
+      clearInterval(livenessTimer);
       unsubGateSignal();
       pendingSpawnNonces.clear();
       recentFailureHandledAt.clear();

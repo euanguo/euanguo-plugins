@@ -14,6 +14,7 @@ import {
   resolveEffectiveCascades,
   resolveEffectivePermissionMode,
   selectModelCandidate,
+  selectParallelWaveCandidates,
 } from "../server/model-router.ts";
 
 const NOW = 1_700_000_100_000;
@@ -213,5 +214,31 @@ describe("model-router", () => {
       cascadeOverrides: { worker: [] },
     });
     assert.equal(effective.worker.length, 0);
+  });
+
+  it("spreads parallel wave worker picks across distinct quota pools and providers first", () => {
+    const cascades = {
+      ...createEmptyCascades(),
+      worker: [
+        cand("w1", "pi", "model-1", { quotaPoolKey: "pool-a" }),
+        cand("w2", "pi", "model-2", { quotaPoolKey: "pool-a" }),
+        cand("w3", "codex", "gpt-5.4", { quotaPoolKey: "pool-b" }),
+        cand("w4", "antigravity-pro", "gemini-4-hydrogen", { quotaPoolKey: "pool-c" }),
+      ],
+    };
+
+    const picks = selectParallelWaveCandidates({
+      count: 3,
+      hostId: "host_1",
+      cascades,
+      healthRecords: [],
+      now: NOW,
+    });
+    assert.equal(picks.length, 3);
+    // First 3 picks spread across distinct pools & providers (w1, w3, w4) before doubling up pool-a (w2)
+    assert.deepEqual(
+      picks.map((p) => p.candidate.id),
+      ["w1", "w3", "w4"],
+    );
   });
 });

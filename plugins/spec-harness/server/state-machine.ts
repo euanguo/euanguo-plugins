@@ -118,6 +118,7 @@ export type TransitionEvent =
   | { readonly type: "plan_approved" }
   | { readonly type: "plan_failed"; readonly reason: string }
   | { readonly type: "wave_submitted" }
+  | { readonly type: "all_waves_passed" }
   | { readonly type: "fast_gate_finished"; readonly report: GateRunSummary }
   | { readonly type: "diff_guard_finished"; readonly report: AntiGoodhartReport }
   | { readonly type: "holdout_gate_finished"; readonly report: GateRunSummary }
@@ -185,10 +186,14 @@ function postDiffGuardStage(
   run: RunRecord,
   waves: readonly WaveRecord[],
 ): { readonly nextStage: RunStage; readonly nextWaveIndex: number } {
-  const nextWaveIndex = run.currentWaveIndex + 1;
-  // During initial wave sweep, move to the next pending wave before review.
-  if (nextWaveIndex < waves.length && waves[nextWaveIndex]?.status === "pending") {
-    return { nextStage: "waves", nextWaveIndex };
+  // Move to the next remaining pending/rolled_back wave before holdout/review.
+  const nextPendingIndex = waves.findIndex(
+    (w, idx) =>
+      idx !== run.currentWaveIndex &&
+      (w.status === "pending" || w.status === "rolled_back"),
+  );
+  if (nextPendingIndex >= 0) {
+    return { nextStage: "waves", nextWaveIndex: nextPendingIndex };
   }
   if (trackHasStage(run.track, "holdout_gate")) {
     return { nextStage: "holdout_gate", nextWaveIndex: run.currentWaveIndex };
@@ -403,6 +408,37 @@ export function evaluateTransition(params: {
         nextStatus: "running",
         blockedReason: null,
         auditMessage: `Wave #${run.currentWaveIndex + 1} submitted; running host Fast Gates.`,
+      };
+    }
+
+    case "all_waves_passed": {
+      if (run.stage !== "waves") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected all_waves_passed in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition all_waves_passed from ${run.stage}.`,
+        };
+      }
+      if (waves.some((w) => w.status !== "passed")) {
+        return {
+          ...base,
+          nextStage: "waves",
+          nextStatus: "blocked",
+          blockedReason: "Fail-Closed: cannot advance past waves while unpassed waves remain.",
+          auditMessage: "Fail-Closed: rejected all_waves_passed with incomplete waves.",
+        };
+      }
+      const nextStage = trackHasStage(run.track, "holdout_gate") ? "holdout_gate" : "review";
+      return {
+        ...base,
+        nextStage,
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: `All ${waves.length} DAG wave(s) merged and verified; advancing to ${nextStage}.`,
       };
     }
 

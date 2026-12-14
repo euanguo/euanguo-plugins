@@ -536,3 +536,83 @@ export function selectParallelReviewPanel(params: {
     skippedReasons: firstPick.skippedReasons,
   };
 }
+
+export interface ParallelWaveCandidatePick {
+  readonly candidate: ModelCandidate;
+  readonly resolvedPermissionMode: PermissionMode | undefined;
+}
+
+/**
+ * Picks up to `count` healthy worker candidates for parallel worktree slices.
+ * Spreads slices across distinct quotaPoolKeys and providers first to prevent
+ * simultaneous 429 rate-limit bursts, wrapping cleanly when fewer pools exist.
+ */
+export function selectParallelWaveCandidates(params: {
+  readonly count: number;
+  readonly hostId: string;
+  readonly cascades: StageModelCascades;
+  readonly healthRecords: readonly ModelHealthRecord[];
+  readonly catalog?: readonly ProviderCatalogEntry[];
+  readonly excludeCandidateIds?: ReadonlySet<string>;
+  readonly now: number;
+}): ParallelWaveCandidatePick[] {
+  const { count, hostId, cascades, healthRecords, catalog, excludeCandidateIds, now } = params;
+  const target = Math.max(1, Math.min(4, Math.floor(count)));
+  const pool = cascades.worker;
+  const catalogByProvider = new Map((catalog ?? []).map((entry) => [entry.providerId, entry]));
+
+  const healthy: ParallelWaveCandidatePick[] = [];
+  for (const candidate of pool) {
+    if (!candidate.enabled) continue;
+    if (excludeCandidateIds?.has(candidate.id)) continue;
+    const providerEntry = catalogByProvider.get(candidate.providerId);
+    if (catalog && catalog.length > 0) {
+      if (!providerEntry?.available) continue;
+      if (
+        providerEntry.models.length > 0 &&
+        !providerEntry.models.some((m) => m.model === candidate.model)
+      ) {
+        continue;
+      }
+    }
+    const cd = isCandidateInCooldown({ candidate, hostId, healthRecords, now });
+    if (cd.inCooldown) continue;
+    healthy.push({
+      candidate,
+      resolvedPermissionMode: resolveEffectivePermissionMode(
+        candidate.permissionMode,
+        providerEntry,
+      ),
+    });
+  }
+
+  if (healthy.length === 0) return [];
+
+  // Reorder healthy pool to maximize distinct quotaPoolKeys & providers up front
+  const spread: ParallelWaveCandidatePick[] = [];
+  const usedIds = new Set<string>();
+  const usedPools = new Set<string>();
+  const usedProviders = new Set<string>();
+
+  for (const item of healthy) {
+    const poolKey = item.candidate.quotaPoolKey ?? "";
+    if ((!poolKey || !usedPools.has(poolKey)) && !usedProviders.has(item.candidate.providerId)) {
+      spread.push(item);
+      usedIds.add(item.candidate.id);
+      if (poolKey) usedPools.add(poolKey);
+      usedProviders.add(item.candidate.providerId);
+    }
+  }
+  for (const item of healthy) {
+    if (usedIds.has(item.candidate.id)) continue;
+    spread.push(item);
+    usedIds.add(item.candidate.id);
+  }
+
+  const out: ParallelWaveCandidatePick[] = [];
+  for (let i = 0; i < target; i += 1) {
+    const pick = spread[i % spread.length];
+    if (pick) out.push(pick);
+  }
+  return out;
+}

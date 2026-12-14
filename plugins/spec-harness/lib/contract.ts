@@ -403,6 +403,35 @@ export const specHarnessRpcContract = defineRpcContract({
     }),
     output: runWorkspacePreviewSchema,
   },
+  probeWaveLiveness: {
+    input: z.object({
+      runId: z.string().min(1),
+    }),
+    output: z.object({
+      checked: z.number().int().nonnegative(),
+      stalledWaveIds: z.array(z.string()),
+      detail: runDetailSchema,
+    }),
+  },
+  cleanupWaveWorktree: {
+    input: z.object({
+      runId: z.string().min(1),
+      waveId: z.string().min(1),
+      force: z.boolean().optional(),
+    }),
+    output: z.object({
+      removed: z.boolean(),
+      retainedReason: z.string().nullable(),
+      detail: runDetailSchema,
+    }),
+  },
+  retryFailedWave: {
+    input: z.object({
+      runId: z.string().min(1),
+      waveId: z.string().min(1),
+    }),
+    output: runDetailSchema,
+  },
 });
 
 export type SpecHarnessRpcContract = typeof specHarnessRpcContract;

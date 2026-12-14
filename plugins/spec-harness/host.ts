@@ -24,6 +24,14 @@ import {
   runOpenSpecValidate,
 } from "./host/openspec-bridge.ts";
 import {
+  cleanupSliceWorktree,
+  createSliceWorktree,
+  inspectSliceWorktree,
+  mergeSliceIntoIntegration,
+  prepareAndReverseMergeSlice,
+  rollbackIntegrationMerge,
+} from "./host/worktree-ops.ts";
+import {
   specHarnessHostContract,
   specHarnessHostSignals,
 } from "./lib/host-contract.ts";
@@ -159,6 +167,50 @@ export default experimental_defineHostEntry({
       return {
         suggestions: detectProjectGates(input.cwd),
       };
+    },
+    async createSliceWorktree(input, context) {
+      return createSliceWorktree({
+        hostDataDir: context.experimental_paths.dataDir,
+        cwd: input.cwd,
+        runId: input.runId,
+        waveKey: input.waveKey,
+        baseRef: input.baseRef,
+      });
+    },
+    async inspectSliceWorktree(input) {
+      return inspectSliceWorktree({
+        worktreePath: input.worktreePath,
+        baseSha: input.baseSha,
+      });
+    },
+    async prepareAndReverseMergeSlice(input) {
+      return prepareAndReverseMergeSlice({
+        cwd: input.cwd,
+        worktreePath: input.worktreePath,
+        commitMessage: input.commitMessage,
+      });
+    },
+    async mergeSliceIntoIntegration(input) {
+      return mergeSliceIntoIntegration({
+        cwd: input.cwd,
+        sliceRef: input.sliceRef,
+        waveKey: input.waveKey,
+      });
+    },
+    async rollbackIntegrationMerge(input) {
+      return rollbackIntegrationMerge({
+        cwd: input.cwd,
+        beforeSha: input.beforeSha,
+      });
+    },
+    async cleanupSliceWorktree(input, context) {
+      return cleanupSliceWorktree({
+        hostDataDir: context.experimental_paths.dataDir,
+        cwd: input.cwd,
+        worktreePath: input.worktreePath,
+        branchName: input.branchName,
+        force: input.force,
+      });
     },
   },
 });

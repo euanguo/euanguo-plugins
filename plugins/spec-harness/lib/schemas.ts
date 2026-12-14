@@ -294,6 +294,9 @@ export const failoverPolicySchema = z.object({
   pauseOnMidTurnDirtyFailover: z.boolean().default(false),
   heterogeneousReview: z.boolean().default(true),
   parallelReviewers: z.number().int().min(1).max(3).default(2),
+  enableParallelWorktrees: z.boolean().default(true),
+  maxWaveConcurrency: z.number().int().min(1).max(4).default(4),
+  waveStuckTimeoutSec: z.number().int().min(60).max(3600).default(600),
   handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).default(8_000),
 });
 export type FailoverPolicy = z.infer<typeof failoverPolicySchema>;
@@ -335,6 +338,9 @@ export const globalSettingsSchema = z.object({
     pauseOnMidTurnDirtyFailover: false,
     heterogeneousReview: true,
     parallelReviewers: 2,
+    enableParallelWorktrees: true,
+    maxWaveConcurrency: 4,
+    waveStuckTimeoutSec: 600,
     handoffTranscriptMaxChars: 8_000,
   }),
   antiGoodhart: antiGoodhartConfigSchema.default({
@@ -539,6 +545,16 @@ export const waveStatusSchema = z.enum([
 ]);
 export type WaveStatus = z.infer<typeof waveStatusSchema>;
 
+export const WAVE_MERGE_STATUSES = [
+  "none",
+  "merging",
+  "merged",
+  "conflict",
+  "rolled_back",
+] as const;
+export const waveMergeStatusSchema = z.enum(WAVE_MERGE_STATUSES);
+export type WaveMergeStatus = z.infer<typeof waveMergeStatusSchema>;
+
 export const waveRecordSchema = z.object({
   id: z.string(),
   runId: z.string(),
@@ -556,6 +572,18 @@ export const waveRecordSchema = z.object({
   status: waveStatusSchema,
   threadId: z.string().nullable(),
   checkpointId: z.string().nullable(),
+  worktreePath: z.string().nullable().default(null),
+  branchName: z.string().nullable().default(null),
+  baseSha: z.string().nullable().default(null),
+  mergedSha: z.string().nullable().default(null),
+  mergeStatus: waveMergeStatusSchema.default("none"),
+  activeCandidateId: z.string().nullable().default(null),
+  activeProviderId: z.string().nullable().default(null),
+  activeModel: z.string().nullable().default(null),
+  attemptedCandidateIds: z.array(z.string()).default([]),
+  lastActivityAt: z.number().int().nullable().default(null),
+  lastSideEffectHash: z.string().nullable().default(null),
+  stalledAt: z.number().int().nullable().default(null),
   fastGate: gateRunSummarySchema.nullable().default(null),
   diffGuard: antiGoodhartReportSchema.nullable().default(null),
   summary: z.string().nullable().default(null),
@@ -617,6 +645,8 @@ export const runRecordSchema = z.object({
   autoApprovePlan: z.boolean().default(false),
   planStatus: planStatusSchema.default("none"),
   planSummary: z.string().nullable().default(null),
+  maxWaveConcurrency: z.number().int().min(1).max(4).default(4),
+  effectiveConcurrency: z.number().int().min(1).max(4).default(4),
   preflight: preflightReportSchema.nullable().default(null),
   holdoutGate: gateRunSummarySchema.nullable().default(null),
   milestoneGate: gateRunSummarySchema.nullable().default(null),
@@ -769,6 +799,9 @@ export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
   pauseOnMidTurnDirtyFailover: false,
   heterogeneousReview: true,
   parallelReviewers: 2,
+  enableParallelWorktrees: true,
+  maxWaveConcurrency: 4,
+  waveStuckTimeoutSec: 600,
   handoffTranscriptMaxChars: 8_000,
 };
 

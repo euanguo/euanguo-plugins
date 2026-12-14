@@ -18,9 +18,13 @@ interface RecordedCalls {
   readonly sends: Array<Record<string, unknown>>;
   readonly spawns: Array<Record<string, unknown>>;
   readonly retries: Array<Record<string, unknown>>;
+  readonly stops: Array<Record<string, unknown>>;
+  readonly hostCalls: Array<{ readonly method: string; readonly input: Record<string, unknown> }>;
   fingerprintHash: string;
   mockThreadStatus: "idle" | "active" | "error";
   spawnNonceVerifiedInsideSpawn: boolean;
+  nextFastGatePassed: boolean;
+  sideEffectHashByWorktree: Record<string, string>;
 }
 
 function createMockEnv(options?: {
@@ -42,9 +46,13 @@ function createMockEnv(options?: {
     sends: [],
     spawns: [],
     retries: [],
+    stops: [],
+    hostCalls: [],
     fingerprintHash: "fp_hash_initial",
     mockThreadStatus: "idle",
     spawnNonceVerifiedInsideSpawn: false,
+    nextFastGatePassed: true,
+    sideEffectHashByWorktree: {},
   };
 
   let spawnCounter = 0;
@@ -59,7 +67,8 @@ function createMockEnv(options?: {
           experimental_onSignal() {
             return () => {};
           },
-          async call(method: string) {
+          async call(method: string, input: Record<string, unknown> = {}) {
+            calls.hostCalls.push({ method, input });
             if (method === "captureTreeFingerprint") {
               return {
                 isGit: true,
@@ -87,13 +96,28 @@ function createMockEnv(options?: {
               return { slots: [] };
             }
             if (method === "runGates") {
+              const passed = calls.nextFastGatePassed;
               return {
                 kind: "fast",
-                passed: true,
+                passed,
                 treeTampered: false,
                 beforeFingerprint: null,
                 afterFingerprint: null,
-                results: [],
+                results: passed
+                  ? []
+                  : [
+                      {
+                        id: "g_fast",
+                        name: "unit-test",
+                        command: "npm test",
+                        passed: false,
+                        exitCode: 1,
+                        durationMs: 120,
+                        timedOut: false,
+                        required: true,
+                        outputTail: "AssertionError: expected true",
+                      },
+                    ],
                 ranAt: Date.now(),
               };
             }
@@ -110,6 +134,67 @@ function createMockEnv(options?: {
             }
             if (method === "localCommit") {
               return { ok: true, commitSha: "deadbeef1234", error: null };
+            }
+            if (method === "createSliceWorktree") {
+              const runId = String(input.runId ?? "run");
+              const waveKey = String(input.waveKey ?? "w");
+              const worktreePath = `/work/spec-harness/worktrees/${runId}/${waveKey}`;
+              return {
+                ok: true,
+                worktreePath,
+                branchName: `sh/${runId}/${waveKey}`,
+                baseSha: "abc1234",
+                error: null,
+              };
+            }
+            if (method === "inspectSliceWorktree") {
+              const wp = String(input.worktreePath ?? "");
+              const hash = calls.sideEffectHashByWorktree[wp] ?? `se_init_${wp}`;
+              return {
+                exists: true,
+                branch: "sh/slice",
+                headSha: "abc1234",
+                dirtyCount: 0,
+                statusShort: "",
+                commitsAhead: 0,
+                sideEffectHash: hash,
+                changedFiles: [],
+                error: null,
+              };
+            }
+            if (method === "prepareAndReverseMergeSlice") {
+              return {
+                ok: true,
+                sliceHeadSha: "slice_sha_999",
+                integrationHeadSha: "abc1234",
+                reverseMerged: true,
+                hasConflicts: false,
+                conflictFiles: [],
+                error: null,
+              };
+            }
+            if (method === "mergeSliceIntoIntegration") {
+              return {
+                ok: true,
+                beforeSha: "abc1234",
+                mergedSha: `merged_${String(input.waveKey ?? "w")}_sha`,
+                conflictFiles: [],
+                error: null,
+              };
+            }
+            if (method === "rollbackIntegrationMerge") {
+              return {
+                ok: true,
+                restoredSha: String(input.beforeSha ?? "abc1234"),
+                error: null,
+              };
+            }
+            if (method === "cleanupSliceWorktree") {
+              return {
+                ok: true,
+                removed: true,
+                retainedReason: null,
+              };
             }
             throw new Error(`Unexpected host method in mock: ${method}`);
           },
@@ -199,6 +284,10 @@ function createMockEnv(options?: {
           calls.retries.push(args);
           return { ok: true };
         },
+        async stop(args: Record<string, unknown>) {
+          calls.stops.push(args);
+          return { ok: true };
+        },
         async output() {
           return { output: "Completed step 1 of wave implementation." };
         },
@@ -251,6 +340,8 @@ function seedActiveRun(
     autoApprovePlan: false,
     planStatus: "none",
     planSummary: null,
+    maxWaveConcurrency: 4,
+    effectiveConcurrency: 4,
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -762,6 +853,18 @@ describe("runtime regression suite", () => {
           status: "pending",
           threadId: null,
           checkpointId: null,
+          worktreePath: null,
+          branchName: null,
+          baseSha: null,
+          mergedSha: null,
+          mergeStatus: "none",
+          activeCandidateId: null,
+          activeProviderId: null,
+          activeModel: null,
+          attemptedCandidateIds: [],
+          lastActivityAt: null,
+          lastSideEffectHash: null,
+          stalledAt: null,
           fastGate: null,
           diffGuard: null,
           summary: null,
@@ -989,6 +1092,327 @@ describe("runtime regression suite", () => {
         verdict: { verdict: "pass", summary: "Security & callers clean", findings: [], closures: [] },
       });
       assert.equal(afterSecond.run.stage, "simplify");
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("M2: dispatches parallel worktree slices with unmanaged host env, merges & verifies sequentially, unlocks Dynamic Frontier, and advances to review", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          maxWaveConcurrency: 4,
+          parallelReviewers: 1,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_codex", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-codex", enabled: true },
+          ],
+          diff_review: [
+            { id: "r_google", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true },
+          ],
+        },
+      });
+
+      const run = seedActiveRun(store, {
+        id: "run_m2_dag",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        maxWaveConcurrency: 4,
+        effectiveConcurrency: 4,
+      });
+
+      const now = Date.now();
+      const baseWave = {
+        runId: run.id,
+        taskItems: ["Implement slice"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        threadId: null,
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: null,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.replaceRunWaves(run.id, [
+        {
+          ...baseWave,
+          id: "wave_m2_1",
+          seq: 1,
+          waveKey: "w1",
+          title: "Shared Foundation",
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          allowedScope: ["src/shared/**"],
+          status: "passed",
+        },
+        {
+          ...baseWave,
+          id: "wave_m2_2",
+          seq: 2,
+          waveKey: "w2",
+          title: "API Slice",
+          dependsOn: ["w1"],
+          executionMode: "parallel_slices",
+          maxConcurrency: 3,
+          allowedScope: ["src/api/**"],
+          status: "pending",
+        },
+        {
+          ...baseWave,
+          id: "wave_m2_3",
+          seq: 3,
+          waveKey: "w3",
+          title: "UI Slice",
+          dependsOn: ["w1"],
+          executionMode: "parallel_slices",
+          maxConcurrency: 3,
+          allowedScope: ["src/ui/**"],
+          status: "pending",
+        },
+        {
+          ...baseWave,
+          id: "wave_m2_4",
+          seq: 4,
+          waveKey: "w4",
+          title: "API Docs Slice",
+          dependsOn: ["w2"],
+          executionMode: "parallel_slices",
+          maxConcurrency: 3,
+          allowedScope: ["docs/api/**"],
+          status: "pending",
+        },
+      ]);
+
+      // 1. Advance dispatches w2 and w3 concurrently in isolated host worktrees spread across pi + codex
+      const dispatched = await runtime.advanceRun(run.id, true);
+      assert.equal(dispatched.run.status, "waiting_agent");
+      assert.equal(calls.spawns.length, 2);
+      const w2 = dispatched.waves.find((w) => w.waveKey === "w2");
+      const w3 = dispatched.waves.find((w) => w.waveKey === "w3");
+      assert.ok(w2?.threadId && w2.worktreePath);
+      assert.ok(w3?.threadId && w3.worktreePath);
+      assert.notEqual(w2.activeProviderId, w3.activeProviderId);
+      assert.deepEqual(calls.spawns[0]?.environment, {
+        type: "host",
+        hostId: "host_local",
+        workspace: { type: "unmanaged", path: w2.worktreePath },
+      });
+
+      // 2. w2 finishes -> reverse-merge + integration merge + Fast Gate + Diff Guard + cleanup -> Dynamic Frontier immediately unlocks w4 while w3 is still running!
+      const afterW2 = await runtime.submitWave({
+        runId: run.id,
+        callerThreadId: w2.threadId,
+        summary: "API slice complete",
+      });
+      const w2Done = afterW2.waves.find((w) => w.waveKey === "w2");
+      const w4Unlocked = afterW2.waves.find((w) => w.waveKey === "w4");
+      assert.equal(w2Done?.status, "passed");
+      assert.equal(w2Done?.mergeStatus, "merged");
+      assert.equal(w2Done?.worktreePath, null);
+      assert.equal(w4Unlocked?.status, "running");
+      assert.ok(w4Unlocked?.threadId && w4Unlocked.worktreePath);
+
+      // 3. w3 and w4 submit -> all waves pass -> transitions to review!
+      await runtime.submitWave({
+        runId: run.id,
+        callerThreadId: w3.threadId,
+        summary: "UI slice complete",
+      });
+      const afterAll = await runtime.submitWave({
+        runId: run.id,
+        callerThreadId: w4Unlocked.threadId,
+        summary: "API docs slice complete",
+      });
+      assert.equal(afterAll.run.stage, "review");
+      assert.ok(afterAll.waves.every((w) => w.status === "passed"));
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("M2: rolls back failed per-merge Fast Gate while preserving worktree, supports retryFailedWave, 429 backoff + same-worktree failover, liveness probe, and Pause Safely", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          maxWaveConcurrency: 4,
+          waveStuckTimeoutSec: 60,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_codex", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-codex", enabled: true },
+            { id: "w_google", providerId: "antigravity-pro", model: "gemini-4-hydrogen", quotaPoolKey: "pool-google", enabled: true },
+          ],
+        },
+      });
+
+      const run = seedActiveRun(store, {
+        id: "run_m2_resilience",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        maxWaveConcurrency: 4,
+        effectiveConcurrency: 4,
+      });
+
+      const now = Date.now();
+      const mkSlice = (seq: number, key: string, scope: string) => ({
+        id: `wave_r_${seq}`,
+        runId: run.id,
+        seq,
+        waveKey: key,
+        title: `Slice ${key}`,
+        dependsOn: [],
+        executionMode: "parallel_slices" as const,
+        maxConcurrency: 4,
+        taskItems: ["Work"],
+        allowedScope: [scope],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        status: "pending" as const,
+        threadId: null,
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: null,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      store.replaceRunWaves(run.id, [
+        mkSlice(1, "w1", "src/a/**"),
+        mkSlice(2, "w2", "src/b/**"),
+      ]);
+
+      const dispatched = await runtime.advanceRun(run.id, true);
+      const w1 = dispatched.waves.find((w) => w.waveKey === "w1");
+      const w2 = dispatched.waves.find((w) => w.waveKey === "w2");
+      assert.ok(w1?.threadId && w1.worktreePath);
+      assert.ok(w2?.threadId && w2.worktreePath);
+
+      // 1. 429 rate-limit on w1 steps down effectiveConcurrency 4 -> 2 and hands off w1 into SAME worktreePath!
+      await runtime.handleTurnFailed({
+        sourceEvent: "turn.failed",
+        threadId: w1.threadId,
+        requestId: "req_429_slice",
+        attemptNumber: 1,
+        inputAccepted: true,
+        errorCategory: "rate-limit",
+        httpStatusCode: 429,
+        errorMessage: "Too many requests",
+      });
+      const after429 = await runtime.getRunDetail(run.id);
+      assert.equal(after429.run.effectiveConcurrency, 2);
+      const w1HandedOff = after429.waves.find((w) => w.waveKey === "w1");
+      assert.ok(w1HandedOff?.threadId && w1HandedOff.threadId !== w1.threadId);
+      assert.equal(w1HandedOff.worktreePath, w1.worktreePath);
+      const lastSpawnEnv = calls.spawns[calls.spawns.length - 1]?.environment as {
+        workspace?: { path?: string };
+      };
+      assert.equal(lastSpawnEnv?.workspace?.path, w1.worktreePath);
+
+      // 2. Side-effect liveness probe flags w2 stalled when unchanged past waveStuckTimeoutSec
+      store.upsertWave({
+        ...w2,
+        lastActivityAt: Date.now() - 120_000,
+        lastSideEffectHash: `se_init_${w2.worktreePath}`,
+      });
+      const probeStalled = await runtime.probeWaveLiveness(run.id);
+      assert.ok(probeStalled.stalledWaveIds.includes(w2.id));
+      assert.ok(probeStalled.detail.waves.find((w) => w.id === w2.id)?.stalledAt);
+
+      // Side-effect hash advances -> probe clears stalledAt!
+      calls.sideEffectHashByWorktree[w2.worktreePath] = "se_progressed_hash";
+      const probeCleared = await runtime.probeWaveLiveness(run.id);
+      assert.equal(probeCleared.stalledWaveIds.length, 0);
+      assert.equal(probeCleared.detail.waves.find((w) => w.id === w2.id)?.stalledAt, null);
+
+      // 3. Pause Safely stops active slice threads via bb.sdk.threads.stop while keeping worktrees intact!
+      const paused = await runtime.pauseRun(run.id, "Check before merge");
+      assert.equal(paused.run.status, "paused");
+      assert.equal(calls.stops.length, 2);
+      assert.ok(paused.waves.every((w) => Boolean(w.worktreePath)));
+
+      // Resume re-dispatches slices into their preserved worktrees
+      const resumed = await runtime.resumeRun(run.id);
+      assert.equal(resumed.run.status, "waiting_agent");
+      const w1Resumed = resumed.waves.find((w) => w.waveKey === "w1");
+      const w2Resumed = resumed.waves.find((w) => w.waveKey === "w2");
+      assert.ok(w1Resumed?.threadId && w2Resumed?.threadId);
+
+      // 4. w1 fails per-merge Fast Gate -> rollbackIntegrationMerge runs, worktree preserved, w2 still running!
+      calls.nextFastGatePassed = false;
+      const afterFail = await runtime.submitWave({
+        runId: run.id,
+        callerThreadId: w1Resumed.threadId,
+        summary: "Broken tests",
+      });
+      const w1Failed = afterFail.waves.find((w) => w.waveKey === "w1");
+      assert.equal(w1Failed?.status, "failed");
+      assert.equal(w1Failed?.mergeStatus, "rolled_back");
+      assert.equal(w1Failed?.worktreePath, w1.worktreePath);
+      assert.ok(calls.hostCalls.some((c) => c.method === "rollbackIntegrationMerge"));
+      assert.equal(afterFail.run.status, "waiting_agent");
+
+      // 5. retryFailedWave re-queues w1 in its preserved worktree; now Fast Gate passes -> succeeds!
+      calls.nextFastGatePassed = true;
+      const retried = await runtime.retryFailedWave({ runId: run.id, waveId: w1.id });
+      const w1Retried = retried.waves.find((w) => w.waveKey === "w1");
+      assert.equal(w1Retried?.status, "running");
+      assert.ok(w1Retried?.threadId);
+      assert.equal(w1Retried.worktreePath, w1.worktreePath);
+
+      const finalAfterRetry = await runtime.submitWave({
+        runId: run.id,
+        callerThreadId: w1Retried.threadId,
+        summary: "Fixed tests",
+      });
+      assert.equal(finalAfterRetry.waves.find((w) => w.waveKey === "w1")?.status, "passed");
     } finally {
       runtime.dispose();
       db.close();

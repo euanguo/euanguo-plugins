@@ -286,12 +286,92 @@ export function HarnessSettingsSection() {
         </SettingsRowList>
       </SettingsSection>
 
-      {/* Section 3: Failover & Heterogeneous Review */}
+      {/* Section 3: Failover, Parallel Worktrees & Heterogeneous Review */}
       <SettingsSection
-        title="容灾切换策略与盲审异构防碰撞"
-        description="精细控制同供应商切换、半程失败交接与盲审防自审碰撞行为。"
+        title="并行 Worktree、容灾切换与盲审异构防碰撞"
+        description="控制隔离 Worktree 并行波次写并发、副作用探活、同供应商切换与盲审防自审碰撞。"
       >
         <SettingsRowList>
+          <SettingsRow>
+            <SettingsWithControl
+              label="启用 Worktree 隔离并行波次写入"
+              description="当 Wave DAG 存在 >=2 个范围互不重叠的 parallel_slices 波次时，在隔离 Worktree 中并发派发并串行回并验门禁"
+            >
+              <Switch
+                checked={draft.failover.enableParallelWorktrees ?? true}
+                onCheckedChange={(checked) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      enableParallelWorktrees: checked,
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="并行波次最大写并发数 (1–4)"
+              description="同一时间最多并发运行的隔离 Worktree 切片数；遇到 429 限流将自动动态退避 (4 → 2 → 1)"
+            >
+              <Select
+                value={String(draft.failover.maxWaveConcurrency ?? 4)}
+                disabled={!(draft.failover.enableParallelWorktrees ?? true)}
+                onValueChange={(v) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      maxWaveConcurrency: Math.max(
+                        1,
+                        Math.min(4, Number(v) || 1),
+                      ),
+                    },
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  <SelectItem value="1">1 路（串行模式）</SelectItem>
+                  <SelectItem value="2">2 路并发</SelectItem>
+                  <SelectItem value="3">3 路并发</SelectItem>
+                  <SelectItem value="4">4 路并发（上限）</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="波次副作用探活超时 (秒)"
+              description="运行中波次连续该时长无 Git / 文件副作用变化时标记为疑似停滞并提示人工介入 (60–3600 秒)"
+            >
+              <Input
+                type="number"
+                min={60}
+                max={3600}
+                className="w-full sm:w-28"
+                value={draft.failover.waveStuckTimeoutSec ?? 600}
+                onChange={(e) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      waveStuckTimeoutSec: Math.max(
+                        60,
+                        Math.min(3600, Number(e.target.value) || 600),
+                      ),
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
           <SettingsRow>
             <SettingsWithControl
               label="盲审自动避开主实现模型家族 (Vendor Family 异构防碰撞)"

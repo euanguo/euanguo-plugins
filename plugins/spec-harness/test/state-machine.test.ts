@@ -52,6 +52,8 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     autoApprovePlan: false,
     planStatus: "none",
     planSummary: null,
+    maxWaveConcurrency: 4,
+    effectiveConcurrency: 4,
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -83,6 +85,18 @@ function makeWave(seq: number, status: WaveRecord["status"] = "pending"): WaveRe
     status,
     threadId: null,
     checkpointId: null,
+    worktreePath: null,
+    branchName: null,
+    baseSha: null,
+    mergedSha: null,
+    mergeStatus: "none",
+    activeCandidateId: null,
+    activeProviderId: null,
+    activeModel: null,
+    attemptedCandidateIds: [],
+    lastActivityAt: null,
+    lastSideEffectHash: null,
+    stalledAt: null,
     fastGate: null,
     diffGuard: null,
     summary: null,
@@ -408,5 +422,28 @@ describe("state-machine", () => {
     const check = evaluateBudget(run, DEFAULT_BUDGET_CONFIG, run.startedAt + 1000);
     assert.equal(check.exceeded, true);
     assert.match(check.reason ?? "", /Token budget/i);
+    const d = evaluateTransition({
+      run: makeRun({ track: "strict", stage: "waves" }),
+      waves: [makeWave(1, "passed"), makeWave(2, "pending")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "all_waves_passed" },
+      now: 1_700_000_005_000,
+    });
+    assert.equal(d.nextStatus, "blocked");
+    assert.equal(d.nextStage, "waves");
+
+    const ok = evaluateTransition({
+      run: makeRun({ track: "strict", stage: "waves" }),
+      waves: [makeWave(1, "passed"), makeWave(2, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "all_waves_passed" },
+      now: 1_700_000_005_000,
+    });
+    assert.equal(ok.nextStatus, "running");
+    assert.equal(ok.nextStage, "holdout_gate");
   });
 });

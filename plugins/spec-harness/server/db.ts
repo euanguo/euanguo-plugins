@@ -31,6 +31,7 @@ import {
   type SettledDecisionSource,
   type TreeFingerprint,
   type WaveExecutionMode,
+  type WaveMergeStatus,
   type WaveRecord,
   type WaveStatus,
   globalSettingsSchema,
@@ -262,6 +263,22 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
      ON sh_review_votes(run_id, review_round DESC, slot_index ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_sh_review_votes_thread
      ON sh_review_votes(thread_id)`,
+  `ALTER TABLE sh_runs ADD COLUMN max_wave_concurrency INTEGER NOT NULL DEFAULT 4`,
+  `ALTER TABLE sh_runs ADD COLUMN effective_concurrency INTEGER NOT NULL DEFAULT 4`,
+  `ALTER TABLE sh_waves ADD COLUMN worktree_path TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN branch_name TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN base_sha TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN merged_sha TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN merge_status TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE sh_waves ADD COLUMN active_candidate_id TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN active_provider_id TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN active_model TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN attempted_candidates_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_waves ADD COLUMN last_activity_at INTEGER`,
+  `ALTER TABLE sh_waves ADD COLUMN last_side_effect_hash TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN stalled_at INTEGER`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_waves_thread
+     ON sh_waves(thread_id)`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -305,6 +322,8 @@ interface RawRunRow {
   auto_approve_plan?: number;
   plan_status?: PlanStatus;
   plan_summary?: string | null;
+  max_wave_concurrency?: number;
+  effective_concurrency?: number;
   preflight_json: string | null;
   holdout_gate_json: string | null;
   milestone_gate_json: string | null;
@@ -348,6 +367,8 @@ function mapRunRow(row: RawRunRow): RunRecord {
     autoApprovePlan: Boolean(row.auto_approve_plan),
     planStatus: row.plan_status ?? "none",
     planSummary: row.plan_summary ?? null,
+    maxWaveConcurrency: row.max_wave_concurrency ?? 4,
+    effectiveConcurrency: row.effective_concurrency ?? 4,
     preflight: safeParseJson<PreflightReport | null>(row.preflight_json, null),
     holdoutGate: safeParseJson<GateRunSummary | null>(row.holdout_gate_json, null),
     milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
@@ -376,6 +397,18 @@ interface RawWaveRow {
   status: WaveStatus;
   thread_id: string | null;
   checkpoint_id: string | null;
+  worktree_path?: string | null;
+  branch_name?: string | null;
+  base_sha?: string | null;
+  merged_sha?: string | null;
+  merge_status?: WaveMergeStatus;
+  active_candidate_id?: string | null;
+  active_provider_id?: string | null;
+  active_model?: string | null;
+  attempted_candidates_json?: string;
+  last_activity_at?: number | null;
+  last_side_effect_hash?: string | null;
+  stalled_at?: number | null;
   fast_gate_json: string | null;
   diff_guard_json: string | null;
   summary: string | null;
@@ -401,6 +434,18 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     status: row.status,
     threadId: row.thread_id,
     checkpointId: row.checkpoint_id,
+    worktreePath: row.worktree_path ?? null,
+    branchName: row.branch_name ?? null,
+    baseSha: row.base_sha ?? null,
+    mergedSha: row.merged_sha ?? null,
+    mergeStatus: row.merge_status ?? "none",
+    activeCandidateId: row.active_candidate_id ?? null,
+    activeProviderId: row.active_provider_id ?? null,
+    activeModel: row.active_model ?? null,
+    attemptedCandidateIds: safeParseJson<string[]>(row.attempted_candidates_json, []),
+    lastActivityAt: row.last_activity_at ?? null,
+    lastSideEffectHash: row.last_side_effect_hash ?? null,
+    stalledAt: row.stalled_at ?? null,
     fastGate: safeParseJson<GateRunSummary | null>(row.fast_gate_json, null),
     diffGuard: safeParseJson<AntiGoodhartReport | null>(row.diff_guard_json, null),
     summary: row.summary,
@@ -753,11 +798,12 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            review_round, premise_strikes, last_premise_hash, tokens_used,
            attempted_candidates_json, compacted_threads_json,
            auto_approve_plan, plan_status, plan_summary,
+           max_wave_concurrency, effective_concurrency,
            preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -791,6 +837,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.autoApprovePlan ? 1 : 0,
         run.planStatus ?? "none",
         run.planSummary ?? null,
+        run.maxWaveConcurrency ?? 4,
+        run.effectiveConcurrency ?? 4,
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -826,6 +874,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            auto_approve_plan = ?,
            plan_status = ?,
            plan_summary = ?,
+           max_wave_concurrency = ?,
+           effective_concurrency = ?,
            preflight_json = ?,
            holdout_gate_json = ?,
            milestone_gate_json = ?,
@@ -856,6 +906,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.autoApprovePlan ? 1 : 0,
         run.planStatus ?? "none",
         run.planSummary ?? null,
+        run.maxWaveConcurrency ?? 4,
+        run.effectiveConcurrency ?? 4,
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -904,7 +956,24 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            LIMIT 1`,
         )
         .get(threadId) as RawRunRow | undefined;
-      return parallelReview ? mapRunRow(parallelReview) : null;
+      if (parallelReview) return mapRunRow(parallelReview);
+      const parallelWave = db
+        .prepare(
+          `SELECT r.* FROM sh_runs r
+           INNER JOIN sh_waves w ON w.run_id = r.id
+           WHERE w.thread_id = ? AND w.status = 'running'
+             AND r.stage = 'waves' AND r.status = 'waiting_agent'
+           LIMIT 1`,
+        )
+        .get(threadId) as RawRunRow | undefined;
+      return parallelWave ? mapRunRow(parallelWave) : null;
+    },
+
+    findRunningWaveByThread(threadId: string): WaveRecord | null {
+      const row = db
+        .prepare("SELECT * FROM sh_waves WHERE thread_id = ? AND status = 'running' LIMIT 1")
+        .get(threadId) as RawWaveRow | undefined;
+      return row ? mapWaveRow(row) : null;
     },
 
     findRunByActiveThread(threadId: string): RunRecord | null {
@@ -1002,8 +1071,11 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            task_items_json, allowed_scope_json,
            exemplars_json, negative_cases_json, verify_commands_json,
            status, thread_id, checkpoint_id,
+           worktree_path, branch_name, base_sha, merged_sha, merge_status,
+           active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
+           last_activity_at, last_side_effect_hash, stalled_at,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
@@ -1019,6 +1091,18 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            status = excluded.status,
            thread_id = excluded.thread_id,
            checkpoint_id = excluded.checkpoint_id,
+           worktree_path = excluded.worktree_path,
+           branch_name = excluded.branch_name,
+           base_sha = excluded.base_sha,
+           merged_sha = excluded.merged_sha,
+           merge_status = excluded.merge_status,
+           active_candidate_id = excluded.active_candidate_id,
+           active_provider_id = excluded.active_provider_id,
+           active_model = excluded.active_model,
+           attempted_candidates_json = excluded.attempted_candidates_json,
+           last_activity_at = excluded.last_activity_at,
+           last_side_effect_hash = excluded.last_side_effect_hash,
+           stalled_at = excluded.stalled_at,
            fast_gate_json = excluded.fast_gate_json,
            diff_guard_json = excluded.diff_guard_json,
            summary = excluded.summary,
@@ -1040,6 +1124,18 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.status,
         wave.threadId,
         wave.checkpointId,
+        wave.worktreePath ?? null,
+        wave.branchName ?? null,
+        wave.baseSha ?? null,
+        wave.mergedSha ?? null,
+        wave.mergeStatus ?? "none",
+        wave.activeCandidateId ?? null,
+        wave.activeProviderId ?? null,
+        wave.activeModel ?? null,
+        JSON.stringify(wave.attemptedCandidateIds ?? []),
+        wave.lastActivityAt ?? null,
+        wave.lastSideEffectHash ?? null,
+        wave.stalledAt ?? null,
         wave.fastGate ? JSON.stringify(wave.fastGate) : null,
         wave.diffGuard ? JSON.stringify(wave.diffGuard) : null,
         wave.summary,

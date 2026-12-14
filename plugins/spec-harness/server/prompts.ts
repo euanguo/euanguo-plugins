@@ -235,6 +235,18 @@ export function buildWaveWorkerPrompt(params: {
     sections.push(`Depends On: ${wave.dependsOn.join(", ")} (already completed)`);
   }
 
+  if (wave.worktreePath) {
+    sections.push(
+      "",
+      "### Isolated Slice Worktree (Parallel Execution)",
+      `- Worktree Checkout: \`${wave.worktreePath}\``,
+      ...(wave.branchName ? [`- Slice Branch: \`${wave.branchName}\``] : []),
+      "- Edit ONLY files inside this isolated worktree within your declared Allowed File Scope.",
+      "- Do NOT touch the main integration checkout and NEVER run `git push`.",
+      "- When you call `spec_harness_submit_wave`, Host will commit your slice, reverse-merge the latest integration tip, merge into integration, and run Fast Gate + Anti-Goodhart Diff Guard sequentially. If a merge conflict occurs, Host will return the conflict file list to this thread so you can resolve it inside your worktree.",
+    );
+  }
+
   if (wave.taskItems.length > 0) {
     sections.push("", "### Assigned Tasks", ...wave.taskItems.map((t) => `- ${t}`));
   }
@@ -521,7 +533,9 @@ export function buildManagedThreadInstructions(params: {
   return [
     `[Spec Harness Managed Thread Context]`,
     `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage} | Status: ${run.status}`,
-    wave ? `- Active Wave: #${wave.seq} (${wave.waveKey || `w${wave.seq}`}: ${wave.title})` : null,
+    wave
+      ? `- Active Wave: #${wave.seq} (${wave.waveKey || `w${wave.seq}`}: ${wave.title})${wave.worktreePath ? ` [worktree: ${wave.worktreePath}]` : ""}`
+      : null,
     `- Open Blocking Findings (P0/P1): ${openBlockingCount} | Pending Amendments: ${pendingAmendmentsCount} | Pending Clarifications: ${pendingClarificationsCount}`,
     mountedSkillNames.length > 0
       ? `- Mounted Stage Skills: ${mountedSkillNames.join(", ")} (read their SKILL.md paths from the stage prompt before acting)`

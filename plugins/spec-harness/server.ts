@@ -82,6 +82,10 @@ export default function register(bb: BbPluginApi): void {
       typeof ctx.pluginMetadata.spawnNonce === "string"
         ? ctx.pluginMetadata.spawnNonce
         : null;
+    const metaWaveId =
+      typeof ctx.pluginMetadata.waveId === "string"
+        ? ctx.pluginMetadata.waveId
+        : null;
 
     const activeRun = store.findRunByCurrentActiveThread(ctx.thread.id);
     const metaRun =
@@ -104,7 +108,12 @@ export default function register(bb: BbPluginApi): void {
     }
 
     const waves = store.listWaves(run.id);
-    const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    const threadWave = store.findRunningWaveByThread(ctx.thread.id);
+    const metaWave =
+      !threadWave && metaRun && metaWaveId
+        ? (waves.find((w) => w.id === metaWaveId) ?? null)
+        : null;
+    const activeWave = threadWave ?? metaWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
     const openBlockingCount = listBlockingFindings(store.listFindings(run.id)).length;
     const pendingAmendmentsCount = store
       .listAmendments(run.id)
@@ -295,6 +304,15 @@ export default function register(bb: BbPluginApi): void {
     },
     async getRunWorkspacePreview(input) {
       return runtime.getRunWorkspacePreview(input.runId);
+    },
+    async probeWaveLiveness(input) {
+      return runtime.probeWaveLiveness(input.runId);
+    },
+    async cleanupWaveWorktree(input) {
+      return runtime.cleanupWaveWorktree(input);
+    },
+    async retryFailedWave(input) {
+      return runtime.retryFailedWave(input);
     },
   });
 

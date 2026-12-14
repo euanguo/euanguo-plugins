@@ -23,6 +23,14 @@ import {
 } from "../host/git-ops.ts";
 import { listOpenSpecChangesLocal } from "../host/openspec-bridge.ts";
 import {
+  cleanupSliceWorktree,
+  createSliceWorktree,
+  inspectSliceWorktree,
+  mergeSliceIntoIntegration,
+  prepareAndReverseMergeSlice,
+  rollbackIntegrationMerge,
+} from "../host/worktree-ops.ts";
+import {
   DEFAULT_ANTI_GOODHART_CONFIG,
   DEFAULT_GLOBAL_SETTINGS,
 } from "../lib/schemas.ts";
@@ -295,6 +303,151 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("manages isolated git worktree slices: create, side-effect liveness hash, reverse-merge, conflict abort, integration rollback, and safe cleanup", async () => {
+    const repo = initTempGitRepo();
+    const hostDataDir = mkdtempSync(path.join(os.tmpdir(), "sh-wt-host-"));
+    try {
+      // 1. Fail-Closed when integration checkout has dirty tracked changes
+      writeFileSync(path.join(repo, "app.txt"), "dirty-uncommitted\n", "utf8");
+      const refused = await createSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        runId: "run_wt_1",
+        waveKey: "w2",
+      });
+      assert.equal(refused.ok, false);
+      assert.match(refused.error ?? "", /uncommitted tracked edits/i);
+      execFileSync("git", ["checkout", "--", "app.txt"], { cwd: repo });
+
+      // 2. Create two parallel slice worktrees (w2 and w3)
+      const wt2 = await createSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        runId: "run_wt_1",
+        waveKey: "w2",
+      });
+      const wt3 = await createSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        runId: "run_wt_1",
+        waveKey: "w3",
+      });
+      assert.equal(wt2.ok, true);
+      assert.equal(wt3.ok, true);
+      assert.ok(wt2.worktreePath && wt3.worktreePath);
+
+      // 3. Liveness probe sideEffectHash detects edits inside worktree
+      const snapBefore = await inspectSliceWorktree({
+        worktreePath: wt2.worktreePath,
+        baseSha: wt2.baseSha,
+      });
+      assert.equal(snapBefore.exists, true);
+      writeFileSync(path.join(wt2.worktreePath, "api.txt"), "slice w2\n", "utf8");
+      const snapAfter = await inspectSliceWorktree({
+        worktreePath: wt2.worktreePath,
+        baseSha: wt2.baseSha,
+      });
+      assert.notEqual(snapAfter.sideEffectHash, snapBefore.sideEffectHash);
+      assert.equal(snapAfter.dirtyCount, 1);
+
+      // 4. Safe cleanup refuses unmerged/dirty worktree when force=false
+      const blockedCleanup = await cleanupSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        worktreePath: wt2.worktreePath,
+        branchName: wt2.branchName,
+        force: false,
+      });
+      assert.equal(blockedCleanup.removed, false);
+      assert.match(blockedCleanup.retainedReason ?? "", /uncommitted/i);
+
+      // 5. Prepare & merge w2 cleanly into integration -> safe cleanup succeeds!
+      const prep2 = await prepareAndReverseMergeSlice({
+        cwd: repo,
+        worktreePath: wt2.worktreePath,
+        commitMessage: "chore: slice w2",
+      });
+      assert.equal(prep2.ok, true);
+      assert.ok(prep2.sliceHeadSha);
+
+      const merge2 = await mergeSliceIntoIntegration({
+        cwd: repo,
+        sliceRef: prep2.sliceHeadSha,
+        waveKey: "w2",
+      });
+      assert.equal(merge2.ok, true);
+      assert.equal(readFileSync(path.join(repo, "api.txt"), "utf8"), "slice w2\n");
+
+      const cleaned2 = await cleanupSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        worktreePath: wt2.worktreePath,
+        branchName: wt2.branchName,
+        force: false,
+      });
+      assert.equal(cleaned2.removed, true);
+      assert.equal(existsSync(wt2.worktreePath), false);
+
+      // 6. w3 edits a disjoint file -> reverse-merges w2's integration commit cleanly -> merges -> rollback restores integration while preserving w3 worktree!
+      writeFileSync(path.join(wt3.worktreePath, "ui.txt"), "slice w3\n", "utf8");
+      const prep3 = await prepareAndReverseMergeSlice({
+        cwd: repo,
+        worktreePath: wt3.worktreePath,
+        commitMessage: "chore: slice w3",
+      });
+      assert.equal(prep3.ok, true);
+      assert.equal(prep3.reverseMerged, true);
+      assert.ok(prep3.sliceHeadSha);
+
+      const merge3 = await mergeSliceIntoIntegration({
+        cwd: repo,
+        sliceRef: prep3.sliceHeadSha,
+        waveKey: "w3",
+      });
+      assert.equal(merge3.ok, true);
+      assert.ok(merge3.beforeSha);
+      assert.equal(existsSync(path.join(repo, "ui.txt")), true);
+
+      // Simulate failed per-merge Fast Gate -> roll back integration merge
+      const rb = await rollbackIntegrationMerge({
+        cwd: repo,
+        beforeSha: merge3.beforeSha,
+      });
+      assert.equal(rb.ok, true);
+      assert.equal(existsSync(path.join(repo, "ui.txt")), false);
+      // w3 worktree stays intact on disk for inspection / retry!
+      assert.equal(existsSync(path.join(wt3.worktreePath, "ui.txt")), true);
+
+      // 7. Conflict detection: edit app.txt differently in integration vs w3 -> reverse-merge aborts cleanly with conflictFiles
+      writeFileSync(path.join(repo, "app.txt"), "integration-change\n", "utf8");
+      execFileSync("git", ["add", "app.txt"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "integration edit app.txt"], { cwd: repo });
+      writeFileSync(path.join(wt3.worktreePath, "app.txt"), "slice-w3-conflict\n", "utf8");
+      const conflictPrep = await prepareAndReverseMergeSlice({
+        cwd: repo,
+        worktreePath: wt3.worktreePath,
+        commitMessage: "chore: slice w3 conflict edit",
+      });
+      assert.equal(conflictPrep.ok, false);
+      assert.equal(conflictPrep.hasConflicts, true);
+      assert.ok(conflictPrep.conflictFiles.includes("app.txt"));
+
+      // Force cleanup removes unmerged worktree cleanly
+      const forced = await cleanupSliceWorktree({
+        hostDataDir,
+        cwd: repo,
+        worktreePath: wt3.worktreePath,
+        branchName: wt3.branchName,
+        force: true,
+      });
+      assert.equal(forced.removed, true);
+      assert.equal(existsSync(wt3.worktreePath), false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(hostDataDir, { recursive: true, force: true });
     }
   });
 });

@@ -47,6 +47,8 @@ function makeRun(): RunRecord {
     autoApprovePlan: false,
     planStatus: "none",
     planSummary: null,
+    maxWaveConcurrency: 4,
+    effectiveConcurrency: 4,
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,

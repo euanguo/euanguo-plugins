@@ -72,6 +72,7 @@ import {
   type GateRunSummary,
   type HoldoutSlot,
   TRACK_STAGES,
+  type WaveRecord,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
@@ -84,6 +85,7 @@ import {
   SeverityBadge,
   TrackBadge,
   WAVE_EXECUTION_MODE_LABELS,
+  WaveMergeStatusBadge,
   formatDurationMs,
   formatRelativeTime,
   formatTokens,
@@ -244,6 +246,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         readonly gate: GateCommand;
       }
     | { readonly type: "delete-holdout"; readonly slot: HoldoutSlot }
+    | {
+        readonly type: "cleanup-worktree";
+        readonly wave: WaveRecord;
+        readonly force: boolean;
+      }
     | null
   >(null);
 
@@ -438,6 +445,26 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           holdoutId: slot.id,
         }),
       );
+      setConfirmAction(null);
+      return;
+    }
+    if (confirmAction.type === "cleanup-worktree" && run) {
+      const { wave, force } = confirmAction;
+      await runAction(`cleanup-wt-${wave.id}`, async () => {
+        const res = await rpc.call("cleanupWaveWorktree", {
+          runId: run.id,
+          waveId: wave.id,
+          force,
+        });
+        if (res.removed) {
+          setActionNotice(`已清理波次 ${wave.waveKey || `w${wave.seq}`} 的隔离 Worktree。`);
+        } else {
+          setActionError(
+            res.retainedReason ??
+              "Worktree 因包含未提交/未合并变更而被安全保留。",
+          );
+        }
+      });
       setConfirmAction(null);
     }
   };
@@ -709,7 +736,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                 )
                               }
                             >
-                              暂停
+                              安全暂停
                             </Button>
                           </>
                         ) : null}
@@ -730,6 +757,28 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             align="end"
                             data-bb-plugin="spec-harness"
                           >
+                            {run.stage === "waves" &&
+                            run.status === "waiting_agent" ? (
+                              <DropdownMenuItem
+                                disabled={busy !== null}
+                                onSelect={() =>
+                                  void runAction("probe-liveness", async () => {
+                                    const res = await rpc.call(
+                                      "probeWaveLiveness",
+                                      { runId: run.id },
+                                    );
+                                    setActionNotice(
+                                      res.stalledWaveIds.length > 0
+                                        ? `探活完成：检查 ${res.checked} 个波次，发现 ${res.stalledWaveIds.length} 个疑似停滞。`
+                                        : `探活完成：${res.checked} 个运行中波次状态正常。`,
+                                    );
+                                  })
+                                }
+                              >
+                                <Icon name="Activity" className="mr-2 size-4" />
+                                执行波次副作用探活
+                              </DropdownMenuItem>
+                            ) : null}
                             {run.status !== "completed" && isAgentStage ? (
                               <DropdownMenuItem
                                 disabled={busy !== null}
@@ -1093,8 +1142,47 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                     {/* Waves */}
                     <div className="space-y-2">
-                      <div className="text-sm font-semibold text-foreground">
-                        Wave DAG 波次规划 ({detail.waves.length})
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="text-sm font-semibold text-foreground">
+                            Wave DAG 波次规划 ({detail.waves.length})
+                          </div>
+                          {run.effectiveConcurrency < run.maxWaveConcurrency ? (
+                            <Pill
+                              variant="secondary"
+                              size="sm"
+                              className="sh-badge-warning sh-tabular"
+                            >
+                              429 并发退避: {run.effectiveConcurrency} /{" "}
+                              {run.maxWaveConcurrency}
+                            </Pill>
+                          ) : null}
+                        </div>
+                        {run.stage === "waves" &&
+                        run.status === "waiting_agent" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void runAction("probe-liveness", async () => {
+                                const res = await rpc.call(
+                                  "probeWaveLiveness",
+                                  { runId: run.id },
+                                );
+                                setActionNotice(
+                                  res.stalledWaveIds.length > 0
+                                    ? `探活完成：检查 ${res.checked} 个波次，发现 ${res.stalledWaveIds.length} 个疑似停滞。`
+                                    : `探活完成：${res.checked} 个运行中波次状态正常。`,
+                                );
+                              })
+                            }
+                          >
+                            <Icon name="Activity" />
+                            {busy === "probe-liveness" ? "探活中..." : "探活检查"}
+                          </Button>
+                        ) : null}
                       </div>
                       {detail.waves.map((w) => (
                         <Card key={w.id}>
@@ -1125,6 +1213,25 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     ? ` ×${w.maxConcurrency}`
                                     : ""}
                                 </Pill>
+                                <WaveMergeStatusBadge status={w.mergeStatus} />
+                                {w.stalledAt ? (
+                                  <Pill
+                                    variant="secondary"
+                                    size="sm"
+                                    className="sh-badge-warning"
+                                  >
+                                    疑似停滞
+                                  </Pill>
+                                ) : null}
+                                {w.activeModel ? (
+                                  <Pill
+                                    variant="outline"
+                                    size="sm"
+                                    className="max-w-[200px] truncate font-mono"
+                                  >
+                                    {w.activeProviderId}/{w.activeModel}
+                                  </Pill>
+                                ) : null}
                                 {w.dependsOn.length > 0 ? (
                                   <Pill variant="outline" size="sm" className="font-mono">
                                     依赖: {w.dependsOn.join(", ")}
@@ -1151,6 +1258,88 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             {w.allowedScope.length > 0 ? (
                               <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
                                 Scope: {w.allowedScope.join(", ")}
+                              </div>
+                            ) : null}
+                            {w.worktreePath || w.branchName || w.mergedSha ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
+                                <div className="min-w-0 space-y-0.5 font-mono text-muted-foreground">
+                                  {w.branchName ? (
+                                    <div className="sh-wrap-safe">
+                                      分支: {w.branchName}
+                                      {w.mergedSha
+                                        ? ` · 已合并 ${w.mergedSha.slice(0, 8)}`
+                                        : ""}
+                                    </div>
+                                  ) : null}
+                                  {w.worktreePath ? (
+                                    <div className="sh-wrap-safe">
+                                      Worktree: {w.worktreePath}
+                                    </div>
+                                  ) : null}
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                  {w.status === "failed" ||
+                                  w.status === "rolled_back" ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={busy !== null}
+                                      onClick={() =>
+                                        void runAction(`retry-wave-${w.id}`, () =>
+                                          rpc.call("retryFailedWave", {
+                                            runId: run.id,
+                                            waveId: w.id,
+                                          }),
+                                        )
+                                      }
+                                    >
+                                      <Icon name="RotateCcw" />
+                                      {busy === `retry-wave-${w.id}`
+                                        ? "重试中..."
+                                        : "重试此波次"}
+                                    </Button>
+                                  ) : null}
+                                  {w.worktreePath && w.status !== "running" ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busy !== null}
+                                      onClick={() =>
+                                        setConfirmAction({
+                                          type: "cleanup-worktree",
+                                          wave: w,
+                                          force: w.status !== "passed",
+                                        })
+                                      }
+                                    >
+                                      <Icon name="Trash2" />
+                                      清理 Worktree
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+                            ) : w.status === "failed" ||
+                              w.status === "rolled_back" ? (
+                              <div className="flex justify-end">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={busy !== null}
+                                  onClick={() =>
+                                    void runAction(`retry-wave-${w.id}`, () =>
+                                      rpc.call("retryFailedWave", {
+                                        runId: run.id,
+                                        waveId: w.id,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <Icon name="RotateCcw" />
+                                  {busy === `retry-wave-${w.id}`
+                                    ? "重试中..."
+                                    : "重试此波次"}
+                                </Button>
                               </div>
                             ) : null}
                             {w.summary ? (
@@ -1940,7 +2129,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   ? "删除交付 Run 记录"
                   : confirmAction?.type === "delete-gate"
                     ? "删除 Host 检查命令"
-                    : "删除外置 Holdout 槽"
+                    : confirmAction?.type === "cleanup-worktree"
+                      ? "清理隔离切片 Worktree"
+                      : "删除外置 Holdout 槽"
             }
             description={
               confirmAction?.type === "rollback"
@@ -1949,16 +2140,24 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？目标代码仓库和 BB 对话线程不会被删除。`
                   : confirmAction?.type === "delete-gate"
                     ? `确认删除检查命令“${confirmAction.gate.name}”？`
-                    : confirmAction?.type === "delete-holdout"
-                      ? `确认永久删除外置 Holdout 场景槽“${confirmAction.slot.name}”？`
-                      : ""
+                    : confirmAction?.type === "cleanup-worktree"
+                      ? confirmAction.force
+                        ? `波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 尚未合并通过。强制清理将删除其隔离 Worktree (${confirmAction.wave.worktreePath ?? ""}) 及其未合并修改，不可恢复。确认继续？`
+                        : `确认移除已合并波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 的隔离 Worktree？`
+                      : confirmAction?.type === "delete-holdout"
+                        ? `确认永久删除外置 Holdout 场景槽“${confirmAction.slot.name}”？`
+                        : ""
             }
             confirmLabel={
               busy !== null
                 ? "执行中..."
                 : confirmAction?.type === "rollback"
                   ? "确认回滚"
-                  : "确认删除"
+                  : confirmAction?.type === "cleanup-worktree"
+                    ? confirmAction.force
+                      ? "确认强制清理"
+                      : "确认清理"
+                    : "确认删除"
             }
             pending={busy !== null}
             onCancel={() => setConfirmAction(null)}
