@@ -24,6 +24,7 @@ interface RecordedCalls {
   mockThreadStatus: "idle" | "active" | "error";
   spawnNonceVerifiedInsideSpawn: boolean;
   nextFastGatePassed: boolean;
+  nextRollbackCheckpointOk: boolean;
   sideEffectHashByWorktree: Record<string, string>;
 }
 
@@ -53,6 +54,7 @@ function createMockEnv(options?: {
     mockThreadStatus: "idle",
     spawnNonceVerifiedInsideSpawn: false,
     nextFastGatePassed: true,
+    nextRollbackCheckpointOk: true,
     sideEffectHashByWorktree: {},
   };
 
@@ -198,9 +200,16 @@ function createMockEnv(options?: {
               };
             }
             if (method === "rollbackCheckpoint") {
+              if (!calls.nextRollbackCheckpointOk) {
+                return {
+                  ok: false,
+                  restoredHeadSha: null,
+                  error: "stash apply conflict",
+                };
+              }
               return {
                 ok: true,
-                restoredSha: String(input.headSha ?? "abc1234"),
+                restoredHeadSha: String(input.headSha ?? "abc1234"),
                 error: null,
               };
             }
@@ -1531,10 +1540,27 @@ describe("runtime regression suite", () => {
       await runtime.advanceRun(run.id, true);
       assert.equal(calls.spawns.length, 2);
 
-      // F2: rollbackWave stops BOTH running slice threads AND detaches/cleans their worktrees!
+      // N1: If rollbackCheckpoint fails AFTER stopping active threads, run MUST transition to
+      // "blocked" (never deadlocked in waiting_agent with stopped threads) and emit failure event!
+      calls.nextRollbackCheckpointOk = false;
+      await assert.rejects(
+        () => runtime.rollbackWave({ runId: run.id, checkpointId: "cp_rb_1" }),
+        /Git rollback failed: stash apply conflict/i,
+      );
+      const afterFailedRollback = await runtime.getRunDetail(run.id);
+      assert.equal(afterFailedRollback.run.status, "blocked");
+      assert.equal(afterFailedRollback.run.activeThreadId, null);
+      assert.match(afterFailedRollback.run.blockedReason ?? "", /stash apply conflict/i);
+      assert.ok(afterFailedRollback.waves.every((w) => w.status === "pending" && w.threadId === null));
+      assert.ok(afterFailedRollback.events.some((e) => e.kind === "checkpoint.rollback_failed"));
+
+      // Resume waves, then verify F2: successful rollbackWave stops running threads & detaches/cleans worktrees!
+      calls.nextRollbackCheckpointOk = true;
+      await runtime.resumeRun(run.id);
+      const stopsBeforeRollback = calls.stops.length;
       const rolled = await runtime.rollbackWave({ runId: run.id, checkpointId: "cp_rb_1" });
       assert.equal(rolled.run.status, "paused");
-      assert.equal(calls.stops.length, 2);
+      assert.equal(calls.stops.length - stopsBeforeRollback, 2);
       assert.ok(rolled.waves.every((w) => w.worktreePath === null && w.branchName === null));
       assert.equal(
         calls.hostCalls.filter((c) => c.method === "cleanupSliceWorktree").length,

@@ -4629,21 +4629,76 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
       }
 
-      // Stop all in-flight threads FIRST so no agent keeps writing into integration or slice worktrees.
+      // Pause run in SQLite FIRST and stop all in-flight threads so no agent keeps writing into
+      // integration or slice worktrees. If Git rollback subsequently fails, the run stays cleanly
+      // recoverable in "blocked" state instead of deadlocking in "waiting_agent" with stopped threads.
+      const preTs = Date.now();
+      store.updateRun({
+        ...run,
+        status: "paused",
+        blockedReason: `Stopping active threads to roll back to checkpoint ${cp.id}...`,
+        updatedAt: preTs,
+      });
       const stopped = await stopActiveRunThreadsLocked(run);
 
-      const res = await hostClient.call(
-        "rollbackCheckpoint",
-        {
-          cwd: run.environmentPath,
-          headSha: cp.headSha,
-          stashTreeSha: cp.stashTreeSha,
-          preserveUntrackedFiles: cp.untrackedFiles ?? [],
-        },
-        { hostId: run.hostId, timeoutMs: 60_000 },
-      );
+      const markRollbackFailed = (errMsg: string): never => {
+        const failTs = Date.now();
+        for (const w of store.listWaves(run.id)) {
+          if (w.status === "running") {
+            store.upsertWave({
+              ...w,
+              status: "pending",
+              threadId: null,
+              stalledAt: null,
+              updatedAt: failTs,
+            });
+          }
+        }
+        const reason = `Git rollback to checkpoint ${cp.id} failed after stopping ${stopped.stoppedCount}/${stopped.attemptedThreads.length} thread(s): ${errMsg}. Inspect workspace before retrying rollback or resuming.`;
+        store.updateRun({
+          ...run,
+          status: "blocked",
+          activeThreadId: null,
+          blockedReason: reason,
+          updatedAt: failTs,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "checkpoint.rollback_failed",
+          stage: run.stage,
+          message: reason,
+          payload: {
+            checkpointId: cp.id,
+            stoppedThreads: stopped.attemptedThreads,
+            error: errMsg,
+          },
+        });
+        publishRunUpdate(run.id, "checkpoint.rollback_failed");
+        throw new Error(`Git rollback failed: ${errMsg}`);
+      };
+
+      let res: {
+        readonly ok: boolean;
+        readonly restoredHeadSha: string | null;
+        readonly error: string | null;
+      };
+      try {
+        res = await hostClient.call(
+          "rollbackCheckpoint",
+          {
+            cwd: run.environmentPath,
+            headSha: cp.headSha,
+            stashTreeSha: cp.stashTreeSha,
+            preserveUntrackedFiles: cp.untrackedFiles ?? [],
+          },
+          { hostId: run.hostId, timeoutMs: 60_000 },
+        );
+      } catch (err) {
+        markRollbackFailed(err instanceof Error ? err.message : String(err));
+        return;
+      }
       if (!res.ok) {
-        throw new Error(`Git rollback failed: ${res.error ?? "unknown error"}`);
+        markRollbackFailed(res.error ?? "unknown error");
       }
 
       const now = Date.now();
