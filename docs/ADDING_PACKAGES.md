@@ -51,7 +51,8 @@ Every package checked into `plugins/*` or `harnesses/*/*` must satisfy `node scr
    - For BB plugins: `PLUGIN_OVERVIEW.md` and `bb.branding.icon` SVG asset.
    - Add the new package to root [`README.md`](../README.md) (catalog table + install snippet).
 3. **BB Shared UI (`@bb-ui/*`)** (for BB plugins with UI):
-   - Declare required primitives in `bb-ui.json`, then run `npm run sync:bb-ui`.
+   - **Base-component-first rule**: Always inspect [`packages/bb-ui/src/components/ui/`](../packages/bb-ui/src/components/ui/) first and subscribe to every applicable BB primitive in `bb-ui.json` (controls, `dialog` / `confirm-delete-dialog`, `settings-section` rows, `empty-state`, `skeleton`, `pill` / `badge`, `tabs`, `tooltip`, `dropdown-menu`, `collapsible`, `overflow-fade`, etc.), then run `npm run sync:bb-ui`.
+   - **No parallel controls or size overrides**: Do not hand-write custom buttons, inputs, selects, modals/drawers, or settings rows, and do not override `@bb-ui/*` native heights, typography, or touch targets with custom CSS or ad-hoc `h-*` / `text-xs` classes — use native `size`/`variant` props and `@bb-ui/coarse-pointer-sizing` helpers instead.
    - Never hand-edit mirrored files under `bb-ui/`.
 4. **No inner `.github/`**:
    - Do not create `.github/` inside a package directory; root [`.github/workflows/packages-ci.yml`](../.github/workflows/packages-ci.yml) automatically picks up your package.

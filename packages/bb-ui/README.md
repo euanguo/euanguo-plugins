@@ -41,3 +41,9 @@ Add `<plugin>/bb-ui.json`:
 ```
 
 Then run `node scripts/sync-bb-ui.mjs --sync-plugins`. Do not hand-edit mirrored files under `packages/bb-ui/src/` or `plugins/<name>/bb-ui/`; put plugin-specific composition (such as `overlayCoordinator` wiring or custom card layout) in a thin wrapper outside `bb-ui/`.
+
+## Usage Rules (Mandatory for BB Plugins)
+
+1. **Exhaust `@bb-ui/*` primitives first**: Check `packages/bb-ui/src/components/ui/` before writing any UI element. Reuse BB's native controls, `Dialog` (with automatic compact `ResponsiveDrawerShell`), `ConfirmDeleteDialog`, `SettingsSection` / `SettingsRowList` / `SettingsWithControl` / `SettingsListItem`, `EmptyStatePanel`, `Skeleton`, `Pill`, `Badge`, `Tabs`, `Tooltip`, `DropdownMenu`, `Collapsible`, and `OverflowFade` instead of building a parallel set of components or raw `<button>`/`<input>`/`<select>`/`<textarea>` tags.
+2. **Preserve native sizing, typography, and coarse-pointer scales**: Rely on each primitive's built-in `size`/`variant` props and `@bb-ui/coarse-pointer-sizing` helpers. Do not override component heights (`h-*`), dialog title/description typography, or mobile touch targets with custom CSS rules (such as `min-height: 44px`) that diverge from BB's native chrome and skins.
+3. **Scope portals for skin compatibility**: Keep `data-bb-plugin="<plugin-id>"` on plugin roots and portaled overlay contents (`DialogContent`, `SelectContent`, `DropdownMenuContent`) without stripping BB's native Radix/drawer attributes.
