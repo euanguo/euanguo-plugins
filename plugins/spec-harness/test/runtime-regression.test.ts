@@ -7,7 +7,11 @@ import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
 } from "../server/db.ts";
-import { buildSpecReviewPrompt } from "../server/prompts.ts";
+import {
+  buildDiffReviewPrompt,
+  buildSpecReviewPrompt,
+  buildWaveWorkerPrompt,
+} from "../server/prompts.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
 
 interface RecordedCalls {
@@ -112,6 +116,22 @@ function createMockEnv(options?: {
           return [{ id: "host_local", lifecycle: { phase: "active" } }];
         },
       },
+      skills: {
+        async list() {
+          return {
+            skills: [
+              {
+                id: "sk_ce_review",
+                name: "ce-code-review",
+                description: "Compound Engineering Code Review",
+                filePath: "/home/u/.skills/ce-code-review/SKILL.md",
+                scope: "bb-user",
+                pluginId: null,
+              },
+            ],
+          };
+        },
+      },
       providers: {
         async list() {
           return [
@@ -126,6 +146,12 @@ function createMockEnv(options?: {
               displayName: "Codex",
               available: true,
               capabilities: { permissionModes: ["accept-edits", "auto", "full"] },
+            },
+            {
+              id: "antigravity-pro",
+              displayName: "Antigravity Pro",
+              available: true,
+              capabilities: { permissionModes: ["auto", "full"] },
             },
           ];
         },
@@ -216,6 +242,9 @@ function seedActiveRun(
     tokensUsed: 0,
     attemptedCandidateIds: [],
     compactedThreadIds: [],
+    autoApprovePlan: false,
+    planStatus: "none",
+    planSummary: null,
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -491,26 +520,29 @@ describe("runtime regression suite", () => {
       );
 
       // P1-5: buildSpecReviewPrompt includes open finding IDs and closure instructions
-      const prompt = buildSpecReviewPrompt(run, [
-        {
-          id: "fnd_spec_1",
-          runId: run.id,
-          chainKey: "spec:proposal:1",
-          severity: "P1",
-          maxSeverity: "P1",
-          dimension: "spec",
-          file: "openspec/changes/add-cache/proposal.md",
-          line: 12,
-          title: "Missing eviction bound",
-          detail: "Max cache size unspecified",
-          fix: "Add maxEntries requirement",
-          status: "open",
-          closureProof: null,
-          reviewRound: 1,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-      ]);
+      const prompt = buildSpecReviewPrompt({
+        run,
+        findings: [
+          {
+            id: "fnd_spec_1",
+            runId: run.id,
+            chainKey: "spec:proposal:1",
+            severity: "P1",
+            maxSeverity: "P1",
+            dimension: "spec",
+            file: "openspec/changes/add-cache/proposal.md",
+            line: 12,
+            title: "Missing eviction bound",
+            detail: "Max cache size unspecified",
+            fix: "Add maxEntries requirement",
+            status: "open",
+            closureProof: null,
+            reviewRound: 1,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        ],
+      });
       assert.match(prompt, /fnd_spec_1/);
       assert.match(prompt, /closures/);
     } finally {
@@ -601,6 +633,7 @@ describe("runtime regression suite", () => {
         milestoneGates: [],
         antiGoodhartOverride: null,
         cascadeOverrides: {},
+        stageSkillsOverrides: {},
         updatedAt: Date.now(),
       });
       await runtime.copyModelCascade({
@@ -651,6 +684,218 @@ describe("runtime regression suite", () => {
       assert.equal(removed, true);
       assert.equal(store.getRun("run_reg_1"), null);
       assert.equal(store.listRunThreads("run_reg_1").length, 0);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("M1: enforces Clarification Gate -> Settled Decisions (with blind-review provenance isolation) and Plan DAG approval gate", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          plan: [{ id: "p1", providerId: "codex", model: "gpt-5.4", enabled: true }],
+        },
+      });
+      const run = seedActiveRun(store, {
+        track: "standard",
+        stage: "plan",
+        status: "waiting_agent",
+        activeThreadId: "thr_planner_1",
+        activeModelStage: "plan",
+        autoApprovePlan: false,
+      });
+
+      // 1. Planner raises a material ambiguity -> pauses in waiting_approval
+      const clr = await runtime.askClarification({
+        runId: run.id,
+        callerThreadId: "thr_planner_1",
+        question: "Should retry backoff cap at 30s or 60s?",
+        context: "Spec mentions exponential backoff without max cap.",
+        options: [
+          { label: "Cap at 30s", description: "Matches gateway timeout", recommended: true },
+          { label: "Cap at 60s", description: "Allows longer recovery", recommended: false },
+        ],
+      });
+      assert.equal(store.getRun(run.id)?.status, "waiting_approval");
+
+      // 2. Operator picks recommended option -> locks Settled Decision and wakes idle planner thread
+      calls.mockThreadStatus = "idle";
+      const answered = await runtime.answerClarification({
+        runId: run.id,
+        clarificationId: clr.id,
+        answer: "Cap at 30s",
+      });
+      assert.equal(answered.run.status, "waiting_agent");
+      assert.equal(answered.settledDecisions.length, 1);
+      assert.equal(answered.settledDecisions[0]?.decisionClass, "user-approved");
+      assert.equal(calls.sends.length, 1);
+      assert.equal(calls.sends[0]?.threadId, "thr_planner_1");
+
+      // Verify CE blind-review isolation: worker sees [user-approved], blind reviewer sees neutral spec only
+      const workerPrompt = buildWaveWorkerPrompt({
+        run: answered.run,
+        wave: {
+          id: "wave_1",
+          runId: run.id,
+          seq: 1,
+          waveKey: "w1",
+          title: "Retry helper",
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          taskItems: ["Implement backoff"],
+          allowedScope: ["src/retry.ts"],
+          exemplars: [],
+          negativeCases: [],
+          verifyCommands: [],
+          status: "pending",
+          threadId: null,
+          checkpointId: null,
+          fastGate: null,
+          diffGuard: null,
+          summary: null,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        settledDecisions: answered.settledDecisions,
+      });
+      assert.match(workerPrompt, /user-approved/);
+      const blindPrompt = buildDiffReviewPrompt({
+        run: answered.run,
+        findings: [],
+        settledDecisions: answered.settledDecisions,
+        diffStat: "src/retry.ts | 5 +++++",
+        unifiedDiff: "+const MAX_MS = 30000;",
+        diffTruncated: false,
+      });
+      assert.match(blindPrompt, /Cap at 30s/);
+      assert.doesNotMatch(blindPrompt, /user-approved|user-directed/);
+
+      // 3. Planner submits DAG -> pauses for operator DAG approval (autoApprovePlan=false)
+      const drafted = await runtime.submitPlan({
+        runId: run.id,
+        callerThreadId: "thr_planner_1",
+        plan: {
+          summary: "Serial schema foundation then 2 disjoint slices",
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Shared types",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["Define types"],
+              allowedScope: ["src/types/**"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: [],
+            },
+            {
+              waveKey: "w2",
+              title: "Retry engine",
+              dependsOn: ["w1"],
+              executionMode: "parallel_slices",
+              maxConcurrency: 2,
+              taskItems: ["Add retry"],
+              allowedScope: ["src/retry/**"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: [],
+            },
+          ],
+        },
+      });
+      assert.equal(drafted.run.stage, "plan");
+      assert.equal(drafted.run.status, "waiting_approval");
+      assert.equal(drafted.run.planStatus, "draft");
+      assert.equal(drafted.waves.length, 2);
+
+      // 4. Operator approves DAG -> transitions to waves and dispatches worker
+      const approved = await runtime.approvePlan({ runId: run.id, note: "DAG looks clean" });
+      assert.equal(approved.run.stage, "waves");
+      assert.equal(approved.run.status, "waiting_agent");
+      assert.equal(approved.run.planStatus, "approved");
+      assert.equal(calls.spawns.length, 1);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("M1: dispatches parallel heterogeneous blind review panel, injects stage skills, and waits for all reviewers", async () => {
+    const { db, store, runtime, calls } = createMockEnv();
+    try {
+      store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          heterogeneousReview: true,
+          parallelReviewers: 2,
+        },
+        stageSkills: {
+          ...DEFAULT_GLOBAL_SETTINGS.stageSkills,
+          diff_review: ["ce-code-review"],
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [
+            { id: "r_same", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "r_openai", providerId: "codex", model: "gpt-5.4", enabled: true },
+            { id: "r_google", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true },
+          ],
+        },
+      });
+
+      const run = seedActiveRun(store, {
+        track: "strict",
+        stage: "review",
+        status: "running",
+        activeThreadId: null,
+        lastWorkerProviderId: "pi",
+        lastWorkerModel: "deepseek-v4",
+      });
+
+      const dispatched = await runtime.advanceRun(run.id, true);
+      assert.equal(dispatched.run.status, "waiting_agent");
+      assert.equal(dispatched.reviewVotes.length, 2);
+      assert.equal(calls.spawns.length, 2);
+      // Both reviewers avoid worker's deepseek family and use distinct families (openai + google)
+      assert.deepEqual(
+        dispatched.reviewVotes.map((v) => v.vendorFamily),
+        ["openai", "google"],
+      );
+      // Mounted stage skill path injected into prompt
+      assert.match(
+        String(calls.spawns[0]?.prompt ?? ""),
+        /\/home\/u\/\.skills\/ce-code-review\/SKILL\.md/,
+      );
+
+      const vote0 = dispatched.reviewVotes[0];
+      const vote1 = dispatched.reviewVotes[1];
+      assert.ok(vote0 && vote1);
+
+      // Reviewer #1 submits PASS -> still waiting for Reviewer #2!
+      const afterFirst = await runtime.submitReview({
+        runId: run.id,
+        callerThreadId: vote0.threadId,
+        verdict: { verdict: "pass", summary: "Spec & edge checks clean", findings: [], closures: [] },
+      });
+      assert.equal(afterFirst.run.stage, "review");
+      assert.equal(afterFirst.run.status, "waiting_agent");
+
+      // Reviewer #2 submits PASS -> panel finalizes and advances to simplify (strict track)
+      const afterSecond = await runtime.submitReview({
+        runId: run.id,
+        callerThreadId: vote1.threadId,
+        verdict: { verdict: "pass", summary: "Security & callers clean", findings: [], closures: [] },
+      });
+      assert.equal(afterSecond.run.stage, "simplify");
     } finally {
       runtime.dispose();
       db.close();

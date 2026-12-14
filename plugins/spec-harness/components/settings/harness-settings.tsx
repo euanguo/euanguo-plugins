@@ -31,6 +31,7 @@ import {
 } from "../../lib/schemas.ts";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
+import { StageSkillsEditor } from "../shared/stage-skills-editor.tsx";
 import { TRACK_LABELS } from "../shared/status-badges.tsx";
 
 const RULE_LABELS: Record<AntiGoodhartRuleId, string> = {
@@ -177,6 +178,25 @@ export function HarnessSettingsSection() {
         />
       </SettingsSection>
 
+      {/* Section 1b: Optional Per-Stage Skills Slot */}
+      <SettingsSection
+        title="每阶段可选 Skill 挂载槽 (Stage Skills)"
+        description="默认留空，使用插件内置精简方法论开箱即用；按需挂载本机任意 Skill（如 ce-code-review / ce-simplify-code / oil-frontend），派发阶段线程时自动注入 SKILL.md。"
+      >
+        <StageSkillsEditor
+          value={draft.stageSkills}
+          onChangeStageSkills={(st, skills) =>
+            patchDraft({
+              ...draft,
+              stageSkills: {
+                ...draft.stageSkills,
+                [st]: skills,
+              },
+            })
+          }
+        />
+      </SettingsSection>
+
       {/* Section 2: Delivery Track & Automation */}
       <SettingsSection
         title="默认交付轨与自动化行为"
@@ -249,6 +269,20 @@ export function HarnessSettingsSection() {
               />
             </SettingsWithControl>
           </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="Plan 拆波完成后默认自动放行"
+              description="默认关闭：Plan 生成无环 Wave DAG 后暂停，等你审阅依赖与范围后再启动波次实现（也可在新建 Run 时单次勾选）"
+            >
+              <Switch
+                checked={draft.autoApprovePlan}
+                onCheckedChange={(checked) =>
+                  patchDraft({ ...draft, autoApprovePlan: checked })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
         </SettingsRowList>
       </SettingsSection>
 
@@ -260,8 +294,8 @@ export function HarnessSettingsSection() {
         <SettingsRowList>
           <SettingsRow>
             <SettingsWithControl
-              label="盲审自动避开主实现模型 (异构防碰撞)"
-              description="当审查阶段首选模型与最后活跃的 Worker 模型相同时，自动选用下一个健康异构模型"
+              label="盲审自动避开主实现模型家族 (Vendor Family 异构防碰撞)"
+              description="不仅避开相同模型 ID，还按模型家族（Anthropic / OpenAI / Google / DeepSeek 等）优先挑选真正异构审查者"
             >
               <Switch
                 checked={draft.failover.heterogeneousReview}
@@ -272,6 +306,35 @@ export function HarnessSettingsSection() {
                   })
                 }
               />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="并行异构盲审模型数 (Standard / Strict)"
+              description="同时派发多位不同家族/正交视角的盲审模型并发审查，按全票通过与 GAP != PASS 严格聚合（Lite 轨固定 1 位；健康候选不足时自动降级）"
+            >
+              <Select
+                value={String(draft.failover.parallelReviewers ?? 2)}
+                onValueChange={(v) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      parallelReviewers: Math.max(1, Math.min(3, Number(v) || 1)),
+                    },
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  <SelectItem value="1">1 位（单盲审）</SelectItem>
+                  <SelectItem value="2">2 位（双视角并行，推荐）</SelectItem>
+                  <SelectItem value="3">3 位（全视角并行）</SelectItem>
+                </SelectContent>
+              </Select>
             </SettingsWithControl>
           </SettingsRow>
 

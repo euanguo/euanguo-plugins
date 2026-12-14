@@ -12,9 +12,13 @@ import {
 } from "../lib/realtime-channels.ts";
 import {
   type AmendmentRecord,
+  type AvailableSkillItem,
   type BbProjectOption,
   type CheckpointRecord,
+  type ClarificationOption,
+  type ClarificationRecord,
   type DashboardData,
+  type DecisionClass,
   type DetectedGateSuggestion,
   type FindingRecord,
   type GateRunSummary,
@@ -27,13 +31,17 @@ import {
   type PreflightReport,
   type ProjectConfig,
   type ProviderCatalogEntry,
+  type ReviewVoteRecord,
   type RunDetail,
   type RunRecord,
   type RunSummary,
   type RunWorkspacePreview,
+  type SettledDecisionRecord,
   type StageModelCascades,
+  type StageSkillsConfig,
   type ThreadHarnessSnapshot,
   type Track,
+  type WaveExecutionMode,
   type WaveRecord,
   DEFAULT_ANTI_GOODHART_CONFIG,
   globalSettingsSchema,
@@ -52,13 +60,19 @@ import {
   parseReviewVerdictText,
 } from "./findings.ts";
 import {
+  inferVendorFamily,
+  makeModelHealthKey,
   makeModelSignature,
   reorderCandidates,
   resolveEffectiveCascades,
+  resolveEffectiveStageSkills,
   selectModelCandidate,
+  selectParallelReviewPanel,
 } from "./model-router.ts";
 import {
+  type MountedSkillDirective,
   buildDiffReviewPrompt,
+  buildPlanPrompt,
   buildPreflightPrompt,
   buildRemediationPrompt,
   buildSimplifyPrompt,
@@ -66,12 +80,23 @@ import {
   buildWaveWorkerPrompt,
 } from "./prompts.ts";
 import {
+  aggregateReviewPanel,
+  assignReviewLenses,
+} from "./review-panel.ts";
+import {
   type TransitionEvent,
   evaluateTransition,
   getInitialStage,
   isHostStage,
   stageToModelStage,
+  trackHasStage,
 } from "./state-machine.ts";
+import {
+  type PlannedWaveInput,
+  type StructuredPlanSubmission,
+  parsePlanSubmissionText,
+  validateWaveDag,
+} from "./wave-dag.ts";
 
 export interface SpecHarnessRuntimeDeps {
   readonly bb: BbPluginApi;
@@ -139,7 +164,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       );
     }
     if (callerThreadId) {
-      if (run.activeThreadId !== callerThreadId) {
+      const isActiveReviewVote =
+        run.stage === "review" &&
+        store.findRunningReviewVoteByThread(callerThreadId)?.runId === run.id;
+      if (run.activeThreadId !== callerThreadId && !isActiveReviewVote) {
         throw new Error(
           `Unauthorized caller thread ${callerThreadId}: run ${run.id} active thread is ${run.activeThreadId ?? "none"}.`,
         );
@@ -296,6 +324,82 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return { hostId, providers: entries };
   }
 
+  async function listAvailableSkills(input?: {
+    readonly bbProjectId?: string | null;
+    readonly environmentId?: string | null;
+  }): Promise<AvailableSkillItem[]> {
+    const skillsApi = (bb.sdk as { skills?: { list?: (args: { projectId: string; environmentId: string | null }) => Promise<{ skills: Array<{ id: string; name: string; description: string | null; filePath: string; scope: string; pluginId: string | null }> }> } }).skills;
+    if (!skillsApi?.list) return [];
+
+    let projectId = input?.bbProjectId?.trim() || null;
+    if (!projectId) {
+      try {
+        const projects = await bb.sdk.projects.list();
+        projectId = projects[0]?.id ?? null;
+      } catch {
+        projectId = null;
+      }
+    }
+    if (!projectId) return [];
+
+    try {
+      const res = await skillsApi.list({
+        projectId,
+        environmentId: input?.environmentId ?? null,
+      });
+      const scopeRank = (scope: string): number => {
+        if (scope.includes("project")) return 0;
+        if (scope.includes("user")) return 1;
+        if (scope === "plugin") return 2;
+        return 3;
+      };
+      const byName = new Map<string, AvailableSkillItem>();
+      for (const s of res.skills ?? []) {
+        if (!s.name || s.name === "spec-harness") continue;
+        const item: AvailableSkillItem = {
+          id: s.id,
+          name: s.name,
+          description: s.description ?? null,
+          filePath: s.filePath,
+          scope: s.scope,
+          pluginId: s.pluginId ?? null,
+        };
+        const prev = byName.get(s.name);
+        if (!prev || scopeRank(item.scope) < scopeRank(prev.scope)) {
+          byName.set(s.name, item);
+        }
+      }
+      return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  }
+
+  async function resolveMountedSkillsForStage(
+    run: RunRecord,
+    modelStage: ModelStage,
+    settings: GlobalSettings,
+    project: ProjectConfig | null,
+  ): Promise<MountedSkillDirective[]> {
+    const effective = resolveEffectiveStageSkills(settings.stageSkills, project);
+    const configured = effective[modelStage] ?? [];
+    if (configured.length === 0) return [];
+    const available = await listAvailableSkills({
+      bbProjectId: run.bbProjectId,
+      environmentId: run.environmentId,
+    });
+    const byName = new Map(available.map((s) => [s.name, s]));
+    const byId = new Map(available.map((s) => [s.id, s]));
+    return configured.map((raw) => {
+      const matched = byName.get(raw) ?? byId.get(raw) ?? null;
+      return {
+        name: matched?.name ?? raw,
+        filePath: matched?.filePath ?? null,
+        description: matched?.description ?? null,
+      };
+    });
+  }
+
   async function resolveProjectContext(input: {
     readonly bbProjectId: string;
     readonly environmentId?: string | null;
@@ -378,6 +482,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       milestoneGates: existing?.milestoneGates ?? [],
       antiGoodhartOverride: existing?.antiGoodhartOverride ?? null,
       cascadeOverrides: existing?.cascadeOverrides ?? {},
+      stageSkillsOverrides: existing?.stageSkillsOverrides ?? {},
       updatedAt: Date.now(),
     };
     store.upsertProject(merged);
@@ -423,6 +528,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const pendingAmendments = store
       .listAmendments(run.id)
       .filter((a) => a.status === "pending").length;
+    const pendingClarifications = store
+      .listClarifications(run.id)
+      .filter((c) => c.status === "pending").length;
+    const awaitingPlanApproval =
+      run.stage === "plan" &&
+      run.planStatus === "draft" &&
+      run.status === "waiting_approval";
     const waves = store.listWaves(run.id);
     const wavesCompleted = waves.filter((w) => w.status === "passed").length;
     return {
@@ -430,6 +542,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       openBlockingFindings,
       openTotalFindings: openFindings.length,
       pendingAmendments,
+      pendingClarifications,
+      awaitingPlanApproval,
       wavesCompleted,
       wavesTotal: waves.length,
     };
@@ -455,6 +569,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         milestoneGates: [],
         antiGoodhartOverride: null,
         cascadeOverrides: {},
+        stageSkillsOverrides: {},
         updatedAt: run.updatedAt,
       };
     let holdouts: HoldoutSlot[] = [];
@@ -475,11 +590,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       checkpoints: store.listCheckpoints(run.id),
       findings: store.listFindings(run.id),
       amendments: store.listAmendments(run.id),
+      clarifications: store.listClarifications(run.id),
+      settledDecisions: store.listSettledDecisions(run.id),
+      reviewVotes: store.listReviewVotes(run.id),
       events: store.listEvents(run.id, 100),
       threads: store.listRunThreads(run.id),
       holdouts,
       modelHealth: store.listModelHealth(),
       effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
+      effectiveStageSkills: resolveEffectiveStageSkills(settings.stageSkills, project),
       budget: settings.budget,
     };
   }
@@ -497,7 +616,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ) {
         return acc + 1;
       }
-      return acc + item.pendingAmendments;
+      return acc + item.pendingAmendments + item.pendingClarifications;
     }, 0);
 
     const projectKeyByBbId = new Map<string, string>();
@@ -717,6 +836,210 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ? makeModelSignature(run.lastWorkerProviderId, run.lastWorkerModel)
         : null;
 
+    const settledDecisions = store.listSettledDecisions(run.id);
+    const mountedSkills = await resolveMountedSkillsForStage(
+      run,
+      modelStage,
+      settings,
+      project,
+    );
+
+    // Parallel heterogeneous blind review panel for stage === "review"
+    if (run.stage === "review") {
+      const desiredPanelSize =
+        run.track === "lite" ? 1 : settings.failover.parallelReviewers;
+      const panel = selectParallelReviewPanel({
+        panelSize: desiredPanelSize,
+        hostId: run.hostId,
+        cascades,
+        healthRecords: health,
+        catalog,
+        lastWorkerSignature,
+        heterogeneousReview: settings.failover.heterogeneousReview,
+        now: Date.now(),
+      });
+
+      if (panel.members.length === 0) {
+        run = {
+          ...run,
+          status: "blocked",
+          blockedReason:
+            'No healthy model candidate configured for stage "diff_review". Add or enable a model in Spec Harness Model Cascades, or reset cooldowns.',
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        store.appendEvent({
+          runId: run.id,
+          kind: "model.unavailable",
+          stage: run.stage,
+          message: run.blockedReason ?? "No model candidate available",
+          payload: { modelStage, skippedReasons: panel.skippedReasons },
+        });
+        publishRunUpdate(run.id, "model.unavailable");
+        return run;
+      }
+
+      let reviewPreFingerprint = run.reviewPreFingerprint;
+      try {
+        reviewPreFingerprint = await hostClient.call(
+          "captureTreeFingerprint",
+          { cwd: run.environmentPath },
+          { hostId: run.hostId, timeoutMs: 20_000 },
+        );
+      } catch {
+        reviewPreFingerprint = null;
+      }
+
+      const diff = await hostClient.call(
+        "readDiff",
+        {
+          cwd: run.environmentPath,
+          baseSha: run.baseSha,
+          maxBytes: 120_000,
+        },
+        { hostId: run.hostId, timeoutMs: 30_000 },
+      );
+
+      const reviewRun = run;
+      const findings = store.listFindings(reviewRun.id);
+      const targetRound = reviewRun.reviewRound + 1;
+      const lenses = assignReviewLenses(panel.members.length);
+      const titlePrefix = `[SH:${reviewRun.changeId}]`;
+      const now = Date.now();
+
+      const spawnResults = await Promise.all(
+        panel.members.map(async (member, slotIndex) => {
+          const lens = lenses[slotIndex] ?? "general";
+          const prompt = buildDiffReviewPrompt({
+            run: reviewRun,
+            findings,
+            settledDecisions,
+            diffStat: diff.stat,
+            unifiedDiff: diff.unifiedDiff,
+            diffTruncated: diff.truncated,
+            lens,
+            slotIndex,
+            panelSize: panel.members.length,
+            mountedSkills,
+          });
+          const threadTitle =
+            panel.members.length > 1
+              ? `${titlePrefix} Review #${targetRound} [${slotIndex + 1}/${panel.members.length} ${lens}]`
+              : `${titlePrefix} Review #${targetRound}`;
+          try {
+            const threadId = await spawnStageThread({
+              run: reviewRun,
+              candidate: member.candidate,
+              permissionMode: member.resolvedPermissionMode,
+              prompt,
+              title: threadTitle,
+            });
+            return { ok: true as const, slotIndex, member, lens, threadId };
+          } catch (err) {
+            return {
+              ok: false as const,
+              slotIndex,
+              member,
+              lens,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }),
+      );
+
+      const spawnedRunning = spawnResults.filter((r) => r.ok);
+      if (spawnedRunning.length === 0) {
+        const errMsg = spawnResults
+          .map((r) => (!r.ok ? r.error : ""))
+          .filter(Boolean)
+          .join("; ");
+        run = {
+          ...reviewRun,
+          status: "blocked",
+          blockedReason: `Failed to spawn review panel thread(s): ${errMsg || "unknown error"}`,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        store.appendEvent({
+          runId: run.id,
+          kind: "stage.dispatch_error",
+          stage: run.stage,
+          message: run.blockedReason ?? "Review spawn failed",
+        });
+        publishRunUpdate(run.id, "stage.dispatch_error");
+        return run;
+      }
+
+      const votes: ReviewVoteRecord[] = spawnResults.map((res) => ({
+        id: `rv_${randomUUID().slice(0, 8)}`,
+        runId: reviewRun.id,
+        reviewRound: targetRound,
+        slotIndex: res.slotIndex,
+        threadId: res.ok ? res.threadId : `failed_spawn_${res.slotIndex}`,
+        candidateId: res.member.candidate.id,
+        providerId: res.member.candidate.providerId,
+        model: res.member.candidate.model,
+        vendorFamily: res.member.vendorFamily,
+        lens: res.lens,
+        status: res.ok ? "running" : "failed",
+        verdict: null,
+        summary: null,
+        findingsCount: 0,
+        error: res.ok ? null : `Spawn failed: ${res.error}`,
+        createdAt: now,
+        completedAt: res.ok ? null : now,
+      }));
+      for (const vote of votes) {
+        store.upsertReviewVote(vote, null);
+      }
+
+      const primary = spawnedRunning[0];
+      if (!primary) return run;
+      run = {
+        ...run,
+        status: "waiting_agent",
+        activeThreadId: primary.threadId,
+        activeModelStage: modelStage,
+        activeCandidateId: primary.member.candidate.id,
+        activeProviderId: primary.member.candidate.providerId,
+        activeModel: primary.member.candidate.model,
+        attemptedCandidateIds: panel.members.map((m) => m.candidate.id),
+        reviewPreFingerprint,
+        blockedReason: null,
+        updatedAt: now,
+      };
+      store.updateRun(run);
+
+      const panelDesc = votes
+        .map(
+          (v) =>
+            `#${v.slotIndex + 1} ${v.providerId}/${v.model} [${v.vendorFamily}, ${v.lens}]`,
+        )
+        .join(" + ");
+      store.appendEvent({
+        runId: run.id,
+        kind: "stage.dispatched",
+        stage: run.stage,
+        message: `Dispatched ${votes.length > 1 ? `parallel blind review panel (${votes.length})` : "review"}: ${panelDesc}${panel.heterogeneousCollisionAvoided ? " [heterogeneous family anti-collision]" : ""}${panel.heterogeneousFallback ? " [same-model review fallback]" : ""}.`,
+        payload: {
+          panelSize: votes.length,
+          reviewRound: targetRound,
+          votes: votes.map((v) => ({
+            id: v.id,
+            threadId: v.threadId,
+            providerId: v.providerId,
+            model: v.model,
+            vendorFamily: v.vendorFamily,
+            lens: v.lens,
+            status: v.status,
+          })),
+          heterogeneousCollisionAvoided: panel.heterogeneousCollisionAvoided,
+        },
+      });
+      publishRunUpdate(run.id, "stage.dispatched");
+      return run;
+    }
+
     const selection = selectModelCandidate({
       stage: modelStage,
       hostId: run.hostId,
@@ -797,9 +1120,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
     }
 
-    // Physical read-only pre-review tree fingerprint.
+    // Physical read-only pre-review tree fingerprint for spec_review.
     let reviewPreFingerprint = run.reviewPreFingerprint;
-    if (run.stage === "review" || run.stage === "spec_review") {
+    if (run.stage === "spec_review") {
       try {
         reviewPreFingerprint = await hostClient.call(
           "captureTreeFingerprint",
@@ -816,21 +1139,51 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     let threadTitle = `${titlePrefix} ${run.stage}`;
 
     if (run.stage === "spec_review") {
-      prompt = buildSpecReviewPrompt(run, findings);
+      prompt = buildSpecReviewPrompt({
+        run,
+        findings,
+        settledDecisions,
+        mountedSkills,
+      });
       threadTitle = `${titlePrefix} Spec Review`;
     } else if (run.stage === "preflight") {
-      prompt = buildPreflightPrompt(run, waves);
+      prompt = buildPreflightPrompt({
+        run,
+        waves,
+        settledDecisions,
+        mountedSkills,
+      });
       threadTitle = `${titlePrefix} Preflight`;
+    } else if (run.stage === "plan") {
+      const recentEvents = store.listEvents(run.id, 30);
+      const lastRejection = recentEvents.find((e) => e.kind === "plan.rejected");
+      const feedback =
+        typeof lastRejection?.payload?.feedback === "string"
+          ? lastRejection.payload.feedback
+          : null;
+      prompt = buildPlanPrompt({
+        run,
+        existingWaves: waves,
+        settledDecisions,
+        operatorFeedback: feedback,
+        mountedSkills,
+      });
+      threadTitle = `${titlePrefix} Wave DAG Plan`;
     } else if (run.stage === "waves") {
       const wave = activeWave ?? {
         id: `wave_${randomUUID().slice(0, 8)}`,
         runId: run.id,
         seq: 1,
+        waveKey: "w1",
         title: `Implement ${run.changeId}`,
+        dependsOn: [],
+        executionMode: "serial" as const,
+        maxConcurrency: 1,
         taskItems: [],
         allowedScope: [],
         exemplars: [],
         negativeCases: [],
+        verifyCommands: [],
         status: "running" as const,
         threadId: null,
         checkpointId: null,
@@ -840,26 +1193,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      prompt = buildWaveWorkerPrompt({ run, wave });
-      threadTitle = `${titlePrefix} Wave #${wave.seq}: ${wave.title}`;
-    } else if (run.stage === "review") {
-      const diff = await hostClient.call(
-        "readDiff",
-        {
-          cwd: run.environmentPath,
-          baseSha: run.baseSha,
-          maxBytes: 120_000,
-        },
-        { hostId: run.hostId, timeoutMs: 30_000 },
-      );
-      prompt = buildDiffReviewPrompt({
+      prompt = buildWaveWorkerPrompt({
         run,
-        findings,
-        diffStat: diff.stat,
-        unifiedDiff: diff.unifiedDiff,
-        diffTruncated: diff.truncated,
+        wave,
+        settledDecisions,
+        mountedSkills,
       });
-      threadTitle = `${titlePrefix} Review #${run.reviewRound + 1}`;
+      threadTitle = `${titlePrefix} Wave #${wave.seq}: ${wave.title}`;
     } else if (run.stage === "remediation") {
       const lastGateFailure =
         run.milestoneGate && (!run.milestoneGate.passed || run.milestoneGate.treeTampered)
@@ -871,8 +1211,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         run,
         wave: activeWave,
         findings,
+        settledDecisions,
         lastGateFailure,
         lastDiffGuard: activeWave?.diffGuard ?? null,
+        mountedSkills,
       });
       threadTitle = `${titlePrefix} Remediation #${run.reviewRound + 1}`;
     } else if (run.stage === "simplify") {
@@ -885,7 +1227,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         },
         { hostId: run.hostId, timeoutMs: 30_000 },
       );
-      prompt = buildSimplifyPrompt(run, diff.stat);
+      prompt = buildSimplifyPrompt({
+        run,
+        diffStat: diff.stat,
+        settledDecisions,
+        mountedSkills,
+      });
       threadTitle = `${titlePrefix} Simplify`;
     }
 
@@ -953,6 +1300,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const waves = store.listWaves(run.id);
     const findings = store.listFindings(run.id);
     const amendments = store.listAmendments(run.id);
+    const clarifications = store.listClarifications(run.id);
     const now = Date.now();
 
     const decision = evaluateTransition({
@@ -960,12 +1308,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       waves,
       findings,
       amendments,
+      clarifications,
       budget: settings.budget,
       event,
       now,
     });
 
     const stageChanged = decision.nextStage !== run.stage;
+    const detachPlanThread =
+      event.type === "plan_submitted" && !event.autoApprove;
     run = {
       ...run,
       stage: decision.nextStage,
@@ -975,7 +1326,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       premiseStrikes: decision.nextPremiseStrikes,
       lastPremiseHash: decision.nextPremiseHash,
       blockedReason: decision.blockedReason,
-      ...(stageChanged
+      ...(stageChanged || detachPlanThread
         ? {
             activeThreadId: null,
             activeModelStage: null,
@@ -1295,12 +1646,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly title?: string;
     readonly track?: Track;
     readonly autoDispatch?: boolean;
+    readonly autoApprovePlan?: boolean;
     readonly waves?: ReadonlyArray<{
+      readonly waveKey?: string;
       readonly title: string;
+      readonly dependsOn?: readonly string[];
+      readonly executionMode?: WaveExecutionMode;
+      readonly maxConcurrency?: number;
       readonly taskItems?: readonly string[];
       readonly allowedScope?: readonly string[];
       readonly exemplars?: readonly string[];
       readonly negativeCases?: readonly string[];
+      readonly verifyCommands?: readonly string[];
     }>;
   }): Promise<RunDetail> {
     const resolved = await resolveProjectContext({
@@ -1341,6 +1698,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     const initialStage = getInitialStage(track);
+    const autoApprovePlan = input.autoApprovePlan ?? settings.autoApprovePlan;
+    const hasPlanStage = trackHasStage(track, "plan");
     const run: RunRecord = {
       id: runId,
       projectKey: resolved.project.projectKey,
@@ -1370,6 +1729,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       tokensUsed: 0,
       attemptedCandidateIds: [],
       compactedThreadIds: [],
+      autoApprovePlan,
+      planStatus: hasPlanStage ? "none" : "skipped",
+      planSummary: null,
       preflight: null,
       holdoutGate: null,
       milestoneGate: null,
@@ -1387,11 +1749,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ? input.waves
         : [
             {
+              waveKey: "w1",
               title: changeInfo?.title || `Implement ${input.changeId}`,
+              dependsOn: [],
+              executionMode: "serial" as const,
+              maxConcurrency: 1,
               taskItems: changeInfo?.taskItems ?? [],
               allowedScope: [],
               exemplars: [],
               negativeCases: [],
+              verifyCommands: [],
             },
           ];
 
@@ -1400,11 +1767,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         id: `wave_${randomUUID().slice(0, 8)}`,
         runId,
         seq: idx + 1,
+        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
         title: def.title,
+        dependsOn: [...(def.dependsOn ?? [])],
+        executionMode: def.executionMode ?? "serial",
+        maxConcurrency: def.maxConcurrency ?? 1,
         taskItems: [...(def.taskItems ?? [])],
         allowedScope: [...(def.allowedScope ?? [])],
         exemplars: [...(def.exemplars ?? [])],
         negativeCases: [...(def.negativeCases ?? [])],
+        verifyCommands: [...(def.verifyCommands ?? [])],
         status: "pending",
         threadId: null,
         checkpointId: null,
@@ -1475,6 +1847,157 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  function buildWavesFromPlan(
+    run: RunRecord,
+    orderedWaves: readonly PlannedWaveInput[],
+    now: number,
+  ): WaveRecord[] {
+    return orderedWaves.map((def, idx) => ({
+      id: `wave_${randomUUID().slice(0, 8)}`,
+      runId: run.id,
+      seq: idx + 1,
+      waveKey: def.waveKey,
+      title: def.title,
+      dependsOn: [...def.dependsOn],
+      executionMode: def.executionMode,
+      maxConcurrency: def.maxConcurrency,
+      taskItems: [...def.taskItems],
+      allowedScope: [...def.allowedScope],
+      exemplars:
+        def.exemplars.length > 0 ? [...def.exemplars] : [...(run.preflight?.exemplars ?? [])],
+      negativeCases:
+        def.negativeCases.length > 0
+          ? [...def.negativeCases]
+          : [...(run.preflight?.negativeCases ?? [])],
+      verifyCommands: [...def.verifyCommands],
+      status: "pending",
+      threadId: null,
+      checkpointId: null,
+      fastGate: null,
+      diffGuard: null,
+      summary: null,
+      createdAt: now,
+      updatedAt: now,
+    }));
+  }
+
+  async function submitPlan(input: {
+    readonly runId: string;
+    readonly callerThreadId?: string;
+    readonly plan: StructuredPlanSubmission;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      assertActiveCaller(run, input.callerThreadId, ["plan"]);
+
+      const validation = validateWaveDag(input.plan.waves);
+      if (!validation.ok) {
+        throw new Error(`Invalid Wave DAG plan: ${validation.errors.join(" | ")}`);
+      }
+
+      const now = Date.now();
+      const nextWaves = buildWavesFromPlan(run, validation.orderedWaves, now);
+      store.replaceRunWaves(run.id, nextWaves);
+
+      const updated: RunRecord = {
+        ...run,
+        currentWaveIndex: 0,
+        planStatus: run.autoApprovePlan ? "approved" : "draft",
+        planSummary: input.plan.summary.trim(),
+        updatedAt: now,
+      };
+      store.updateRun(updated);
+      store.appendEvent({
+        runId: run.id,
+        kind: "plan.submitted",
+        stage: "plan",
+        message: `Wave DAG plan validated (${nextWaves.length} wave(s), ${validation.layers.length} frontier layer(s), autoApprove=${run.autoApprovePlan}).`,
+        payload: {
+          waveCount: nextWaves.length,
+          layers: validation.layers,
+          warnings: validation.warnings,
+          autoApprovePlan: run.autoApprovePlan,
+        },
+      });
+      await applyTransitionLocked(run.id, {
+        type: "plan_submitted",
+        autoApprove: run.autoApprovePlan,
+      });
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function approvePlan(input: {
+    readonly runId: string;
+    readonly note?: string;
+    readonly waves?: readonly PlannedWaveInput[];
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage !== "plan") {
+        throw new Error(`Cannot approve plan while run ${run.id} is in stage "${run.stage}".`);
+      }
+      const now = Date.now();
+      if (input.waves && input.waves.length > 0) {
+        const validation = validateWaveDag(input.waves);
+        if (!validation.ok) {
+          throw new Error(`Edited Wave DAG is invalid: ${validation.errors.join(" | ")}`);
+        }
+        store.replaceRunWaves(run.id, buildWavesFromPlan(run, validation.orderedWaves, now));
+      }
+      store.updateRun({
+        ...run,
+        planStatus: "approved",
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "plan.approved",
+        stage: "plan",
+        message: `Operator approved Wave DAG plan${input.note?.trim() ? `: ${input.note.trim()}` : ""}.`,
+      });
+      await applyTransitionLocked(run.id, { type: "plan_approved" });
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function rejectPlan(input: {
+    readonly runId: string;
+    readonly feedback: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage !== "plan") {
+        throw new Error(`Cannot reject plan while run ${run.id} is in stage "${run.stage}".`);
+      }
+      const feedback = input.feedback.trim();
+      const now = Date.now();
+      store.updateRun({
+        ...run,
+        status: "running",
+        planStatus: "none",
+        activeThreadId: null,
+        activeCandidateId: null,
+        attemptedCandidateIds: [],
+        blockedReason: null,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "plan.rejected",
+        stage: "plan",
+        message: `Operator requested Wave DAG revision: ${feedback}`,
+        payload: { feedback },
+      });
+      publishRunUpdate(run.id, "plan.rejected");
+      await driveRunLocked(run.id, { forceDispatch: true });
+    });
+    return getRunDetail(input.runId);
+  }
+
   async function submitWave(input: {
     readonly runId: string;
     readonly callerThreadId?: string;
@@ -1511,6 +2034,70 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  async function finalizeReviewPanelLocked(runId: string): Promise<void> {
+    const run = store.getRun(runId);
+    if (run?.stage !== "review") return;
+    const targetRound = run.reviewRound + 1;
+    const votes = store.listReviewVotesForRound(run.id, targetRound);
+    if (votes.length === 0) return;
+    if (votes.some((v) => v.vote.status === "running")) return;
+
+    // Physical read-only check: verify workspace tree hash did not mutate during review.
+    let treeTampered = false;
+    if (run.reviewPreFingerprint) {
+      try {
+        const after = await hostClient.call(
+          "captureTreeFingerprint",
+          { cwd: run.environmentPath },
+          { hostId: run.hostId, timeoutMs: 20_000 },
+        );
+        if (after.combinedHash !== run.reviewPreFingerprint.combinedHash) {
+          treeTampered = true;
+        }
+      } catch {
+        treeTampered = true;
+      }
+    }
+
+    const existingFindings = store.listFindings(run.id);
+    const aggregated = aggregateReviewPanel({
+      runId: run.id,
+      reviewRound: targetRound,
+      existingFindings,
+      votes,
+      treeTampered,
+      now: Date.now(),
+    });
+    if (aggregated.upserts.length > 0) {
+      store.upsertFindings(aggregated.upserts);
+    }
+
+    store.appendEvent({
+      runId: run.id,
+      kind: "review.verdict",
+      stage: run.stage,
+      message: `Review panel (${votes.length} slot(s)) finalized: effectivePassed=${aggregated.effectivePassed}, openBlocking=${aggregated.openBlockingCount}, gaps=${aggregated.gapErrors.length}, treeTampered=${treeTampered}.`,
+      payload: {
+        panelSize: votes.length,
+        reviewRound: targetRound,
+        effectivePassed: aggregated.effectivePassed,
+        upsertsCount: aggregated.upserts.length,
+        rejectedClosures: aggregated.rejectedClosures,
+        openBlockingCount: aggregated.openBlockingCount,
+        gapErrors: aggregated.gapErrors,
+        treeTampered,
+      },
+    });
+
+    await applyTransitionLocked(run.id, {
+      type: "review_finished",
+      passed: aggregated.effectivePassed,
+      treeTampered,
+      parseError:
+        aggregated.gapErrors.length > 0 ? aggregated.gapErrors.join(" | ") : null,
+    });
+  }
+
   async function submitReview(input: {
     readonly runId: string;
     readonly callerThreadId?: string;
@@ -1521,7 +2108,57 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (!run) throw new Error(`Run not found: ${input.runId}`);
       assertActiveCaller(run, input.callerThreadId, ["review", "spec_review"]);
 
-      // Physical read-only check: verify workspace tree hash did not mutate during review.
+      if (run.stage === "review") {
+        const targetRound = run.reviewRound + 1;
+        const roundVotes = store.listReviewVotesForRound(run.id, targetRound);
+        if (roundVotes.length > 0) {
+          const matchedEntry = input.callerThreadId
+            ? roundVotes.find((entry) => entry.vote.threadId === input.callerThreadId)
+            : roundVotes.find((entry) => entry.vote.status === "running");
+          if (!matchedEntry) {
+            throw new Error(
+              `No matching active review vote found for thread ${input.callerThreadId ?? "unspecified"} in round #${targetRound}.`,
+            );
+          }
+          if (matchedEntry.vote.status === "submitted") {
+            return;
+          }
+          const now = Date.now();
+          store.upsertReviewVote(
+            {
+              ...matchedEntry.vote,
+              status: "submitted",
+              verdict: input.verdict.verdict,
+              summary: input.verdict.summary || null,
+              findingsCount: input.verdict.findings.length,
+              error: null,
+              completedAt: now,
+            },
+            input.verdict,
+          );
+          const refreshed = store.listReviewVotesForRound(run.id, targetRound);
+          const remaining = refreshed.filter((entry) => entry.vote.status === "running").length;
+          store.appendEvent({
+            runId: run.id,
+            kind: "review.vote_received",
+            stage: "review",
+            message: `Reviewer #${matchedEntry.vote.slotIndex + 1} (${matchedEntry.vote.providerId}/${matchedEntry.vote.model}, ${matchedEntry.vote.lens}) submitted verdict=${input.verdict.verdict} (${input.verdict.findings.length} finding(s), ${remaining} remaining).`,
+            payload: {
+              voteId: matchedEntry.vote.id,
+              slotIndex: matchedEntry.vote.slotIndex,
+              verdict: input.verdict.verdict,
+              remaining,
+            },
+          });
+          publishRunUpdate(run.id, "review.vote_received");
+          if (remaining === 0) {
+            await finalizeReviewPanelLocked(run.id);
+          }
+          return;
+        }
+      }
+
+      // Single-reviewer path (spec_review, or direct review without panel vote rows)
       let treeTampered = false;
       if (run.reviewPreFingerprint) {
         try {
@@ -1534,7 +2171,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             treeTampered = true;
           }
         } catch {
-          // If host fingerprint cannot be read, fail closed
           treeTampered = true;
         }
       }
@@ -1649,6 +2285,70 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return created;
   }
 
+  async function wakeActiveThreadOrDriveLocked(
+    run: RunRecord,
+    resumeMessage: string,
+    now: number,
+  ): Promise<void> {
+    const stillPendingAmendments = store
+      .listAmendments(run.id)
+      .some((a) => a.status === "pending");
+    const stillPendingClarifications = store
+      .listClarifications(run.id)
+      .some((c) => c.status === "pending");
+    const waitingOnPlanDraft = run.stage === "plan" && run.planStatus === "draft";
+    if (
+      stillPendingAmendments ||
+      stillPendingClarifications ||
+      waitingOnPlanDraft ||
+      run.status !== "waiting_approval"
+    ) {
+      return;
+    }
+
+    let wokeActiveThread = false;
+    if (run.activeThreadId) {
+      try {
+        const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
+        if (thread.status === "idle") {
+          await bb.sdk.threads.send({
+            threadId: run.activeThreadId,
+            mode: "auto",
+            input: [{ type: "text", text: resumeMessage, mentions: [] }],
+          });
+          wokeActiveThread = true;
+        } else if (thread.status === "active") {
+          await bb.sdk.threads.send({
+            threadId: run.activeThreadId,
+            mode: "queue-if-active",
+            input: [{ type: "text", text: resumeMessage, mentions: [] }],
+          });
+          wokeActiveThread = true;
+        }
+      } catch {
+        wokeActiveThread = false;
+      }
+    }
+
+    if (wokeActiveThread) {
+      store.updateRun({
+        ...run,
+        status: "waiting_agent",
+        blockedReason: null,
+        updatedAt: now,
+      });
+    } else {
+      store.updateRun({
+        ...run,
+        status: "running",
+        activeThreadId: null,
+        blockedReason: null,
+        updatedAt: now,
+      });
+      await driveRunLocked(run.id, { forceDispatch: true });
+    }
+  }
+
   async function decideAmendment(input: {
     readonly runId: string;
     readonly amendmentId: string;
@@ -1659,6 +2359,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
       const now = Date.now();
+      const targetAmendment =
+        store.listAmendments(run.id).find((a) => a.id === input.amendmentId) ?? null;
       const updatedCount = store.updateAmendmentDecision({
         runId: run.id,
         id: input.amendmentId,
@@ -1671,61 +2373,241 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           `Pending spec amendment "${input.amendmentId}" not found for run ${run.id}.`,
         );
       }
+      if (input.status === "approved" && targetAmendment) {
+        store.insertSettledDecision({
+          id: `dec_${randomUUID().slice(0, 8)}`,
+          runId: run.id,
+          topic: `Spec Amendment (${targetAmendment.targetFile})`,
+          decision: targetAmendment.proposedChange,
+          rationale: input.note?.trim() || targetAmendment.reason,
+          source: "amendment",
+          sourceId: targetAmendment.id,
+          decisionClass: "user-approved",
+          createdAt: now,
+        });
+      }
       store.appendEvent({
         runId: run.id,
         kind: `amendment.${input.status}`,
         stage: run.stage,
         message: `Spec amendment ${input.amendmentId} ${input.status}${input.note ? `: ${input.note}` : ""}.`,
       });
-      const stillPending = store
-        .listAmendments(run.id)
-        .some((a) => a.status === "pending");
-      if (!stillPending && run.status === "waiting_approval") {
-        const decisionText = `[Spec Harness — Amendment Decision]\nAmendment ${input.amendmentId} was ${input.status.toUpperCase()}${input.note?.trim() ? ` (note: ${input.note.trim()})` : ""}. Proceed with the current stage (${run.stage}) accordingly and submit via the stage tool when finished.`;
-        let wokeActiveThread = false;
-        if (run.activeThreadId) {
-          try {
-            const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
-            if (thread.status === "idle") {
-              await bb.sdk.threads.send({
-                threadId: run.activeThreadId,
-                mode: "auto",
-                input: [{ type: "text", text: decisionText, mentions: [] }],
-              });
-              wokeActiveThread = true;
-            } else if (thread.status === "active") {
-              // Thread is still mid-turn; deliver decision as follow-up and keep waiting_agent.
-              await bb.sdk.threads.send({
-                threadId: run.activeThreadId,
-                mode: "queue-if-active",
-                input: [{ type: "text", text: decisionText, mentions: [] }],
-              });
-              wokeActiveThread = true;
-            }
-          } catch {
-            wokeActiveThread = false;
-          }
-        }
-
-        if (wokeActiveThread) {
-          store.updateRun({
-            ...run,
-            status: "waiting_agent",
-            blockedReason: null,
-            updatedAt: now,
-          });
-        } else {
-          store.updateRun({
-            ...run,
-            status: "running",
-            activeThreadId: null,
-            blockedReason: null,
-            updatedAt: now,
-          });
-          await driveRunLocked(run.id, { forceDispatch: true });
-        }
-      }
+      const decisionText = `[Spec Harness — Amendment Decision]\nAmendment ${input.amendmentId} was ${input.status.toUpperCase()}${input.note?.trim() ? ` (note: ${input.note.trim()})` : ""}. Proceed with the current stage (${run.stage}) accordingly and submit via the stage tool when finished.`;
+      await wakeActiveThreadOrDriveLocked(run, decisionText, now);
       publishRunUpdate(run.id, `amendment.${input.status}`);
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function askClarification(input: {
+    readonly runId: string;
+    readonly callerThreadId?: string;
+    readonly question: string;
+    readonly context?: string;
+    readonly options?: readonly ClarificationOption[];
+    readonly recommendedOption?: string | null;
+  }): Promise<ClarificationRecord> {
+    let created!: ClarificationRecord;
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage === "completed" || run.status === "completed") {
+        throw new Error(`Cannot ask clarification on completed run ${run.id}.`);
+      }
+      assertActiveCaller(run, input.callerThreadId, [
+        "spec_review",
+        "preflight",
+        "plan",
+      ]);
+      const now = Date.now();
+      const options = [...(input.options ?? [])];
+      const recommendedOption =
+        input.recommendedOption?.trim() ||
+        options.find((o) => o.recommended)?.label ||
+        options[0]?.label ||
+        null;
+      created = {
+        id: `clr_${randomUUID().slice(0, 8)}`,
+        runId: run.id,
+        stage: run.stage,
+        question: input.question.trim(),
+        context: input.context?.trim() ?? "",
+        options,
+        recommendedOption,
+        status: "pending",
+        answer: null,
+        decisionClass: null,
+        createdAt: now,
+        answeredAt: null,
+      };
+      store.insertClarification(created);
+      store.updateRun({
+        ...run,
+        status: "waiting_approval",
+        blockedReason: `Clarification needed (${created.id}): ${created.question.slice(0, 140)}`,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "clarification.asked",
+        stage: run.stage,
+        message: `Clarification ${created.id} raised: ${created.question}`,
+        payload: {
+          clarificationId: created.id,
+          recommendedOption,
+          optionsCount: options.length,
+        },
+      });
+      publishRunUpdate(run.id, "clarification.asked");
+    });
+    return created;
+  }
+
+  async function answerClarification(input: {
+    readonly runId: string;
+    readonly clarificationId: string;
+    readonly answer: string;
+    readonly lockAsSettledDecision?: boolean;
+    readonly topic?: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const existing = store.getClarification(input.clarificationId);
+      if (!existing || existing.runId !== run.id || existing.status !== "pending") {
+        throw new Error(
+          `Pending clarification "${input.clarificationId}" not found for run ${run.id}.`,
+        );
+      }
+      const cleanAnswer = input.answer.trim();
+      const now = Date.now();
+      const decisionClass: DecisionClass =
+        existing.recommendedOption &&
+        cleanAnswer.toLowerCase() === existing.recommendedOption.trim().toLowerCase()
+          ? "user-approved"
+          : "user-directed";
+
+      const updatedCount = store.updateClarificationDecision({
+        runId: run.id,
+        id: input.clarificationId,
+        status: "answered",
+        answer: cleanAnswer,
+        decisionClass,
+        answeredAt: now,
+      });
+      if (updatedCount === 0) {
+        throw new Error(
+          `Pending clarification "${input.clarificationId}" was already resolved.`,
+        );
+      }
+
+      if (input.lockAsSettledDecision !== false) {
+        const decisionRecord: SettledDecisionRecord = {
+          id: `dec_${randomUUID().slice(0, 8)}`,
+          runId: run.id,
+          topic: input.topic?.trim() || existing.question.slice(0, 120),
+          decision: cleanAnswer,
+          rationale: existing.context,
+          source: "clarification",
+          sourceId: existing.id,
+          decisionClass,
+          createdAt: now,
+        };
+        store.insertSettledDecision(decisionRecord);
+      }
+
+      store.appendEvent({
+        runId: run.id,
+        kind: "clarification.answered",
+        stage: run.stage,
+        message: `Clarification ${existing.id} answered (${decisionClass}): ${cleanAnswer.slice(0, 160)}`,
+        payload: {
+          clarificationId: existing.id,
+          decisionClass,
+          locked: input.lockAsSettledDecision !== false,
+        },
+      });
+
+      const resumeText = [
+        `[Spec Harness — Clarification Answered & Settled]`,
+        `Question: ${existing.question}`,
+        `Operator Decision (${decisionClass}): ${cleanAnswer}`,
+        input.lockAsSettledDecision !== false
+          ? `This decision is now locked as a Settled Decision for this run — do NOT re-ask or override it.`
+          : `Apply this guidance to the current stage.`,
+        `Continue stage "${run.stage}" and submit via the required \`spec_harness_*\` tool when finished.`,
+      ].join("\n");
+      await wakeActiveThreadOrDriveLocked(run, resumeText, now);
+      publishRunUpdate(run.id, "clarification.answered");
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function dismissClarification(input: {
+    readonly runId: string;
+    readonly clarificationId: string;
+    readonly note?: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const now = Date.now();
+      const updatedCount = store.updateClarificationDecision({
+        runId: run.id,
+        id: input.clarificationId,
+        status: "dismissed",
+        answer: input.note?.trim() || null,
+        decisionClass: null,
+        answeredAt: now,
+      });
+      if (updatedCount === 0) {
+        throw new Error(
+          `Pending clarification "${input.clarificationId}" not found for run ${run.id}.`,
+        );
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "clarification.dismissed",
+        stage: run.stage,
+        message: `Clarification ${input.clarificationId} dismissed${input.note?.trim() ? `: ${input.note.trim()}` : ""}.`,
+      });
+      const resumeText = `[Spec Harness — Clarification Dismissed]\nOperator dismissed clarification ${input.clarificationId}${input.note?.trim() ? ` (${input.note.trim()})` : ""}. Use your best engineering judgment grounded in the repository and continue stage "${run.stage}".`;
+      await wakeActiveThreadOrDriveLocked(run, resumeText, now);
+      publishRunUpdate(run.id, "clarification.dismissed");
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function addSettledDecision(input: {
+    readonly runId: string;
+    readonly topic: string;
+    readonly decision: string;
+    readonly rationale?: string;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      const now = Date.now();
+      const record: SettledDecisionRecord = {
+        id: `dec_${randomUUID().slice(0, 8)}`,
+        runId: run.id,
+        topic: input.topic.trim(),
+        decision: input.decision.trim(),
+        rationale: input.rationale?.trim() ?? "",
+        source: "operator",
+        sourceId: null,
+        decisionClass: "user-directed",
+        createdAt: now,
+      };
+      store.insertSettledDecision(record);
+      store.appendEvent({
+        runId: run.id,
+        kind: "decision.settled",
+        stage: run.stage,
+        message: `Operator pinned Settled Decision "${record.topic}": ${record.decision.slice(0, 140)}`,
+        payload: { decisionId: record.id },
+      });
+      publishRunUpdate(run.id, "decision.settled");
     });
     return getRunDetail(input.runId);
   }
@@ -1733,12 +2615,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   async function handleTurnFailed(
     signal: TurnFailureSignal & { readonly sourceEvent?: "turn.failed" | "thread.failed" },
   ): Promise<void> {
-    const existingRun = store.findRunByActiveThread(signal.threadId);
-    if (!existingRun || existingRun.activeThreadId !== signal.threadId) return;
+    const runningVote = store.findRunningReviewVoteByThread(signal.threadId);
+    const existingRun =
+      store.findRunByCurrentActiveThread(signal.threadId) ??
+      (runningVote ? store.getRun(runningVote.runId) : null);
+    if (!existingRun) return;
+    const isParallelReviewSlot =
+      Boolean(runningVote) &&
+      existingRun.stage === "review" &&
+      store.listReviewVotesForRound(existingRun.id, existingRun.reviewRound + 1).length > 1;
+    if (existingRun.activeThreadId !== signal.threadId && !isParallelReviewSlot) return;
 
     await withRunLock(existingRun.id, async () => {
       let run = store.getRun(existingRun.id);
-      if (!run || run.activeThreadId !== signal.threadId) return;
+      if (!run) return;
+      const activeVote = store.findRunningReviewVoteByThread(signal.threadId);
+      const roundVotes =
+        run.stage === "review"
+          ? store.listReviewVotesForRound(run.id, run.reviewRound + 1)
+          : [];
+      const isParallelSlot = Boolean(activeVote) && roundVotes.length > 1;
+      if (run.activeThreadId !== signal.threadId && !isParallelSlot) return;
       if (run.status === "paused" || run.status === "completed") return;
 
       const now = Date.now();
@@ -1757,6 +2654,171 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         at: now,
         requestId: signal.requestId ?? null,
       });
+
+      // Parallel blind review slot failover: replace this slot independently or record GAP.
+      if (isParallelSlot && activeVote) {
+        const settings = store.getSettings();
+        const project = store.getProject(run.projectKey);
+        const cascades = resolveEffectiveCascades(settings.cascades, project);
+        const healthKey = makeModelHealthKey(
+          run.hostId,
+          activeVote.providerId,
+          activeVote.model,
+        );
+        const prevHealth = store.getModelHealth(healthKey);
+        const cooldownMs = settings.failover.defaultCooldownMs;
+        store.upsertModelHealth({
+          key: healthKey,
+          hostId: run.hostId,
+          providerId: activeVote.providerId,
+          model: activeVote.model,
+          quotaPoolKey: prevHealth?.quotaPoolKey ?? null,
+          consecutiveFailures: (prevHealth?.consecutiveFailures ?? 0) + 1,
+          cooldownUntil: signal.rateLimitResetAtMs ?? now + cooldownMs,
+          lastError: signal.errorMessage ?? signal.errorCategory ?? "review slot failure",
+          updatedAt: now,
+        });
+
+        let catalog: ProviderCatalogEntry[] = [];
+        try {
+          const res = await listProviderCatalog(run.hostId);
+          catalog = res.providers;
+        } catch {
+          catalog = [];
+        }
+
+        const usedCandidateIds = new Set<string>([
+          ...(run.attemptedCandidateIds ?? []),
+          ...roundVotes.map((v) => v.vote.candidateId),
+        ]);
+        const lastWorkerSignature =
+          run.lastWorkerProviderId && run.lastWorkerModel
+            ? makeModelSignature(run.lastWorkerProviderId, run.lastWorkerModel)
+            : null;
+
+        const replacement = selectModelCandidate({
+          stage: "diff_review",
+          hostId: run.hostId,
+          cascades,
+          healthRecords: store.listModelHealth(),
+          catalog,
+          excludeCandidateIds: usedCandidateIds,
+          lastWorkerSignature,
+          heterogeneousReview: settings.failover.heterogeneousReview,
+          now,
+        });
+
+        if (replacement.candidate) {
+          try {
+            const diff = await hostClient.call(
+              "readDiff",
+              {
+                cwd: run.environmentPath,
+                baseSha: run.baseSha,
+                maxBytes: 120_000,
+              },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            const mountedSkills = await resolveMountedSkillsForStage(
+              run,
+              "diff_review",
+              settings,
+              project,
+            );
+            const prompt = buildDiffReviewPrompt({
+              run,
+              findings: store.listFindings(run.id),
+              settledDecisions: store.listSettledDecisions(run.id),
+              diffStat: diff.stat,
+              unifiedDiff: diff.unifiedDiff,
+              diffTruncated: diff.truncated,
+              lens: activeVote.lens,
+              slotIndex: activeVote.slotIndex,
+              panelSize: roundVotes.length,
+              mountedSkills,
+            });
+            const newThreadId = await spawnStageThread({
+              run,
+              candidate: replacement.candidate,
+              permissionMode: replacement.resolvedPermissionMode,
+              prompt,
+              title: `[SH:${run.changeId}] Review #${activeVote.reviewRound} [${activeVote.slotIndex + 1}/${roundVotes.length} ${activeVote.lens} failover]`,
+            });
+            store.upsertReviewVote({
+              ...activeVote,
+              threadId: newThreadId,
+              candidateId: replacement.candidate.id,
+              providerId: replacement.candidate.providerId,
+              model: replacement.candidate.model,
+              vendorFamily: inferVendorFamily(
+                replacement.candidate.providerId,
+                replacement.candidate.model,
+              ),
+              status: "running",
+              error: null,
+            });
+            const nextAttempted = Array.from(
+              new Set([...(run.attemptedCandidateIds ?? []), replacement.candidate.id]),
+            );
+            store.updateRun({
+              ...run,
+              ...(run.activeThreadId === signal.threadId
+                ? {
+                    activeThreadId: newThreadId,
+                    activeCandidateId: replacement.candidate.id,
+                    activeProviderId: replacement.candidate.providerId,
+                    activeModel: replacement.candidate.model,
+                  }
+                : {}),
+              attemptedCandidateIds: nextAttempted,
+              updatedAt: Date.now(),
+            });
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.review_slot",
+              stage: "review",
+              message: `Parallel review slot #${activeVote.slotIndex + 1} failed over to ${replacement.candidate.providerId}/${replacement.candidate.model} (thread ${newThreadId}).`,
+              payload: {
+                voteId: activeVote.id,
+                previousThreadId: signal.threadId,
+                newThreadId,
+              },
+            });
+            publishRunUpdate(run.id, "failover.review_slot");
+            return;
+          } catch (err) {
+            // Fall through to mark slot as failed (GAP)
+            store.appendEvent({
+              runId: run.id,
+              kind: "failover.error",
+              stage: "review",
+              message: `Review slot #${activeVote.slotIndex + 1} failover dispatch error: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+        }
+
+        store.upsertReviewVote(
+          {
+            ...activeVote,
+            status: "failed",
+            error:
+              signal.errorMessage ??
+              signal.errorCategory ??
+              "Parallel reviewer failed with no healthy replacement candidate",
+            completedAt: Date.now(),
+          },
+          null,
+        );
+        store.appendEvent({
+          runId: run.id,
+          kind: "review.vote_failed",
+          stage: "review",
+          message: `Parallel review slot #${activeVote.slotIndex + 1} (${activeVote.providerId}/${activeVote.model}) failed (GAP recorded).`,
+        });
+        publishRunUpdate(run.id, "review.vote_failed");
+        await finalizeReviewPanelLocked(run.id);
+        return;
+      }
 
       const modelStage = run.activeModelStage ?? stageToModelStage(run.stage);
       if (!modelStage) return;
@@ -2047,7 +3109,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (reportedTokens > 0) {
       await withRunLock(existingRun.id, async () => {
         const latest = store.getRun(existingRun.id);
-        if (!latest || latest.activeThreadId !== params.threadId) return;
+        const matchesActive =
+          latest &&
+          (latest.activeThreadId === params.threadId ||
+            store.findRunningReviewVoteByThread(params.threadId)?.runId === latest.id);
+        if (!latest || !matchesActive) return;
         const nextTokens = Math.max(latest.tokensUsed, reportedTokens);
         if (nextTokens > latest.tokensUsed) {
           store.updateRun({
@@ -2060,11 +3126,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     const currentRun = store.getRun(existingRun.id);
-    if (
-      !currentRun ||
-      currentRun.activeThreadId !== params.threadId ||
-      currentRun.status !== "waiting_agent"
-    ) {
+    const activeReviewVote = store.findRunningReviewVoteByThread(params.threadId);
+    const isActiveMatch =
+      currentRun &&
+      currentRun.status === "waiting_agent" &&
+      (currentRun.activeThreadId === params.threadId ||
+        activeReviewVote?.runId === currentRun.id);
+    if (!currentRun || !isActiveMatch) {
       return;
     }
 
@@ -2080,26 +3148,86 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         // Fail-Closed: reviewer went idle without calling submit tool OR outputting strict JSON.
         await withRunLock(currentRun.id, async () => {
           const latest = store.getRun(currentRun.id);
-          if (!latest || latest.activeThreadId !== params.threadId || latest.status !== "waiting_agent") {
-            return;
-          }
+          if (latest?.status !== "waiting_agent") return;
           if (latest.stage === "spec_review") {
+            if (latest.activeThreadId !== params.threadId) return;
             await applyTransitionLocked(latest.id, {
               type: "spec_review_failed",
               reason:
                 "Spec reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
             });
-          } else {
-            await applyTransitionLocked(latest.id, {
-              type: "review_finished",
-              passed: false,
-              treeTampered: false,
-              parseError:
-                "Reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
-            });
+            return;
           }
+          const vote = store.findRunningReviewVoteByThread(params.threadId);
+          if (vote && vote.runId === latest.id) {
+            store.upsertReviewVote(
+              {
+                ...vote,
+                status: "failed",
+                error:
+                  "Reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
+                completedAt: Date.now(),
+              },
+              null,
+            );
+            store.appendEvent({
+              runId: latest.id,
+              kind: "review.vote_failed",
+              stage: "review",
+              message: `Reviewer #${vote.slotIndex + 1} (${vote.providerId}/${vote.model}) ended idle without a structured verdict (GAP).`,
+            });
+            publishRunUpdate(latest.id, "review.vote_failed");
+            await finalizeReviewPanelLocked(latest.id);
+            return;
+          }
+          if (latest.activeThreadId !== params.threadId) return;
+          await applyTransitionLocked(latest.id, {
+            type: "review_finished",
+            passed: false,
+            treeTampered: false,
+            parseError:
+              "Reviewer thread became idle without calling spec_harness_submit_review or returning a valid JSON verdict.",
+          });
         });
       }
+      return;
+    }
+
+    if (currentRun.stage === "plan") {
+      const parsedPlan = parsePlanSubmissionText(params.lastAssistantText);
+      if (parsedPlan) {
+        try {
+          await submitPlan({
+            runId: currentRun.id,
+            callerThreadId: params.threadId,
+            plan: parsedPlan,
+          });
+          return;
+        } catch (err) {
+          await withRunLock(currentRun.id, async () => {
+            const latest = store.getRun(currentRun.id);
+            if (!latest || latest.activeThreadId !== params.threadId || latest.status !== "waiting_agent") {
+              return;
+            }
+            await applyTransitionLocked(latest.id, {
+              type: "plan_failed",
+              reason: err instanceof Error ? err.message : String(err),
+            });
+          });
+          return;
+        }
+      }
+      await withRunLock(currentRun.id, async () => {
+        const latest = store.getRun(currentRun.id);
+        if (!latest || latest.activeThreadId !== params.threadId || latest.status !== "waiting_agent") {
+          return;
+        }
+        await applyTransitionLocked(latest.id, {
+          type: "plan_failed",
+          reason:
+            "Planner thread became idle without calling spec_harness_submit_plan or returning a valid JSON DAG plan.",
+        });
+      });
       return;
     }
 
@@ -2314,26 +3442,37 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
         continue;
       }
-      if (run.status !== "waiting_agent" || !run.activeThreadId) continue;
-      try {
-        const thread = await bb.sdk.threads.get({ threadId: run.activeThreadId });
-        if (thread.status === "idle") {
-          const out = await bb.sdk.threads.output({ threadId: run.activeThreadId });
-          await handleThreadIdle({
-            threadId: run.activeThreadId,
-            lastAssistantText: typeof out.output === "string" ? out.output : null,
-          });
-        } else if (thread.status === "error") {
-          await handleTurnFailed({
-            threadId: run.activeThreadId,
-            attemptNumber: 1,
-            inputAccepted: true,
-            errorCategory: "unknown",
-            errorMessage: "Recovered failed thread on plugin startup reconcile",
-          });
+      if (run.status !== "waiting_agent") continue;
+      const threadIdsToCheck = new Set<string>();
+      if (run.activeThreadId) threadIdsToCheck.add(run.activeThreadId);
+      if (run.stage === "review") {
+        for (const entry of store.listReviewVotesForRound(run.id, run.reviewRound + 1)) {
+          if (entry.vote.status === "running" && entry.vote.threadId) {
+            threadIdsToCheck.add(entry.vote.threadId);
+          }
         }
-      } catch {
-        // Leave state untouched if thread lookup fails during cold boot
+      }
+      for (const tid of threadIdsToCheck) {
+        try {
+          const thread = await bb.sdk.threads.get({ threadId: tid });
+          if (thread.status === "idle") {
+            const out = await bb.sdk.threads.output({ threadId: tid });
+            await handleThreadIdle({
+              threadId: tid,
+              lastAssistantText: typeof out.output === "string" ? out.output : null,
+            });
+          } else if (thread.status === "error") {
+            await handleTurnFailed({
+              threadId: tid,
+              attemptNumber: 1,
+              inputAccepted: true,
+              errorCategory: "unknown",
+              errorMessage: "Recovered failed thread on plugin startup reconcile",
+            });
+          }
+        } catch {
+          // Leave state untouched if thread lookup fails during cold boot
+        }
       }
     }
   }
@@ -2347,12 +3486,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     getThreadSnapshot,
     listProjectChanges,
     listProviderCatalog,
+    listAvailableSkills,
     startRun,
     recordPreflight,
+    submitPlan,
+    approvePlan,
+    rejectPlan,
     submitWave,
     submitReview,
     proposeAmendment,
     decideAmendment,
+    askClarification,
+    answerClarification,
+    dismissClarification,
+    addSettledDecision,
     rollbackWave,
     runGatesNow,
     handleTurnFailed,
@@ -2489,6 +3636,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly fastGates?: ProjectConfig["fastGates"];
       readonly milestoneGates?: ProjectConfig["milestoneGates"];
       readonly antiGoodhartOverride?: ProjectConfig["antiGoodhartOverride"];
+      readonly stageSkillsOverrides?: ProjectConfig["stageSkillsOverrides"];
     }): ProjectConfig {
       const existing = store.getProject(input.projectKey);
       if (!existing) throw new Error(`Project not found: ${input.projectKey}`);
@@ -2500,6 +3648,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ...(input.milestoneGates !== undefined ? { milestoneGates: input.milestoneGates } : {}),
         ...(input.antiGoodhartOverride !== undefined
           ? { antiGoodhartOverride: input.antiGoodhartOverride }
+          : {}),
+        ...(input.stageSkillsOverrides !== undefined
+          ? { stageSkillsOverrides: input.stageSkillsOverrides }
           : {}),
         updatedAt: Date.now(),
       };
@@ -3007,6 +4158,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly project: ProjectConfig;
       readonly holdouts: HoldoutSlot[];
       readonly effectiveCascades: StageModelCascades;
+      readonly effectiveStageSkills: StageSkillsConfig;
       readonly detectedGates: DetectedGateSuggestion[];
       readonly openspecDetected: boolean;
       readonly openspecCliAvailable: boolean;
@@ -3083,6 +4235,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         project,
         holdouts,
         effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
+        effectiveStageSkills: resolveEffectiveStageSkills(settings.stageSkills, project),
         detectedGates,
         openspecDetected,
         openspecCliAvailable,

@@ -2,9 +2,11 @@ import { Pill } from "@bb-ui/pill";
 import type {
   FindingSeverity,
   ModelStage,
+  ReviewLens,
   RunStage,
   RunStatus,
   Track,
+  WaveExecutionMode,
 } from "../../lib/schemas.ts";
 
 export const TRACK_LABELS: Record<Track, string> = {
@@ -16,6 +18,7 @@ export const TRACK_LABELS: Record<Track, string> = {
 export const RUN_STAGE_LABELS: Record<RunStage, string> = {
   spec_review: "规格审查",
   preflight: "预检探路",
+  plan: "Plan 拆波",
   waves: "波次实现",
   fast_gate: "快速门禁",
   diff_guard: "Diff 守卫",
@@ -26,6 +29,19 @@ export const RUN_STAGE_LABELS: Record<RunStage, string> = {
   milestone_gate: "里程碑验收",
   archive_commit: "归档与本地提交",
   completed: "已完成",
+};
+
+export const WAVE_EXECUTION_MODE_LABELS: Record<WaveExecutionMode, string> = {
+  serial: "串行基座",
+  parallel_slices: "可并行切片",
+  exclusive_singleton: "独占单通道",
+};
+
+export const REVIEW_LENS_LABELS: Record<ReviewLens, string> = {
+  general: "综合盲审",
+  "spec-and-edge": "规格覆盖 & 边界",
+  "security-and-regressions": "安全 & 回归",
+  convergence: "跨波收敛",
 };
 
 export const MODEL_STAGE_LABELS: Record<ModelStage, string> = {

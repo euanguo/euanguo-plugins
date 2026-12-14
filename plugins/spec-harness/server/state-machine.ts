@@ -3,6 +3,7 @@ import {
   type AmendmentRecord,
   type AntiGoodhartReport,
   type BudgetConfig,
+  type ClarificationRecord,
   type FindingRecord,
   type GateRunSummary,
   type ModelStage,
@@ -33,6 +34,8 @@ export function stageToModelStage(stage: RunStage): ModelStage | null {
       return "spec_review";
     case "preflight":
       return "preflight";
+    case "plan":
+      return "plan";
     case "waves":
       return "worker";
     case "review":
@@ -111,6 +114,9 @@ export type TransitionEvent =
   | { readonly type: "spec_review_passed" }
   | { readonly type: "spec_review_failed"; readonly reason: string }
   | { readonly type: "preflight_completed" }
+  | { readonly type: "plan_submitted"; readonly autoApprove: boolean }
+  | { readonly type: "plan_approved" }
+  | { readonly type: "plan_failed"; readonly reason: string }
   | { readonly type: "wave_submitted" }
   | { readonly type: "fast_gate_finished"; readonly report: GateRunSummary }
   | { readonly type: "diff_guard_finished"; readonly report: AntiGoodhartReport }
@@ -163,6 +169,12 @@ function hasPendingAmendments(amendments: readonly AmendmentRecord[]): boolean {
   return amendments.some((a) => a.status === "pending");
 }
 
+function hasPendingClarifications(
+  clarifications: readonly ClarificationRecord[] | undefined,
+): boolean {
+  return Boolean(clarifications?.some((c) => c.status === "pending"));
+}
+
 function postReviewPassedStage(track: Track): RunStage {
   if (trackHasStage(track, "simplify")) return "simplify";
   if (trackHasStage(track, "milestone_gate")) return "milestone_gate";
@@ -189,11 +201,12 @@ export function evaluateTransition(params: {
   readonly waves: readonly WaveRecord[];
   readonly findings: readonly FindingRecord[];
   readonly amendments: readonly AmendmentRecord[];
+  readonly clarifications?: readonly ClarificationRecord[];
   readonly budget: BudgetConfig;
   readonly event: TransitionEvent;
   readonly now: number;
 }): TransitionDecision {
-  const { run, waves, findings, amendments, budget, event, now } = params;
+  const { run, waves, findings, amendments, clarifications, budget, event, now } = params;
 
   const base = {
     nextWaveIndex: run.currentWaveIndex,
@@ -212,7 +225,7 @@ export function evaluateTransition(params: {
     };
   }
 
-  // Pending spec amendments always halt automatic progression until decided.
+  // Pending spec amendments or clarification questions always halt automatic progression.
   if (hasPendingAmendments(amendments)) {
     return {
       ...base,
@@ -220,6 +233,16 @@ export function evaluateTransition(params: {
       nextStatus: "waiting_approval",
       blockedReason: "Pending spec amendment requires operator approval before advancing.",
       auditMessage: "Paused progression: pending spec amendment awaiting approval.",
+    };
+  }
+
+  if (hasPendingClarifications(clarifications)) {
+    return {
+      ...base,
+      nextStage: run.stage,
+      nextStatus: "waiting_approval",
+      blockedReason: "Pending requirement clarification awaits operator answer before advancing.",
+      auditMessage: "Paused progression: pending clarification question awaiting answer.",
     };
   }
 
@@ -280,14 +303,87 @@ export function evaluateTransition(params: {
           auditMessage: `Rejected invalid transition preflight_completed from ${run.stage}.`,
         };
       }
+      const nextStage = trackHasStage(run.track, "plan") ? "plan" : "waves";
       return {
         ...base,
-        nextStage: "waves",
+        nextStage,
         nextStatus: "running",
         nextPremiseStrikes: 0,
         nextPremiseHash: null,
         blockedReason: null,
-        auditMessage: "Preflight inspection recorded; starting wave execution.",
+        auditMessage:
+          nextStage === "plan"
+            ? "Preflight inspection recorded; advancing to Wave DAG planning."
+            : "Preflight inspection recorded; starting wave execution.",
+      };
+    }
+
+    case "plan_submitted": {
+      if (run.stage !== "plan") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected plan_submitted in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition plan_submitted from ${run.stage}.`,
+        };
+      }
+      if (event.autoApprove) {
+        return {
+          ...base,
+          nextStage: "waves",
+          nextWaveIndex: 0,
+          nextStatus: "running",
+          nextPremiseStrikes: 0,
+          nextPremiseHash: null,
+          blockedReason: null,
+          auditMessage: "Wave DAG plan validated and auto-approved; starting wave execution.",
+        };
+      }
+      return {
+        ...base,
+        nextStage: "plan",
+        nextStatus: "waiting_approval",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason:
+          "Wave DAG execution plan is ready for operator review. Approve plan to start waves.",
+        auditMessage: "Wave DAG plan validated; awaiting operator approval before wave execution.",
+      };
+    }
+
+    case "plan_approved": {
+      if (run.stage !== "plan") {
+        return {
+          ...base,
+          nextStage: run.stage,
+          nextStatus: "blocked",
+          blockedReason: `Unexpected plan_approved in stage ${run.stage}.`,
+          auditMessage: `Rejected invalid transition plan_approved from ${run.stage}.`,
+        };
+      }
+      return {
+        ...base,
+        nextStage: "waves",
+        nextWaveIndex: 0,
+        nextStatus: "running",
+        nextPremiseStrikes: 0,
+        nextPremiseHash: null,
+        blockedReason: null,
+        auditMessage: "Operator approved Wave DAG plan; starting wave execution.",
+      };
+    }
+
+    case "plan_failed": {
+      const strike = recordFailureStrike(run, budget, event.reason);
+      return {
+        ...base,
+        nextStage: "plan",
+        nextStatus: "blocked",
+        nextPremiseStrikes: strike.strikes,
+        nextPremiseHash: strike.hash,
+        blockedReason: `Plan stage blocked: ${event.reason}`,
+        auditMessage: `Plan stage failed: ${event.reason}`,
       };
     }
 

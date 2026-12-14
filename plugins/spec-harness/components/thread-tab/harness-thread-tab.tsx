@@ -89,6 +89,15 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const pendingAmendments = (detail?.amendments ?? []).filter(
     (a) => a.status === "pending",
   );
+  const pendingClarifications = (detail?.clarifications ?? []).filter(
+    (c) => c.status === "pending",
+  );
+  const awaitingPlanApproval = Boolean(
+    run &&
+      run.stage === "plan" &&
+      run.planStatus === "draft" &&
+      run.status === "waiting_approval",
+  );
   const mergedProjects = Array.from(
     new Map(
       [...(dash?.projects ?? []), ...(data?.project ? [data.project] : [])].map(
@@ -101,6 +110,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
     run &&
       (run.stage === "spec_review" ||
         run.stage === "preflight" ||
+        run.stage === "plan" ||
         run.stage === "waves" ||
         run.stage === "review" ||
         run.stage === "remediation" ||
@@ -257,6 +267,31 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     <Icon name="AlertTriangle" className="size-4" />
                     <AlertDescription className="sh-wrap-safe">
                       {run.blockedReason}
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {pendingClarifications.length > 0 || awaitingPlanApproval ? (
+                  <Alert className="sh-surface-warning">
+                    <Icon name="Info" className="size-4" />
+                    <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {pendingClarifications.length > 0
+                          ? `有 ${pendingClarifications.length} 条实质歧义待拍板`
+                          : "Wave DAG 规划已生成，待审阅放行"}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, {
+                            subPath: run.id,
+                          })
+                        }
+                      >
+                        前往工作台审批
+                      </Button>
                     </AlertDescription>
                   </Alert>
                 ) : null}
@@ -501,6 +536,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
           globalCascades={dash?.settings.cascades ?? null}
           defaultBbProjectId={data?.project?.bbProjectId ?? null}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
+          defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
           onSettingsChanged={() => {
             refresh();
             refreshDash();

@@ -2,27 +2,85 @@ import type {
   AntiGoodhartReport,
   FindingRecord,
   GateRunSummary,
+  ReviewLens,
   RunRecord,
+  SettledDecisionRecord,
   WaveRecord,
 } from "../lib/schemas.ts";
 import { listBlockingFindings } from "./findings.ts";
 
-export function buildSpecReviewPrompt(
-  run: RunRecord,
-  findings: readonly FindingRecord[] = [],
-): string {
+export interface MountedSkillDirective {
+  readonly name: string;
+  readonly filePath: string | null;
+  readonly description: string | null;
+}
+
+function buildMountedSkillsBlock(
+  mountedSkills: readonly MountedSkillDirective[] | undefined,
+): string[] {
+  if (!mountedSkills || mountedSkills.length === 0) return [];
+  return [
+    "",
+    "### Mounted Stage Skills (Read Before Acting)",
+    "Follow the domain methodology of each mounted skill below, while strictly obeying Spec Harness non-negotiable invariants (never `git push`, never mutate files during read-only stages, always submit via `spec_harness_*` tools):",
+    ...mountedSkills.map((s) =>
+      s.filePath
+        ? `- \`${s.name}\`: read \`${s.filePath}\` first${s.description ? ` — ${s.description}` : ""}`
+        : `- \`${s.name}\`: follow the locally available skill \`${s.name}\``,
+    ),
+  ];
+}
+
+function buildSettledDecisionsBlock(
+  decisions: readonly SettledDecisionRecord[] | undefined,
+  options?: { readonly blindReview?: boolean },
+): string[] {
+  if (!decisions || decisions.length === 0) return [];
+  if (options?.blindReview) {
+    // CE session-settled blind-review isolation: share objective confirmed behavior specs
+    // without revealing user-directed/user-approved provenance so reviewers stay independent.
+    return [
+      "",
+      "### Confirmed Behavior Specifications",
+      ...decisions.map((d) => `- **${d.topic}**: ${d.decision}`),
+    ];
+  }
+  return [
+    "",
+    "### Settled Decisions (Locked — Do NOT Re-Ask or Override)",
+    ...decisions.map(
+      (d) =>
+        `- [${d.decisionClass}] **${d.topic}**: ${d.decision}${d.rationale ? ` (context: ${d.rationale})` : ""}`,
+    ),
+  ];
+}
+
+export function buildSpecReviewPrompt(params: {
+  readonly run: RunRecord;
+  readonly findings?: readonly FindingRecord[];
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly mountedSkills?: readonly MountedSkillDirective[];
+}): string {
+  const { run, findings = [], settledDecisions = [], mountedSkills = [] } = params;
   const openFindings = findings.filter((f) => f.status === "open");
   const lines: string[] = [
     `[Spec Harness — Stage: Spec Review (Read-Only)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
-    `You are performing a READ-ONLY specification audit before any code is written.`,
+    `You are performing a READ-ONLY specification audit before planning or coding begins.`,
     `DO NOT modify any files in the repository.`,
     ``,
     `Inspect the OpenSpec change "${run.changeId}" (proposal.md, design.md, specs/, tasks.md) and check:`,
     `1. Are acceptance criteria concrete, testable, and unambiguous?`,
     `2. Are failure modes, boundary conditions, and out-of-scope guards specified?`,
-    `3. Are tasks ordered into clean single-writer slices without hidden dependencies?`,
+    `3. Are tasks decomposable into clean single-writer slices without hidden shared-state conflicts?`,
+    ``,
+    `### Material Ambiguity Clarification Protocol`,
+    `- Finding codebase FACTS is your job — inspect the repository first; NEVER ask the user about facts you can verify from code or OpenSpec.`,
+    `- ONLY if you uncover a genuine material ambiguity that changes external behavior, compatibility, or product scope and cannot be resolved from the repo, call \`spec_harness_ask_clarification\` with 2-3 concrete options (marking one recommended) and stop waiting for the operator's answer.`,
+    `- If the spec is clear (or has only concrete spec defects to log), do NOT ask clarifications — call \`spec_harness_submit_review\` directly.`,
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
   ];
 
   if (openFindings.length > 0) {
@@ -48,37 +106,134 @@ export function buildSpecReviewPrompt(
   return lines.join("\n");
 }
 
-export function buildPreflightPrompt(run: RunRecord, waves: readonly WaveRecord[]): string {
+export function buildPreflightPrompt(params: {
+  readonly run: RunRecord;
+  readonly waves: readonly WaveRecord[];
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly mountedSkills?: readonly MountedSkillDirective[];
+}): string {
+  const { run, waves, settledDecisions = [], mountedSkills = [] } = params;
   const waveList = waves
-    .map((w) => `- Wave #${w.seq}: ${w.title}${w.allowedScope.length ? ` (scope: ${w.allowedScope.join(", ")})` : ""}`)
+    .map(
+      (w) =>
+        `- Wave #${w.seq} (${w.waveKey || `w${w.seq}`}): ${w.title}${w.allowedScope.length ? ` (scope: ${w.allowedScope.join(", ")})` : ""}`,
+    )
     .join("\n");
   return [
     `[Spec Harness — Stage: Preflight Exploration (Read-Only)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
-    `Before any implementation wave begins, perform a concise READ-ONLY codebase preflight:`,
+    `Before planning and implementation begin, perform a concise READ-ONLY codebase preflight:`,
     `1. Read the OpenSpec change "${run.changeId}" (proposal, design, specs, tasks).`,
     `2. Identify 2–4 exemplar files/patterns already in this repository that implementation MUST follow.`,
-    `3. Trace upstream callers and downstream consumers affected by this change.`,
+    `3. Trace upstream callers, shared contracts/schemas, and downstream consumers affected by this change.`,
     `4. List key edge cases and negative test scenarios that workers MUST verify.`,
     ``,
-    waveList ? `Planned Waves:\n${waveList}\n` : "",
+    `Only call \`spec_harness_ask_clarification\` if an unresolvable material ambiguity blocks safe planning (never for codebase facts).`,
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
+    waveList ? `\nInitial Wave Outline:\n${waveList}` : "",
+    ``,
     `DO NOT modify any repository files. Record your findings by calling \`spec_harness_record_preflight\`.`,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
+export function buildPlanPrompt(params: {
+  readonly run: RunRecord;
+  readonly existingWaves: readonly WaveRecord[];
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly operatorFeedback?: string | null;
+  readonly mountedSkills?: readonly MountedSkillDirective[];
+}): string {
+  const {
+    run,
+    existingWaves,
+    settledDecisions = [],
+    operatorFeedback,
+    mountedSkills = [],
+  } = params;
+
+  const lines: string[] = [
+    `[Spec Harness — Stage: Wave DAG Planning (Read-Only)]`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    ``,
+    `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
+    `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
+  ];
+
+  if (operatorFeedback) {
+    lines.push(
+      "",
+      "### Operator Revision Feedback (Must Address Before Resubmitting)",
+      operatorFeedback,
+    );
+  }
+
+  if (run.preflight) {
+    lines.push(
+      "",
+      "### Preflight Context",
+      `Summary: ${run.preflight.summary}`,
+      ...(run.preflight.exemplars.length
+        ? [`Exemplars: ${run.preflight.exemplars.join(", ")}`]
+        : []),
+      ...(run.preflight.risks.length
+        ? [`Risks: ${run.preflight.risks.join("; ")}`]
+        : []),
+      ...(run.preflight.negativeCases.length
+        ? [`Negative Cases: ${run.preflight.negativeCases.join("; ")}`]
+        : []),
+    );
+  }
+
+  if (existingWaves.length > 0) {
+    lines.push(
+      "",
+      "### Current Task Inventory",
+      ...existingWaves.flatMap((w) =>
+        w.taskItems.length > 0
+          ? w.taskItems.map((t) => `- ${t}`)
+          : [`- ${w.title}`],
+      ),
+    );
+  }
+
+  lines.push(
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
+    "",
+    "### Wave DAG Design Rules (Enforced by Host Validator)",
+    "1. **Shared Foundations First (Serial)**: Put shared schemas, public types, DB migrations, and contracts into an early `serial` wave (`w1`) so downstream slices depend on stable interfaces.",
+    "2. **Bounded Vertical Slices (`parallel_slices`, `maxConcurrency <= 4`)**: Only mark waves `parallel_slices` when their `allowedScope` file globs are strictly non-overlapping and they do not compete for a shared port/DB/GUI.",
+    "3. **Singleton Resources (`exclusive_singleton`)**: Mark E2E browser runs, DB migrations, or fixed-port harnesses as `exclusive_singleton` (`maxConcurrency: 1`).",
+    "4. **Acyclic Dependencies**: Every `dependsOn` entry must reference a valid earlier `waveKey` (`w1`, `w2`, ...). No cycles; concurrent `parallel_slices` waves MUST declare disjoint non-empty `allowedScope`.",
+    "5. **Verification Commands**: Attach fast targeted `verifyCommands` per wave where helpful.",
+    "6. **Clarification Gate**: Never ask about codebase facts you can inspect yourself. ONLY call `spec_harness_ask_clarification` if a genuine material ambiguity (scope, external contract, breaking compatibility) cannot be resolved from the repo or OpenSpec.",
+    "",
+    "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves }`.",
+  );
+
+  return lines.join("\n");
+}
+
 export function buildWaveWorkerPrompt(params: {
   readonly run: RunRecord;
   readonly wave: WaveRecord;
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly mountedSkills?: readonly MountedSkillDirective[];
 }): string {
-  const { run, wave } = params;
+  const { run, wave, settledDecisions = [], mountedSkills = [] } = params;
   const sections: string[] = [
-    `[Spec Harness — Stage: Wave #${wave.seq} Implementation]`,
+    `[Spec Harness — Stage: Wave #${wave.seq} (${wave.waveKey || `w${wave.seq}`}) Implementation]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
-    `Wave Title: ${wave.title}`,
+    `Wave Title: ${wave.title} | Mode: ${wave.executionMode}`,
   ];
+
+  if (wave.dependsOn.length > 0) {
+    sections.push(`Depends On: ${wave.dependsOn.join(", ")} (already completed)`);
+  }
 
   if (wave.taskItems.length > 0) {
     sections.push("", "### Assigned Tasks", ...wave.taskItems.map((t) => `- ${t}`));
@@ -88,6 +243,13 @@ export function buildWaveWorkerPrompt(params: {
       "",
       "### Allowed File Scope (Enforced by Host Diff Guard)",
       ...wave.allowedScope.map((s) => `- \`${s}\``),
+    );
+  }
+  if (wave.verifyCommands.length > 0) {
+    sections.push(
+      "",
+      "### Targeted Verification Commands",
+      ...wave.verifyCommands.map((c) => `- \`${c}\``),
     );
   }
   const exemplars =
@@ -104,45 +266,98 @@ export function buildWaveWorkerPrompt(params: {
   }
 
   sections.push(
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
     "",
     "### Non-Negotiable Harness Invariants",
     "1. Never add `.skip` / `.only` / `xit`, never delete existing tests, never weaken coverage/lint/type thresholds (Anti-Goodhart Diff Guard runs on Host).",
-    "2. Never run `git push` or silently bypass OpenSpec requirements. If the spec conflicts with reality, call `spec_harness_propose_amendment` and wait for approval.",
-    "3. When your wave edits and local checks are complete, call `spec_harness_submit_wave` with a factual summary of changed files and tests written. Host will independently run Fast Gates and Diff Guard.",
+    "2. Never run `git push` or silently bypass OpenSpec requirements. Do NOT introduce unrequested behavior rules outside the spec; if the spec conflicts with reality, call `spec_harness_propose_amendment` and wait for approval.",
+    "3. Prefer real-seam tests over mock-only tests when verifying cross-module behavior.",
+    "4. When your wave edits and local checks are complete, call `spec_harness_submit_wave` with a factual summary of changed files and tests written. Host will independently run Fast Gates and Diff Guard.",
   );
 
   return sections.join("\n");
 }
 
+function describeReviewLens(lens: ReviewLens, track: RunRecord["track"]): string[] {
+  if (lens === "spec-and-edge") {
+    return [
+      "- Primary Lens (Spec Completeness & Edge Cases):",
+      "  1. Forward check: verify every OpenSpec requirement and task is genuinely implemented with real behavior (no silent skips or mock-only tests).",
+      "  2. Reverse check: flag any UNREQUESTED externally visible behavior rule introduced outside the spec as `P2` (`dimension: 'spec'`).",
+      "  3. Edge & negative cases: check boundary inputs, error paths, and assertion strength.",
+    ];
+  }
+  if (lens === "security-and-regressions") {
+    return [
+      "- Primary Lens (Caller Safety, Security & Regressions):",
+      "  1. Inspect full diff AND read surrounding callers/interfaces to catch regressions, subtle state bugs, race conditions, and broken contracts.",
+      "  2. Audit trust boundaries, input validation, data-loss risks, and Anti-Goodhart shortcuts.",
+      "  3. Check error handling, cleanup, and resource lifecycles.",
+    ];
+  }
+  if (lens === "convergence") {
+    return [
+      "- Primary Lens (Cross-Wave Convergence & Architecture):",
+      "  1. Verify all waves integrate cleanly with consistent abstractions, no dead code, and no mismatched contracts across seams.",
+      "  2. Flag brittle coupling, duplicated source of truth, or missing persistence/migration invariants.",
+    ];
+  }
+
+  const isStrict = track === "strict";
+  const isLite = track === "lite";
+  return [
+    isLite
+      ? "- Single-pass review: verify spec adherence, correctness, edge cases, and test quality."
+      : "- Stage A (Bidirectional Spec Compliance): verify every OpenSpec requirement is implemented AND flag any unrequested behavior rule outside spec as `P2` (`dimension: 'spec'`).",
+    !isLite
+      ? "- Stage B (Code Quality & Caller Safety): inspect full diff AND read surrounding callers/interfaces to catch regressions, subtle bugs, error handling gaps, and weak assertions."
+      : "",
+    isStrict
+      ? "- Stage C (Cross-Wave Convergence): verify all waves integrate cleanly with consistent abstractions, no dead code, and no mismatched contracts."
+      : "",
+  ].filter(Boolean);
+}
+
 export function buildDiffReviewPrompt(params: {
   readonly run: RunRecord;
   readonly findings: readonly FindingRecord[];
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
   readonly diffStat: string;
   readonly unifiedDiff: string;
   readonly diffTruncated: boolean;
+  readonly lens?: ReviewLens;
+  readonly slotIndex?: number;
+  readonly panelSize?: number;
+  readonly mountedSkills?: readonly MountedSkillDirective[];
 }): string {
-  const { run, findings, diffStat, unifiedDiff, diffTruncated } = params;
+  const {
+    run,
+    findings,
+    settledDecisions = [],
+    diffStat,
+    unifiedDiff,
+    diffTruncated,
+    lens = "general",
+    slotIndex = 0,
+    panelSize = 1,
+    mountedSkills = [],
+  } = params;
   const openFindings = findings.filter((f) => f.status === "open");
-  const isStrict = run.track === "strict";
-  const isLite = run.track === "lite";
+  const panelHeader =
+    panelSize > 1 ? ` | Panel Reviewer #${slotIndex + 1}/${panelSize} (Lens: ${lens})` : "";
 
   const lines: string[] = [
-    `[Spec Harness — Stage: Independent Diff Review (Round #${run.reviewRound + 1}, STRICT READ-ONLY)]`,
+    `[Spec Harness — Stage: Independent Blind Diff Review (Round #${run.reviewRound + 1}${panelHeader}, STRICT READ-ONLY)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify, create, or delete any file in the workspace. Host compares the Git tree fingerprint before and after your turn; any workspace mutation immediately fails this review.`,
     ``,
     `### Audit Scope`,
-    isLite
-      ? `- Single-pass review: verify spec adherence, correctness, edge cases, and test quality.`
-      : `- Stage A (Spec Compliance): verify every OpenSpec requirement and task in "${run.changeId}" is genuinely implemented without silent shortcuts.`,
-    !isLite
-      ? `- Stage B (Code Quality & Caller Safety): inspect full diff AND read surrounding callers/interfaces to catch regressions, subtle bugs, error handling gaps, and weak assertions.`
-      : "",
-    isStrict
-      ? `- Stage C (Cross-Wave Convergence): verify all waves integrate cleanly with consistent abstractions, no dead code, and no mismatched contracts.`
-      : "",
-  ].filter(Boolean);
+    ...describeReviewLens(lens, run.track),
+    ...buildSettledDecisionsBlock(settledDecisions, { blindReview: true }),
+    ...buildMountedSkillsBlock(mountedSkills),
+  ];
 
   if (openFindings.length > 0) {
     lines.push(
@@ -170,7 +385,7 @@ export function buildDiffReviewPrompt(params: {
     "",
     "### Submission Protocol",
     "Call `spec_harness_submit_review` with:",
-    "- `verdict`: \"pass\" ONLY if there are zero open P0/P1 defects; otherwise \"fail\".",
+    '- `verdict`: "pass" ONLY if there are zero open P0/P1 defects; otherwise "fail".',
     "- `findings`: array of `{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file, line, title, detail, fix, chainKey? }`.",
     "- `closures`: array of `{ findingId, proof }` for previously open findings that are verifiably fixed.",
     "- `summary`: concise objective rationale.",
@@ -183,16 +398,28 @@ export function buildRemediationPrompt(params: {
   readonly run: RunRecord;
   readonly wave: WaveRecord | null;
   readonly findings: readonly FindingRecord[];
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
   readonly lastGateFailure: GateRunSummary | null;
   readonly lastDiffGuard: AntiGoodhartReport | null;
+  readonly mountedSkills?: readonly MountedSkillDirective[];
 }): string {
-  const { run, wave, findings, lastGateFailure, lastDiffGuard } = params;
+  const {
+    run,
+    wave,
+    findings,
+    settledDecisions = [],
+    lastGateFailure,
+    lastDiffGuard,
+    mountedSkills = [],
+  } = params;
   const blocking = listBlockingFindings(findings);
   const lines: string[] = [
     `[Spec Harness — Stage: Targeted Remediation]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Review Round: ${run.reviewRound}`,
     ``,
     `Fix the root causes of every blocking issue below without introducing hacks, disabled checks, or test skips.`,
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
   ];
 
   if (blocking.length > 0) {
@@ -247,15 +474,24 @@ export function buildRemediationPrompt(params: {
   return lines.join("\n");
 }
 
-export function buildSimplifyPrompt(run: RunRecord, diffStat: string): string {
+export function buildSimplifyPrompt(params: {
+  readonly run: RunRecord;
+  readonly diffStat: string;
+  readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly mountedSkills?: readonly MountedSkillDirective[];
+}): string {
+  const { run, diffStat, settledDecisions = [], mountedSkills = [] } = params;
   return [
     `[Spec Harness — Stage: Simplify & Hygiene Pass]`,
     `Run: ${run.id} | Change: ${run.changeId}`,
     ``,
-    `All blocking review findings are resolved. Perform a behavior-preserving simplification pass across the changed files:`,
-    `1. Remove dead code, redundant wrappers, and stale comments that carry no value.`,
-    `2. Keep tests sharp and focused — do NOT delete valid assertions or alter public behavior.`,
-    `3. Do NOT run \`git push\`.`,
+    `All blocking review findings are resolved. Perform a behavior-preserving simplification pass across the changed code files:`,
+    `1. Remove dead code, redundant wrappers, and stale comments that carry no value; prioritize readable, explicit code over line count.`,
+    `2. **Never simplify away safety checks**: preserve trust-boundary validation, data-loss protection, security checks, and accessibility affordances.`,
+    `3. **Protect Proof Tests**: do NOT delete, weaken, skip, or rewrite the tests added/changed to verify this OpenSpec change.`,
+    `4. Do NOT run \`git push\`.`,
+    ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildMountedSkillsBlock(mountedSkills),
     ``,
     `Changed files:`,
     "```text",
@@ -271,13 +507,25 @@ export function buildManagedThreadInstructions(params: {
   readonly wave: WaveRecord | null;
   readonly openBlockingCount: number;
   readonly pendingAmendmentsCount: number;
+  readonly pendingClarificationsCount?: number;
+  readonly mountedSkillNames?: readonly string[];
 }): string {
-  const { run, wave, openBlockingCount, pendingAmendmentsCount } = params;
+  const {
+    run,
+    wave,
+    openBlockingCount,
+    pendingAmendmentsCount,
+    pendingClarificationsCount = 0,
+    mountedSkillNames = [],
+  } = params;
   return [
     `[Spec Harness Managed Thread Context]`,
     `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage} | Status: ${run.status}`,
-    wave ? `- Active Wave: #${wave.seq} (${wave.title})` : null,
-    `- Open Blocking Findings (P0/P1): ${openBlockingCount} | Pending Spec Amendments: ${pendingAmendmentsCount}`,
+    wave ? `- Active Wave: #${wave.seq} (${wave.waveKey || `w${wave.seq}`}: ${wave.title})` : null,
+    `- Open Blocking Findings (P0/P1): ${openBlockingCount} | Pending Amendments: ${pendingAmendmentsCount} | Pending Clarifications: ${pendingClarificationsCount}`,
+    mountedSkillNames.length > 0
+      ? `- Mounted Stage Skills: ${mountedSkillNames.join(", ")} (read their SKILL.md paths from the stage prompt before acting)`
+      : null,
     `- Hard Rules: Never run \`git push\`. Never add skipped tests or weaken gate thresholds. Report completion strictly through \`spec_harness_*\` tools; Host verifies all checks independently.`,
   ]
     .filter((line): line is string => line !== null)

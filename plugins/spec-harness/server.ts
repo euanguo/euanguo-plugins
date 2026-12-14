@@ -6,17 +6,34 @@ import {
   createSpecHarnessStore,
 } from "./server/db.ts";
 import { listBlockingFindings } from "./server/findings.ts";
+import { resolveEffectiveStageSkills } from "./server/model-router.ts";
 import { buildManagedThreadInstructions } from "./server/prompts.ts";
 import { createSpecHarnessRuntime } from "./server/runtime.ts";
+import { stageToModelStage } from "./server/state-machine.ts";
 import { registerSpecHarnessToolsAndCli } from "./server/tools-and-cli.ts";
 
 function toolsForStage(stage: RunStage): string[] {
   switch (stage) {
     case "spec_review":
+      return [
+        "spec_harness_status",
+        "spec_harness_submit_review",
+        "spec_harness_ask_clarification",
+      ];
+    case "preflight":
+      return [
+        "spec_harness_status",
+        "spec_harness_record_preflight",
+        "spec_harness_ask_clarification",
+      ];
+    case "plan":
+      return [
+        "spec_harness_status",
+        "spec_harness_submit_plan",
+        "spec_harness_ask_clarification",
+      ];
     case "review":
       return ["spec_harness_status", "spec_harness_submit_review"];
-    case "preflight":
-      return ["spec_harness_status", "spec_harness_record_preflight"];
     case "waves":
     case "remediation":
     case "simplify":
@@ -92,7 +109,17 @@ export default function register(bb: BbPluginApi): void {
     const pendingAmendmentsCount = store
       .listAmendments(run.id)
       .filter((a) => a.status === "pending").length;
+    const pendingClarificationsCount = store
+      .listClarifications(run.id)
+      .filter((c) => c.status === "pending").length;
+    const modelStage = stageToModelStage(run.stage);
+    const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
+    const effectiveSkills = resolveEffectiveStageSkills(settings.stageSkills, project);
+    const mountedSkillNames = modelStage ? (effectiveSkills[modelStage] ?? []) : [];
 
+    // NOTE: bb.agents.configure({ skills }) ONLY accepts this plugin's own manifest skills;
+    // external stage skills are injected via dynamic prompt/instructions to avoid fail-closed rejection.
     return {
       tools: toolsForStage(run.stage),
       skills: ["spec-harness"],
@@ -101,6 +128,8 @@ export default function register(bb: BbPluginApi): void {
         wave: activeWave,
         openBlockingCount,
         pendingAmendmentsCount,
+        pendingClarificationsCount,
+        mountedSkillNames,
       }),
     };
   });
@@ -191,6 +220,24 @@ export default function register(bb: BbPluginApi): void {
         status: "rejected",
         note: input.note,
       });
+    },
+    async approvePlan(input) {
+      return runtime.approvePlan(input);
+    },
+    async rejectPlan(input) {
+      return runtime.rejectPlan(input);
+    },
+    async answerClarification(input) {
+      return runtime.answerClarification(input);
+    },
+    async dismissClarification(input) {
+      return runtime.dismissClarification(input);
+    },
+    async addSettledDecision(input) {
+      return runtime.addSettledDecision(input);
+    },
+    async listAvailableSkills(input) {
+      return { skills: await runtime.listAvailableSkills(input) };
     },
     async waiveFinding(input) {
       return runtime.waiveFinding(input);

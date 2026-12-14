@@ -41,12 +41,14 @@ import {
   type OpenSpecChangeInfo,
   type ProjectConfig,
   type StageModelCascades,
+  type StageSkillsConfig,
   TRACKS,
   type Track,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "./model-cascade-editor.tsx";
 import { ResponsiveModal } from "./responsive-modal.tsx";
+import { StageSkillsEditor } from "./stage-skills-editor.tsx";
 import { TRACK_LABELS } from "./status-badges.tsx";
 
 export interface ProjectConfigDrawerProps {
@@ -63,6 +65,7 @@ interface LoadedWorkspaceInfo {
   readonly project: ProjectConfig;
   readonly holdouts: HoldoutSlot[];
   readonly effectiveCascades: StageModelCascades;
+  readonly effectiveStageSkills: StageSkillsConfig;
   readonly detectedGates: DetectedGateSuggestion[];
   readonly openspecDetected: boolean;
   readonly openspecCliAvailable: boolean;
@@ -352,6 +355,9 @@ export function ProjectConfigDrawer({
                     </TabsTrigger>
                     <TabsTrigger value="models" className="shrink-0">
                       项目模型覆盖
+                    </TabsTrigger>
+                    <TabsTrigger value="skills" className="shrink-0">
+                      阶段 Skill 覆盖
                     </TabsTrigger>
                     <TabsTrigger value="basics" className="shrink-0">
                       默认轨与路径
@@ -676,6 +682,37 @@ export function ProjectConfigDrawer({
                     onChanged={() => {
                       if (selectedBbId) void loadWorkspace(selectedBbId);
                       onChanged?.();
+                    }}
+                  />
+                </TabsContent>
+
+                {/* Tab 3b: Project-Level Stage Skills Overrides */}
+                <TabsContent value="skills">
+                  <StageSkillsEditor
+                    value={info.effectiveStageSkills}
+                    projectOverrides={info.project.stageSkillsOverrides}
+                    bbProjectId={info.project.bbProjectId}
+                    disabled={busy !== null}
+                    onChangeStageSkills={(st, skills) =>
+                      runMutation(`proj-skills-${st}`, () =>
+                        rpc.call("updateProjectConfig", {
+                          projectKey: info.project.projectKey,
+                          stageSkillsOverrides: {
+                            ...info.project.stageSkillsOverrides,
+                            [st]: skills,
+                          },
+                        }),
+                      )
+                    }
+                    onResetStageOverride={(st) => {
+                      const next = { ...info.project.stageSkillsOverrides };
+                      delete next[st];
+                      return runMutation(`proj-skills-reset-${st}`, () =>
+                        rpc.call("updateProjectConfig", {
+                          projectKey: info.project.projectKey,
+                          stageSkillsOverrides: next,
+                        }),
+                      );
                     }}
                   />
                 </TabsContent>

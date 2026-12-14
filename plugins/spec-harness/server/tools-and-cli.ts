@@ -4,6 +4,7 @@ import {
   MODEL_STAGES,
   type ModelStage,
   type Track,
+  clarificationOptionSchema,
   trackSchema,
 } from "../lib/schemas.ts";
 import {
@@ -13,10 +14,13 @@ import {
 } from "./findings.ts";
 import { moveCandidate } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
+import { plannedWaveInputSchema } from "./wave-dag.ts";
 
 export const SPEC_HARNESS_TOOL_NAMES = [
   "spec_harness_status",
   "spec_harness_record_preflight",
+  "spec_harness_submit_plan",
+  "spec_harness_ask_clarification",
   "spec_harness_submit_wave",
   "spec_harness_submit_review",
   "spec_harness_propose_amendment",
@@ -78,6 +82,9 @@ export function registerSpecHarnessToolsAndCli(
           activeWave: detail.waves[detail.run.currentWaveIndex] ?? null,
           openBlockingFindings: blocking,
           pendingAmendments: detail.amendments.filter((a) => a.status === "pending"),
+          pendingClarifications: detail.clarifications.filter((c) => c.status === "pending"),
+          settledDecisions: detail.settledDecisions,
+          planStatus: detail.run.planStatus,
           holdoutGate: detail.run.holdoutGate,
           milestoneGate: detail.run.milestoneGate,
         });
@@ -218,6 +225,76 @@ export function registerSpecHarnessToolsAndCli(
           ok: true,
           amendment,
           note: "Run paused in waiting_approval until operator approves or rejects this amendment.",
+        });
+      } catch (err) {
+        return textResult(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "spec_harness_submit_plan",
+    description:
+      "Submit a validated Wave DAG execution plan during the read-only plan stage. Rejects cyclic dependencies or overlapping allowedScope across concurrent parallel_slices waves.",
+    parameters: z.object({
+      runId: z.string().optional(),
+      summary: z.string().min(5).describe("Concise overview of wave decomposition and concurrency strategy."),
+      waves: z.array(plannedWaveInputSchema).min(1).max(12),
+    }),
+    async execute(params, ctx) {
+      try {
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
+        const detail = await runtime.submitPlan({
+          runId,
+          callerThreadId: ctx.threadId,
+          plan: {
+            summary: params.summary,
+            waves: params.waves,
+          },
+        });
+        return textResult({
+          ok: true,
+          runId: detail.run.id,
+          stage: detail.run.stage,
+          status: detail.run.status,
+          planStatus: detail.run.planStatus,
+          waveCount: detail.waves.length,
+        });
+      } catch (err) {
+        return textResult(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "spec_harness_ask_clarification",
+    description:
+      "Pause the run in waiting_approval to ask the operator ONE focused question when spec_review, preflight, or plan encounters a genuine material ambiguity that CANNOT be resolved by inspecting the codebase.",
+    parameters: z.object({
+      runId: z.string().optional(),
+      question: z.string().min(5).describe("Focused decision question for the operator."),
+      context: z
+        .string()
+        .default("")
+        .describe("What you already verified in code/OpenSpec and why this decision blocks planning."),
+      options: z.array(clarificationOptionSchema).max(6).default([]),
+      recommendedOption: z.string().optional(),
+    }),
+    async execute(params, ctx) {
+      try {
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
+        const clarification = await runtime.askClarification({
+          runId,
+          callerThreadId: ctx.threadId,
+          question: params.question,
+          context: params.context,
+          options: params.options,
+          recommendedOption: params.recommendedOption,
+        });
+        return textResult({
+          ok: true,
+          clarification,
+          note: "Run paused in waiting_approval until operator answers. Stop now and wait for the resumed turn with the settled decision.",
         });
       } catch (err) {
         return textResult(err instanceof Error ? err.message : String(err), true);

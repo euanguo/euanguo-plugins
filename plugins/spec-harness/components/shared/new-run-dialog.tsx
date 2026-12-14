@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@bb-ui/select";
 import { Skeleton } from "@bb-ui/skeleton";
+import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
@@ -36,6 +37,7 @@ export interface NewRunDialogProps {
   readonly globalCascades?: StageModelCascades | null;
   readonly defaultBbProjectId?: string | null;
   readonly defaultTrack?: Track;
+  readonly defaultAutoApprovePlan?: boolean;
   readonly onCreated?: (runId: string) => void;
   readonly onSettingsChanged?: () => void;
   readonly onOpenProjectConfig?: (bbProjectId: string) => void;
@@ -43,9 +45,9 @@ export interface NewRunDialogProps {
 
 const TRACK_HINTS: Record<Track, string> = {
   lite: "单波实现 -> 快速门禁 -> Diff 守卫 -> 单次盲审 -> 归档提交",
-  standard: "预检探路 -> 单写者波次 -> 双阶段盲审 -> 里程碑验收 -> 归档提交",
+  standard: "预检 -> Plan 拆波(DAG) -> 波次实现 -> 并行异构盲审 -> 里程碑验收 -> 归档提交",
   strict:
-    "规格前置审查 -> 预检 -> 波次 -> 外置 Holdout -> 收敛审查 -> 精简 -> 里程碑验收",
+    "规格前置审查 -> 预检 -> Plan 拆波(DAG) -> 波次 -> 外置 Holdout -> 并行异构盲审 -> 精简 -> 里程碑验收",
 };
 
 export function NewRunDialog({
@@ -56,6 +58,7 @@ export function NewRunDialog({
   globalCascades = null,
   defaultBbProjectId = null,
   defaultTrack = "standard",
+  defaultAutoApprovePlan = false,
   onCreated,
   onSettingsChanged,
   onOpenProjectConfig,
@@ -84,6 +87,7 @@ export function NewRunDialog({
   const [changeId, setChangeId] = useState("");
   const [title, setTitle] = useState("");
   const [track, setTrack] = useState<Track>(defaultTrack);
+  const [autoApprovePlan, setAutoApprovePlan] = useState(defaultAutoApprovePlan);
   const [scopeText, setScopeText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -101,9 +105,10 @@ export function NewRunDialog({
     setTitle("");
     setScopeText("");
     setTrack(defaultTrack);
+    setAutoApprovePlan(defaultAutoApprovePlan);
     setError(null);
     setNotice(null);
-  }, [defaultBbProjectId, defaultTrack, open]);
+  }, [defaultAutoApprovePlan, defaultBbProjectId, defaultTrack, open]);
 
   useEffect(() => {
     if (!open || !bbProjectId) {
@@ -204,15 +209,21 @@ export function NewRunDialog({
         changeId: changeId.trim(),
         title: title.trim() || selectedChange?.title || changeId.trim(),
         track,
+        autoApprovePlan,
         ...(allowedScope.length > 0
           ? {
               waves: [
                 {
+                  waveKey: "w1",
                   title: title.trim() || selectedChange?.title || changeId.trim(),
+                  dependsOn: [],
+                  executionMode: "serial" as const,
+                  maxConcurrency: 1,
                   taskItems: selectedChange?.taskItems ?? [],
                   allowedScope,
                   exemplars: [],
                   negativeCases: [],
+                  verifyCommands: [],
                 },
               ],
             }
@@ -440,6 +451,24 @@ export function NewRunDialog({
             })}
           </RadioGroup>
         </div>
+
+        {track !== "lite" ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-sm font-medium text-foreground">
+                Plan 拆波后自动放行（跳过 DAG 审阅暂停）
+              </div>
+              <div className="text-xs text-muted-foreground">
+                默认关闭：Plan 生成无环 Wave DAG 后暂停，等你确认依赖与范围后再开始消耗写 Token。
+              </div>
+            </div>
+            <Switch
+              checked={autoApprovePlan}
+              onCheckedChange={setAutoApprovePlan}
+              aria-label="Plan 拆波后自动放行"
+            />
+          </div>
+        ) : null}
 
         <div className="space-y-1.5">
           <Label>波次允许改动的路径范围 (可选，逗号或换行分隔)</Label>

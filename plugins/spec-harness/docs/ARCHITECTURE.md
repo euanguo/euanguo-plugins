@@ -22,14 +22,15 @@ This document is the living source of truth for **Spec Harness** — a project-a
 | Track | Intended Scope | Active Stages |
 | --- | --- | --- |
 | `lite` | Small scoped fixes / single-slice tasks | `waves` (single wave) -> `fast_gate` -> `diff_guard` -> `review` (1-pass) -> `remediation` (if findings) -> `archive_commit` -> `completed` |
-| `standard` | Medium multi-file features & refactors | `preflight` -> `waves` (single-writer) -> `fast_gate` -> `diff_guard` -> `review` (2-stage: Spec Compliance + Code Quality) -> `remediation` -> `milestone_gate` -> `archive_commit` -> `completed` |
-| `strict` | High-risk / cross-module architecture changes | `spec_review` -> `preflight` -> `waves` -> `fast_gate` -> `diff_guard` -> `holdout_gate` -> `review` (2-stage + Cross-Wave Convergence) -> `remediation` -> `simplify` -> `milestone_gate` -> `archive_commit` -> `completed` |
+| `standard` | Medium multi-file features & refactors | `preflight` -> `plan` (Wave DAG + optional approval pause) -> `waves` -> `fast_gate` -> `diff_guard` -> `review` (parallel heterogeneous blind panel) -> `remediation` -> `milestone_gate` -> `archive_commit` -> `completed` |
+| `strict` | High-risk / cross-module architecture changes | `spec_review` -> `preflight` -> `plan` (Wave DAG + optional approval pause) -> `waves` -> `fast_gate` -> `diff_guard` -> `holdout_gate` -> `review` (parallel heterogeneous blind panel + convergence) -> `remediation` -> `simplify` (Proof-Test protected) -> `milestone_gate` -> `archive_commit` -> `completed` |
 
-### Hard State Guards & Circuit Breakers
-- **Single-Writer Wave Discipline**: At most one wave thread executes per run against a working checkout.
+### Hard State Guards, Wave DAG & Clarification Gate
+- **Acyclic Wave DAG Validation (`server/wave-dag.ts`)**: `plan` stage decomposes tasks into waves (`waveKey`, `dependsOn[]`, `executionMode: serial | parallel_slices | exclusive_singleton`, `maxConcurrency <= 4`, `allowedScope[]`, `verifyCommands[]`). Host rejects cyclic graphs, dangling references, or overlapping/empty `allowedScope` across concurrent `parallel_slices` waves. By default (`autoApprovePlan: false`), the run pauses in `waiting_approval` for operator DAG review (with one-click approval or rejection with revision feedback); operators can opt into `autoApprovePlan: true` globally or per run.
+- **Lightweight Clarification Gate & Settled Decisions**: During `spec_review`, `preflight`, or `plan`, agents MUST resolve codebase facts themselves and ONLY invoke `spec_harness_ask_clarification` when uncovering a genuine material ambiguity that cannot be answered from the repo or OpenSpec. Answering locks a `SettledDecisionRecord` (`user-approved` / `user-directed`) into SQLite and wakes the waiting thread automatically. Downstream workers receive locked decisions so they never re-ask or override them; independent blind reviewers receive only neutral confirmed specs (with settlement provenance stripped) so review independence is preserved.
 - **2-Strike Premise Circuit Breaker**: 2 consecutive failures sharing the same root-cause hypothesis fingerprint (`premiseHash`) pause the run as `blocked` and escalate to the operator.
 - **Budget Ceilings**: Configurable max tokens, max wall-clock duration, and max review/remediation rounds (`maxReviewRounds`) pause the run cleanly before runaway spend.
-- **Pre-Wave Git Checkpoints**: Before each wave starts, Host captures a Git checkpoint (`headSha` + `stashTreeSha` for uncommitted work), enabling one-click lossless rollback.
+- **Pre-Wave Git Checkpoints**: Before each wave starts, Host captures a Git checkpoint (`headSha` + `stashTreeSha` + baseline `untrackedFiles`), enabling one-click lossless rollback without deleting pre-existing untracked files.
 
 ---
 
@@ -65,7 +66,13 @@ interface ModelCandidate {
      - Bounded transcript digest of the outgoing thread (`events.list` / `output`);
      - Explicit `@thread:<oldThreadId>` reference so the successor can inspect raw history if needed;
      - **`inputAccepted` Safety Split**: When `inputAccepted === false` (refused before execution), auto-failover proceeds immediately with zero dirty-state risk. When `inputAccepted === true` (crashed mid-turn), `host.ts` captures live `git status` + `git diff --stat` into the capsule (and optionally pauses for human confirmation on high-risk stages).
-5. **Heterogeneous Reviewer Anti-Collision**: When selecting a candidate for `diff_review` / `spec_review`, the router prefers the highest-priority healthy candidate whose `(providerId, model)` differs from the last active `worker` model, falling back gracefully only if no distinct candidate exists.
+5. **Vendor Family Heterogeneous Anti-Collision & Parallel Blind Review Panel (`server/review-panel.ts`)**:
+   - Infers underlying Vendor Family (`anthropic`, `openai`, `google`, `deepseek`, `xai`, `qwen`, `moonshot`, `zhipu`, `minimax`, `mistral`, `meta`, etc.) so cross-provider aliases of the same model family do not defeat heterogeneous review.
+   - In `standard` / `strict` tracks, spawns up to `failover.parallelReviewers` (`1–3`, default `2`) concurrent blind reviewers across distinct Vendor Families and `quotaPoolKey`s with orthogonal lenses (`spec-and-edge`, `security-and-regressions`, `convergence`), enforcing bidirectional completeness checks (missing spec requirements AND unrequested behavior rules).
+   - **Strict Consensus & `GAP != PASS`**: Every spawned review slot must complete cleanly; a failed/idle-without-JSON slot triggers slot-level failover or records an explicit `GAP` that blocks passing. Findings merge by normalized `chainKey` with `strongerSeverity`, and closures proposed by one reviewer are rejected if another reviewer re-raises the same `chainKey` in the same round.
+6. **Optional Per-Stage `skills[]` Slot (`StageSkillsConfig`)**:
+   - Operators can optionally mount locally installed BB/user/project skills per `ModelStage` (global defaults + per-project overrides via `stageSkillsOverrides`).
+   - Discovered live via `bb.sdk.skills.list` and injected deterministically into stage prompts/instructions with exact `SKILL.md` paths, while keeping `bb.agents.configure({ skills: ["spec-harness"] })` strictly limited to this plugin's own manifest skill.
 
 ---
 
@@ -94,16 +101,19 @@ interface ModelCandidate {
 ## 6. SQLite Schema & Project Identity
 
 All tables live in BB's plugin SQLite database (`bb.storage.database()`):
-- `sh_settings`: Global plugin JSON configuration (model cascades, default track, budgets, failover policy, global Anti-Goodhart rules).
-- `sh_projects`: Canonical project registry keyed by `projectKey` (`git-common-dir` / normalized remote / explicit non-Git directory — cleanly isolating Git worktrees and multi-repo containers without cross-talk), storing per-project gate commands, protected globs, custom Anti-Goodhart rules, and holdout descriptors.
-- `sh_runs`: Delivery runs (`id`, `project_key`, `change_id`, `track`, `stage`, `status`, `base_sha`, `current_wave_index`, `active_thread_id`, `active_model_stage`, `active_candidate_id`, `active_provider_id`, `active_model`, `last_worker_provider_id`, `last_worker_model`, `review_pre_fp_json`, `review_round`, `premise_strikes`, `last_premise_hash`, `tokens_used`, `attempted_candidates_json`, `compacted_threads_json`, `preflight_json`, `holdout_gate_json`, `milestone_gate_json`, `commit_sha`, `blocked_reason`, `started_at`, `updated_at`, `completed_at`).
-- `sh_waves`: Single-writer waves (`id`, `run_id`, `seq`, `title`, `task_items_json`, `allowed_scope_json`, `exemplars_json`, `negative_cases_json`, `status`, `thread_id`, `checkpoint_id`, `fast_gate_json`, `diff_guard_json`, `summary`).
+- `sh_settings`: Global plugin JSON configuration (model cascades, optional per-stage `stageSkills`, default track, `autoApprovePlan`, budgets, failover & `parallelReviewers` policy, global Anti-Goodhart rules).
+- `sh_projects`: Canonical project registry keyed by `projectKey` (`git-common-dir` / normalized remote / explicit non-Git directory — cleanly isolating Git worktrees and multi-repo containers without cross-talk), storing per-project gate commands, protected globs, custom Anti-Goodhart rules, cascade overrides, `stageSkillsOverrides`, and holdout descriptors.
+- `sh_runs`: Delivery runs (`id`, `project_key`, `change_id`, `track`, `stage`, `status`, `base_sha`, `current_wave_index`, `active_thread_id`, `active_model_stage`, `active_candidate_id`, `active_provider_id`, `active_model`, `last_worker_provider_id`, `last_worker_model`, `review_pre_fp_json`, `review_round`, `premise_strikes`, `last_premise_hash`, `tokens_used`, `attempted_candidates_json`, `compacted_threads_json`, `auto_approve_plan`, `plan_status`, `plan_summary`, `preflight_json`, `holdout_gate_json`, `milestone_gate_json`, `commit_sha`, `blocked_reason`, `started_at`, `updated_at`, `completed_at`).
+- `sh_waves`: Wave DAG records (`id`, `run_id`, `seq`, `wave_key`, `title`, `depends_on_json`, `execution_mode`, `max_concurrency`, `task_items_json`, `allowed_scope_json`, `exemplars_json`, `negative_cases_json`, `verify_commands_json`, `status`, `thread_id`, `checkpoint_id`, `fast_gate_json`, `diff_guard_json`, `summary`).
+- `sh_clarifications`: Lightweight Clarification Gate questions (`id`, `run_id`, `stage`, `question`, `context`, `options_json`, `recommended_option`, `status`, `answer`, `decision_class`, `created_at`, `answered_at`).
+- `sh_settled_decisions`: Locked run decisions (`id`, `run_id`, `topic`, `decision`, `rationale`, `source`, `source_id`, `decision_class`, `created_at`) injected into workers/planners and stripped of provenance during blind review.
+- `sh_review_votes`: Parallel heterogeneous review panel slots (`id`, `run_id`, `review_round`, `slot_index`, `thread_id`, `candidate_id`, `provider_id`, `model`, `vendor_family`, `lens`, `status`, `verdict`, `summary`, `findings_count`, `verdict_json`, `error`, `created_at`, `completed_at`).
 - `sh_checkpoints`: Pre-wave Git checkpoints (`id`, `run_id`, `wave_id`, `head_sha`, `stash_tree_sha`, `branch_name`, `untracked_files_json`, `created_at`, `restored_at`).
 - `sh_findings`: Multi-finding ledger (`id`, `run_id`, `chain_key`, `severity`, `max_severity`, `dimension`, `file`, `line`, `title`, `detail`, `fix`, `status`, `closure_proof`, `review_round`, `created_at`, `updated_at`).
 - `sh_amendments`: Controlled spec amendments (`id`, `run_id`, `wave_id`, `target_file`, `reason`, `proposed_change`, `impact`, `status`, `decision_note`, `created_at`, `decided_at`).
 - `sh_model_health`: Provider/model/quota-pool cooldown & failure counters (`key`, `host_id`, `provider_id`, `model`, `quota_pool_key`, `consecutive_failures`, `cooldown_until`, `last_error`, `updated_at`).
 - `sh_events`: Append-only audit log of state transitions, gate verdicts, failover hops, handoffs, and rollbacks.
-- `sh_run_threads`: Managed thread registry (`thread_id`, `run_id`, `stage`, `provider_id`, `model`, `created_at`) for thread history lookups while write/submit authorization remains pinned strictly to `sh_runs.active_thread_id`.
+- `sh_run_threads`: Managed thread registry (`thread_id`, `run_id`, `stage`, `provider_id`, `model`, `created_at`) for thread history lookups while write/submit authorization remains pinned strictly to `sh_runs.active_thread_id` (plus active `'running'` rows in `sh_review_votes` during parallel review).
 
 ---
 

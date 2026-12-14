@@ -7,6 +7,7 @@ export type Track = z.infer<typeof trackSchema>;
 export const RUN_STAGES = [
   "spec_review",
   "preflight",
+  "plan",
   "waves",
   "fast_gate",
   "diff_guard",
@@ -33,6 +34,7 @@ export const TRACK_STAGES: Record<Track, readonly RunStage[]> = {
   ],
   standard: [
     "preflight",
+    "plan",
     "waves",
     "fast_gate",
     "diff_guard",
@@ -45,6 +47,7 @@ export const TRACK_STAGES: Record<Track, readonly RunStage[]> = {
   strict: [
     "spec_review",
     "preflight",
+    "plan",
     "waves",
     "fast_gate",
     "diff_guard",
@@ -112,6 +115,27 @@ export const stageModelCascadesSchema = z.object({
   remediation: z.array(modelCandidateSchema).default([]),
 });
 export type StageModelCascades = z.infer<typeof stageModelCascadesSchema>;
+
+export const stageSkillsSchema = z.object({
+  plan: z.array(z.string().min(1)).default([]),
+  spec_review: z.array(z.string().min(1)).default([]),
+  preflight: z.array(z.string().min(1)).default([]),
+  worker: z.array(z.string().min(1)).default([]),
+  diff_review: z.array(z.string().min(1)).default([]),
+  simplify: z.array(z.string().min(1)).default([]),
+  remediation: z.array(z.string().min(1)).default([]),
+});
+export type StageSkillsConfig = z.infer<typeof stageSkillsSchema>;
+
+export const availableSkillItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable().default(null),
+  filePath: z.string(),
+  scope: z.string(),
+  pluginId: z.string().nullable().default(null),
+});
+export type AvailableSkillItem = z.infer<typeof availableSkillItemSchema>;
 
 export const modelHealthRecordSchema = z.object({
   key: z.string(),
@@ -269,6 +293,7 @@ export const failoverPolicySchema = z.object({
   compactOnSameProviderSwitch: z.boolean().default(false),
   pauseOnMidTurnDirtyFailover: z.boolean().default(false),
   heterogeneousReview: z.boolean().default(true),
+  parallelReviewers: z.number().int().min(1).max(3).default(2),
   handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).default(8_000),
 });
 export type FailoverPolicy = z.infer<typeof failoverPolicySchema>;
@@ -278,7 +303,17 @@ export const globalSettingsSchema = z.object({
   autoDispatch: z.boolean().default(true),
   autoAdvanceOnIdle: z.boolean().default(true),
   autoCommitOnArchive: z.boolean().default(true),
+  autoApprovePlan: z.boolean().default(false),
   cascades: stageModelCascadesSchema.default({
+    plan: [],
+    spec_review: [],
+    preflight: [],
+    worker: [],
+    diff_review: [],
+    simplify: [],
+    remediation: [],
+  }),
+  stageSkills: stageSkillsSchema.default({
     plan: [],
     spec_review: [],
     preflight: [],
@@ -299,6 +334,7 @@ export const globalSettingsSchema = z.object({
     compactOnSameProviderSwitch: false,
     pauseOnMidTurnDirtyFailover: false,
     heterogeneousReview: true,
+    parallelReviewers: 2,
     handoffTranscriptMaxChars: 8_000,
   }),
   antiGoodhart: antiGoodhartConfigSchema.default({
@@ -327,6 +363,9 @@ export const projectConfigSchema = z.object({
   antiGoodhartOverride: antiGoodhartConfigSchema.nullable().default(null),
   cascadeOverrides: z
     .partialRecord(modelStageSchema, z.array(modelCandidateSchema))
+    .default({}),
+  stageSkillsOverrides: z
+    .partialRecord(modelStageSchema, z.array(z.string().min(1)))
     .default({}),
   updatedAt: z.number().int(),
 });
@@ -385,6 +424,99 @@ export const amendmentRecordSchema = z.object({
 });
 export type AmendmentRecord = z.infer<typeof amendmentRecordSchema>;
 
+export const decisionClassSchema = z.enum(["user-directed", "user-approved"]);
+export type DecisionClass = z.infer<typeof decisionClassSchema>;
+
+export const clarificationOptionSchema = z.object({
+  label: z.string().min(1),
+  description: z.string().default(""),
+  recommended: z.boolean().default(false),
+});
+export type ClarificationOption = z.infer<typeof clarificationOptionSchema>;
+
+export const clarificationStatusSchema = z.enum(["pending", "answered", "dismissed"]);
+export type ClarificationStatus = z.infer<typeof clarificationStatusSchema>;
+
+export const clarificationRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  stage: runStageSchema,
+  question: z.string(),
+  context: z.string().default(""),
+  options: z.array(clarificationOptionSchema).default([]),
+  recommendedOption: z.string().nullable().default(null),
+  status: clarificationStatusSchema,
+  answer: z.string().nullable().default(null),
+  decisionClass: decisionClassSchema.nullable().default(null),
+  createdAt: z.number().int(),
+  answeredAt: z.number().int().nullable().default(null),
+});
+export type ClarificationRecord = z.infer<typeof clarificationRecordSchema>;
+
+export const settledDecisionSourceSchema = z.enum([
+  "clarification",
+  "amendment",
+  "operator",
+]);
+export type SettledDecisionSource = z.infer<typeof settledDecisionSourceSchema>;
+
+export const settledDecisionSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  topic: z.string(),
+  decision: z.string(),
+  rationale: z.string().default(""),
+  source: settledDecisionSourceSchema,
+  sourceId: z.string().nullable().default(null),
+  decisionClass: decisionClassSchema,
+  createdAt: z.number().int(),
+});
+export type SettledDecisionRecord = z.infer<typeof settledDecisionSchema>;
+
+export const REVIEW_LENSES = [
+  "general",
+  "spec-and-edge",
+  "security-and-regressions",
+  "convergence",
+] as const;
+export const reviewLensSchema = z.enum(REVIEW_LENSES);
+export type ReviewLens = z.infer<typeof reviewLensSchema>;
+
+export const reviewVoteStatusSchema = z.enum(["running", "submitted", "failed"]);
+export type ReviewVoteStatus = z.infer<typeof reviewVoteStatusSchema>;
+
+export const reviewVoteRecordSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  reviewRound: z.number().int().positive(),
+  slotIndex: z.number().int().nonnegative(),
+  threadId: z.string(),
+  candidateId: z.string(),
+  providerId: z.string(),
+  model: z.string(),
+  vendorFamily: z.string(),
+  lens: reviewLensSchema,
+  status: reviewVoteStatusSchema,
+  verdict: z.enum(["pass", "fail"]).nullable().default(null),
+  summary: z.string().nullable().default(null),
+  findingsCount: z.number().int().nonnegative().default(0),
+  error: z.string().nullable().default(null),
+  createdAt: z.number().int(),
+  completedAt: z.number().int().nullable().default(null),
+});
+export type ReviewVoteRecord = z.infer<typeof reviewVoteRecordSchema>;
+
+export const planStatusSchema = z.enum(["none", "draft", "approved", "skipped"]);
+export type PlanStatus = z.infer<typeof planStatusSchema>;
+
+export const WAVE_EXECUTION_MODES = [
+  "serial",
+  "parallel_slices",
+  "exclusive_singleton",
+] as const;
+export const waveExecutionModeSchema = z.enum(WAVE_EXECUTION_MODES);
+export type WaveExecutionMode = z.infer<typeof waveExecutionModeSchema>;
+
 export const checkpointRecordSchema = z.object({
   id: z.string(),
   runId: z.string(),
@@ -411,11 +543,16 @@ export const waveRecordSchema = z.object({
   id: z.string(),
   runId: z.string(),
   seq: z.number().int().positive(),
+  waveKey: z.string().default(""),
   title: z.string(),
+  dependsOn: z.array(z.string()).default([]),
+  executionMode: waveExecutionModeSchema.default("serial"),
+  maxConcurrency: z.number().int().min(1).max(4).default(1),
   taskItems: z.array(z.string()).default([]),
   allowedScope: z.array(z.string()).default([]),
   exemplars: z.array(z.string()).default([]),
   negativeCases: z.array(z.string()).default([]),
+  verifyCommands: z.array(z.string()).default([]),
   status: waveStatusSchema,
   threadId: z.string().nullable(),
   checkpointId: z.string().nullable(),
@@ -477,6 +614,9 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number().int().nonnegative(),
   attemptedCandidateIds: z.array(z.string()).default([]),
   compactedThreadIds: z.array(z.string()).default([]),
+  autoApprovePlan: z.boolean().default(false),
+  planStatus: planStatusSchema.default("none"),
+  planSummary: z.string().nullable().default(null),
   preflight: preflightReportSchema.nullable().default(null),
   holdoutGate: gateRunSummarySchema.nullable().default(null),
   milestoneGate: gateRunSummarySchema.nullable().default(null),
@@ -493,6 +633,8 @@ export const runSummarySchema = z.object({
   openBlockingFindings: z.number().int().nonnegative(),
   openTotalFindings: z.number().int().nonnegative(),
   pendingAmendments: z.number().int().nonnegative(),
+  pendingClarifications: z.number().int().nonnegative().default(0),
+  awaitingPlanApproval: z.boolean().default(false),
   wavesCompleted: z.number().int().nonnegative(),
   wavesTotal: z.number().int().nonnegative(),
 });
@@ -567,11 +709,23 @@ export const runDetailSchema = z.object({
   checkpoints: z.array(checkpointRecordSchema),
   findings: z.array(findingRecordSchema),
   amendments: z.array(amendmentRecordSchema),
+  clarifications: z.array(clarificationRecordSchema).default([]),
+  settledDecisions: z.array(settledDecisionSchema).default([]),
+  reviewVotes: z.array(reviewVoteRecordSchema).default([]),
   events: z.array(auditEventRecordSchema),
   threads: z.array(runThreadRecordSchema).default([]),
   holdouts: z.array(holdoutSlotSchema),
   modelHealth: z.array(modelHealthRecordSchema),
   effectiveCascades: stageModelCascadesSchema,
+  effectiveStageSkills: stageSkillsSchema.default({
+    plan: [],
+    spec_review: [],
+    preflight: [],
+    worker: [],
+    diff_review: [],
+    simplify: [],
+    remediation: [],
+  }),
   budget: budgetConfigSchema.default({
     maxTokens: 1_500_000,
     maxDurationMin: 120,
@@ -614,6 +768,7 @@ export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
   compactOnSameProviderSwitch: false,
   pauseOnMidTurnDirtyFailover: false,
   heterogeneousReview: true,
+  parallelReviewers: 2,
   handoffTranscriptMaxChars: 8_000,
 };
 
@@ -635,12 +790,24 @@ export const DEFAULT_STAGE_MODEL_CASCADES: StageModelCascades = {
   remediation: [],
 };
 
+export const DEFAULT_STAGE_SKILLS: StageSkillsConfig = {
+  plan: [],
+  spec_review: [],
+  preflight: [],
+  worker: [],
+  diff_review: [],
+  simplify: [],
+  remediation: [],
+};
+
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   defaultTrack: "standard",
   autoDispatch: true,
   autoAdvanceOnIdle: true,
   autoCommitOnArchive: true,
+  autoApprovePlan: false,
   cascades: DEFAULT_STAGE_MODEL_CASCADES,
+  stageSkills: DEFAULT_STAGE_SKILLS,
   budget: DEFAULT_BUDGET_CONFIG,
   failover: DEFAULT_FAILOVER_POLICY,
   antiGoodhart: DEFAULT_ANTI_GOODHART_CONFIG,

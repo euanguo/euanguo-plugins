@@ -39,7 +39,9 @@ function isAttentionRun(item: RunSummary): boolean {
     item.run.status === "blocked" ||
     item.run.status === "waiting_approval" ||
     item.run.status === "failed" ||
-    item.pendingAmendments > 0
+    item.pendingAmendments > 0 ||
+    item.pendingClarifications > 0 ||
+    item.awaitingPlanApproval
   );
 }
 
@@ -327,6 +329,24 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
                           {item.pendingAmendments} 待审修订
                         </Pill>
                       ) : null}
+                      {item.pendingClarifications > 0 ? (
+                        <Pill
+                          variant="secondary"
+                          size="sm"
+                          className="sh-badge-warning"
+                        >
+                          {item.pendingClarifications} 待澄清
+                        </Pill>
+                      ) : null}
+                      {item.awaitingPlanApproval ? (
+                        <Pill
+                          variant="secondary"
+                          size="sm"
+                          className="sh-badge-info"
+                        >
+                          DAG 待批
+                        </Pill>
+                      ) : null}
                     </div>
                   </Button>
                 );
@@ -348,6 +368,7 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           bbProjects={data?.bbProjects ?? []}
           globalCascades={data?.settings.cascades ?? null}
           defaultTrack={data?.settings.defaultTrack ?? "standard"}
+          defaultAutoApprovePlan={data?.settings.autoApprovePlan ?? false}
           onSettingsChanged={refresh}
           onOpenProjectConfig={(bbId) => {
             setProjectConfigTargetBbId(bbId);

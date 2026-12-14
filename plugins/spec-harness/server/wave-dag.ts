@@ -1,0 +1,325 @@
+import { z } from "zod";
+import {
+  type WaveExecutionMode,
+  waveExecutionModeSchema,
+} from "../lib/schemas.ts";
+
+export const MAX_WAVE_CONCURRENCY = 4;
+export const MAX_WAVES_PER_PLAN = 12;
+
+export const plannedWaveInputSchema = z.object({
+  waveKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(48)
+    .regex(/^[a-zA-Z0-9_-]+$/, "waveKey must contain only letters, digits, '-' or '_'"),
+  title: z.string().trim().min(2).max(160),
+  dependsOn: z.array(z.string().trim().min(1)).default([]),
+  executionMode: waveExecutionModeSchema.default("serial"),
+  maxConcurrency: z.number().int().min(1).max(MAX_WAVE_CONCURRENCY).default(1),
+  taskItems: z.array(z.string().trim().min(1)).default([]),
+  allowedScope: z.array(z.string().trim().min(1)).default([]),
+  exemplars: z.array(z.string().trim().min(1)).default([]),
+  negativeCases: z.array(z.string().trim().min(1)).default([]),
+  verifyCommands: z.array(z.string().trim().min(1)).default([]),
+});
+export type PlannedWaveInput = z.infer<typeof plannedWaveInputSchema>;
+
+export const structuredPlanSubmissionSchema = z.object({
+  summary: z.string().trim().min(5).max(2000),
+  waves: z.array(plannedWaveInputSchema).min(1).max(MAX_WAVES_PER_PLAN),
+});
+export type StructuredPlanSubmission = z.infer<typeof structuredPlanSubmissionSchema>;
+
+export interface ScopeOverlapIssue {
+  readonly waveA: string;
+  readonly waveB: string;
+  readonly scopeA: string;
+  readonly scopeB: string;
+}
+
+export interface ValidatedWaveDag {
+  readonly ok: boolean;
+  readonly errors: string[];
+  readonly warnings: string[];
+  readonly orderedWaves: PlannedWaveInput[];
+  readonly layers: string[][];
+  readonly scopeOverlaps: ScopeOverlapIssue[];
+}
+
+function normalizeScopePrefix(glob: string): string {
+  const cleaned = glob.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const wildcardIdx = cleaned.search(/[*?[{]/);
+  const raw = wildcardIdx >= 0 ? cleaned.slice(0, wildcardIdx) : cleaned;
+  return raw.replace(/\/+$/, "");
+}
+
+/**
+ * Conservative static overlap check between two file/glob scopes.
+ * Used to prevent concurrent parallel waves from editing overlapping paths.
+ */
+export function scopesPotentiallyOverlap(scopeA: string, scopeB: string): boolean {
+  const a = scopeA.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const b = scopeB.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!a || !b) return false;
+  if (a === b || a === "*" || a === "**" || a === "**/*" || b === "*" || b === "**" || b === "**/*") {
+    return true;
+  }
+  const prefixA = normalizeScopePrefix(a);
+  const prefixB = normalizeScopePrefix(b);
+  if (!prefixA || !prefixB) return true;
+  if (prefixA === prefixB) return true;
+  if (prefixA.startsWith(`${prefixB}/`) || prefixB.startsWith(`${prefixA}/`)) {
+    return true;
+  }
+  return false;
+}
+
+function isReachable(
+  from: string,
+  target: string,
+  adjacency: ReadonlyMap<string, readonly string[]>,
+): boolean {
+  const visited = new Set<string>();
+  const stack = [...(adjacency.get(from) ?? [])];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || visited.has(cur)) continue;
+    if (cur === target) return true;
+    visited.add(cur);
+    for (const next of adjacency.get(cur) ?? []) {
+      stack.push(next);
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and topologically orders a Wave DAG submission.
+ *
+ * Enforced invariants:
+ * - 1..12 waves, unique waveKey values
+ * - Every dependsOn edge references a declared waveKey (no self-loops, no dangling refs)
+ * - Strictly acyclic (Kahn topological sort + frontier layer assignment)
+ * - maxConcurrency clamped to <= 4 (serial/exclusive_singleton coerced to 1)
+ * - Sibling waves with no dependency order where BOTH declare parallel_slices must have
+ *   disjoint allowedScope entries (and non-empty allowedScope) to prevent blind merge collisions.
+ */
+export function validateWaveDag(rawWaves: readonly PlannedWaveInput[]): ValidatedWaveDag {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const scopeOverlaps: ScopeOverlapIssue[] = [];
+
+  if (rawWaves.length === 0) {
+    return {
+      ok: false,
+      errors: ["Plan must contain at least 1 wave."],
+      warnings: [],
+      orderedWaves: [],
+      layers: [],
+      scopeOverlaps: [],
+    };
+  }
+  if (rawWaves.length > MAX_WAVES_PER_PLAN) {
+    errors.push(`Plan exceeds maximum allowed waves (${rawWaves.length} > ${MAX_WAVES_PER_PLAN}).`);
+  }
+
+  const normalized: PlannedWaveInput[] = rawWaves.map((w) => {
+    const mode: WaveExecutionMode = w.executionMode ?? "serial";
+    const maxConcurrency =
+      mode === "parallel_slices"
+        ? Math.max(1, Math.min(MAX_WAVE_CONCURRENCY, w.maxConcurrency ?? 2))
+        : 1;
+    return {
+      ...w,
+      executionMode: mode,
+      maxConcurrency,
+      dependsOn: Array.from(new Set(w.dependsOn.map((d) => d.trim()).filter(Boolean))),
+      taskItems: w.taskItems.map((t) => t.trim()).filter(Boolean),
+      allowedScope: w.allowedScope.map((s) => s.trim()).filter(Boolean),
+      exemplars: w.exemplars.map((e) => e.trim()).filter(Boolean),
+      negativeCases: w.negativeCases.map((n) => n.trim()).filter(Boolean),
+      verifyCommands: w.verifyCommands.map((c) => c.trim()).filter(Boolean),
+    };
+  });
+
+  const byKey = new Map<string, PlannedWaveInput>();
+  for (const w of normalized) {
+    if (byKey.has(w.waveKey)) {
+      errors.push(`Duplicate waveKey "${w.waveKey}".`);
+    } else {
+      byKey.set(w.waveKey, w);
+    }
+  }
+
+  // Build DAG edges: dep -> wave
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const w of normalized) {
+    inDegree.set(w.waveKey, 0);
+    dependents.set(w.waveKey, []);
+  }
+
+  for (const w of normalized) {
+    for (const dep of w.dependsOn) {
+      if (dep === w.waveKey) {
+        errors.push(`Wave "${w.waveKey}" cannot depend on itself.`);
+        continue;
+      }
+      if (!byKey.has(dep)) {
+        errors.push(`Wave "${w.waveKey}" references unknown dependency "${dep}".`);
+        continue;
+      }
+      dependents.get(dep)?.push(w.waveKey);
+      inDegree.set(w.waveKey, (inDegree.get(w.waveKey) ?? 0) + 1);
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      errors,
+      warnings,
+      orderedWaves: [],
+      layers: [],
+      scopeOverlaps,
+    };
+  }
+
+  // Kahn's algorithm grouped by frontier layer for deterministic topological ordering
+  const layers: string[][] = [];
+  const orderedWaves: PlannedWaveInput[] = [];
+  const originalOrder = new Map(normalized.map((w, idx) => [w.waveKey, idx]));
+  let frontier = normalized
+    .filter((w) => (inDegree.get(w.waveKey) ?? 0) === 0)
+    .map((w) => w.waveKey);
+
+  while (frontier.length > 0) {
+    frontier.sort((a, b) => (originalOrder.get(a) ?? 0) - (originalOrder.get(b) ?? 0));
+    layers.push([...frontier]);
+    const nextFrontier: string[] = [];
+    for (const key of frontier) {
+      const wave = byKey.get(key);
+      if (wave) orderedWaves.push(wave);
+      for (const child of dependents.get(key) ?? []) {
+        const nextDeg = (inDegree.get(child) ?? 0) - 1;
+        inDegree.set(child, nextDeg);
+        if (nextDeg === 0) {
+          nextFrontier.push(child);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  if (orderedWaves.length !== normalized.length) {
+    const cycleKeys = normalized
+      .filter((w) => !orderedWaves.some((o) => o.waveKey === w.waveKey))
+      .map((w) => w.waveKey);
+    errors.push(`Cyclic dependency detected among waves: ${cycleKeys.join(", ")}.`);
+    return {
+      ok: false,
+      errors,
+      warnings,
+      orderedWaves: [],
+      layers: [],
+      scopeOverlaps,
+    };
+  }
+
+  // Check pairwise concurrent parallel_slices waves for overlapping allowedScope.
+  for (let i = 0; i < orderedWaves.length; i += 1) {
+    const a = orderedWaves[i];
+    if (!a) continue;
+    for (let j = i + 1; j < orderedWaves.length; j += 1) {
+      const b = orderedWaves[j];
+      if (!b) continue;
+      if (a.executionMode !== "parallel_slices" || b.executionMode !== "parallel_slices") {
+        continue;
+      }
+      const ordered =
+        isReachable(a.waveKey, b.waveKey, dependents) ||
+        isReachable(b.waveKey, a.waveKey, dependents);
+      if (ordered) continue;
+
+      if (a.allowedScope.length === 0 || b.allowedScope.length === 0) {
+        errors.push(
+          `Concurrent parallel_slices waves "${a.waveKey}" and "${b.waveKey}" must declare non-empty disjoint allowedScope paths (or add a dependsOn edge).`,
+        );
+        continue;
+      }
+      for (const sa of a.allowedScope) {
+        for (const sb of b.allowedScope) {
+          if (scopesPotentiallyOverlap(sa, sb)) {
+            scopeOverlaps.push({
+              waveA: a.waveKey,
+              waveB: b.waveKey,
+              scopeA: sa,
+              scopeB: sb,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (scopeOverlaps.length > 0) {
+    const summary = scopeOverlaps
+      .slice(0, 4)
+      .map((o) => `${o.waveA}(${o.scopeA}) <-> ${o.waveB}(${o.scopeB})`)
+      .join("; ");
+    errors.push(
+      `Concurrent parallel_slices waves have overlapping allowedScope: ${summary}. Narrow allowedScope or declare an explicit dependsOn edge.`,
+    );
+  }
+
+  for (const w of orderedWaves) {
+    if (w.taskItems.length === 0) {
+      warnings.push(`Wave "${w.waveKey}" has no explicit taskItems listed.`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    orderedWaves,
+    layers,
+    scopeOverlaps,
+  };
+}
+
+/**
+ * Fail-Closed fallback parser when a plan thread returns a JSON plan block instead of
+ * calling spec_harness_submit_plan directly.
+ */
+export function parsePlanSubmissionText(
+  text: string | null | undefined,
+): StructuredPlanSubmission | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const fencedCandidates: string[] = [];
+  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null = fencedRegex.exec(trimmed);
+  while (match !== null) {
+    if (match[1]?.trim()) fencedCandidates.push(match[1].trim());
+    match = fencedRegex.exec(trimmed);
+  }
+
+  const valid: StructuredPlanSubmission[] = [];
+  const candidates = fencedCandidates.length > 0 ? fencedCandidates : [trimmed];
+  for (const raw of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const checked = structuredPlanSubmissionSchema.safeParse(parsed);
+      if (checked.success) valid.push(checked.data);
+    } catch {
+      // Try next block
+    }
+  }
+  if (valid.length !== 1) return null;
+  return valid[0] ?? null;
+}

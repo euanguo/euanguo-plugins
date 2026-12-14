@@ -83,11 +83,17 @@ import {
   RunStatusBadge,
   SeverityBadge,
   TrackBadge,
+  WAVE_EXECUTION_MODE_LABELS,
   formatDurationMs,
   formatRelativeTime,
   formatTokens,
 } from "../shared/status-badges.tsx";
 import { SpecHarnessMarkGlyph } from "../ui/harness-icon.tsx";
+import {
+  PlanAndClarificationPanel,
+  ReviewPanelVotesCard,
+  SettledDecisionsCard,
+} from "./plan-and-clarification-panel.tsx";
 
 function GateResultCard({
   title,
@@ -282,7 +288,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           item.run.status === "blocked" ||
           item.run.status === "waiting_approval" ||
           item.run.status === "failed" ||
-          item.pendingAmendments > 0,
+          item.pendingAmendments > 0 ||
+          item.pendingClarifications > 0 ||
+          item.awaitingPlanApproval,
       ),
     [dash?.runs],
   );
@@ -301,6 +309,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     run &&
       (run.stage === "spec_review" ||
         run.stage === "preflight" ||
+        run.stage === "plan" ||
         run.stage === "waves" ||
         run.stage === "review" ||
         run.stage === "remediation" ||
@@ -913,6 +922,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </CardHeader>
                 </Card>
 
+                {/* M1 Action Surfaces: Clarification Gate & Wave DAG Plan Approval */}
+                <PlanAndClarificationPanel
+                  detail={detail}
+                  busy={busy}
+                  onRunAction={runAction}
+                />
+
                 {/* Main Tabs with native OverflowFade */}
                 <Tabs defaultValue="pipeline" className="space-y-3">
                   <HorizontalFadeStrip>
@@ -1064,19 +1080,56 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </Card>
                     </Collapsible>
 
+                    {/* Parallel Blind Review Panel Votes */}
+                    <ReviewPanelVotesCard votes={detail.reviewVotes} />
+
+                    {/* Settled Decisions Ledger */}
+                    <SettledDecisionsCard
+                      runId={run.id}
+                      decisions={detail.settledDecisions}
+                      busy={busy}
+                      onRunAction={runAction}
+                    />
+
                     {/* Waves */}
                     <div className="space-y-2">
                       <div className="text-sm font-semibold text-foreground">
-                        单写者波次 ({detail.waves.length})
+                        Wave DAG 波次规划 ({detail.waves.length})
                       </div>
                       {detail.waves.map((w) => (
                         <Card key={w.id}>
                           <CardContent className="space-y-2.5 p-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0 font-medium text-foreground">
-                                Wave #{w.seq}: {w.title}
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
+                                <Pill variant="outline" size="sm" className="font-mono">
+                                  {w.waveKey || `w${w.seq}`}
+                                </Pill>
+                                <span className="sh-wrap-safe">
+                                  Wave #{w.seq}: {w.title}
+                                </span>
                               </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <Pill
+                                  variant="secondary"
+                                  size="sm"
+                                  className={
+                                    w.executionMode === "parallel_slices"
+                                      ? "sh-badge-info"
+                                      : w.executionMode === "exclusive_singleton"
+                                        ? "sh-badge-warning"
+                                        : undefined
+                                  }
+                                >
+                                  {WAVE_EXECUTION_MODE_LABELS[w.executionMode]}
+                                  {w.executionMode === "parallel_slices"
+                                    ? ` ×${w.maxConcurrency}`
+                                    : ""}
+                                </Pill>
+                                {w.dependsOn.length > 0 ? (
+                                  <Pill variant="outline" size="sm" className="font-mono">
+                                    依赖: {w.dependsOn.join(", ")}
+                                  </Pill>
+                                ) : null}
                                 {w.threadId ? (
                                   <Button
                                     type="button"
@@ -1843,6 +1896,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           bbProjects={dash?.bbProjects ?? []}
           globalCascades={dash?.settings.cascades ?? null}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
+          defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
           onSettingsChanged={() => {
             refreshDash();
             refresh();

@@ -6,25 +6,37 @@ import {
   type AntiGoodhartReport,
   type AuditEventRecord,
   type CheckpointRecord,
+  type ClarificationOption,
+  type ClarificationRecord,
+  type ClarificationStatus,
   DEFAULT_GLOBAL_SETTINGS,
+  type DecisionClass,
   type FindingRecord,
   type FindingStatus,
   type GateRunSummary,
   type GlobalSettings,
   type ModelHealthRecord,
   type ModelStage,
+  type PlanStatus,
   type PreflightReport,
   type ProjectConfig,
+  type ReviewLens,
+  type ReviewVoteRecord,
+  type ReviewVoteStatus,
   type RunRecord,
   type RunStage,
   type RunStatus,
   type RunThreadRecord,
+  type SettledDecisionRecord,
+  type SettledDecisionSource,
   type TreeFingerprint,
+  type WaveExecutionMode,
   type WaveRecord,
   type WaveStatus,
   globalSettingsSchema,
   projectConfigSchema,
 } from "../lib/schemas.ts";
+import type { StructuredReviewVerdict } from "./findings.ts";
 
 export type SqlDatabase = Pick<
   ReturnType<BbPluginApi["storage"]["database"]>,
@@ -189,6 +201,67 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_runs ADD COLUMN attempted_candidates_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE sh_runs ADD COLUMN compacted_threads_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE sh_checkpoints ADD COLUMN untracked_files_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_runs ADD COLUMN auto_approve_plan INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_runs ADD COLUMN plan_status TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE sh_runs ADD COLUMN plan_summary TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN wave_key TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE sh_waves ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_waves ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'serial'`,
+  `ALTER TABLE sh_waves ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE sh_waves ADD COLUMN verify_commands_json TEXT NOT NULL DEFAULT '[]'`,
+  `CREATE TABLE IF NOT EXISTS sh_clarifications (
+     id                 TEXT PRIMARY KEY,
+     run_id             TEXT NOT NULL,
+     stage              TEXT NOT NULL,
+     question           TEXT NOT NULL,
+     context            TEXT NOT NULL DEFAULT '',
+     options_json       TEXT NOT NULL DEFAULT '[]',
+     recommended_option TEXT,
+     status             TEXT NOT NULL,
+     answer             TEXT,
+     decision_class     TEXT,
+     created_at         INTEGER NOT NULL,
+     answered_at        INTEGER
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_clarifications_run
+     ON sh_clarifications(run_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS sh_settled_decisions (
+     id             TEXT PRIMARY KEY,
+     run_id         TEXT NOT NULL,
+     topic          TEXT NOT NULL,
+     decision       TEXT NOT NULL,
+     rationale      TEXT NOT NULL DEFAULT '',
+     source         TEXT NOT NULL,
+     source_id      TEXT,
+     decision_class TEXT NOT NULL,
+     created_at     INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_settled_decisions_run
+     ON sh_settled_decisions(run_id, created_at ASC)`,
+  `CREATE TABLE IF NOT EXISTS sh_review_votes (
+     id             TEXT PRIMARY KEY,
+     run_id         TEXT NOT NULL,
+     review_round   INTEGER NOT NULL,
+     slot_index     INTEGER NOT NULL,
+     thread_id      TEXT NOT NULL,
+     candidate_id   TEXT NOT NULL,
+     provider_id    TEXT NOT NULL,
+     model          TEXT NOT NULL,
+     vendor_family  TEXT NOT NULL,
+     lens           TEXT NOT NULL,
+     status         TEXT NOT NULL,
+     verdict        TEXT,
+     summary        TEXT,
+     findings_count INTEGER NOT NULL DEFAULT 0,
+     verdict_json   TEXT,
+     error          TEXT,
+     created_at     INTEGER NOT NULL,
+     completed_at   INTEGER
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_review_votes_run_round
+     ON sh_review_votes(run_id, review_round DESC, slot_index ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_sh_review_votes_thread
+     ON sh_review_votes(thread_id)`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -229,6 +302,9 @@ interface RawRunRow {
   tokens_used: number;
   attempted_candidates_json?: string;
   compacted_threads_json?: string;
+  auto_approve_plan?: number;
+  plan_status?: PlanStatus;
+  plan_summary?: string | null;
   preflight_json: string | null;
   holdout_gate_json: string | null;
   milestone_gate_json: string | null;
@@ -269,6 +345,9 @@ function mapRunRow(row: RawRunRow): RunRecord {
     tokensUsed: row.tokens_used,
     attemptedCandidateIds: safeParseJson<string[]>(row.attempted_candidates_json, []),
     compactedThreadIds: safeParseJson<string[]>(row.compacted_threads_json, []),
+    autoApprovePlan: Boolean(row.auto_approve_plan),
+    planStatus: row.plan_status ?? "none",
+    planSummary: row.plan_summary ?? null,
     preflight: safeParseJson<PreflightReport | null>(row.preflight_json, null),
     holdoutGate: safeParseJson<GateRunSummary | null>(row.holdout_gate_json, null),
     milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
@@ -284,11 +363,16 @@ interface RawWaveRow {
   id: string;
   run_id: string;
   seq: number;
+  wave_key?: string;
   title: string;
+  depends_on_json?: string;
+  execution_mode?: WaveExecutionMode;
+  max_concurrency?: number;
   task_items_json: string;
   allowed_scope_json: string;
   exemplars_json: string;
   negative_cases_json: string;
+  verify_commands_json?: string;
   status: WaveStatus;
   thread_id: string | null;
   checkpoint_id: string | null;
@@ -304,11 +388,16 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     id: row.id,
     runId: row.run_id,
     seq: row.seq,
+    waveKey: row.wave_key || `w${row.seq}`,
     title: row.title,
+    dependsOn: safeParseJson<string[]>(row.depends_on_json, []),
+    executionMode: row.execution_mode ?? "serial",
+    maxConcurrency: row.max_concurrency ?? 1,
     taskItems: safeParseJson<string[]>(row.task_items_json, []),
     allowedScope: safeParseJson<string[]>(row.allowed_scope_json, []),
     exemplars: safeParseJson<string[]>(row.exemplars_json, []),
     negativeCases: safeParseJson<string[]>(row.negative_cases_json, []),
+    verifyCommands: safeParseJson<string[]>(row.verify_commands_json, []),
     status: row.status,
     threadId: row.thread_id,
     checkpointId: row.checkpoint_id,
@@ -464,6 +553,107 @@ function mapEventRow(row: RawEventRow): AuditEventRecord {
   };
 }
 
+interface RawClarificationRow {
+  id: string;
+  run_id: string;
+  stage: RunStage;
+  question: string;
+  context: string;
+  options_json: string;
+  recommended_option: string | null;
+  status: ClarificationStatus;
+  answer: string | null;
+  decision_class: DecisionClass | null;
+  created_at: number;
+  answered_at: number | null;
+}
+
+function mapClarificationRow(row: RawClarificationRow): ClarificationRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    stage: row.stage,
+    question: row.question,
+    context: row.context,
+    options: safeParseJson<ClarificationOption[]>(row.options_json, []),
+    recommendedOption: row.recommended_option,
+    status: row.status,
+    answer: row.answer,
+    decisionClass: row.decision_class,
+    createdAt: row.created_at,
+    answeredAt: row.answered_at,
+  };
+}
+
+interface RawSettledDecisionRow {
+  id: string;
+  run_id: string;
+  topic: string;
+  decision: string;
+  rationale: string;
+  source: SettledDecisionSource;
+  source_id: string | null;
+  decision_class: DecisionClass;
+  created_at: number;
+}
+
+function mapSettledDecisionRow(row: RawSettledDecisionRow): SettledDecisionRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    topic: row.topic,
+    decision: row.decision,
+    rationale: row.rationale,
+    source: row.source,
+    sourceId: row.source_id,
+    decisionClass: row.decision_class,
+    createdAt: row.created_at,
+  };
+}
+
+interface RawReviewVoteRow {
+  id: string;
+  run_id: string;
+  review_round: number;
+  slot_index: number;
+  thread_id: string;
+  candidate_id: string;
+  provider_id: string;
+  model: string;
+  vendor_family: string;
+  lens: ReviewLens;
+  status: ReviewVoteStatus;
+  verdict: "pass" | "fail" | null;
+  summary: string | null;
+  findings_count: number;
+  verdict_json: string | null;
+  error: string | null;
+  created_at: number;
+  completed_at: number | null;
+}
+
+function mapReviewVoteRow(row: RawReviewVoteRow): ReviewVoteRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    reviewRound: row.review_round,
+    slotIndex: row.slot_index,
+    threadId: row.thread_id,
+    candidateId: row.candidate_id,
+    providerId: row.provider_id,
+    model: row.model,
+    vendorFamily: row.vendor_family,
+    lens: row.lens,
+    status: row.status,
+    verdict: row.verdict,
+    summary: row.summary,
+    findingsCount: row.findings_count,
+    error: row.error,
+    createdAt: row.created_at,
+    completedAt: row.completed_at,
+  };
+}
+
 export function createSpecHarnessStore(db: SqlDatabase) {
   return {
     getSettings(): GlobalSettings {
@@ -561,11 +751,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_thread_id, active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
            review_round, premise_strikes, last_premise_hash, tokens_used,
-           attempted_candidates_json, compacted_threads_json, preflight_json,
+           attempted_candidates_json, compacted_threads_json,
+           auto_approve_plan, plan_status, plan_summary,
+           preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -596,6 +788,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.tokensUsed,
         JSON.stringify(run.attemptedCandidateIds ?? []),
         JSON.stringify(run.compactedThreadIds ?? []),
+        run.autoApprovePlan ? 1 : 0,
+        run.planStatus ?? "none",
+        run.planSummary ?? null,
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -628,6 +823,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            tokens_used = ?,
            attempted_candidates_json = ?,
            compacted_threads_json = ?,
+           auto_approve_plan = ?,
+           plan_status = ?,
+           plan_summary = ?,
            preflight_json = ?,
            holdout_gate_json = ?,
            milestone_gate_json = ?,
@@ -655,6 +853,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.tokensUsed,
         JSON.stringify(run.attemptedCandidateIds ?? []),
         JSON.stringify(run.compactedThreadIds ?? []),
+        run.autoApprovePlan ? 1 : 0,
+        run.planStatus ?? "none",
+        run.planSummary ?? null,
         run.preflight ? JSON.stringify(run.preflight) : null,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
@@ -693,7 +894,17 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       const direct = db
         .prepare("SELECT * FROM sh_runs WHERE active_thread_id = ? LIMIT 1")
         .get(threadId) as RawRunRow | undefined;
-      return direct ? mapRunRow(direct) : null;
+      if (direct) return mapRunRow(direct);
+      const parallelReview = db
+        .prepare(
+          `SELECT r.* FROM sh_runs r
+           INNER JOIN sh_review_votes v ON v.run_id = r.id
+           WHERE v.thread_id = ? AND v.status = 'running'
+             AND r.stage = 'review' AND r.status = 'waiting_agent'
+           LIMIT 1`,
+        )
+        .get(threadId) as RawRunRow | undefined;
+      return parallelReview ? mapRunRow(parallelReview) : null;
     },
 
     findRunByActiveThread(threadId: string): RunRecord | null {
@@ -775,6 +986,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       db.prepare("DELETE FROM sh_checkpoints WHERE run_id = ?").run(runId);
       db.prepare("DELETE FROM sh_findings WHERE run_id = ?").run(runId);
       db.prepare("DELETE FROM sh_amendments WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_clarifications WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_settled_decisions WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_review_votes WHERE run_id = ?").run(runId);
       db.prepare("DELETE FROM sh_events WHERE run_id = ?").run(runId);
       db.prepare("DELETE FROM sh_run_threads WHERE run_id = ?").run(runId);
       const res = db.prepare("DELETE FROM sh_runs WHERE id = ?").run(runId);
@@ -784,16 +998,24 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     upsertWave(wave: WaveRecord): void {
       db.prepare(
         `INSERT INTO sh_waves (
-           id, run_id, seq, title, task_items_json, allowed_scope_json,
-           exemplars_json, negative_cases_json, status, thread_id, checkpoint_id,
+           id, run_id, seq, wave_key, title, depends_on_json, execution_mode, max_concurrency,
+           task_items_json, allowed_scope_json,
+           exemplars_json, negative_cases_json, verify_commands_json,
+           status, thread_id, checkpoint_id,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           seq = excluded.seq,
+           wave_key = excluded.wave_key,
            title = excluded.title,
+           depends_on_json = excluded.depends_on_json,
+           execution_mode = excluded.execution_mode,
+           max_concurrency = excluded.max_concurrency,
            task_items_json = excluded.task_items_json,
            allowed_scope_json = excluded.allowed_scope_json,
            exemplars_json = excluded.exemplars_json,
            negative_cases_json = excluded.negative_cases_json,
+           verify_commands_json = excluded.verify_commands_json,
            status = excluded.status,
            thread_id = excluded.thread_id,
            checkpoint_id = excluded.checkpoint_id,
@@ -805,11 +1027,16 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.id,
         wave.runId,
         wave.seq,
+        wave.waveKey || `w${wave.seq}`,
         wave.title,
+        JSON.stringify(wave.dependsOn ?? []),
+        wave.executionMode ?? "serial",
+        wave.maxConcurrency ?? 1,
         JSON.stringify(wave.taskItems),
         JSON.stringify(wave.allowedScope),
         JSON.stringify(wave.exemplars),
         JSON.stringify(wave.negativeCases),
+        JSON.stringify(wave.verifyCommands ?? []),
         wave.status,
         wave.threadId,
         wave.checkpointId,
@@ -819,6 +1046,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.createdAt,
         wave.updatedAt,
       );
+    },
+
+    replaceRunWaves(runId: string, waves: readonly WaveRecord[]): void {
+      db.prepare("DELETE FROM sh_waves WHERE run_id = ?").run(runId);
+      for (const wave of waves) {
+        this.upsertWave(wave);
+      }
     },
 
     listWaves(runId: string): WaveRecord[] {
@@ -971,6 +1205,174 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .prepare("SELECT * FROM sh_amendments WHERE run_id = ? ORDER BY created_at DESC")
         .all(runId) as RawAmendmentRow[];
       return rows.map(mapAmendmentRow);
+    },
+
+    insertClarification(item: ClarificationRecord): void {
+      db.prepare(
+        `INSERT INTO sh_clarifications (
+           id, run_id, stage, question, context, options_json, recommended_option,
+           status, answer, decision_class, created_at, answered_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        item.id,
+        item.runId,
+        item.stage,
+        item.question,
+        item.context,
+        JSON.stringify(item.options ?? []),
+        item.recommendedOption,
+        item.status,
+        item.answer,
+        item.decisionClass,
+        item.createdAt,
+        item.answeredAt,
+      );
+    },
+
+    getClarification(id: string): ClarificationRecord | null {
+      const row = db
+        .prepare("SELECT * FROM sh_clarifications WHERE id = ?")
+        .get(id) as RawClarificationRow | undefined;
+      return row ? mapClarificationRow(row) : null;
+    },
+
+    updateClarificationDecision(input: {
+      readonly runId: string;
+      readonly id: string;
+      readonly status: "answered" | "dismissed";
+      readonly answer: string | null;
+      readonly decisionClass: DecisionClass | null;
+      readonly answeredAt: number;
+    }): number {
+      const res = db
+        .prepare(
+          `UPDATE sh_clarifications
+           SET status = ?, answer = ?, decision_class = ?, answered_at = ?
+           WHERE id = ? AND run_id = ? AND status = 'pending'`,
+        )
+        .run(
+          input.status,
+          input.answer,
+          input.decisionClass,
+          input.answeredAt,
+          input.id,
+          input.runId,
+        );
+      return Number(res.changes ?? 0);
+    },
+
+    listClarifications(runId: string): ClarificationRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_clarifications WHERE run_id = ? ORDER BY created_at DESC")
+        .all(runId) as RawClarificationRow[];
+      return rows.map(mapClarificationRow);
+    },
+
+    insertSettledDecision(item: SettledDecisionRecord): void {
+      db.prepare(
+        `INSERT INTO sh_settled_decisions (
+           id, run_id, topic, decision, rationale, source, source_id, decision_class, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        item.id,
+        item.runId,
+        item.topic,
+        item.decision,
+        item.rationale,
+        item.source,
+        item.sourceId,
+        item.decisionClass,
+        item.createdAt,
+      );
+    },
+
+    listSettledDecisions(runId: string): SettledDecisionRecord[] {
+      const rows = db
+        .prepare("SELECT * FROM sh_settled_decisions WHERE run_id = ? ORDER BY created_at ASC")
+        .all(runId) as RawSettledDecisionRow[];
+      return rows.map(mapSettledDecisionRow);
+    },
+
+    upsertReviewVote(
+      vote: ReviewVoteRecord,
+      verdictPayload?: StructuredReviewVerdict | null,
+    ): void {
+      db.prepare(
+        `INSERT INTO sh_review_votes (
+           id, run_id, review_round, slot_index, thread_id, candidate_id,
+           provider_id, model, vendor_family, lens, status, verdict, summary,
+           findings_count, verdict_json, error, created_at, completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           thread_id = excluded.thread_id,
+           candidate_id = excluded.candidate_id,
+           provider_id = excluded.provider_id,
+           model = excluded.model,
+           vendor_family = excluded.vendor_family,
+           status = excluded.status,
+           verdict = excluded.verdict,
+           summary = excluded.summary,
+           findings_count = excluded.findings_count,
+           verdict_json = COALESCE(excluded.verdict_json, sh_review_votes.verdict_json),
+           error = excluded.error,
+           completed_at = excluded.completed_at`,
+      ).run(
+        vote.id,
+        vote.runId,
+        vote.reviewRound,
+        vote.slotIndex,
+        vote.threadId,
+        vote.candidateId,
+        vote.providerId,
+        vote.model,
+        vote.vendorFamily,
+        vote.lens,
+        vote.status,
+        vote.verdict,
+        vote.summary,
+        vote.findingsCount,
+        verdictPayload !== undefined
+          ? verdictPayload
+            ? JSON.stringify(verdictPayload)
+            : null
+          : null,
+        vote.error,
+        vote.createdAt,
+        vote.completedAt,
+      );
+    },
+
+    listReviewVotes(runId: string): ReviewVoteRecord[] {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sh_review_votes WHERE run_id = ? ORDER BY review_round DESC, slot_index ASC",
+        )
+        .all(runId) as RawReviewVoteRow[];
+      return rows.map(mapReviewVoteRow);
+    },
+
+    listReviewVotesForRound(
+      runId: string,
+      reviewRound: number,
+    ): Array<{ readonly vote: ReviewVoteRecord; readonly payload: StructuredReviewVerdict | null }> {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sh_review_votes WHERE run_id = ? AND review_round = ? ORDER BY slot_index ASC",
+        )
+        .all(runId, reviewRound) as RawReviewVoteRow[];
+      return rows.map((row) => ({
+        vote: mapReviewVoteRow(row),
+        payload: safeParseJson<StructuredReviewVerdict | null>(row.verdict_json, null),
+      }));
+    },
+
+    findRunningReviewVoteByThread(threadId: string): ReviewVoteRecord | null {
+      const row = db
+        .prepare(
+          "SELECT * FROM sh_review_votes WHERE thread_id = ? AND status = 'running' LIMIT 1",
+        )
+        .get(threadId) as RawReviewVoteRow | undefined;
+      return row ? mapReviewVoteRow(row) : null;
     },
 
     upsertModelHealth(record: ModelHealthRecord): void {

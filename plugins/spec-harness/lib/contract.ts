@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineRpcContract } from "./rpc-contract.ts";
 import {
   antiGoodhartConfigSchema,
+  availableSkillItemSchema,
   dashboardDataSchema,
   detectedGateSuggestionSchema,
   gateCommandSchema,
@@ -16,8 +17,10 @@ import {
   runDetailSchema,
   runWorkspacePreviewSchema,
   stageModelCascadesSchema,
+  stageSkillsSchema,
   threadHarnessSnapshotSchema,
   trackSchema,
+  waveExecutionModeSchema,
 } from "./schemas.ts";
 
 export const specHarnessRpcContract = defineRpcContract({
@@ -70,14 +73,20 @@ export const specHarnessRpcContract = defineRpcContract({
       title: z.string().min(1).optional(),
       track: trackSchema.optional(),
       autoDispatch: z.boolean().optional(),
+      autoApprovePlan: z.boolean().optional(),
       waves: z
         .array(
           z.object({
+            waveKey: z.string().min(1).optional(),
             title: z.string().min(1),
+            dependsOn: z.array(z.string()).default([]),
+            executionMode: waveExecutionModeSchema.default("serial"),
+            maxConcurrency: z.number().int().min(1).max(4).default(1),
             taskItems: z.array(z.string()).default([]),
             allowedScope: z.array(z.string()).default([]),
             exemplars: z.array(z.string()).default([]),
             negativeCases: z.array(z.string()).default([]),
+            verifyCommands: z.array(z.string()).default([]),
           }),
         )
         .optional(),
@@ -128,6 +137,72 @@ export const specHarnessRpcContract = defineRpcContract({
     }),
     output: runDetailSchema,
   },
+  approvePlan: {
+    input: z.object({
+      runId: z.string().min(1),
+      note: z.string().optional(),
+      waves: z
+        .array(
+          z.object({
+            waveKey: z.string().min(1),
+            title: z.string().min(1),
+            dependsOn: z.array(z.string()).default([]),
+            executionMode: waveExecutionModeSchema.default("serial"),
+            maxConcurrency: z.number().int().min(1).max(4).default(1),
+            taskItems: z.array(z.string()).default([]),
+            allowedScope: z.array(z.string()).default([]),
+            exemplars: z.array(z.string()).default([]),
+            negativeCases: z.array(z.string()).default([]),
+            verifyCommands: z.array(z.string()).default([]),
+          }),
+        )
+        .optional(),
+    }),
+    output: runDetailSchema,
+  },
+  rejectPlan: {
+    input: z.object({
+      runId: z.string().min(1),
+      feedback: z.string().min(2),
+    }),
+    output: runDetailSchema,
+  },
+  answerClarification: {
+    input: z.object({
+      runId: z.string().min(1),
+      clarificationId: z.string().min(1),
+      answer: z.string().min(1),
+      lockAsSettledDecision: z.boolean().optional(),
+      topic: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  dismissClarification: {
+    input: z.object({
+      runId: z.string().min(1),
+      clarificationId: z.string().min(1),
+      note: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  addSettledDecision: {
+    input: z.object({
+      runId: z.string().min(1),
+      topic: z.string().min(1),
+      decision: z.string().min(1),
+      rationale: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  listAvailableSkills: {
+    input: z.object({
+      bbProjectId: z.string().nullable().optional(),
+      environmentId: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      skills: z.array(availableSkillItemSchema),
+    }),
+  },
   waiveFinding: {
     input: z.object({
       runId: z.string().min(1),
@@ -170,6 +245,9 @@ export const specHarnessRpcContract = defineRpcContract({
       fastGates: z.array(gateCommandSchema).optional(),
       milestoneGates: z.array(gateCommandSchema).optional(),
       antiGoodhartOverride: antiGoodhartConfigSchema.nullable().optional(),
+      stageSkillsOverrides: z
+        .partialRecord(modelStageSchema, z.array(z.string().min(1)))
+        .optional(),
     }),
     output: z.object({
       project: projectConfigSchema,
@@ -304,6 +382,15 @@ export const specHarnessRpcContract = defineRpcContract({
       project: projectConfigSchema,
       holdouts: z.array(holdoutSlotSchema),
       effectiveCascades: stageModelCascadesSchema,
+      effectiveStageSkills: stageSkillsSchema.default({
+        plan: [],
+        spec_review: [],
+        preflight: [],
+        worker: [],
+        diff_review: [],
+        simplify: [],
+        remediation: [],
+      }),
       detectedGates: z.array(detectedGateSuggestionSchema),
       openspecDetected: z.boolean(),
       openspecCliAvailable: z.boolean(),

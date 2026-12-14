@@ -49,6 +49,9 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     tokensUsed: 0,
     attemptedCandidateIds: [],
     compactedThreadIds: [],
+    autoApprovePlan: false,
+    planStatus: "none",
+    planSummary: null,
     preflight: null,
     holdoutGate: null,
     milestoneGate: null,
@@ -67,11 +70,16 @@ function makeWave(seq: number, status: WaveRecord["status"] = "pending"): WaveRe
     id: `wave_${seq}`,
     runId: "run_sample001",
     seq,
+    waveKey: `w${seq}`,
     title: `Wave ${seq}`,
+    dependsOn: [],
+    executionMode: "serial",
+    maxConcurrency: 1,
     taskItems: [],
     allowedScope: [],
     exemplars: [],
     negativeCases: [],
+    verifyCommands: [],
     status,
     threadId: null,
     checkpointId: null,
@@ -192,7 +200,13 @@ describe("state-machine", () => {
     };
 
     assert.equal(step({ type: "spec_review_passed" }).nextStage, "preflight");
-    assert.equal(step({ type: "preflight_completed" }).nextStage, "waves");
+    assert.equal(step({ type: "preflight_completed" }).nextStage, "plan");
+    // Plan pauses in waiting_approval by default when autoApprove=false
+    const draftPlan = step({ type: "plan_submitted", autoApprove: false });
+    assert.equal(draftPlan.nextStage, "plan");
+    assert.equal(draftPlan.nextStatus, "waiting_approval");
+    // Approving plan advances to waves
+    assert.equal(step({ type: "plan_approved" }).nextStage, "waves");
     assert.equal(step({ type: "wave_submitted" }).nextStage, "fast_gate");
     assert.equal(step({ type: "fast_gate_finished", report: PASS_GATE("fast") }).nextStage, "diff_guard");
 
@@ -299,6 +313,50 @@ describe("state-machine", () => {
     });
     assert.equal(dec.nextStatus, "waiting_approval");
     assert.equal(dec.nextStage, "waves");
+  });
+
+  it("halts progression when a pending clarification awaits operator answer and auto-approves plan when opted in", () => {
+    const planRun = makeRun({ stage: "plan", track: "standard" });
+    const halted = evaluateTransition({
+      run: planRun,
+      waves: [makeWave(1, "pending")],
+      findings: [],
+      amendments: [],
+      clarifications: [
+        {
+          id: "clr_1",
+          runId: planRun.id,
+          stage: "plan",
+          question: "Should legacy v1 tokens be rejected immediately?",
+          context: "Both v1 and v2 parsers exist in repo",
+          options: [{ label: "Keep v1 for 30 days", description: "", recommended: true }],
+          recommendedOption: "Keep v1 for 30 days",
+          status: "pending",
+          answer: null,
+          decisionClass: null,
+          createdAt: planRun.startedAt,
+          answeredAt: null,
+        },
+      ],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "plan_submitted", autoApprove: true },
+      now: planRun.startedAt + 1000,
+    });
+    assert.equal(halted.nextStatus, "waiting_approval");
+    assert.equal(halted.nextStage, "plan");
+
+    const autoGo = evaluateTransition({
+      run: planRun,
+      waves: [makeWave(1, "pending")],
+      findings: [],
+      amendments: [],
+      clarifications: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "plan_submitted", autoApprove: true },
+      now: planRun.startedAt + 2000,
+    });
+    assert.equal(autoGo.nextStage, "waves");
+    assert.equal(autoGo.nextStatus, "running");
   });
 
   it("trips 2-strike premise circuit breaker on repeated identical gate failure", () => {
