@@ -99,19 +99,41 @@ export function NewRunDialog({
 
   const choicesRef = useRef(projectChoices);
   choicesRef.current = projectChoices;
+  const wasOpenRef = useRef(false);
+  const userEditedChangeRef = useRef(false);
+  const userEditedTitleRef = useRef(false);
+  const defaultsRef = useRef({
+    defaultBbProjectId,
+    defaultTrack,
+    defaultAutoApprovePlan,
+  });
+  defaultsRef.current = {
+    defaultBbProjectId,
+    defaultTrack,
+    defaultAutoApprovePlan,
+  };
 
   useEffect(() => {
-    if (!open) return;
-    const nextProj = defaultBbProjectId ?? choicesRef.current[0]?.id ?? "";
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    const {
+      defaultBbProjectId: initProj,
+      defaultTrack: initTrack,
+      defaultAutoApprovePlan: initAuto,
+    } = defaultsRef.current;
+    const nextProj = initProj ?? choicesRef.current[0]?.id ?? "";
+    userEditedChangeRef.current = false;
+    userEditedTitleRef.current = false;
     setBbProjectId(nextProj);
     setChangeId("");
     setTitle("");
     setScopeText("");
-    setTrack(defaultTrack);
-    setAutoApprovePlan(defaultAutoApprovePlan);
+    setTrack(initTrack);
+    setAutoApprovePlan(initAuto);
     setError(null);
     setNotice(null);
-  }, [defaultAutoApprovePlan, defaultBbProjectId, defaultTrack, open]);
+  }, [open]);
 
   const prevProjectRef = useRef(bbProjectId);
   useEffect(() => {
@@ -120,13 +142,19 @@ export function NewRunDialog({
     prevProjectRef.current = bbProjectId;
     const firstChange = changesData?.changes[0];
     if (projectSwitched) {
+      userEditedChangeRef.current = false;
+      userEditedTitleRef.current = false;
       setChangeId(firstChange?.id ?? "");
       setTitle(firstChange?.title ?? "");
       return;
     }
     if (firstChange) {
-      setChangeId((prev) => prev || firstChange.id);
-      setTitle((prev) => prev || firstChange.title);
+      if (!userEditedChangeRef.current) {
+        setChangeId((prev) => prev || firstChange.id);
+      }
+      if (!userEditedTitleRef.current) {
+        setTitle((prev) => prev || firstChange.title);
+      }
     }
   }, [bbProjectId, changesData, open]);
 
@@ -369,9 +397,10 @@ export function NewRunDialog({
             <Select
               value={changes.some((c) => c.id === changeId) ? changeId : ""}
               onValueChange={(val) => {
+                userEditedChangeRef.current = true;
                 setChangeId(val);
                 const found = changes.find((c) => c.id === val);
-                if (found) setTitle(found.title);
+                if (found && !userEditedTitleRef.current) setTitle(found.title);
               }}
             >
               <SelectTrigger>
@@ -388,7 +417,10 @@ export function NewRunDialog({
           ) : null}
           <Input
             value={changeId}
-            onChange={(e) => setChangeId(e.target.value)}
+            onChange={(e) => {
+              userEditedChangeRef.current = true;
+              setChangeId(e.target.value);
+            }}
             placeholder="例如: add-payment-retry"
           />
         </div>
@@ -397,7 +429,10 @@ export function NewRunDialog({
           <Label>交付标题 (可选)</Label>
           <Input
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              userEditedTitleRef.current = true;
+              setTitle(e.target.value);
+            }}
             placeholder="简短可读名称"
           />
         </div>

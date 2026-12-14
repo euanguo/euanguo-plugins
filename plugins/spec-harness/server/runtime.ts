@@ -24,6 +24,7 @@ import {
   type GateRunSummary,
   type GlobalSettings,
   type HoldoutSlot,
+  MODEL_STAGES,
   type ModelCandidate,
   type ModelStage,
   type OpenSpecChangeInfo,
@@ -5217,6 +5218,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot pause completed run: ${runId}`);
+        }
 
         const now = Date.now();
         store.updateRun({
@@ -5247,6 +5251,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot resume completed run: ${runId}`);
+        }
         const now = Date.now();
         // When resuming from Pause Safely during waves, return stopped running waves back to pending
         // while keeping their preserved worktreePath/branchName intact so dispatch reuses them.
@@ -5336,7 +5343,23 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     },
 
     updateSettings(settings: GlobalSettings): GlobalSettings {
-      const saved = store.saveSettings(globalSettingsSchema.parse(settings));
+      const parsed = globalSettingsSchema.parse(settings);
+      const cleanStageSkills = Object.fromEntries(
+        MODEL_STAGES.map((st) => [
+          st,
+          Array.from(
+            new Set(
+              (parsed.stageSkills[st] ?? [])
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0 && s !== "spec-harness"),
+            ),
+          ),
+        ]),
+      ) as GlobalSettings["stageSkills"];
+      const saved = store.saveSettings({
+        ...parsed,
+        stageSkills: cleanStageSkills,
+      });
       publishSettingsUpdate();
       return saved;
     },
@@ -5352,6 +5375,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }): ProjectConfig {
       const existing = store.getProject(input.projectKey);
       if (!existing) throw new Error(`Project not found: ${input.projectKey}`);
+      const cleanOverrides =
+        input.stageSkillsOverrides !== undefined
+          ? (Object.fromEntries(
+              Object.entries(input.stageSkillsOverrides).map(([st, arr]) => [
+                st,
+                Array.from(
+                  new Set(
+                    (arr ?? [])
+                      .map((s) => s.trim())
+                      .filter((s) => s.length > 0 && s !== "spec-harness"),
+                  ),
+                ),
+              ]),
+            ) as ProjectConfig["stageSkillsOverrides"])
+          : undefined;
       const updated: ProjectConfig = {
         ...existing,
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
@@ -5361,9 +5399,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ...(input.antiGoodhartOverride !== undefined
           ? { antiGoodhartOverride: input.antiGoodhartOverride }
           : {}),
-        ...(input.stageSkillsOverrides !== undefined
-          ? { stageSkillsOverrides: input.stageSkillsOverrides }
-          : {}),
+        ...(cleanOverrides !== undefined ? { stageSkillsOverrides: cleanOverrides } : {}),
         updatedAt: Date.now(),
       };
       store.upsertProject(updated);
@@ -5403,11 +5439,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly enabled: boolean;
       readonly projectKey?: string | null;
     }) {
-      return mutateCascade(input.stage, input.projectKey, (list) =>
-        list.map((c) =>
+      return mutateCascade(input.stage, input.projectKey, (list) => {
+        if (!list.some((c) => c.id === input.candidateId)) {
+          throw new Error(
+            `Model candidate "${input.candidateId}" not found in stage "${input.stage}".`,
+          );
+        }
+        return list.map((c) =>
           c.id === input.candidateId ? { ...c, enabled: input.enabled } : c,
-        ),
-      );
+        );
+      });
     },
 
     removeModelCandidate(input: {

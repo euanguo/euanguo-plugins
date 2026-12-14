@@ -933,6 +933,35 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       return rows.map(mapRunRow);
     },
 
+    listActiveRuns(limit = 100): RunRecord[] {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sh_runs WHERE status != 'completed' ORDER BY updated_at DESC LIMIT ?",
+        )
+        .all(limit) as RawRunRow[];
+      return rows.map(mapRunRow);
+    },
+
+    listRunsByBbProject(
+      bbProjectId: string,
+      options?: { readonly activeOnly?: boolean; readonly limit?: number },
+    ): RunRecord[] {
+      const limit = options?.limit ?? 100;
+      const sql = options?.activeOnly
+        ? "SELECT * FROM sh_runs WHERE bb_project_id = ? AND status != 'completed' ORDER BY updated_at DESC LIMIT ?"
+        : "SELECT * FROM sh_runs WHERE bb_project_id = ? ORDER BY updated_at DESC LIMIT ?";
+      const rows = db.prepare(sql).all(bbProjectId, limit) as RawRunRow[];
+      return rows.map(mapRunRow);
+    },
+
+    countRunsByBbProject(bbProjectId: string, activeOnly = false): number {
+      const sql = activeOnly
+        ? "SELECT COUNT(*) AS cnt FROM sh_runs WHERE bb_project_id = ? AND status != 'completed'"
+        : "SELECT COUNT(*) AS cnt FROM sh_runs WHERE bb_project_id = ?";
+      const row = db.prepare(sql).get(bbProjectId) as { cnt: number } | undefined;
+      return Number(row?.cnt ?? 0);
+    },
+
     listRunsByProject(projectKey: string, limit = 20): RunRecord[] {
       const rows = db
         .prepare(

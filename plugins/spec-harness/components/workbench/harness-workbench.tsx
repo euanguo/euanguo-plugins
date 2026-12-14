@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type PluginNavPanelProps,
   useBbNavigate,
@@ -290,7 +290,11 @@ function extractEventThreadId(payload: Record<string, unknown>): string | null {
 export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<SpecHarnessRpcContract>();
   const navigate = useBbNavigate();
-  const { data: dash, refresh: refreshDash } = useHarnessDashboard();
+  const {
+    data: dash,
+    error: dashError,
+    refresh: refreshDash,
+  } = useHarnessDashboard();
   const routeRunId = subPath?.replace(/^\/+/, "").split("/")[0] || null;
   const activeRunId = routeRunId ?? dash?.runs[0]?.run.id ?? null;
 
@@ -334,6 +338,20 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     | null
   >(null);
 
+  const prevActiveRunIdRef = useRef<string | null>(activeRunId);
+  // Reset per-run transient dialogs, drafts & alerts when switching activeRunId.
+  useEffect(() => {
+    if (prevActiveRunIdRef.current === activeRunId) return;
+    prevActiveRunIdRef.current = activeRunId;
+    setActionError(null);
+    setActionNotice(null);
+    setWaiveTargetId(null);
+    setWaiveReason("");
+    setAmendmentDecision(null);
+    setAmendmentNote("");
+    setConfirmAction(null);
+  }, [activeRunId]);
+
   const openProjectConfig = (
     bbProjectId: string | null,
     tab: ProjectConfigDrawerTab = "gates",
@@ -343,19 +361,27 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     setProjectConfigOpen(true);
   };
 
-  const runAction = async (key: string, fn: () => Promise<unknown>) => {
+  const runAction = async (
+    key: string,
+    fn: () => Promise<unknown>,
+    options?: { readonly skipDetailRefresh?: boolean },
+  ): Promise<boolean> => {
     setBusy(key);
     setActionError(null);
     setActionNotice(null);
     try {
       await fn();
-      refresh();
+      if (!options?.skipDetailRefresh) {
+        refresh();
+      }
       refreshDash();
-      if (activeTab === "activity") {
+      if (!options?.skipDetailRefresh && activeTab === "activity") {
         preview.refresh();
       }
+      return true;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -436,8 +462,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
   const globalWorkerCount = useMemo(
     () =>
-      (dash?.settings.cascades.worker ?? []).filter((c) => c.enabled).length,
-    [dash?.settings.cascades.worker],
+      (dash?.settings?.cascades?.worker ?? []).filter((c) => c.enabled).length,
+    [dash?.settings?.cascades?.worker],
   );
 
   const isAgentStage = Boolean(
@@ -452,12 +478,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   );
 
   const budgetMetrics = useMemo(() => {
-    if (!run || !detail) return null;
+    if (!run || !detail?.budget) return null;
     const elapsedMs = Math.max(0, (run.completedAt ?? Date.now()) - run.startedAt);
-    const maxDurationMs = detail.budget.maxDurationMin * 60_000;
+    const maxDurationMs = (detail.budget.maxDurationMin || 120) * 60_000;
     const tokenPct = Math.min(
       100,
-      Math.round((run.tokensUsed / Math.max(1, detail.budget.maxTokens)) * 100),
+      Math.round((run.tokensUsed / Math.max(1, detail.budget.maxTokens || 1)) * 100),
     );
     const timePct = Math.min(
       100,
@@ -470,31 +496,35 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     if (!confirmAction) return;
     if (confirmAction.type === "rollback" && run) {
       const cp = confirmAction.checkpoint;
-      await runAction(`rollback-${cp.id}`, () =>
+      const ok = await runAction(`rollback-${cp.id}`, () =>
         rpc.call("rollbackWave", {
           runId: run.id,
           checkpointId: cp.id,
         }),
       );
-      setConfirmAction(null);
+      if (ok) setConfirmAction(null);
       return;
     }
     if (confirmAction.type === "delete-run") {
       const targetId = confirmAction.runId;
-      await runAction(`delete-run-${targetId}`, async () => {
-        await rpc.call("deleteRun", { runId: targetId });
-        getSpecHarnessClientStore().evictRun(targetId);
-        const nextRun = (dash?.runs ?? []).find((s) => s.run.id !== targetId);
-        navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, {
-          subPath: nextRun?.run.id,
-        });
-      });
-      setConfirmAction(null);
+      const ok = await runAction(
+        `delete-run-${targetId}`,
+        async () => {
+          await rpc.call("deleteRun", { runId: targetId });
+          getSpecHarnessClientStore().evictRun(targetId);
+          const nextRun = (dash?.runs ?? []).find((s) => s.run.id !== targetId);
+          navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, {
+            subPath: nextRun?.run.id,
+          });
+        },
+        { skipDetailRefresh: true },
+      );
+      if (ok) setConfirmAction(null);
       return;
     }
     if (confirmAction.type === "cleanup-worktree" && run) {
       const { wave, force } = confirmAction;
-      await runAction(`cleanup-wt-${wave.id}`, async () => {
+      const ok = await runAction(`cleanup-wt-${wave.id}`, async () => {
         const res = await rpc.call("cleanupWaveWorktree", {
           runId: run.id,
           waveId: wave.id,
@@ -505,13 +535,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
             `已清理波次 ${wave.waveKey || `w${wave.seq}`} 的隔离 Worktree。`,
           );
         } else {
-          setActionError(
+          throw new Error(
             res.retainedReason ??
               "Worktree 因包含未提交/未合并变更而被安全保留。",
           );
         }
       });
-      setConfirmAction(null);
+      if (ok) setConfirmAction(null);
     }
   };
 
@@ -608,11 +638,24 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   <Skeleton className="h-44 w-full rounded-lg" />
                 </div>
               </DelayedLoading>
-            ) : error ? (
+            ) : error || (!run && !detail && dashError) ? (
               <Alert variant="destructive">
                 <Icon name="AlertCircle" className="size-4" />
                 <AlertTitle>加载失败</AlertTitle>
-                <AlertDescription className="sh-wrap-safe">{error}</AlertDescription>
+                <AlertDescription className="space-y-2">
+                  <div className="sh-wrap-safe">{error ?? dashError}</div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      refreshDash();
+                      refresh();
+                    }}
+                  >
+                    重试加载
+                  </Button>
+                </AlertDescription>
               </Alert>
             ) : !run || !detail ? (
               <EmptyStatePanel className="space-y-4 py-12">
@@ -969,7 +1012,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           ) : null}
                         </div>
 
-                        <Progress value={progressPct} className="h-1.5" />
+                        <Progress value={progressPct} />
 
                         <HorizontalFadeStrip tone="surface-raised">
                           <div className="flex w-max items-center gap-1.5 pt-0.5">
@@ -1014,10 +1057,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     {budgetMetrics.tokenPct}%
                                   </span>
                                 </div>
-                                <Progress
-                                  value={budgetMetrics.tokenPct}
-                                  className="h-1"
-                                />
+                                <Progress value={budgetMetrics.tokenPct} />
                               </div>
                               <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
                                 <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -1026,10 +1066,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                     {budgetMetrics.timePct}%
                                   </span>
                                 </div>
-                                <Progress
-                                  value={budgetMetrics.timePct}
-                                  className="h-1"
-                                />
+                                <Progress value={budgetMetrics.timePct} />
                               </div>
                               <div className="flex items-center justify-between rounded-md border border-border bg-muted/20 p-2.5 text-xs text-muted-foreground">
                                 <span>
@@ -1055,9 +1092,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                 {/* ACTION-FIRST FOCUS AREA: Surface the single blocking action immediately above tabs */}
                 <PlanAndClarificationPanel
+                  key={`pac-${run.id}`}
                   detail={detail}
                   busy={busy}
-                  onRunAction={runAction}
+                  onRunAction={async (key, fn) => {
+                    await runAction(key, fn);
+                  }}
                 />
 
                 {pendingAmendments.length > 0 ? (
@@ -1198,7 +1238,79 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </Alert>
                 ) : null}
 
-                {/* Concise Active Parallel Execution Summary when running smoothly */}
+                {failedWaves.length > 0 && !run.blockedReason ? (
+                  <Card className="sh-surface-warning">
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <CardTitle className="flex items-center gap-1.5 text-sm">
+                          <Icon name="AlertTriangle" className="size-4" />
+                          有 {failedWaves.length} 个失败/已回滚波次待恢复
+                        </CardTitle>
+                        <Pill variant="secondary" size="sm" className="sh-badge-warning">
+                          一键重试
+                        </Pill>
+                      </div>
+                      <CardDescription>
+                        隔离 Worktree 与前置上下文已保留，可直接重试受影响波次。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-2 pt-0">
+                      {failedWaves.map((fw) => (
+                        <div
+                          key={fw.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-background/90 px-3 py-2"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
+                              <Pill variant="outline" size="sm" className="font-mono">
+                                {fw.waveKey || `w${fw.seq}`}
+                              </Pill>
+                              <span className="sh-wrap-safe">{fw.title}</span>
+                            </div>
+                            {fw.summary ? (
+                              <p className="sh-wrap-safe text-xs text-muted-foreground">
+                                {fw.summary}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {fw.threadId ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  if (fw.threadId) navigate.toThread(fw.threadId);
+                                }}
+                              >
+                                <Icon name="ExternalLink" />
+                                线程
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={busy !== null}
+                              onClick={() =>
+                                void runAction(`retry-wave-${fw.id}`, () =>
+                                  rpc.call("retryFailedWave", {
+                                    runId: run.id,
+                                    waveId: fw.id,
+                                  }),
+                                )
+                              }
+                            >
+                              <Icon name="RotateCcw" />
+                              {busy === `retry-wave-${fw.id}`
+                                ? "重试中..."
+                                : "重试此波次"}
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                ) : null}
                 {!awaitingHumanAction &&
                 !run.blockedReason &&
                 run.status === "waiting_agent" &&
@@ -1528,7 +1640,10 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                   {/* Tab 2: Review Votes, Findings Ledger & Amendments History */}
                   <TabsContent value="review" className="space-y-4">
-                    <ReviewPanelVotesCard votes={detail.reviewVotes} />
+                    <ReviewPanelVotesCard
+                      key={`votes-${run.id}`}
+                      votes={detail.reviewVotes}
+                    />
 
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -1706,6 +1821,23 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               <DelayedLoading>
                                 <Skeleton className="h-24 w-full" />
                               </DelayedLoading>
+                            ) : preview.error ? (
+                              <Alert variant="destructive">
+                                <Icon name="AlertCircle" className="size-4" />
+                                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="sh-wrap-safe">
+                                    工作区预览加载失败：{preview.error}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => preview.refresh()}
+                                  >
+                                    重试
+                                  </Button>
+                                </AlertDescription>
+                              </Alert>
                             ) : preview.data ? (
                               <>
                                 {preview.data.changeInfo &&
@@ -1853,10 +1985,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                     {/* Settled Decisions Ledger */}
                     <SettledDecisionsCard
+                      key={`sd-${run.id}`}
                       runId={run.id}
                       decisions={detail.settledDecisions}
                       busy={busy}
-                      onRunAction={runAction}
+                      onRunAction={async (key, fn) => {
+                        await runAction(key, fn);
+                      }}
                     />
 
                     {/* Managed Thread Chain */}
@@ -2146,15 +2281,24 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   : "清理隔离切片 Worktree"
             }
             description={
-              confirmAction?.type === "rollback"
-                ? `将把工作区重置回 ${confirmAction.checkpoint.headSha.slice(0, 10)} 并清理该波次新增的未跟踪文件（波次前原有未跟踪文件会安全保留），Run 将暂停在波次起点。确认继续？`
-                : confirmAction?.type === "delete-run"
-                  ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？将同时停止仍在运行中的托管线程，并清理已合并/干净的隔离 Worktree（含未合并改动的 Worktree 将安全保留在磁盘上）；目标代码仓库和 BB 历史对话不会被删除。`
-                  : confirmAction?.type === "cleanup-worktree"
-                    ? confirmAction.force
-                      ? `波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 尚未合并通过。强制清理将删除其隔离 Worktree (${confirmAction.wave.worktreePath ?? ""}) 及其未合并修改，不可恢复。确认继续？`
-                      : `确认移除已合并波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 的隔离 Worktree？`
-                    : ""
+              <div className="space-y-2">
+                <div>
+                  {confirmAction?.type === "rollback"
+                    ? `将把工作区重置回 ${confirmAction.checkpoint.headSha.slice(0, 10)} 并清理该波次新增的未跟踪文件（波次前原有未跟踪文件会安全保留），Run 将暂停在波次起点。确认继续？`
+                    : confirmAction?.type === "delete-run"
+                      ? `确认从 Spec Harness 删除“${confirmAction.changeId}”的运行记录、缺陷账本与审计日志？将同时停止仍在运行中的托管线程，并清理已合并/干净的隔离 Worktree（含未合并改动的 Worktree 将安全保留在磁盘上）；目标代码仓库和 BB 历史对话不会被删除。`
+                      : confirmAction?.type === "cleanup-worktree"
+                        ? confirmAction.force
+                          ? `波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 尚未合并通过。强制清理将删除其隔离 Worktree (${confirmAction.wave.worktreePath ?? ""}) 及其未合并修改，不可恢复。确认继续？`
+                          : `确认移除已合并波次 ${confirmAction.wave.waveKey || `w${confirmAction.wave.seq}`} 的隔离 Worktree？`
+                        : ""}
+                </div>
+                {actionError ? (
+                  <div className="sh-wrap-safe rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+                    {actionError}
+                  </div>
+                ) : null}
+              </div>
             }
             confirmLabel={
               busy !== null

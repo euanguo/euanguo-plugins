@@ -54,7 +54,7 @@ function makeProject(bbProjectId = "proj_sample0001"): ProjectConfig {
   };
 }
 
-function makeRun(id: string): RunRecord {
+function makeRun(id: string, status: RunRecord["status"] = "waiting_agent"): RunRecord {
   return {
     id,
     projectKey: "key_proj_sample0001",
@@ -67,7 +67,7 @@ function makeRun(id: string): RunRecord {
     title: `Deliver ${id}`,
     track: "standard",
     stage: "waves",
-    status: "waiting_agent",
+    status,
     baseSha: "abc1234",
     currentWaveIndex: 0,
     activeThreadId: "thr_sample0001",
@@ -93,16 +93,16 @@ function makeRun(id: string): RunRecord {
     holdoutGate: null,
     milestoneGate: null,
     commitSha: null,
-    blockedReason: null,
+    blockedReason: status === "blocked" ? "needs attention" : null,
     startedAt: 1000,
     updatedAt: 2000,
     completedAt: null,
   };
 }
 
-function makeRunDetail(id: string): RunDetail {
+function makeRunDetail(id: string, status: RunRecord["status"] = "waiting_agent"): RunDetail {
   return {
-    run: makeRun(id),
+    run: makeRun(id, status),
     project: makeProject(),
     waves: [],
     findings: [],
@@ -121,31 +121,36 @@ function makeRunDetail(id: string): RunDetail {
   };
 }
 
-function makeDashboard(runIds: string[]): DashboardData {
+function makeDashboard(
+  runs: Array<{ id: string; status?: RunRecord["status"] }>,
+): DashboardData {
+  const summaries = runs.map((entry) => ({
+    run: makeRun(entry.id, entry.status ?? "waiting_agent"),
+    openBlockingFindings: 0,
+    openTotalFindings: 0,
+    pendingAmendments: 0,
+    pendingClarifications: 0,
+    awaitingPlanApproval: false,
+    wavesCompleted: 0,
+    wavesTotal: 1,
+  }));
   return {
-    runs: runIds.map((id) => ({
-      run: makeRun(id),
-      openBlockingFindings: 0,
-      openTotalFindings: 0,
-      pendingAmendments: 0,
-      pendingClarifications: 0,
-      awaitingPlanApproval: false,
-      wavesCompleted: 0,
-      wavesTotal: 1,
-    })),
+    runs: summaries,
     projects: [makeProject()],
-    bbProjects: [{ id: "proj_sample0001", name: "acme-app", projectKey: "key_proj_sample0001" }],
+    bbProjects: [
+      { id: "proj_sample0001", name: "acme-app", projectKey: "key_proj_sample0001" },
+    ],
     settings: DEFAULT_GLOBAL_SETTINGS,
     modelHealth: [],
-    totalNeedsAttention: 0,
+    totalNeedsAttention: summaries.filter((s) => s.run.status === "blocked").length,
   };
 }
 
 describe("Spec Harness client cache store", () => {
-  it("hydrates warm-start localStorage snapshots at 0ms and refreshes without blanking UI", async () => {
+  it("hydrates valid warm-start snapshots at 0ms and refreshes silently without blanking UI", async () => {
     let clock = 10_000;
     const storage = createMemoryStorage();
-    const initialDash = makeDashboard(["run_warm_1"]);
+    const initialDash = makeDashboard([{ id: "run_warm_1" }]);
     const initialRun = makeRunDetail("run_warm_1");
     storage.setItem(
       "sh:cache:v1:dashboard",
@@ -155,23 +160,40 @@ describe("Spec Harness client cache store", () => {
       "sh:cache:v1:lastRun",
       JSON.stringify({ savedAt: clock - 2_000, data: initialRun }),
     );
+    storage.setItem(
+      "sh:cache:v1:catalog",
+      JSON.stringify({
+        savedAt: clock - 1_000,
+        data: {
+          key: "default",
+          providers: [
+            {
+              providerId: "pi",
+              name: "Pi",
+              available: true,
+              permissionModes: ["full"],
+              models: [],
+              error: null,
+            },
+          ],
+        },
+      }),
+    );
 
     const store = createSpecHarnessClientStore({ storage, now: () => clock });
 
     // Immediate 0ms warm data before any RPC
-    const warmDashSlice = store.getDashboardSlice();
-    assert.equal(warmDashSlice.data?.runs.length, 1);
-    assert.equal(warmDashSlice.loading, false);
-    assert.equal(warmDashSlice.fetchedAt, 0);
+    assert.equal(store.getDashboardSlice().data?.runs.length, 1);
+    assert.equal(store.getDashboardSlice().loading, false);
+    assert.equal(store.getDashboardSlice().fetchedAt, 0);
+    assert.equal(store.getRunDetailSlice("run_warm_1").data?.run.id, "run_warm_1");
+    // Warm catalog also marks fetchedAt=0 so live providers revalidate once
+    assert.equal(store.getProviderCatalogSlice().data?.length, 1);
+    assert.equal(store.getProviderCatalogSlice().fetchedAt, 0);
 
-    const warmRunSlice = store.getRunDetailSlice("run_warm_1");
-    assert.equal(warmRunSlice.data?.run.id, "run_warm_1");
-    assert.equal(warmRunSlice.loading, false);
-
-    // Background refresh keeps data visible (loading=false, refreshing=true)
     let resolveRpc!: (val: DashboardData) => void;
     let dashCalls = 0;
-    const rpc: SpecHarnessRpcLike = {
+    const rpc = {
       call(method: string) {
         if (method === "getDashboard") {
           dashCalls += 1;
@@ -184,17 +206,15 @@ describe("Spec Harness client cache store", () => {
     } as unknown as SpecHarnessRpcLike;
 
     const p1 = store.ensureDashboard(rpc);
-    const midSlice = store.getDashboardSlice();
-    assert.equal(midSlice.loading, false);
-    assert.equal(midSlice.refreshing, true);
-    assert.equal(midSlice.data?.runs[0]?.run.id, "run_warm_1");
+    assert.equal(store.getDashboardSlice().loading, false);
+    assert.equal(store.getDashboardSlice().refreshing, true);
+    assert.equal(store.getDashboardSlice().data?.runs[0]?.run.id, "run_warm_1");
 
-    resolveRpc(makeDashboard(["run_warm_1", "run_warm_2"]));
+    resolveRpc(makeDashboard([{ id: "run_warm_1" }, { id: "run_warm_2" }]));
     await p1;
 
     assert.equal(dashCalls, 1);
     assert.equal(store.getDashboardSlice().data?.runs.length, 2);
-    assert.equal(store.getDashboardSlice().refreshing, false);
 
     // Within TTL -> zero extra RPCs
     clock += CACHE_TTLS.dashboardMs - 1_000;
@@ -204,126 +224,215 @@ describe("Spec Harness client cache store", () => {
     // Past TTL -> triggers silent revalidate
     clock += 2_000;
     const p2 = store.ensureDashboard(rpc);
-    resolveRpc(makeDashboard(["run_warm_1", "run_warm_2"]));
+    resolveRpc(makeDashboard([{ id: "run_warm_1" }, { id: "run_warm_2" }]));
     await p2;
     assert.equal(dashCalls, 2);
   });
 
-  it("deduplicates concurrent in-flight requests for the same slice", async () => {
+  it("self-heals corrupt, schema-mismatched, or future-timestamp warm-start localStorage entries", () => {
+    const clock = 50_000;
+    const storage = createMemoryStorage();
+    // Corrupt schema dashboard
+    storage.setItem(
+      "sh:cache:v1:dashboard",
+      JSON.stringify({ savedAt: clock - 1_000, data: { settings: {} } }),
+    );
+    // Malformed JSON lastRun
+    storage.setItem("sh:cache:v1:lastRun", "{not valid json");
+    // Future timestamp catalog (clock skew)
+    storage.setItem(
+      "sh:cache:v1:catalog",
+      JSON.stringify({ savedAt: clock + 60_000, data: { key: "default", providers: [] } }),
+    );
+
+    const store = createSpecHarnessClientStore({ storage, now: () => clock });
+    assert.equal(store.getDashboardSlice().data, null);
+    assert.equal(store.getProviderCatalogSlice().data, null);
+    assert.equal(storage.getItem("sh:cache:v1:dashboard"), null);
+    assert.equal(storage.getItem("sh:cache:v1:lastRun"), null);
+    assert.equal(storage.getItem("sh:cache:v1:catalog"), null);
+  });
+
+  it("deduplicates concurrent non-force calls, lets force=true supersede stale in-flight, and recovers from sync throws", async () => {
     const storage = createMemoryStorage();
     const store = createSpecHarnessClientStore({ storage, now: () => 50_000 });
 
+    const resolvers: Array<(d: DashboardData) => void> = [];
     let calls = 0;
-    let release!: (d: DashboardData) => void;
-    const rpc: SpecHarnessRpcLike = {
+    let shouldSyncThrow = false;
+    const rpc = {
       call() {
+        if (shouldSyncThrow) {
+          throw new Error("synchronous rpc bridge error");
+        }
         calls += 1;
         return new Promise<DashboardData>((r) => {
-          release = r;
+          resolvers.push(r);
         });
       },
     } as unknown as SpecHarnessRpcLike;
 
-    const [p1, p2, p3] = [
-      store.ensureDashboard(rpc),
-      store.ensureDashboard(rpc),
-      store.ensureDashboard(rpc),
-    ];
+    // 1. Non-force deduplication
+    const [p1, p2] = [store.ensureDashboard(rpc), store.ensureDashboard(rpc)];
     assert.equal(calls, 1);
-    assert.equal(store.getDashboardSlice().loading, true);
 
-    release(makeDashboard(["run_dedup"]));
-    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
-    assert.equal(r1?.runs[0]?.run.id, "run_dedup");
-    assert.equal(r2?.runs[0]?.run.id, "run_dedup");
-    assert.equal(r3?.runs[0]?.run.id, "run_dedup");
+    // 2. force=true starts a fresh request even while p1 is in-flight
+    const pForce = store.ensureDashboard(rpc, true);
+    assert.equal(calls, 2);
+
+    // Newer force response resolves first -> wins
+    resolvers[1]?.(makeDashboard([{ id: "run_newer" }]));
+    await pForce;
+    assert.equal(store.getDashboardSlice().data?.runs[0]?.run.id, "run_newer");
+
+    // Older superseded response resolves late -> MUST NOT overwrite newer data
+    resolvers[0]?.(makeDashboard([{ id: "run_stale" }]));
+    await Promise.all([p1, p2]);
+    assert.equal(store.getDashboardSlice().data?.runs[0]?.run.id, "run_newer");
+
+    // 3. Synchronous throw inside fetcher does not permanently wedge the slice
+    shouldSyncThrow = true;
+    await store.ensureDashboard(rpc, true);
+    assert.match(store.getDashboardSlice().error ?? "", /synchronous rpc bridge error/);
+
+    shouldSyncThrow = false;
+    const pRecover = store.ensureDashboard(rpc, true);
+    resolvers[2]?.(makeDashboard([{ id: "run_recovered" }]));
+    await pRecover;
+    assert.equal(store.getDashboardSlice().error, null);
+    assert.equal(store.getDashboardSlice().data?.runs[0]?.run.id, "run_recovered");
   });
 
-  it("enforces bounded LRU eviction and purges deleted runs from cache & storage", async () => {
+  it("handles run.deleted cleanly without 404 loops, drops late in-flight resurrection, and clears 404 ghost data", async () => {
     const storage = createMemoryStorage();
-    const store = createSpecHarnessClientStore({ storage, now: () => 100_000 });
+    const store = createSpecHarnessClientStore({
+      storage,
+      now: () => 100_000,
+      coalesceMs: 10,
+    });
+    const rpcLog: Array<{ method: string; input: Record<string, unknown> }> = [];
+    let holdRunDetail: ((d: RunDetail) => void) | null = null;
+    let failNotFound = false;
 
-    const rpc: SpecHarnessRpcLike = {
-      async call(method: string, input: Record<string, unknown>) {
-        if (method === "getDashboard") return makeDashboard(["run_24", "run_23"]);
-        if (method === "getRunDetail") return makeRunDetail(String(input.runId));
-        if (method === "getRunWorkspacePreview") {
-          const preview: RunWorkspacePreview = {
-            changeId: `chg-${String(input.runId)}`,
-            changeInfo: null,
-            diffStat: "a.ts | 2 ++",
-            statusShort: " M a.ts",
-            changedFiles: ["a.ts"],
-            deletedFiles: [],
-            truncated: false,
+    const rpc = {
+      call(method: string, input: Record<string, unknown>) {
+        rpcLog.push({ method, input });
+        if (method === "getDashboard") {
+          return Promise.resolve(
+            makeDashboard([
+              { id: "run_del", status: "blocked" },
+              { id: "run_keep", status: "waiting_agent" },
+            ]),
+          );
+        }
+        if (method === "getRunDetail") {
+          if (failNotFound) {
+            return Promise.reject(new Error("Spec Harness run not found: run_ghost"));
+          }
+          if (holdRunDetail === null && input.runId === "run_race") {
+            return new Promise<RunDetail>((r) => {
+              holdRunDetail = r;
+            });
+          }
+          return Promise.resolve(makeRunDetail(String(input.runId), "blocked"));
+        }
+        if (method === "getThreadSnapshot") {
+          const snap: ThreadHarnessSnapshot = {
+            threadId: String(input.threadId),
+            projectKey: "key_proj_sample0001",
+            project: makeProject(),
+            activeRun: makeRunDetail("run_del", "blocked"),
+            isManagedThread: false,
+            openspecChanges: [],
           };
-          return preview;
+          return Promise.resolve(snap);
         }
         throw new Error(`Unexpected: ${method}`);
       },
     } as unknown as SpecHarnessRpcLike;
 
     await store.ensureDashboard(rpc);
-    for (let i = 0; i < 25; i++) {
-      await store.ensureRunDetail(rpc, `run_${i}`);
-    }
-    // Cap is 20 -> oldest 5 evicted, newest retained
-    assert.equal(store.getRunDetailSlice("run_0").data, null);
-    assert.equal(store.getRunDetailSlice("run_4").data, null);
-    assert.equal(store.getRunDetailSlice("run_24").data?.run.id, "run_24");
+    await store.ensureRunDetail(rpc, "run_del");
+    await store.ensureThreadSnapshot(rpc, { threadId: "thr_1", projectId: "proj_sample0001" });
+    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 1);
 
-    await store.ensureWorkspacePreview(rpc, "run_24");
-    assert.ok(store.getWorkspacePreviewSlice("run_24").data);
-    assert.ok(storage.getItem("sh:cache:v1:lastRun")?.includes("run_24"));
+    // Start an in-flight fetch for run_race, then evict it BEFORE response arrives
+    const racePromise = store.ensureRunDetail(rpc, "run_race");
+    store.evictRun("run_race");
+    (holdRunDetail as ((d: RunDetail) => void) | null)?.(makeRunDetail("run_race"));
+    await racePromise;
+    assert.equal(store.getRunDetailSlice("run_race").data, null);
 
-    // Evict run_24 -> removed from runDetails, previews, dashboard runs, and localStorage lastRun
-    store.evictRun("run_24");
-    assert.equal(store.getRunDetailSlice("run_24").data, null);
-    assert.equal(store.getWorkspacePreviewSlice("run_24").data, null);
-    assert.equal(storage.getItem("sh:cache:v1:lastRun"), null);
+    // Emit realtime run.deleted for run_del
+    rpcLog.length = 0;
+    store.scheduleRunRealtime(rpc, { runId: "run_del", reason: "run.deleted" });
+
+    // Immediate eviction: runDetails, dashboard runs + recomputed attention, threadSnapshot activeRun, localStorage
+    assert.equal(store.getRunDetailSlice("run_del").data, null);
+    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 0);
     assert.deepEqual(
       store.getDashboardSlice().data?.runs.map((r) => r.run.id),
-      ["run_23"],
+      ["run_keep"],
     );
+    assert.equal(store.getThreadSnapshotSlice("thr_1").data?.activeRun, null);
+    assert.equal(storage.getItem("sh:cache:v1:lastRun"), null);
+
+    await new Promise((r) => setTimeout(r, 30));
+    // Must NEVER call getRunDetail(run_del) after run.deleted!
+    assert.ok(!rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_del"));
+
+    // 404 on getRunDetail clears stale cached run instead of keeping ghost data
+    await store.ensureRunDetail(rpc, "run_ghost");
+    assert.ok(store.getRunDetailSlice("run_ghost").data);
+    failNotFound = true;
+    await store.ensureRunDetail(rpc, "run_ghost", true);
+    assert.equal(store.getRunDetailSlice("run_ghost").data, null);
+    assert.match(store.getRunDetailSlice("run_ghost").error ?? "", /run not found/i);
+    assert.equal(storage.getItem("sh:cache:v1:lastRun"), null);
   });
 
-  it("scopes realtime invalidation to affected runs and latest snapshots without eager git diff storms", async () => {
+  it("refreshes actively retained resources (A->B->A), batches multi-run bursts, and unifies threadId keys", async () => {
     const storage = createMemoryStorage();
-    const store = createSpecHarnessClientStore({ storage, now: () => 200_000 });
+    const store = createSpecHarnessClientStore({
+      storage,
+      now: () => 200_000,
+      coalesceMs: 15,
+    });
     const rpcLog: Array<{ method: string; input: Record<string, unknown> }> = [];
 
-    const rpc: SpecHarnessRpcLike = {
+    const rpc = {
       async call(method: string, input: Record<string, unknown>) {
         rpcLog.push({ method, input });
-        if (method === "getDashboard") return makeDashboard(["run_a", "run_b"]);
+        if (method === "getDashboard") {
+          return makeDashboard([{ id: "run_a" }, { id: "run_b" }]);
+        }
         if (method === "getRunDetail") return makeRunDetail(String(input.runId));
         if (method === "getRunWorkspacePreview") {
-          return {
+          const p: RunWorkspacePreview = {
             changeId: `chg-${String(input.runId)}`,
             changeInfo: null,
-            diffStat: "",
-            statusShort: "",
-            changedFiles: [],
+            diffStat: "a.ts | 1 +",
+            statusShort: " M a.ts",
+            changedFiles: ["a.ts"],
             deletedFiles: [],
             truncated: false,
           };
+          return p;
         }
         if (method === "getThreadSnapshot") {
-          const tid = String(input.threadId);
           const snap: ThreadHarnessSnapshot = {
-            threadId: tid,
+            threadId: String(input.threadId),
             projectKey: "key_proj_sample0001",
             project: makeProject(),
-            activeRun: tid === "thr_a" ? makeRunDetail("run_a") : null,
+            activeRun: makeRunDetail("run_a"),
             isManagedThread: false,
             openspecChanges: [],
           };
           return snap;
         }
         if (method === "getProjectWorkspaceInfo") {
-          const bbId = String(input.bbProjectId);
           const info: ProjectWorkspaceInfoData = {
-            project: makeProject(bbId),
+            project: makeProject(String(input.bbProjectId)),
             holdouts: [],
             effectiveCascades: DEFAULT_GLOBAL_SETTINGS.cascades,
             effectiveStageSkills: DEFAULT_GLOBAL_SETTINGS.stageSkills,
@@ -338,41 +447,42 @@ describe("Spec Harness client cache store", () => {
       },
     } as unknown as SpecHarnessRpcLike;
 
+    // ThreadTab (projectId: null) and ContextCardRow (projectId: "proj_sample0001") share 1 entry
+    await store.ensureThreadSnapshot(rpc, { threadId: "thr:with:colon", projectId: "proj_sample0001" });
+    await store.ensureThreadSnapshot(rpc, { threadId: "thr:with:colon", projectId: null });
+    assert.equal(rpcLog.filter((c) => c.method === "getThreadSnapshot").length, 1);
+
+    // Visit A -> B -> retain A (simulating switching back to A where B is at Map tail)
     await store.ensureRunDetail(rpc, "run_a");
     await store.ensureRunDetail(rpc, "run_b");
     await store.ensureWorkspacePreview(rpc, "run_a");
-    await store.ensureThreadSnapshot(rpc, { threadId: "thr_a" });
-    await store.ensureThreadSnapshot(rpc, { threadId: "thr_other" });
-    await store.ensureThreadSnapshot(rpc, { threadId: "thr_latest" });
-    await store.ensureProjectWorkspaceInfo(rpc, "proj_old");
-    await store.ensureProjectWorkspaceInfo(rpc, "proj_latest");
+    const relA = store.retainActive("run", "run_a");
+    const relPreviewA = store.retainActive("preview", "run_a");
 
+    // Multi-run burst within coalesce window
     rpcLog.length = 0;
+    const relB = store.retainActive("run", "run_b");
+    store.scheduleRunRealtime(rpc, { runId: "run_a", reason: "wave.submitted" });
+    store.scheduleRunRealtime(rpc, { runId: "run_b", reason: "wave.submitted" });
+    await new Promise((r) => setTimeout(r, 35));
 
-    // Trigger realtime for run_a: should refresh dashboard, run_a, thr_a (matches run_a) and thr_latest,
-    // NOT run_b, NOT thr_other, and NOT eager getRunWorkspacePreview (only marks preview stale!)
-    store.handleRunRealtime(rpc, "run_a");
+    assert.ok(rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_a"));
+    assert.ok(rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_b"));
+    // Active preview for run_a auto-refreshed live!
+    assert.ok(
+      rpcLog.some((c) => c.method === "getRunWorkspacePreview" && c.input.runId === "run_a"),
+    );
+
+    // Release B so only A is active; reconnect refreshes A (NOT B) and marks B stale
+    relB();
+    rpcLog.length = 0;
+    store.handleReconnect(rpc);
     await new Promise((r) => setTimeout(r, 10));
-
-    assert.ok(rpcLog.some((c) => c.method === "getDashboard"));
     assert.ok(rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_a"));
     assert.ok(!rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_b"));
-    assert.ok(!rpcLog.some((c) => c.method === "getRunWorkspacePreview"));
-    assert.equal(store.getWorkspacePreviewSlice("run_a").fetchedAt, 0);
-    assert.ok(rpcLog.some((c) => c.method === "getThreadSnapshot" && c.input.threadId === "thr_a"));
-    assert.ok(rpcLog.some((c) => c.method === "getThreadSnapshot" && c.input.threadId === "thr_latest"));
-    assert.ok(!rpcLog.some((c) => c.method === "getThreadSnapshot" && c.input.threadId === "thr_other"));
+    assert.equal(store.getRunDetailSlice("run_b").fetchedAt, 0);
 
-    // Settings realtime refreshes only latest projectInfo and marks older stale
-    rpcLog.length = 0;
-    store.handleSettingsRealtime(rpc);
-    await new Promise((r) => setTimeout(r, 10));
-    assert.ok(
-      rpcLog.some((c) => c.method === "getProjectWorkspaceInfo" && c.input.bbProjectId === "proj_latest"),
-    );
-    assert.ok(
-      !rpcLog.some((c) => c.method === "getProjectWorkspaceInfo" && c.input.bbProjectId === "proj_old"),
-    );
-    assert.equal(store.getProjectWorkspaceInfoSlice("proj_old").fetchedAt, 0);
+    relA();
+    relPreviewA();
   });
 });

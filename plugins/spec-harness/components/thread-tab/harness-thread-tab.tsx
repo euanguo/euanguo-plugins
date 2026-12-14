@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type ExperimentalThreadTabProps,
   useBbNavigate,
@@ -67,6 +67,16 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
 
   const detail = data?.activeRun ?? null;
   const run = detail?.run ?? null;
+  const resetScopeKey = `${threadId ?? ""}:${run?.id ?? ""}`;
+  const prevResetScopeRef = useRef(resetScopeKey);
+
+  useEffect(() => {
+    if (prevResetScopeRef.current === resetScopeKey) return;
+    prevResetScopeRef.current = resetScopeKey;
+    setActionErr(null);
+    setAmendmentModal(null);
+    setAmendmentNote("");
+  }, [resetScopeKey]);
 
   const runAction = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -240,13 +250,13 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     <span>当前阶段: {RUN_STAGE_LABELS[run.stage]}</span>
                     <span className="sh-tabular">{progressPct}%</span>
                   </div>
-                  <Progress value={progressPct} className="h-1.5" />
+                  <Progress value={progressPct} />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span className="sh-tabular">
                     Token: {formatTokens(run.tokensUsed)} /{" "}
-                    {formatTokens(detail.budget.maxTokens)}
+                    {formatTokens(detail.budget?.maxTokens ?? 1_500_000)}
                   </span>
                   <span className="sh-tabular">
                     耗时:{" "}
@@ -255,7 +265,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     )}
                   </span>
                   <span className="sh-tabular">
-                    审查轮次: {run.reviewRound}/{detail.budget.maxReviewRounds}
+                    审查轮次: {run.reviewRound}/{detail.budget?.maxReviewRounds ?? 4}
                   </span>
                 </div>
 

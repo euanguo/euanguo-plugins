@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -92,16 +92,25 @@ export function ProjectConfigDrawer({
     return Array.from(map.values());
   }, [bbProjects, projects]);
 
+  const wasOpenRef = useRef(false);
+  const projectChoicesRef = useRef(projectChoices);
+  projectChoicesRef.current = projectChoices;
+
   const [selectedBbId, setSelectedBbId] = useState(
     initialBbProjectId ?? projectChoices[0]?.id ?? "",
   );
   const [activeTab, setActiveTab] = useState<ProjectConfigDrawerTab>(initialTab);
+  // Avoid fetching stale selectedBbId on the opening render before effect syncs initialBbProjectId.
+  const effectiveBbId =
+    open && !wasOpenRef.current
+      ? (initialBbProjectId ?? projectChoices[0]?.id ?? "")
+      : selectedBbId;
   const {
     data: info,
     loading,
     error: loadError,
     refresh: refreshWorkspace,
-  } = useProjectWorkspaceInfo(selectedBbId || null, open);
+  } = useProjectWorkspaceInfo(effectiveBbId || null, open);
   const [busy, setBusy] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const error = mutationError ?? loadError;
@@ -128,33 +137,56 @@ export function ProjectConfigDrawer({
   >(null);
 
   useEffect(() => {
-    if (!open) return;
-    const next = initialBbProjectId ?? projectChoices[0]?.id ?? "";
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    const next = initialBbProjectId ?? projectChoicesRef.current[0]?.id ?? "";
     setSelectedBbId(next);
     setActiveTab(initialTab);
     setMutationError(null);
-  }, [initialBbProjectId, initialTab, open, projectChoices]);
+    setDeleteConfirm(null);
+    setGateName("");
+    setGateCmd("");
+    setHoldoutName("");
+    setHoldoutDesc("");
+  }, [initialBbProjectId, initialTab, open]);
+
+  // Clear project-scoped transient inputs & dialogs when user switches project.
+  const handleSelectProject = (nextBbId: string) => {
+    setSelectedBbId(nextBbId);
+    setMutationError(null);
+    setDeleteConfirm(null);
+    setGateName("");
+    setGateCmd("");
+    setHoldoutName("");
+    setHoldoutDesc("");
+  };
 
   useEffect(() => {
-    if (info && (!selectedBbId || info.project.bbProjectId === selectedBbId)) {
+    if (info && (!effectiveBbId || info.project.bbProjectId === effectiveBbId)) {
       setOpenspecRoot(info.project.openspecRoot ?? "");
     }
-  }, [info, selectedBbId]);
+  }, [effectiveBbId, info]);
 
   const activeInfoMatchesSelection = Boolean(
-    info && (!selectedBbId || info.project.bbProjectId === selectedBbId),
+    info && (!effectiveBbId || info.project.bbProjectId === effectiveBbId),
   );
 
-  const runMutation = async (key: string, fn: () => Promise<unknown>) => {
-    if (!activeInfoMatchesSelection) return;
+  const runMutation = async (
+    key: string,
+    fn: () => Promise<unknown>,
+  ): Promise<boolean> => {
+    if (!activeInfoMatchesSelection) return false;
     setBusy(key);
     setMutationError(null);
     try {
       await fn();
       await refreshWorkspace();
       onChanged?.();
+      return true;
     } catch (err) {
       setMutationError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -216,9 +248,10 @@ export function ProjectConfigDrawer({
 
   const handleConfirmDelete = async () => {
     if (!info || !deleteConfirm) return;
+    let ok = false;
     if (deleteConfirm.type === "gate") {
       const { kind, gate } = deleteConfirm;
-      await runMutation(`del-gate-${gate.id}`, () =>
+      ok = await runMutation(`del-gate-${gate.id}`, () =>
         rpc.call("updateProjectConfig", {
           projectKey: info.project.projectKey,
           fastGates:
@@ -232,14 +265,16 @@ export function ProjectConfigDrawer({
         }),
       );
     } else {
-      await runMutation(`del-ho-${deleteConfirm.slot.id}`, () =>
+      ok = await runMutation(`del-ho-${deleteConfirm.slot.id}`, () =>
         rpc.call("deleteHoldout", {
           projectKey: info.project.projectKey,
           holdoutId: deleteConfirm.slot.id,
         }),
       );
     }
-    setDeleteConfirm(null);
+    if (ok) {
+      setDeleteConfirm(null);
+    }
   };
 
   const existingCommands = useMemo(() => {
@@ -267,7 +302,7 @@ export function ProjectConfigDrawer({
           {projectChoices.length > 0 ? (
             <div className="space-y-1.5">
               <Label>选择项目</Label>
-              <Select value={selectedBbId} onValueChange={setSelectedBbId}>
+              <Select value={effectiveBbId} onValueChange={handleSelectProject}>
                 <SelectTrigger>
                   <SelectValue placeholder="选择一个 BB 项目" />
                 </SelectTrigger>
@@ -665,6 +700,7 @@ export function ProjectConfigDrawer({
                 {/* Tab 3: Project-Level Model Cascade Overrides */}
                 <TabsContent value="models">
                   <ModelCascadeEditor
+                    key={`models-${info.project.projectKey}`}
                     cascades={info.effectiveCascades}
                     modelHealth={modelHealth}
                     projectKey={info.project.projectKey}
@@ -680,12 +716,13 @@ export function ProjectConfigDrawer({
                 {/* Tab 3b: Project-Level Stage Skills Overrides */}
                 <TabsContent value="skills">
                   <StageSkillsEditor
+                    key={`skills-${info.project.projectKey}`}
                     value={info.effectiveStageSkills}
                     projectOverrides={info.project.stageSkillsOverrides}
                     bbProjectId={info.project.bbProjectId}
                     disabled={busy !== null || loading || !activeInfoMatchesSelection}
-                    onChangeStageSkills={(st, skills) =>
-                      runMutation(`proj-skills-${st}`, () =>
+                    onChangeStageSkills={async (st, skills) => {
+                      await runMutation(`proj-skills-${st}`, () =>
                         rpc.call("updateProjectConfig", {
                           projectKey: info.project.projectKey,
                           stageSkillsOverrides: {
@@ -693,12 +730,12 @@ export function ProjectConfigDrawer({
                             [st]: skills,
                           },
                         }),
-                      )
-                    }
-                    onResetStageOverride={(st) => {
+                      );
+                    }}
+                    onResetStageOverride={async (st) => {
                       const next = { ...info.project.stageSkillsOverrides };
                       delete next[st];
-                      return runMutation(`proj-skills-reset-${st}`, () =>
+                      await runMutation(`proj-skills-reset-${st}`, () =>
                         rpc.call("updateProjectConfig", {
                           projectKey: info.project.projectKey,
                           stageSkillsOverrides: next,
@@ -797,11 +834,20 @@ export function ProjectConfigDrawer({
               : "删除外置 Holdout 槽"
           }
           description={
-            deleteConfirm?.type === "gate"
-              ? `确认删除检查命令“${deleteConfirm.gate.name}”？后续门禁执行将不再包含此命令。`
-              : deleteConfirm?.type === "holdout"
-                ? `确认永久删除外置 Holdout 场景槽“${deleteConfirm.slot.name}”及其私有脚本？`
-                : ""
+            <div className="space-y-2">
+              <div>
+                {deleteConfirm?.type === "gate"
+                  ? `确认删除检查命令“${deleteConfirm.gate.name}”？后续门禁执行将不再包含此命令。`
+                  : deleteConfirm?.type === "holdout"
+                    ? `确认永久删除外置 Holdout 场景槽“${deleteConfirm.slot.name}”及其私有脚本？`
+                    : ""}
+              </div>
+              {mutationError ? (
+                <div className="sh-wrap-safe rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+                  {mutationError}
+                </div>
+              ) : null}
+            </div>
           }
           confirmLabel={busy ? "删除中..." : "确认删除"}
           pending={busy !== null}

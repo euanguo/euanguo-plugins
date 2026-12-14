@@ -15,6 +15,10 @@ export interface MountedSkillDirective {
   readonly description: string | null;
 }
 
+function sanitizePromptInline(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+}
+
 function buildMountedSkillsBlock(
   mountedSkills: readonly MountedSkillDirective[] | undefined,
 ): string[] {
@@ -23,11 +27,14 @@ function buildMountedSkillsBlock(
     "",
     "### Mounted Stage Skills (Read Before Acting)",
     "Follow the domain methodology of each mounted skill below, while strictly obeying Spec Harness non-negotiable invariants (never `git push`, never mutate files during read-only stages, always submit via `spec_harness_*` tools):",
-    ...mountedSkills.map((s) =>
-      s.filePath
-        ? `- \`${s.name}\`: read \`${s.filePath}\` first${s.description ? ` — ${s.description}` : ""}`
-        : `- \`${s.name}\`: follow the locally available skill \`${s.name}\``,
-    ),
+    ...mountedSkills.map((s) => {
+      const safeName = sanitizePromptInline(s.name);
+      const safePath = s.filePath ? sanitizePromptInline(s.filePath) : null;
+      const safeDesc = s.description ? sanitizePromptInline(s.description) : null;
+      return safePath
+        ? `- \`${safeName}\`: read \`${safePath}\` first${safeDesc ? ` — ${safeDesc}` : ""}`
+        : `- \`${safeName}\`: follow the locally available skill \`${safeName}\``;
+    }),
   ];
 }
 
@@ -538,7 +545,7 @@ export function buildManagedThreadInstructions(params: {
       : null,
     `- Open Blocking Findings (P0/P1): ${openBlockingCount} | Pending Amendments: ${pendingAmendmentsCount} | Pending Clarifications: ${pendingClarificationsCount}`,
     mountedSkillNames.length > 0
-      ? `- Mounted Stage Skills: ${mountedSkillNames.join(", ")} (read their SKILL.md paths from the stage prompt before acting)`
+      ? `- Mounted Stage Skills: ${mountedSkillNames.map(sanitizePromptInline).join(", ")} (read their SKILL.md paths from the stage prompt before acting)`
       : null,
     `- Hard Rules: Never run \`git push\`. Never add skipped tests or weaken gate thresholds. Report completion strictly through \`spec_harness_*\` tools; Host verifies all checks independently.`,
   ]

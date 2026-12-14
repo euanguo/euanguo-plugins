@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   useRealtime,
   useRealtimeConnectionState,
@@ -27,7 +27,7 @@ import type {
 } from "../lib/schemas.ts";
 
 // Single-leader realtime election across all mounted slots (Badge + Sidebar + Workbench + ThreadTab + Settings).
-// Prevents duplicate getDashboard calls and duplicate realtime listeners when multiple slots mount together.
+// Pending coalesced timers live inside the singleton store so Leader unmounts never drop in-flight notifications.
 const realtimeBridgeOwners = new Set<symbol>();
 
 function isBridgeLeader(token: symbol | null): boolean {
@@ -40,15 +40,13 @@ function useHarnessRealtimeBridge(): void {
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   const tokenRef = useRef<symbol | null>(null);
-  const runTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRunIdRef = useRef<string | null>(null);
   const lastFocusRef = useRef(0);
 
   useEffect(() => {
     const token = Symbol("sh-realtime-bridge");
     tokenRef.current = token;
     realtimeBridgeOwners.add(token);
+    store.bindRpc(rpcRef.current);
 
     const onFocusOrVisible = () => {
       if (!isBridgeLeader(token)) return;
@@ -58,7 +56,7 @@ function useHarnessRealtimeBridge(): void {
       const now = Date.now();
       if (now - lastFocusRef.current < 8_000) return;
       lastFocusRef.current = now;
-      void store.ensureDashboard(rpcRef.current, false);
+      store.handleFocusRefresh(rpcRef.current);
     };
 
     if (typeof window !== "undefined") {
@@ -69,14 +67,6 @@ function useHarnessRealtimeBridge(): void {
     return () => {
       realtimeBridgeOwners.delete(token);
       if (tokenRef.current === token) tokenRef.current = null;
-      if (runTimerRef.current) {
-        clearTimeout(runTimerRef.current);
-        runTimerRef.current = null;
-      }
-      if (settingsTimerRef.current) {
-        clearTimeout(settingsTimerRef.current);
-        settingsTimerRef.current = null;
-      }
       if (typeof window !== "undefined") {
         window.removeEventListener("focus", onFocusOrVisible);
         document.removeEventListener("visibilitychange", onFocusOrVisible);
@@ -94,33 +84,34 @@ function useHarnessRealtimeBridge(): void {
       connectionState === "connected" &&
       isBridgeLeader(tokenRef.current)
     ) {
-      store.handleRunRealtime(rpcRef.current, null);
+      store.handleReconnect(rpcRef.current);
     }
   }, [connectionState, store]);
 
   useRealtime(SPEC_HARNESS_RUN_CHANNEL, (payload) => {
     if (!isBridgeLeader(tokenRef.current)) return;
-    const runId =
-      payload && typeof payload === "object" && "runId" in payload
-        ? String((payload as { runId?: unknown }).runId ?? "") || null
+    const obj =
+      payload && typeof payload === "object"
+        ? (payload as { readonly runId?: unknown; readonly reason?: unknown })
         : null;
-    if (runId) pendingRunIdRef.current = runId;
-    if (runTimerRef.current !== null) return;
-    runTimerRef.current = setTimeout(() => {
-      runTimerRef.current = null;
-      const targetRunId = pendingRunIdRef.current;
-      pendingRunIdRef.current = null;
-      store.handleRunRealtime(rpcRef.current, targetRunId);
-    }, 200);
+    const runId = typeof obj?.runId === "string" && obj.runId.trim() ? obj.runId.trim() : null;
+    const reason =
+      typeof obj?.reason === "string" && obj.reason.trim() ? obj.reason.trim() : null;
+    store.scheduleRunRealtime(rpcRef.current, { runId, reason });
   });
 
   useRealtime(SPEC_HARNESS_SETTINGS_CHANNEL, () => {
     if (!isBridgeLeader(tokenRef.current)) return;
-    if (settingsTimerRef.current !== null) return;
-    settingsTimerRef.current = setTimeout(() => {
-      settingsTimerRef.current = null;
-      store.handleSettingsRealtime(rpcRef.current);
-    }, 200);
+    store.scheduleSettingsRealtime(rpcRef.current);
+  });
+
+  useRealtime(SPEC_HARNESS_GATE_PROGRESS_CHANNEL, (payload) => {
+    if (!isBridgeLeader(tokenRef.current)) return;
+    if (!payload || typeof payload !== "object") return;
+    const item = payload as Partial<GateProgressPayload>;
+    if (typeof item.runId === "string" && typeof item.phase === "string") {
+      store.setGateProgress(item as GateProgressPayload);
+    }
   });
 }
 
@@ -176,9 +167,10 @@ export function useHarnessRunDetail(runId: string | null): {
   );
 
   useEffect(() => {
-    if (runId) {
-      void store.ensureRunDetail(rpc, runId, false);
-    }
+    if (!runId) return;
+    const release = store.retainActive("run", runId);
+    void store.ensureRunDetail(rpc, runId, false);
+    return release;
   }, [rpc, runId, store]);
 
   const refresh = useCallback(() => {
@@ -212,14 +204,15 @@ export function useHarnessThreadSnapshot(params: {
 
   const slice = useSyncExternalStore(
     store.subscribe,
-    () => store.getThreadSnapshotSlice(threadId, projectId),
-    () => store.getThreadSnapshotSlice(threadId, projectId),
+    () => store.getThreadSnapshotSlice(threadId),
+    () => store.getThreadSnapshotSlice(threadId),
   );
 
   useEffect(() => {
-    if (threadId) {
-      void store.ensureThreadSnapshot(rpc, { threadId, projectId }, false);
-    }
+    if (!threadId) return;
+    const release = store.retainActive("thread", threadId);
+    void store.ensureThreadSnapshot(rpc, { threadId, projectId }, false);
+    return release;
   }, [projectId, rpc, store, threadId]);
 
   const refresh = useCallback(() => {
@@ -321,9 +314,10 @@ export function useProjectWorkspaceInfo(
   );
 
   useEffect(() => {
-    if (enabled && bbProjectId) {
-      void store.ensureProjectWorkspaceInfo(rpc, bbProjectId, false);
-    }
+    if (!enabled || !bbProjectId) return;
+    const release = store.retainActive("projectInfo", bbProjectId);
+    void store.ensureProjectWorkspaceInfo(rpc, bbProjectId, false);
+    return release;
   }, [bbProjectId, enabled, rpc, store]);
 
   const refresh = useCallback(
@@ -379,16 +373,14 @@ export function useProjectChanges(
   };
 }
 
-export function useLiveGateProgress(runId: string | null) {
-  const [latest, setLatest] = useState<GateProgressPayload | null>(null);
-  useRealtime(SPEC_HARNESS_GATE_PROGRESS_CHANNEL, (payload) => {
-    if (!runId || !payload || typeof payload !== "object") return;
-    const item = payload as GateProgressPayload;
-    if (item.runId === runId) {
-      setLatest(item);
-    }
-  });
-  return latest && latest.runId === runId ? latest : null;
+export function useLiveGateProgress(runId: string | null): GateProgressPayload | null {
+  useHarnessRealtimeBridge();
+  const store = getSpecHarnessClientStore();
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.getGateProgress(runId),
+    () => store.getGateProgress(runId),
+  );
 }
 
 export function useRunWorkspacePreview(
@@ -398,6 +390,7 @@ export function useRunWorkspacePreview(
   readonly data: RunWorkspacePreview | null;
   readonly loading: boolean;
   readonly refreshing: boolean;
+  readonly error: string | null;
   readonly refresh: () => void;
 } {
   const store = getSpecHarnessClientStore();
@@ -410,9 +403,10 @@ export function useRunWorkspacePreview(
   );
 
   useEffect(() => {
-    if (enabled && runId) {
-      void store.ensureWorkspacePreview(rpc, runId, false);
-    }
+    if (!enabled || !runId) return;
+    const release = store.retainActive("preview", runId);
+    void store.ensureWorkspacePreview(rpc, runId, false);
+    return release;
   }, [enabled, rpc, runId, store]);
 
   const refresh = useCallback(() => {
@@ -423,6 +417,7 @@ export function useRunWorkspacePreview(
     data: slice.data,
     loading: Boolean(enabled && runId) && slice.loading && slice.data === null,
     refreshing: slice.refreshing,
+    error: slice.error,
     refresh,
   };
 }

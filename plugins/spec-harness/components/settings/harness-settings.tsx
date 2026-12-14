@@ -65,7 +65,9 @@ export function HarnessSettingsSection() {
     if (!data?.settings) return;
     if (!dirty) {
       setDraft(data.settings);
-      setProtectedText(data.settings.antiGoodhart.protectedGlobs.join("\n"));
+      setProtectedText(
+        (data.settings.antiGoodhart?.protectedGlobs ?? []).join("\n"),
+      );
     } else {
       // Keep live cascades (saved immediately via ModelCascadeEditor RPCs) fresh
       // without clobbering unsaved form edits elsewhere in Settings.

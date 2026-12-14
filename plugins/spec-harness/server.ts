@@ -61,10 +61,34 @@ export default function register(bb: BbPluginApi): void {
   registerSpecHarnessToolsAndCli(bb, runtime);
   registerSpecHarnessMentionProvider(bb, runtime);
 
+  // Bounded set tracking threads spawned beneath managed execution threads so grandchildren
+  // are synchronously locked down to read-only status inside bb.agents.configure as well.
+  const managedDescendantThreads = new Set<string>();
+  const MAX_TRACKED_DESCENDANTS = 2_000;
+  const markManagedDescendant = (threadId: string) => {
+    if (managedDescendantThreads.has(threadId)) managedDescendantThreads.delete(threadId);
+    managedDescendantThreads.add(threadId);
+    while (managedDescendantThreads.size > MAX_TRACKED_DESCENDANTS) {
+      const oldest = managedDescendantThreads.values().next().value;
+      if (oldest !== undefined) managedDescendantThreads.delete(oldest);
+      else break;
+    }
+  };
+  const isManagedOrDescendant = (id: string | null | undefined): boolean => {
+    if (!id) return false;
+    return (
+      managedDescendantThreads.has(id) ||
+      store.isManagedThread(id) ||
+      Boolean(store.findRunByCurrentActiveThread(id)) ||
+      Boolean(store.findRunningWaveByThread(id))
+    );
+  };
+
   // Contextual agent injection with strict privilege separation:
   // - Side-chat forks (ctx.origin.kind === "fork") always get read-only status only.
   // - Active managed execution threads get ONLY their stage-scoped submission tools.
-  // - Historical non-active managed threads get read-only status only (prevents cross-stage tampering).
+  // - Historical non-active managed threads AND any threads spawned beneath managed threads
+  //   (parentThreadId / sourceThreadId descendants) get read-only status only.
   // - Regular user chat threads get Operator Control Tools so users can start & control runs
   //   directly in conversation via @Spec Harness, #, /spec-harness, or plain natural language.
   bb.agents.configure((ctx) => {
@@ -107,8 +131,14 @@ export default function register(bb: BbPluginApi): void {
     const run = activeRun ?? metaRun;
 
     if (!run) {
-      // Historical managed thread: lock down to read-only status only.
-      if (store.isManagedThread(ctx.thread.id)) {
+      // Historical managed thread OR any child/descendant spawned under a managed thread:
+      // lock down to read-only status only (Zero-Trust anti-escalation).
+      if (
+        isManagedOrDescendant(ctx.thread.id) ||
+        isManagedOrDescendant(ctx.thread.parentThreadId) ||
+        isManagedOrDescendant(ctx.thread.sourceThreadId)
+      ) {
+        markManagedDescendant(ctx.thread.id);
         return {
           tools: ["spec_harness_status"],
           skills: ["spec-harness"],
