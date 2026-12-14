@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, posix, resolve } from 'node:path';
+import { localSkillRoots, readSnapshotFile, skillBindingMode, snapshotRevision, snapshotSkill } from './workflow-snapshots.js';
 import { parseDocument } from 'yaml';
 import { InputError, requireText, sha256Hex, sha256Prefixed, stripBom } from './common.js';
 import { isWikiCategory } from './wiki-entry.js';
@@ -181,6 +182,8 @@ function treeMember(root, commit, path) {
     return member;
 }
 export function workflowBlob(root, commit, path) {
+    if (snapshotRevision.test(commit))
+        return readSnapshotFile(root, commit, path);
     const member = treeMember(root, commit, path);
     if (member.type !== 'blob')
         throw new InputError('Expected a regular workflow file: ' + path);
@@ -236,7 +239,7 @@ function readMarkdownEntry(root, skill, path) {
     const cache = commitCache(root, skill.commit);
     const fullPath = `${skill.package_path}/${normalized}`;
     const cached = cache.markdowns.get(fullPath);
-    if (cached)
+    if (cached && !snapshotRevision.test(skill.commit))
         return cached;
     const bytes = workflowBlob(root, skill.commit, fullPath);
     const markdown = bytes.toString('utf8');
@@ -281,25 +284,47 @@ function parseProfileTags(value) {
     }
     return undefined;
 }
-export function bindWorkflowSkill(root, command, commit = workflowHead(root)) {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(command) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) {
+export function bindWorkflowSkill(root, command, commit) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(command) || (commit !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) {
         throw new InputError('Invalid Skill command or Git commit');
     }
     const name = workflowName(command);
     const mode = odyssey.get(name);
     const expectedId = mode ? 'ew-odyssey' : name;
     const isStep = internal.has(name);
-    let matched = findWorkflowPackageTree(root, commit, isStep ? name : expectedId, isStep);
+    const bindingMode = commit ? 'git' : skillBindingMode(root);
+    if (!commit && bindingMode !== 'local') {
+        try {
+            commit = workflowHead(root);
+        }
+        catch (error) {
+            if (bindingMode === 'git')
+                throw error;
+        }
+    }
+    let matched = commit && bindingMode !== 'local'
+        ? findWorkflowPackageTree(root, commit, isStep ? name : expectedId, isStep) : undefined;
     const oldName = historicalWorkflowName(expectedId);
-    if (!matched && oldName) {
+    if (!matched && commit && bindingMode !== 'local' && oldName) {
         matched = findWorkflowPackageTree(root, commit, oldName, isStep, true);
     }
-    if (!matched) {
+    if (!matched && bindingMode !== 'git') {
+        const suffix = isStep ? 'ew-orchestrate/steps/' + name : expectedId;
+        const source = localSkillRoots(root, projectSkillRoots).map(base => join(base, suffix))
+            .find(path => existsSync(join(path, 'SKILL.md')));
+        if (source) {
+            const snapshot = snapshotSkill(root, source);
+            commit = snapshot.revision;
+            matched = { packagePath: snapshot.packagePath, tree: { type: 'tree', object: snapshot.digest } };
+        }
+    }
+    if (!matched || !commit) {
         const fallbackPath = isStep ? 'skills/ew-orchestrate/steps/' + name : 'skills/' + expectedId;
         throw new InputError('Workflow package is unavailable: ' + fallbackPath);
     }
     const { packagePath, tree } = matched;
-    prefetchPackageBlobs(root, commit, packagePath);
+    if (!snapshotRevision.test(commit))
+        prefetchPackageBlobs(root, commit, packagePath);
     const entry = 'SKILL.md';
     const header = workflowHeader(workflowBlob(root, commit, packagePath + '/' + entry).toString('utf8'));
     const skillId = requireText(header.name, 'Skill name');
@@ -340,6 +365,10 @@ export function bindWorkflowSkill(root, command, commit = workflowHead(root)) {
         readWorkflowLink(root, skill, entry, link);
     return skill;
 }
+export function workflowSkillEntryPath(root, skill) {
+    const path = skill.package_path + '/' + skill.entry;
+    return snapshotRevision.test(skill.commit) ? resolve(root, path) : path;
+}
 function headingSlug(text) {
     return text
         .trim()
@@ -367,7 +396,44 @@ function resolvePackageMarkdownLink(root, skill, from, destination) {
     readWorkflowMarkdown(root, skill, path);
     return { path, ...(fragment ? { fragment } : {}) };
 }
-export function discoverWorkflowCommands(root, commit = workflowHead(root)) {
+function discoverLocalWorkflowCommands(root) {
+    const commands = new Set();
+    for (const base of localSkillRoots(root, projectSkillRoots)) {
+        if (!existsSync(base))
+            continue;
+        for (const name of readdirSync(base)) {
+            if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !existsSync(join(base, name, 'SKILL.md')))
+                continue;
+            commands.add(name);
+            if (name === 'ew-odyssey')
+                for (const variant of odysseyModes)
+                    commands.add(`ew-odyssey-${variant}`);
+            if (name === 'ew-orchestrate') {
+                const steps = join(base, name, 'steps');
+                if (existsSync(steps))
+                    for (const step of readdirSync(steps)) {
+                        if (internal.has(step) && existsSync(join(steps, step, 'SKILL.md')))
+                            commands.add(step);
+                    }
+            }
+        }
+    }
+    return [...commands].sort();
+}
+export function discoverWorkflowCommands(root, commit) {
+    const mode = commit ? 'git' : skillBindingMode(root);
+    if (!commit && mode !== 'local') {
+        try {
+            commit = workflowHead(root);
+        }
+        catch (error) {
+            if (mode === 'git')
+                throw error;
+        }
+    }
+    if (!commit || mode === 'local') {
+        return discoverLocalWorkflowCommands(root);
+    }
     const cache = ensureSkillTree(root, commit);
     const discovered = new Set();
     for (const [file, member] of cache.skillEntries) {
@@ -380,14 +446,17 @@ export function discoverWorkflowCommands(root, commit = workflowHead(root)) {
         if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(rel)) {
             discovered.add(rel);
             if (rel === 'ew-odyssey') {
-                for (const mode of odysseyModes)
-                    discovered.add(`ew-odyssey-${mode}`);
+                for (const variant of odysseyModes)
+                    discovered.add(`ew-odyssey-${variant}`);
             }
         }
         else if (/^ew-orchestrate\/steps\/([a-z0-9]+(?:-[a-z0-9]+)*)$/i.test(rel)) {
             const step = rel.split('/').at(-1);
             discovered.add(step);
         }
+    }
+    if (!discovered.size && mode === 'auto') {
+        return discoverLocalWorkflowCommands(root);
     }
     return [...discovered].sort();
 }
@@ -416,7 +485,7 @@ export function scanWorkingTreeSkillDrift(root, scopePaths = projectSkillRoots) 
         return [];
     }
 }
-export function validateWorkflowSkill(root, command, commit = workflowHead(root), options = {}) {
+export function validateWorkflowSkill(root, command, commit = undefined, options = {}) {
     let skill;
     try {
         skill = bindWorkflowSkill(root, command, commit);
@@ -436,6 +505,8 @@ export function validateWorkflowSkill(root, command, commit = workflowHead(root)
         }
         throw error;
     }
+    commit = skill.commit;
+    const isSnapshot = snapshotRevision.test(commit);
     const entryDoc = readMarkdownEntry(root, skill, skill.entry);
     const entryText = entryDoc.markdown;
     const header = workflowHeader(entryText);
@@ -488,7 +559,9 @@ export function validateWorkflowSkill(root, command, commit = workflowHead(root)
         checkMarkdownLinks(nextPath, doc.links, true);
     }
     // 校验宿主调用对等性（disable-model-invocation 与 agents/openai.yaml）。
-    const openaiTree = findTreeMember(root, commit, `${skill.package_path}/agents/openai.yaml`);
+    const openaiTree = isSnapshot
+        ? (existsSync(join(root, skill.package_path, 'agents/openai.yaml')) ? { type: 'blob' } : undefined)
+        : findTreeMember(root, commit, `${skill.package_path}/agents/openai.yaml`);
     if (openaiTree?.type === 'blob') {
         const openaiDoc = parseDocument(workflowBlob(root, commit, `${skill.package_path}/agents/openai.yaml`).toString('utf8'), {
             strict: true, uniqueKeys: true,
@@ -511,7 +584,7 @@ export function validateWorkflowSkill(root, command, commit = workflowHead(root)
     }
     // 检测工作区未提交漂移（HEAD 与本地工作树差异）；默认告警并透出，--working-tree 时快速失败。
     const packagePrefix = skill.package_path + '/';
-    const dirtySource = options.dirtyFiles ?? scanWorkingTreeSkillDrift(root, [skill.package_path]);
+    const dirtySource = isSnapshot ? [] : (options.dirtyFiles ?? scanWorkingTreeSkillDrift(root, [skill.package_path]));
     const dirtyFiles = dirtySource.filter(path => path === skill.package_path || path.startsWith(packagePrefix));
     if (dirtyFiles.length > 0 && options.workingTree) {
         throw new InputError(`Uncommitted working-tree drift under ${skill.package_path} (validating committed HEAD): ${dirtyFiles.join(', ')}`);

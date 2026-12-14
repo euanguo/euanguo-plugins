@@ -872,6 +872,9 @@ export const evolveSettingsSchema = z.object({
   autoSettleLowRiskMemories: z.boolean().default(false),
   batchCompareOnCloseout: z.boolean().default(true),
   autoConsolidateOnWrite: z.boolean().default(true),
+  ignoreEphemeralWorkspaces: z.boolean().default(true),
+  autoRouteTempWorkspaceCandidates: z.boolean().default(true),
+  pendingCandidateTtlDays: z.number().int().min(0).max(365).default(14),
   maxCandidatesPerCloseout: z.number().int().min(1).max(15).default(5),
   contextBudgetChars: z.number().int().min(1000).max(28000),
   maxInjectedMemories: z.number().int().min(1).max(30),
@@ -887,6 +890,7 @@ export type EvolveSettingsDto = z.infer<typeof evolveSettingsSchema>;
 export const backlogCleanupModeSchema = z.enum([
   "dedupe",
   "clear_idle",
+  "expire_stale",
   "clear_all",
 ]);
 export type BacklogCleanupMode = z.infer<typeof backlogCleanupModeSchema>;
@@ -899,6 +903,7 @@ export const backlogCleanupResultSchema = z.object({
   dirtySnapshotCount: z.number().int().nonnegative(),
   idleNoiseCount: z.number().int().nonnegative(),
   duplicateCount: z.number().int().nonnegative(),
+  staleExpiredCount: z.number().int().nonnegative().default(0),
   affectedProjects: z.array(z.string()),
 });
 export type BacklogCleanupResultDto = z.infer<typeof backlogCleanupResultSchema>;

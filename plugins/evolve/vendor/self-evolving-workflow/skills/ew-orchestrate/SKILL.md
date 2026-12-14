@@ -51,7 +51,7 @@ Inside an Evolve-initialized workspace (or an explicit `/ew-orchestrate` task), 
 
 <invariants>
 1. **One chain** — one canonical Session/Run protocol; no executor-specific Session types.
-2. **Session before execution** — `evolve session create` precedes allocating any step Run (except read-only `END` queries or pre-Git bootstrap, where an uninitialized directory runs `git init`, `evolve skill install`, and commits Skill packages to `HEAD` before opening an `ew-init` Session).
+2. **Session before execution** — `evolve session create` precedes allocating any step Run (except read-only `END` queries). Local or bundled Skills bind through immutable snapshots without Git initialization or commits; validate the package before opening an `ew-init` Session.
 3. **Creator owns decomposition** — Evolve persists `boundary_contract` and outcome `goals` on the Session; downstream steps consume without overwriting.
 4. **Runtime owns mutation** — never edit SQLite/protocol state directly or bypass fenced CLI commands.
 5. **Coordinator proposal & gate discipline** — chain updates follow Run `report.md` `next` (`chain-proposal/1.0`, validated at Run completion) and fenced `evolve session step add|update|delete` + `evolve run decide`. Decision gates under `--auto`/`--goal` MUST pass `--confidence <0-100>`; `CONFIDENCE_SCORE < 60` or `REGROUND_HALT` prevents automatic `proceed` and requires `escalate` (or `fix` with explicit target/evidence) alongside Runtime `--confidence` / `--target-step` validation.

@@ -476,21 +476,23 @@ export function MemoryView({
     }
   };
 
-  const handleDedupePending = async () => {
-    setBusyId("dedupe-pending");
+  const handleDedupePending = async (
+    mode: "dedupe" | "expire_stale" = "dedupe",
+  ) => {
+    setBusyId(mode === "expire_stale" ? "expire-pending" : "dedupe-pending");
     setFeedback(null);
     try {
       const res = await rpc.call("cleanupPendingBacklog", {
         projectKey: project.projectKey,
-        mode: "dedupe",
+        mode,
       });
       setSelectedIds([]);
       setFeedback({
         tone: "ok",
         text:
           res.rejectedCount > 0
-            ? `智能去重完成：清理 ${res.rejectedCount} 条重复/低噪候选（保留 ${res.keptCount} 条）`
-            : "当前待审队列无重复或低噪候选。",
+            ? `${mode === "expire_stale" ? "过期收口" : "智能去重"}完成：清理 ${res.rejectedCount} 条（重复 ${res.duplicateCount} / 噪声 ${res.idleNoiseCount} / 过期 ${res.staleExpiredCount}，保留 ${res.keptCount} 条）`
+            : "当前待审队列无重复、噪声或超期候选。",
       });
       onRefresh();
     } catch (err) {
@@ -751,16 +753,27 @@ export function MemoryView({
                     批量忽略
                   </Button>
                 </>
-              ) : pendingCandidates.length >= 2 ? (
+              ) : pendingCandidates.length >= 1 ? (
                 <>
+                  {pendingCandidates.length >= 2 ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={busyId !== null}
+                      onClick={() => void handleDedupePending("dedupe")}
+                    >
+                      {busyId === "dedupe-pending" ? "去重中..." : "智能去重"}
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
                     disabled={busyId !== null}
-                    onClick={() => void handleDedupePending()}
+                    onClick={() => void handleDedupePending("expire_stale")}
                   >
-                    {busyId === "dedupe-pending" ? "去重中..." : "智能去重"}
+                    {busyId === "expire-pending" ? "清理中..." : "清理过期"}
                   </Button>
                   <Button
                     size="sm"

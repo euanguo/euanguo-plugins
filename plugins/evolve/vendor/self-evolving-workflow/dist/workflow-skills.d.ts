@@ -61,6 +61,7 @@ export declare function findWorkflowPackageTree(root: string, commit: string, pa
     tree: TreeMember;
 } | undefined;
 export declare function bindWorkflowSkill(root: string, command: string, commit?: string): WorkflowSkill;
+export declare function workflowSkillEntryPath(root: string, skill: WorkflowSkill): string;
 export declare function discoverWorkflowCommands(root: string, commit?: string): string[];
 /** 一次扫描所有工作区技能目录下的未提交/未追踪改动路径。 */
 export declare function scanWorkingTreeSkillDrift(root: string, scopePaths?: readonly string[]): string[];
@@ -68,7 +69,7 @@ export interface ValidateSkillOptions {
     workingTree?: boolean;
     dirtyFiles?: readonly string[];
 }
-export declare function validateWorkflowSkill(root: string, command: string, commit?: string, options?: ValidateSkillOptions): {
+export declare function validateWorkflowSkill(root: string, command: string, commit?: string | undefined, options?: ValidateSkillOptions): {
     validated: boolean;
     dirty_files?: string[] | undefined;
     warnings?: string[] | undefined;

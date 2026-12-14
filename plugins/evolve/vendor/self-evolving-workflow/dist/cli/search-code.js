@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
 import { CodeGraph } from '../code.js';
+import { codeGraphBackend } from '../codegraph-sdk.js';
 import { InputError, requireText } from '../common.js';
 import { readEvolveSessions, workflowDbPath } from '../runtime/session-queries.js';
 import { formatUnifiedContextJson, formatUnifiedMergedJson, projectCodeGraphItem, renderCodeSearchCompact, renderUnifiedContextCompact, renderUnifiedMergedCompact, } from '../search-format.js';
 import { unifiedSearch } from '../search.js';
+import { numberOption } from './context.js';
 function buildQueryItemsForContext(result, knowledgeReads) {
     const items = [];
     const indices = new Map();
@@ -87,6 +89,8 @@ export async function handleUnifiedSearchCommand(env) {
         ...filters,
         repository: useKb || contextValues.repositoryExplicit ? filters.repository : undefined,
         from, mode, preferredMemoryTypes,
+        budgetChars: numberOption(values['budget-chars'], 'budget-chars'),
+        budgetTokens: numberOption(values['budget-tokens'], 'budget-tokens'),
         session: mode === 'context' ? undefined : filters.session,
         memorySession: typeof values['memory-session'] === 'string' ? values['memory-session'] : undefined,
         contextScope: {
@@ -127,6 +131,13 @@ export async function handleCodeCommand(env) {
         return items.map(item => projectCodeGraphItem(item, allIds));
     };
     const outputGraphList = (items) => {
+        if (items === null) {
+            if (format === 'compact') {
+                process.stdout.write('(no path)\n');
+                return;
+            }
+            return print(null);
+        }
         const formatted = formatGraphList(items);
         if (format === 'compact') {
             process.stdout.write(renderCodeSearchCompact({ results: formatted }));
@@ -135,6 +146,7 @@ export async function handleCodeCommand(env) {
         return print(formatted);
     };
     switch (action) {
+        case 'backend': return print(codeGraphBackend(root));
         case 'build': return print(await code.build());
         case 'sync': return print(await code.sync());
         case 'search': {
@@ -191,6 +203,6 @@ export async function handleCodeCommand(env) {
             return outputGraphList(raw);
         }
         default:
-            throw new InputError(`Unknown code command: ${action ?? ''}. Expected build, sync, search, graph, callers, callees or trace`);
+            throw new InputError(`Unknown code command: ${action ?? ''}. Expected backend, build, sync, search, graph, callers, callees or trace`);
     }
 }

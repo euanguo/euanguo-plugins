@@ -45,14 +45,21 @@ export interface Completion {
     knowledgeReads?: KnowledgeReadsReceipt;
 }
 type SkillCompletionStatus = 'succeeded' | 'failed' | 'cancelled';
+export declare const CANDIDATE_ROUTES: readonly ["wiki", "skill-addition", "skill-design", "deterministic-check", "dismissed"];
+export type CandidateRoute = (typeof CANDIDATE_ROUTES)[number];
+export declare const CANDIDATE_ROUTE_STATUSES: readonly ["routed", "applied", "rolled_back", "dismissed"];
+export type CandidateRouteStatus = (typeof CANDIDATE_ROUTE_STATUSES)[number];
 export interface CandidateRouteState {
-    route: 'wiki' | 'skill-addition' | 'skill-design' | 'deterministic-check';
-    status: 'routed' | 'applied' | 'rolled_back';
+    route: CandidateRoute;
+    status: CandidateRouteStatus;
     skill_id?: string;
     design_task_id?: string;
     design_receipt_id?: string;
+    reason?: string;
     updated_at: string;
 }
+export declare function parseCandidateRoute(value: unknown): CandidateRoute;
+export declare function parseCandidateRouteStatus(value: unknown): CandidateRouteStatus;
 interface Candidate {
     id: string;
     content: string;
@@ -84,7 +91,45 @@ export declare function recordCandidateRoute(wiki: Wiki, input: {
     skillId?: string;
     designTaskId?: string;
     designReceiptId?: string;
+    reason?: string;
 }): CandidateRouteState;
+export declare function dismissCandidates(wiki: Wiki, input: {
+    closeoutId: string;
+    candidateIds?: string[];
+    all?: boolean;
+    reason?: string;
+}): {
+    closeout_id: string;
+    dismissed: number;
+    candidate_ids: string[];
+    route: 'dismissed';
+    status: 'dismissed';
+    reason?: string;
+    updated_at: string;
+};
+export declare function restoreCandidates(wiki: Wiki, input: {
+    closeoutId: string;
+    candidateIds?: string[];
+    all?: boolean;
+}): {
+    closeout_id: string;
+    restored: number;
+    candidate_ids: string[];
+};
+export declare function dismissCloseoutCandidate(wiki: Wiki, input: {
+    closeoutId: string;
+    candidateId: string;
+    reason?: string;
+}): {
+    dismissed: number;
+    route_state?: CandidateRouteState;
+};
+export declare function restoreCloseoutCandidate(wiki: Wiki, input: {
+    closeoutId: string;
+    candidateId: string;
+}): {
+    restored: number;
+};
 export declare function readHarvest(wiki: Wiki, project: string, receipt: string): {
     receipt_id?: string | undefined;
     session_id?: string | undefined;

@@ -17,6 +17,14 @@ export declare class PanelTriageService {
     retryHookJobs(id?: string, workspace?: string): Promise<{
         retried: number;
     }>;
+    dismissHookJobs(id?: string, workspace?: string): Promise<{
+        dismissed: number;
+    }>;
+    restoreHookJobs(id?: string, workspace?: string, options?: {
+        startWorker?: boolean;
+    }): Promise<{
+        restored: number;
+    }>;
     publishCandidate(input: {
         closeoutId: string;
         candidateId: string;
@@ -35,8 +43,77 @@ export declare class PanelTriageService {
         skillId?: string;
         designTaskId?: string;
         designReceiptId?: string;
+        reason?: string;
         scope?: 'project' | 'global';
     }, workspace?: string): CandidateRouteState;
+    dismissCandidates(input: {
+        closeoutId: string;
+        candidateId?: string;
+        candidateIds?: string[];
+        all?: boolean;
+        reason?: string;
+        scope?: 'project' | 'global';
+    }, workspace?: string): {
+        closeout_id: string;
+        dismissed: number;
+        candidate_ids: string[];
+        route: "dismissed";
+        status: "dismissed";
+        reason?: string;
+        updated_at: string;
+    } | {
+        route_state: CandidateRouteState;
+        closeout_id: string;
+        dismissed: number;
+        candidate_ids: string[];
+        route: "dismissed";
+        status: "dismissed";
+        reason?: string;
+        updated_at: string;
+    };
+    restoreCandidates(input: {
+        closeoutId: string;
+        candidateId?: string;
+        candidateIds?: string[];
+        all?: boolean;
+        scope?: 'project' | 'global';
+    }, workspace?: string): {
+        closeout_id: string;
+        restored: number;
+        candidate_ids: string[];
+    };
+    dismissCandidate(input: {
+        closeoutId: string;
+        candidateId: string;
+        reason?: string;
+        scope?: 'project' | 'global';
+    }, workspace?: string): {
+        closeout_id: string;
+        dismissed: number;
+        candidate_ids: string[];
+        route: "dismissed";
+        status: "dismissed";
+        reason?: string;
+        updated_at: string;
+    } | {
+        route_state: CandidateRouteState;
+        closeout_id: string;
+        dismissed: number;
+        candidate_ids: string[];
+        route: "dismissed";
+        status: "dismissed";
+        reason?: string;
+        updated_at: string;
+    };
+    restoreCandidate(input: {
+        closeoutId: string;
+        candidateId: string;
+        scope?: 'project' | 'global';
+    }, workspace?: string): {
+        closeout_id: string;
+        restored: number;
+        candidate_ids: string[];
+    };
     doctor(workspace?: string): Promise<PanelDoctorDto>;
     configureHooks(input: {
         host: string;
@@ -72,7 +149,7 @@ export declare class PanelTriageService {
         content: string;
         signature?: string | undefined;
         id: string;
-        kind: "function" | "file" | "method" | "namespace" | "route" | "module" | "class" | "struct" | "interface" | "trait" | "protocol" | "property" | "field" | "variable" | "constant" | "enum" | "enum_member" | "type_alias" | "parameter" | "import" | "export" | "component" | "union";
+        kind: "function" | "file" | "method" | "module" | "namespace" | "class" | "struct" | "interface" | "trait" | "protocol" | "property" | "field" | "variable" | "constant" | "enum" | "enum_member" | "type_alias" | "parameter" | "import" | "export" | "route" | "component" | "union";
         title: string;
         path: string;
         startLine: number;

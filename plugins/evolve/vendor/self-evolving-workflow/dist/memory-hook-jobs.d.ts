@@ -10,10 +10,11 @@ export interface MemoryHookJob {
     event: unknown;
     fingerprint: string;
     generation: number;
-    state: 'pending' | 'running' | 'done' | 'failed';
+    state: 'pending' | 'running' | 'done' | 'failed' | 'dismissed';
     attempts: number;
     created_at: string;
     updated_at: string;
+    dismissed_at?: string;
     last_error?: string;
     db?: string;
     namespace?: string;
@@ -39,6 +40,8 @@ export declare function enqueueMemoryHook(root: string, host: MemoryHost, event:
     queued: boolean;
 }>;
 export declare function retryMemoryHookJobs(root: string, id?: string): Promise<number>;
+export declare function dismissMemoryHookJobs(root: string, id?: string): Promise<number>;
+export declare function restoreMemoryHookJobs(root: string, id?: string): Promise<number>;
 export declare function startMemoryHookWorker(root: string, hasCloseouts?: boolean): Promise<{
     started: boolean;
     pid?: number;

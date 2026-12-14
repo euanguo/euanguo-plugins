@@ -1,7 +1,7 @@
 export { CodeGraph } from './code.js';
 export { AGENT_MEMORY_ENVELOPE_VERSION, AGENT_MEMORY_CONTEXT_LEVEL, AGENT_MEMORY_TRUST_BOUNDARY, createAgentMemoryEnvelope, type AgentMemoryConstraint, type AgentMemoryContextScope, type AgentMemoryEnvelope, type AgentMemoryEnvelopeInput, type AgentMemoryReference, type AgentMemoryWorkingMemory, type MemoryAuthority, } from './context-envelope.js';
-export { AGENT_MEMORY_PROMPT_VERSION, buildCloseoutHarvestPrompt, buildFuzzyConsolidatePrompt, buildSessionSignalPrompt, buildWikiMergePrompt, buildWikiRelationPrompt, createAgentMemoryPrompt, type AgentMemoryPrompt, type AgentMemoryPromptKind, } from './agent-memory-prompts.js';
-export { initWiki, Wiki, type WikiHit, type WikiReadOptions, type WikiSearchOptions } from './wiki.js';
+export { AGENT_MEMORY_PROMPT_VERSION, buildCloseoutHarvestPrompt, buildFuzzyConsolidatePrompt, buildLivingObservationPrompt, buildSessionSignalPrompt, buildWikiMergePrompt, buildWikiRelationPrompt, createAgentMemoryPrompt, type AgentMemoryPrompt, type AgentMemoryPromptKind, } from './agent-memory-prompts.js';
+export { initWiki, readWikiPurpose, Wiki, type WikiHit, type WikiReadOptions, type WikiSearchOptions } from './wiki.js';
 export type { WikiContext, WikiEntryMetadata } from './wiki-entry.js';
 export { reviewSession, reviewSkillExecution, type ReviewedRun, type SkillSignal } from './retrospective.js';
 export { draftSkillAddition, draftSkillRetirement, listSkillLearnings, type SkillFileChange, type SkillLearning, type SkillPriority, } from './skill-addition.js';
@@ -10,6 +10,8 @@ export { applySkillDesign, createSkillDesignTask, readSkillDesignTask, replaySki
 export type { WikiIngestOptions } from './wiki-ingest.js';
 export { MemoryStore, type MemoryClusterRecord, type MemoryFuzzyMemberRecord, type MemoryFuzzyMemberState, type MemoryInput, type MemoryLifecycleStatus, type MemoryRecord, type MemoryRecordKind, type MemorySearchOptions, type MemoryStoreOptions, type MemorySynthesisMode, type MemoryTier, type MemoryTierPromotionEvent, type MemoryTopicSummary, type ConversationMessage, type MemorySource, } from './memory.js';
 export { classifyMemoryDynamic, consolidateMemories, maybeAutoConsolidate, renderConsolidateCompact, type AutoConsolidateOptions, type AutoConsolidateResult, type ConsolidateMemoriesOptions, type ConsolidateMemoriesReport, type ConsolidatedFuzzyAction, type ConsolidationMode, } from './memory-consolidate.js';
+export { extractMemoryEntities, extractQueryEntities, extractTemporalCue, normalizeSeedEntities, type ExtractedMemoryEntity, type MemoryEntityType, type MemoryGraphHit, type MemoryLinkType, type TemporalCue, } from './memory-graph.js';
+export { proposeObservationToWiki, refreshLivingObservations, renderObservationsCompact, type LivingObservationRecord, type ObservationConfidence, type RefreshObservationsOptions, type RefreshObservationsReport, } from './living-observations.js';
 export { context, prioritizeMemoryHits, search, type ContextOptions, type SearchSources, type SearchScope, type SearchOptions, type SearchResults, } from './search.js';
 export { createPanelServer, createSearchServer } from './http.js';
 export { KNOWLEDGE_READS_VERSION, KnowledgeReads, contentSha256, validateKnowledgeReads, type KnowledgeConstraintInput, type KnowledgeConstraintRecord, type KnowledgeReadInput, type KnowledgeReadKind, type KnowledgeReadRecord, type KnowledgeReadsReceipt, type KnowledgeSearchInput, type KnowledgeSearchRecord, type KnowledgeSearchSource, } from './knowledge-reads.js';

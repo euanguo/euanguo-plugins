@@ -61,7 +61,7 @@ function readSkillReference(value) {
     const commit = requireText(source.commit, 'Skill commit');
     const tree = requireText(source.tree, 'Skill tree');
     const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-    if (!objectId.test(commit) || !objectId.test(tree))
+    if ((!objectId.test(commit) && !/^snapshot:[a-f0-9]{64}$/.test(commit)) || !objectId.test(tree))
         throw new InputError('Invalid Skill Git object ID');
     return {
         skill_id: requireText(source.skill_id, 'Skill ID'), commit, tree,

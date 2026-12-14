@@ -70,7 +70,8 @@ function parseSpecs(source, origin) {
         });
     }
     const plainBody = document.body.replace(/^#+\s+.*$/gm, '').replace(/^---+$/gm, '').trim();
-    const emptyLearningsSeed = basename(origin) === 'learnings.md' && plainBody === 'Add entries with: `/maestro-spec learning <description>`';
+    const emptyLearningsSeed = basename(origin) === 'learnings.md' &&
+        /^Add entries with: `\/(?:maestro-spec|spec-add) learning <description>`$/.test(plainBody);
     if (!specs.size && plainBody && !emptyLearningsSeed) {
         const title = typeof document.frontmatter.title === 'string' && document.frontmatter.title.trim()
             ? document.frontmatter.title.trim() : document.body.match(/^#\s+(.+)$/m)?.[1]?.trim() || basename(origin, '.md');

@@ -70,6 +70,11 @@ export interface AutoConsolidateResult {
     reason?: string;
     report?: ConsolidateMemoriesReport;
 }
+/** 统一加载已有活跃集群与非通用主题词典（cluster 优先），供 kb.add / consolidate / observations 共用。 */
+export declare function loadKnownTaxonomy(memory: MemoryStore): Array<{
+    name: string;
+    keywords: string[];
+}>;
 /**
  * 在线轻量动态分类（零 LLM 成本）：优先匹配已有活跃主题簇，否则从正文和代码锚点自底向上提炼主题与标签。
  */

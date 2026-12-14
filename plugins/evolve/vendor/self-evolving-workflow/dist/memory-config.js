@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -77,14 +77,113 @@ function agyWindowsCommand(entry, root, action, scope) {
     const urlB64 = Buffer.from(pathToFileURL(entry).href).toString('base64url');
     return `node --input-type=module -e process.argv.splice(1,0,0),import(Buffer.from('${urlB64}','base64url').toString()) kb ${action} --host agy ${rootFlag}${background}`;
 }
+function sameResolvedPath(candidate, targetReal, exists, realpath, caseInsensitive) {
+    if (!exists(candidate))
+        return false;
+    try {
+        const resolved = realpath(candidate);
+        return caseInsensitive
+            ? resolved.toLowerCase() === targetReal.toLowerCase()
+            : resolved === targetReal;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Collapse symlink-expanded realpaths (mise/pnpm virtual stores and version-manager
+ * versioned directories) back to their stable alias path (e.g. `latest`, `current`,
+ * `opt/<pkg>`, `aliases/default`), verified via `realpathSync` so pinned non-default
+ * versions are never silently redirected.
+ */
+export function resolveStableHookPath(targetPath, deps = {}) {
+    const exists = deps.existsSync ?? existsSync;
+    const realpath = deps.realpathSync ?? realpathSync;
+    const env = deps.env ?? process.env;
+    const sep = targetPath.includes('\\') && !targetPath.includes('/') ? '\\' : '/';
+    const caseInsensitive = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(targetPath);
+    let targetReal;
+    try {
+        targetReal = realpath(targetPath);
+    }
+    catch {
+        return targetPath;
+    }
+    let current = targetPath;
+    const tryFold = (candidate) => {
+        if (!candidate || candidate === current)
+            return false;
+        if (!sameResolvedPath(candidate, targetReal, exists, realpath, caseInsensitive))
+            return false;
+        current = candidate;
+        return true;
+    };
+    // Layer 1: Virtual store unwrapping (.pnpm / .mise nested store -> outer node_modules/<pkg>/...)
+    const storeMatch = current.match(/^(.+?[\\/])(?:node_modules[\\/])?\.(?:pnpm|mise)[\\/][^\\/]+[\\/]node_modules[\\/](.+)$/);
+    if (storeMatch) {
+        tryFold(`${storeMatch[1]}node_modules${sep}${storeMatch[2]}`);
+    }
+    // Layer 2: Version-manager stable alias directories
+    // 2a. mise: .../installs/<tool>/<version>/... -> .../installs/<tool>/latest/...
+    const miseMatch = current.match(/^(.+?[\\/]installs[\\/][^\\/]+)[\\/]([^\\/]+)([\\/].+)$/);
+    if (miseMatch && miseMatch[2].toLowerCase() !== 'latest') {
+        if (tryFold(`${miseMatch[1]}${sep}latest${miseMatch[3]}`))
+            return current;
+    }
+    // 2b. Scoop (Windows): .../scoop/apps/<app>/<version>/... -> .../scoop/apps/<app>/current/...
+    const scoopMatch = current.match(/^(.+?[\\/]scoop[\\/]apps[\\/][^\\/]+)[\\/]([^\\/]+)([\\/].+)$/i);
+    if (scoopMatch && scoopMatch[2].toLowerCase() !== 'current') {
+        if (tryFold(`${scoopMatch[1]}${sep}current${scoopMatch[3]}`))
+            return current;
+    }
+    // 2c. Homebrew (macOS/Linux): .../Cellar/<pkg>/<version>/... -> .../opt/<pkg>/...
+    const brewMatch = current.match(/^(.+?)[\\/]Cellar[\\/]([^\\/]+)[\\/][^\\/]+([\\/].+)$/);
+    if (brewMatch) {
+        if (tryFold(`${brewMatch[1]}${sep}opt${sep}${brewMatch[2]}${brewMatch[3]}`))
+            return current;
+    }
+    // 2d. fnm: .../node-versions/<version>/installation/... -> .../aliases/default/...
+    const fnmMatch = current.match(/^(.+?)[\\/]node-versions[\\/][^\\/]+[\\/]installation([\\/].+)$/);
+    if (fnmMatch) {
+        if (tryFold(`${fnmMatch[1]}${sep}aliases${sep}default${fnmMatch[2]}`))
+            return current;
+    }
+    // 2e. nvm (POSIX): .../versions/node/<version>/... -> .../current/...
+    const nvmMatch = current.match(/^(.+?)[\\/]versions[\\/]node[\\/][^\\/]+([\\/].+)$/);
+    if (nvmMatch) {
+        if (tryFold(`${nvmMatch[1]}${sep}current${nvmMatch[2]}`))
+            return current;
+    }
+    // 2f. nvm-windows: %NVM_HOME%\<version>\... -> %NVM_SYMLINK%\...
+    const nvmHome = env.NVM_HOME?.replace(/[\\/]+$/, '');
+    const nvmSymlink = env.NVM_SYMLINK?.replace(/[\\/]+$/, '');
+    if (nvmHome && nvmSymlink) {
+        const normCurrent = current.replace(/[\\/]/g, sep);
+        const normHome = nvmHome.replace(/[\\/]/g, sep);
+        const normSymlink = nvmSymlink.replace(/[\\/]/g, sep);
+        const prefix = `${normHome}${sep}`;
+        const matchesHome = caseInsensitive
+            ? normCurrent.toLowerCase().startsWith(prefix.toLowerCase())
+            : normCurrent.startsWith(prefix);
+        if (matchesHome) {
+            const afterHome = normCurrent.slice(prefix.length);
+            const nextSepIdx = afterHome.indexOf(sep);
+            if (nextSepIdx > 0) {
+                tryFold(`${normSymlink}${afterHome.slice(nextSepIdx)}`);
+            }
+        }
+    }
+    return current;
+}
 function memoryHandler(host, root, scope = 'project', action = 'host-hook') {
     const args = host === 'codex' && action === 'host-hook' ? ['codex-hook'] : [action, '--host', host];
     const rootArgs = scope === 'user' ? ['--root', 'auto'] : ['--root', root];
     const backgroundArgs = action === 'host-hook' ? ['--background'] : [];
-    const entry = fileURLToPath(new URL('./workflow-cli.js', import.meta.url));
+    const entry = resolveStableHookPath(fileURLToPath(new URL('./workflow-cli.js', import.meta.url)));
+    const nodeBin = resolveStableHookPath(process.execPath);
     const command = host === 'agy' && process.platform === 'win32'
         ? agyWindowsCommand(entry, root, action, scope)
-        : quoteCommand([process.execPath, entry, 'kb', ...args, ...rootArgs, ...backgroundArgs]);
+        : quoteCommand([nodeBin, entry, 'kb', ...args, ...rootArgs, ...backgroundArgs]);
     return { type: 'command', command, timeout: 300,
         ...(host === 'codex' ? { statusMessage: action === 'host-hook' ? codexStatus : codexStartStatus } : {}),
         ...(host === 'claude' && process.platform === 'win32' ? { shell: 'powershell' } : {}),

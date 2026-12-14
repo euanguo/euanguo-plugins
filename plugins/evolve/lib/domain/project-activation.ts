@@ -202,3 +202,31 @@ export function countEnabledProjects(
 ): number {
   return projects.filter((p) => p.enabled).length;
 }
+
+const EPHEMERAL_DRAFT_NAME_PATTERN = /^(?:draft|scratch|tmp|temp)(?:[-_][a-z0-9-]+)?$/iu;
+const EPHEMERAL_COMPOSITE_NAME_PATTERN = /^(?:draft|scratch|tmp|temp|f|feat|desk)-[a-z0-9-]+$/iu;
+
+/**
+ * Identifies transient Harbor/scratch workspaces (e.g. `draft-*`, `f-*`, `feat-*`, `desk-*`)
+ * that live as directory-identified plain or composite workspaces without their own Git identity.
+ * Real `single-repo` / `bb-project` (`Personal`) entries are never flagged as ephemeral.
+ */
+export function isEphemeralWorkspace(args: {
+  readonly displayName: string;
+  readonly identitySource: string;
+  readonly topology: WorkspaceTopology;
+  readonly normalizedRemote?: string | null;
+  readonly commonDir?: string | null;
+}): boolean {
+  if (args.identitySource !== "directory") return false;
+  if (args.normalizedRemote || args.commonDir) return false;
+  const name = args.displayName.trim();
+  if (!name) return false;
+  if (args.topology === "composite-workspace") {
+    return EPHEMERAL_COMPOSITE_NAME_PATTERN.test(name);
+  }
+  if (args.topology === "plain-directory") {
+    return EPHEMERAL_DRAFT_NAME_PATTERN.test(name);
+  }
+  return false;
+}

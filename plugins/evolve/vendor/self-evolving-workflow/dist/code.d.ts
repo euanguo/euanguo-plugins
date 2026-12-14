@@ -98,7 +98,7 @@ export declare class CodeGraph {
         content: string;
         signature?: string | undefined;
         id: string;
-        kind: "function" | "file" | "method" | "namespace" | "route" | "module" | "class" | "struct" | "interface" | "trait" | "protocol" | "property" | "field" | "variable" | "constant" | "enum" | "enum_member" | "type_alias" | "parameter" | "import" | "export" | "component" | "union";
+        kind: "function" | "file" | "method" | "module" | "namespace" | "class" | "struct" | "interface" | "trait" | "protocol" | "property" | "field" | "variable" | "constant" | "enum" | "enum_member" | "type_alias" | "parameter" | "import" | "export" | "route" | "component" | "union";
         title: string;
         path: string;
         startLine: number;

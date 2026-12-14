@@ -67,7 +67,7 @@ export declare function workspacePath(uri: string): string | undefined;
 export declare function resolveAgyTranscriptPath(path: string): string;
 export declare function warnTranscriptError(context: string, path: string, error: unknown): void;
 export declare function transcriptRows(path: string, from: number, size: number): AsyncGenerator<TranscriptRow>;
-export declare function messageText(parts: unknown, kind: string): string;
+export declare function messageText(parts: unknown, kind: string, stripHostContext?: boolean): string;
 export declare function codexSession({ path, session }: Transcript, root: string, size: number): Promise<string | undefined>;
 export declare function codexMessage({ row, start }: TranscriptRow, session: string, path: string): ConversationMessage | undefined;
 export declare function codexCompletedMessage({ row, start }: TranscriptRow, session: string, path: string): ConversationMessage | undefined;

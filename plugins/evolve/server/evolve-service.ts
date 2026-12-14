@@ -23,6 +23,8 @@ export function normalizeWorktreeAlias(name?: string | null): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 import {
+  collectKnowledgeComparables,
+  type DedupProjectScope,
   runCloseoutCapturePipeline,
   resolveCandidateAction,
   createBbHiddenThreadLlmClient,
@@ -60,6 +62,8 @@ import {
 import { evolveHostContract, evolveHostSignals } from "../host/contract.ts";
 import {
   DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
+  DEFAULT_PENDING_CANDIDATE_TTL_DAYS,
+  isCandidateExpiredByTtl,
   planPendingBacklogCleanup,
 } from "../lib/domain/candidate-dedup.ts";
 import {
@@ -69,6 +73,7 @@ import {
 } from "../lib/domain/memory-helpers.ts";
 import {
   DEFAULT_PROJECT_ACTIVATION_SETTINGS,
+  isEphemeralWorkspace,
   isProjectEnabled,
   resolveProjectActivation,
   setBulkProjectsActivation,
@@ -144,6 +149,9 @@ export const DEFAULT_EVOLVE_SETTINGS: EvolveSettingsDto = {
   autoSettleLowRiskMemories: false,
   batchCompareOnCloseout: true,
   autoConsolidateOnWrite: true,
+  ignoreEphemeralWorkspaces: true,
+  autoRouteTempWorkspaceCandidates: true,
+  pendingCandidateTtlDays: DEFAULT_PENDING_CANDIDATE_TTL_DAYS,
   maxCandidatesPerCloseout: DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
   contextBudgetChars: 10_000,
   maxInjectedMemories: 12,
@@ -633,6 +641,15 @@ export function createEvolveService(args: {
         autoConsolidateOnWrite:
           raw?.autoConsolidateOnWrite ??
           DEFAULT_EVOLVE_SETTINGS.autoConsolidateOnWrite,
+        ignoreEphemeralWorkspaces:
+          raw?.ignoreEphemeralWorkspaces ??
+          DEFAULT_EVOLVE_SETTINGS.ignoreEphemeralWorkspaces,
+        autoRouteTempWorkspaceCandidates:
+          raw?.autoRouteTempWorkspaceCandidates ??
+          DEFAULT_EVOLVE_SETTINGS.autoRouteTempWorkspaceCandidates,
+        pendingCandidateTtlDays:
+          raw?.pendingCandidateTtlDays ??
+          DEFAULT_EVOLVE_SETTINGS.pendingCandidateTtlDays,
         maxCandidatesPerCloseout:
           raw?.maxCandidatesPerCloseout ??
           DEFAULT_EVOLVE_SETTINGS.maxCandidatesPerCloseout,
@@ -704,11 +721,38 @@ export function createEvolveService(args: {
         30,
         Math.max(1, patch.maxInjectedMemories ?? current.maxInjectedMemories),
       ),
+      pendingCandidateTtlDays: Math.min(
+        365,
+        Math.max(0, patch.pendingCandidateTtlDays ?? current.pendingCandidateTtlDays),
+      ),
     };
     cachedSettings = next;
     await bb.storage.kv.set(SETTINGS_KV_KEY, next);
     bb.realtime.publish(EVOLVE_STATE_CHANNEL, { settingsUpdated: true });
     return next;
+  };
+
+  const lastTtlSweepAtByProject = new Map<string, number>();
+  const maybeExpireStalePendingForProject = (
+    projectKey: string,
+    ttlDays: number,
+  ): number => {
+    if (ttlDays <= 0) return 0;
+    const now = Date.now();
+    const lastSweep = lastTtlSweepAtByProject.get(projectKey) ?? 0;
+    if (now - lastSweep < 10 * 60 * 1000) return 0;
+    lastTtlSweepAtByProject.set(projectKey, now);
+
+    const pending = store.listCandidates({
+      projectKey,
+      status: "pending",
+      limit: 5000,
+    });
+    const expiredIds = pending
+      .filter((c) => isCandidateExpiredByTtl(c, ttlDays, now))
+      .map((c) => c.id);
+    if (expiredIds.length === 0) return 0;
+    return store.bulkUpdateCandidateStatus(expiredIds, "rejected", now);
   };
 
   const getDiagnostics = async (): Promise<EvolveRuntimeDiagnosticsDto> => {
@@ -2313,6 +2357,10 @@ export function createEvolveService(args: {
           upstream,
         });
       }
+      maybeExpireStalePendingForProject(
+        projectKey,
+        cachedSettings.pendingCandidateTtlDays,
+      );
       syncCache.refreshProject({ projectKey, store, upstream });
       const summary = syncCache
         .listProjectSummaries(store, cachedSettings)
@@ -3325,7 +3373,12 @@ export function createEvolveService(args: {
       let dirtySnapshotCount = 0;
       let idleNoiseCount = 0;
       let duplicateCount = 0;
+      let staleExpiredCount = 0;
       const affectedProjects: string[] = [];
+
+      const personalProject = store
+        .listProjects()
+        .find((p) => p.identity_source === "bb-project");
 
       for (const proj of targetProjects) {
         const pending = store.listCandidates({
@@ -3340,18 +3393,30 @@ export function createEvolveService(args: {
           mode === "clear_idle"
             ? store.listArchivedCaptureTimestampsByThread(proj.project_key)
             : undefined;
-        const activeMemoryTexts: string[] = [];
-        if (mode !== "clear_all" && upstream && existsSync(proj.evolve_root)) {
-          const dbPath = upstream.memory.defaultMemoryDbPath(proj.evolve_root);
-          if (existsSync(dbPath)) {
-            const mem = new upstream.memory.MemoryStore(dbPath, { readOnly: true });
-            try {
-              for (const r of mem.list({ status: "active", limit: 100 }).results) {
-                activeMemoryTexts.push(r.content);
+        const existingKnowledgeTexts: string[] = [];
+        if (mode !== "clear_all") {
+          const scopes: DedupProjectScope[] = [
+            { projectKey: proj.project_key, evolveRoot: proj.evolve_root },
+          ];
+          if (proj.workspace_topology === "composite-workspace") {
+            for (const m of store.listWorkspaceMembers(proj.project_key)) {
+              const memberProj = store.getProject(m.member_project_key);
+              if (memberProj && effectiveMemberRole(m.mount_kind, m.role_override) !== "muted") {
+                scopes.push({
+                  projectKey: memberProj.project_key,
+                  evolveRoot: memberProj.evolve_root,
+                });
               }
-            } finally {
-              mem.close();
             }
+          }
+          if (personalProject && personalProject.project_key !== proj.project_key) {
+            scopes.push({
+              projectKey: personalProject.project_key,
+              evolveRoot: personalProject.evolve_root,
+            });
+          }
+          for (const item of collectKnowledgeComparables({ upstream, scopes })) {
+            existingKnowledgeTexts.push(item.content);
           }
         }
 
@@ -3359,7 +3424,9 @@ export function createEvolveService(args: {
           pending,
           mode,
           archivedAtByThreadId,
-          activeMemoryTexts,
+          existingKnowledgeTexts,
+          ttlDays: cachedSettings.pendingCandidateTtlDays,
+          now,
         });
         const updated = store.bulkUpdateCandidateStatus(
           plan.rejectIds,
@@ -3371,6 +3438,7 @@ export function createEvolveService(args: {
         dirtySnapshotCount += plan.dirtySnapshotCount;
         idleNoiseCount += plan.idleNoiseCount;
         duplicateCount += plan.duplicateCount;
+        staleExpiredCount += plan.staleExpiredCount;
 
         if (updated > 0) {
           affectedProjects.push(proj.project_key);
@@ -3394,6 +3462,7 @@ export function createEvolveService(args: {
         dirtySnapshotCount,
         idleNoiseCount,
         duplicateCount,
+        staleExpiredCount,
         affectedProjects,
       };
     },
@@ -4777,6 +4846,18 @@ export function createEvolveService(args: {
       let dirtyFiles: string[] = [];
       let memberDirToProjectKey: Map<string, string> | undefined;
       let dirtyFilesByMember: Map<string, number> | undefined;
+      const extraDedupScopes: DedupProjectScope[] = [];
+      const routableTargetRoots = new Map<string, string>();
+
+      const personalProject = store
+        .listProjects()
+        .find((p) => p.identity_source === "bb-project");
+      if (personalProject && personalProject.project_key !== reg.projectKey) {
+        extraDedupScopes.push({
+          projectKey: personalProject.project_key,
+          evolveRoot: personalProject.evolve_root,
+        });
+      }
 
       if (registeredProj?.workspace_topology === "composite-workspace") {
         const activeMembers = store.listWorkspaceMembers(reg.projectKey).filter((m) => {
@@ -4791,6 +4872,29 @@ export function createEvolveService(args: {
           activeMembers.map((m) => [m.dir_name, m.member_project_key]),
         );
         dirtyFilesByMember = new Map<string, number>();
+
+        for (const m of activeMembers) {
+          const memberProj = store.getProject(m.member_project_key);
+          if (!memberProj) continue;
+          extraDedupScopes.push({
+            projectKey: memberProj.project_key,
+            evolveRoot: memberProj.evolve_root,
+          });
+          if (
+            !isEphemeralWorkspace({
+              displayName: memberProj.display_name,
+              identitySource: memberProj.identity_source,
+              topology: memberProj.workspace_topology ?? "single-repo",
+              normalizedRemote: memberProj.normalized_remote,
+              commonDir: memberProj.common_dir,
+            })
+          ) {
+            routableTargetRoots.set(
+              memberProj.project_key,
+              memberProj.evolve_root,
+            );
+          }
+        }
 
         const primaryMembers = activeMembers.filter(
           (m) => effectiveMemberRole(m.mount_kind, m.role_override) === "primary",
@@ -4833,7 +4937,23 @@ export function createEvolveService(args: {
         }
       }
 
+      const isEphemeral = registeredProj
+        ? isEphemeralWorkspace({
+            displayName: registeredProj.display_name,
+            identitySource: registeredProj.identity_source,
+            topology: registeredProj.workspace_topology ?? "single-repo",
+            normalizedRemote: registeredProj.normalized_remote,
+            commonDir: registeredProj.common_dir,
+          })
+        : false;
+      const isEphemeralPlainWorkspace =
+        isEphemeral && registeredProj?.workspace_topology === "plain-directory";
+
       const upstream = await getUpstream();
+      maybeExpireStalePendingForProject(
+        reg.projectKey,
+        cachedSettings.pendingCandidateTtlDays,
+      );
       const result = await runCloseoutCapturePipeline({
         bb,
         store,
@@ -4846,6 +4966,13 @@ export function createEvolveService(args: {
         worktreeDirtyFiles: dirtyFiles,
         memberDirToProjectKey,
         dirtyFilesByMember,
+        extraDedupScopes,
+        routableTargetRoots,
+        isEphemeralWorkspace: isEphemeral,
+        isEphemeralPlainWorkspace,
+        ignoreEphemeralWorkspaces: cachedSettings.ignoreEphemeralWorkspaces,
+        autoRouteTempWorkspaceCandidates:
+          cachedSettings.autoRouteTempWorkspaceCandidates,
         threadId,
         trigger,
         closeoutMode: cachedSettings.closeoutMode,
@@ -4864,6 +4991,13 @@ export function createEvolveService(args: {
       if (!result) return null;
       syncCache.refreshProject({ projectKey: reg.projectKey, store, upstream });
       publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, reg.projectKey, { threadId });
+      for (const targetKey of result.routedTargetProjectKeys ?? []) {
+        syncCache.refreshProject({ projectKey: targetKey, store, upstream });
+        publishProjectChange(EVOLVE_CANDIDATE_CHANNEL, targetKey, {
+          routedFrom: reg.projectKey,
+          threadId,
+        });
+      }
       return result;
     },
 

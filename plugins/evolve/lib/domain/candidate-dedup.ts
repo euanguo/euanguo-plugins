@@ -29,6 +29,8 @@ export interface DuplicateCheckResult {
 export const IDLE_HARVEST_COOLDOWN_MS = 10 * 60 * 1000;
 export const IDLE_HARVEST_MIN_NEW_MESSAGES = 6;
 export const DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT = 5;
+export const DEFAULT_PENDING_CANDIDATE_TTL_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const KIND_PRIORITY: Record<string, number> = {
   constraint: 100,
@@ -41,13 +43,97 @@ const KIND_PRIORITY: Record<string, number> = {
   fact: 20,
 };
 
+const HIGH_PRIORITY_TTL_KINDS = new Set<string>([
+  "constraint",
+  "deterministic_check",
+  "rule_overlay",
+]);
+
 const DIRTY_SNAPSHOT_PREFIX = "Worktree dirty snapshot";
+
+const READONLY_TASK_DISPATCH_PATTERNS: readonly RegExp[] = [
+  /(?:【?硬约束】?\s*)?只读\s*[：:]\s*(?:禁止|严禁|不得|不要)(?:修改|创建|编辑|写入)/iu,
+  /(?:仅限|保持)只读[^。\n]{0,30}(?:禁止|严禁|不得|不要)(?:修改|创建|提交|commit)/iu,
+  /(?:禁止|严禁|不要|不得)(?:修改|改动|创建)\s*\/\s*创建任何(?:仓库)?文件/iu,
+  /(?:禁止|严禁|不要|不得)(?:修改|改动)任何(?:仓库)?文件[^。\n]{0,24}(?:禁止|不得|不要)\s*commit/iu,
+  /\bread-?only\b[^.\n]{0,40}\b(?:do not|never|must not)\s+(?:edit|modify|write|create|commit)\b/iu,
+  /\b(?:spawn_configured_thread|bbtools_thread_spawn|parentNotifications)\b/iu,
+  /派发给[^\n。]{0,20}(?:评审|只读|调查|探索)?子线程/iu,
+];
+
+const EPHEMERAL_TASK_WORKLOG_PATTERNS: readonly RegExp[] = [
+  /(?:本轮|本次|这次|当前)\s*(?:E2E|端到端|回归|测试|验证|排查|样本)\s*(?:中|里|显示|结果)?[^。\n]{0,24}(?:恰好|全部|均|共)\s*(?:为|是|有|显示)/iu,
+  /(?:本|该|这个)\s*(?:PR|MR|变更单|需求)\s*的?(?:改动范围|修改范围|影响范围)\s*(?:仅|只)(?:在|涉及|包含)/iu,
+  /(?:本次|这次|此次)\s*(?:部署单号|体验部署|预览链接|构建单号)\s*(?:为|是|[：:])/iu,
+];
+
+const EPHEMERAL_STATUS_FACT_PATTERN =
+  /^(?:已|刚刚|刚才|目前已完成|本轮已)\s*(?:全部)?(?:通过|完成|提交|部署|清理|重启|同步|合并)(?:[，,。.！!\s]|$)/iu;
 
 export function isDirtySnapshotCandidate(
   candidate: Pick<DedupComparableCandidate, "evidence" | "content">,
 ): boolean {
   if (candidate.evidence?.startsWith(DIRTY_SNAPSHOT_PREFIX)) return true;
   return /^本轮对话在工作区涉及\s+\d+\s+个文件变更/u.test(candidate.content.trim());
+}
+
+/**
+ * Removes injected system/subagent orchestration wrappers before harvesting
+ * constraints or passing messages to the closeout extractor.
+ */
+export function stripTaskPromptWrappers(text: string): string {
+  return text
+    .replace(/<system_instructions>[\s\S]*?<\/system_instructions>/giu, " ")
+    .replace(/<system_reminder>[\s\S]*?<\/system_reminder>/giu, " ")
+    .replace(/<rules>[\s\S]*?<\/rules>/giu, " ")
+    .replace(/\[BB Spawn Target[^\]]*\][\s\S]*?(?=\n{2,}|$)/giu, " ")
+    .replace(/^\[System Instructions\][\s\S]*?(?=\n\[Task\]|\n{2,}|$)/giu, " ")
+    .trim();
+}
+
+/**
+ * Detects task-level subagent dispatch instructions (e.g. read-only review briefs)
+ * and one-off run/PR/E2E logs that must not pollute project-wide memory or overlays.
+ */
+export function isTaskInstructionOrEphemeralNoise(
+  text: string,
+  kind?: CandidateKind | string,
+): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  for (const pattern of READONLY_TASK_DISPATCH_PATTERNS) {
+    if (pattern.test(trimmed)) return true;
+  }
+  for (const pattern of EPHEMERAL_TASK_WORKLOG_PATTERNS) {
+    if (pattern.test(trimmed)) return true;
+  }
+
+  if (
+    (kind === "decision" || kind === "fact" || kind === "preference") &&
+    EPHEMERAL_STATUS_FACT_PATTERN.test(trimmed)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Strips volatile per-run anchors (commit SHAs, opaque BB/Evolve IDs, deploy/PR numbers,
+ * ISO timestamps, and line numbers) before similarity tokenization so paraphrased rules
+ * differing only in run-specific citations still match cleanly.
+ */
+export function stripVolatileAnchors(text: string): string {
+  return text
+    .replace(/\b(?:thr|proj|env|cand|hc|cap|ovl|wk|run|sess)_[a-z0-9_-]{4,}\b/giu, " ")
+    .replace(/\b[0-9a-f]{7,40}\b/giu, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\b/giu, " ")
+    .replace(/\b(?:MR|PR|TAPD|deploy|build)[-_:# ]?\d{2,}\b/giu, " ")
+    .replace(/(?:^|[\s(])#\d{2,}\b/gu, " ")
+    .replace(/:(\d{1,5})(?::\d{1,5})?\b/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 export function normalizeCandidateText(text: string): string {
@@ -59,7 +145,7 @@ export function normalizeCandidateText(text: string): string {
 }
 
 export function extractTextTokens(text: string): Set<string> {
-  const norm = normalizeCandidateText(text);
+  const norm = normalizeCandidateText(stripVolatileAnchors(text));
   const tokens = new Set<string>();
   if (!norm) return tokens;
 
@@ -84,8 +170,8 @@ export function extractTextTokens(text: string): Set<string> {
 }
 
 export function computeTextSimilarity(a: string, b: string): number {
-  const normA = normalizeCandidateText(a);
-  const normB = normalizeCandidateText(b);
+  const normA = normalizeCandidateText(stripVolatileAnchors(a));
+  const normB = normalizeCandidateText(stripVolatileAnchors(b));
   if (!normA || !normB) return 0;
   if (normA === normB) return 1;
 
@@ -106,6 +192,9 @@ export function computeTextSimilarity(a: string, b: string): number {
   const containment = intersection / smaller.size;
 
   // Containment catches expanded paraphrases when the shorter claim is substantive.
+  if (smaller.size >= 10) {
+    return Math.max(jaccard, containment * 0.88);
+  }
   if (smaller.size >= 8) {
     return Math.max(jaccard, containment * 0.85);
   }
@@ -155,21 +244,21 @@ export function checkDuplicateCandidate(
     readonly sameEvidenceSimilarityThreshold?: number;
   },
 ): DuplicateCheckResult {
-  const simThreshold = options?.similarityThreshold ?? 0.56;
+  const simThreshold = options?.similarityThreshold ?? 0.48;
   const sameEvidenceThreshold = options?.sameEvidenceSimilarityThreshold ?? 0.3;
-  const normCand = normalizeCandidateText(candidate.content);
+  const normCand = normalizeCandidateText(stripVolatileAnchors(candidate.content));
   if (!normCand) {
     return { duplicate: true, reason: "exact" };
   }
 
   for (const prev of existing) {
-    const normPrev = normalizeCandidateText(prev.content);
+    const normPrev = normalizeCandidateText(stripVolatileAnchors(prev.content));
     if (!normPrev) continue;
     if (normCand === normPrev) {
       return { duplicate: true, reason: "exact", matchedId: prev.id };
     }
 
-    const sim = computeTextSimilarity(normCand, normPrev);
+    const sim = computeTextSimilarity(candidate.content, prev.content);
     if (sim >= simThreshold) {
       return { duplicate: true, reason: "similar", matchedId: prev.id };
     }
@@ -222,10 +311,19 @@ export function shouldAllowAutomaticCloseout(args: {
   readonly autoCaptureOnIdle: boolean;
   readonly watermark: ThreadHarvestWatermark | null;
   readonly newMessageCount: number;
+  readonly ignoreEphemeralWorkspaces?: boolean;
+  readonly isEphemeralPlainWorkspace?: boolean;
   readonly now?: number;
 }): { readonly allow: boolean; readonly reason: string } {
   if (args.forceModel || args.trigger === "manual") {
     return { allow: true, reason: "manual" };
+  }
+
+  if (
+    (args.ignoreEphemeralWorkspaces ?? true) &&
+    args.isEphemeralPlainWorkspace
+  ) {
+    return { allow: false, reason: "ephemeral-workspace-ignored" };
   }
 
   if (args.trigger === "thread.archived") {
@@ -258,8 +356,17 @@ export function shouldAllowAutomaticCloseout(args: {
 export function isLowRiskAutoSettleEligible(args: {
   readonly kind: CandidateKind;
   readonly hasWikiRelation: boolean;
+  readonly content?: string;
+  readonly isEphemeralWorkspace?: boolean;
 }): boolean {
   if (args.hasWikiRelation) return false;
+  if (args.isEphemeralWorkspace) return false;
+  if (
+    args.content !== undefined &&
+    isTaskInstructionOrEphemeralNoise(args.content, args.kind)
+  ) {
+    return false;
+  }
   return args.kind === "decision" || args.kind === "fact" || args.kind === "preference";
 }
 
@@ -276,6 +383,7 @@ export function rankAndCapCandidates<
   for (const item of sorted) {
     if (kept.length >= maxCount) break;
     if (isDirtySnapshotCandidate(item)) continue;
+    if (isTaskInstructionOrEphemeralNoise(item.content, item.kind)) continue;
     const dup = checkDuplicateCandidate(item, kept);
     if (dup.duplicate) continue;
     kept.push(item);
@@ -283,17 +391,33 @@ export function rankAndCapCandidates<
   return kept;
 }
 
+export function isCandidateExpiredByTtl(
+  cand: Pick<CandidateItemDto, "kind" | "createdAt">,
+  ttlDays: number,
+  now = Date.now(),
+): boolean {
+  if (ttlDays <= 0) return false;
+  const effectiveTtlDays = HIGH_PRIORITY_TTL_KINDS.has(cand.kind)
+    ? ttlDays * 2
+    : ttlDays;
+  return now - cand.createdAt >= effectiveTtlDays * DAY_MS;
+}
+
 export function planPendingBacklogCleanup(args: {
   readonly pending: readonly CandidateItemDto[];
-  readonly mode: "dedupe" | "clear_idle" | "clear_all";
+  readonly mode: "dedupe" | "clear_idle" | "expire_stale" | "clear_all";
   readonly archivedAtByThreadId?: ReadonlyMap<string, number>;
   readonly activeMemoryTexts?: readonly string[];
+  readonly existingKnowledgeTexts?: readonly string[];
+  readonly ttlDays?: number;
+  readonly now?: number;
 }): {
   readonly keepIds: string[];
   readonly rejectIds: string[];
   readonly dirtySnapshotCount: number;
   readonly idleNoiseCount: number;
   readonly duplicateCount: number;
+  readonly staleExpiredCount: number;
 } {
   if (args.mode === "clear_all") {
     return {
@@ -302,6 +426,7 @@ export function planPendingBacklogCleanup(args: {
       dirtySnapshotCount: args.pending.filter((c) => isDirtySnapshotCandidate(c)).length,
       idleNoiseCount: 0,
       duplicateCount: 0,
+      staleExpiredCount: 0,
     };
   }
 
@@ -312,25 +437,41 @@ export function planPendingBacklogCleanup(args: {
     return b.createdAt - a.createdAt;
   });
 
-  const existingMemoryComparables: DedupComparableCandidate[] = (
-    args.activeMemoryTexts ?? []
-  ).map((content) => ({
+  const existingKnowledgeComparables: DedupComparableCandidate[] = [
+    ...(args.activeMemoryTexts ?? []),
+    ...(args.existingKnowledgeTexts ?? []),
+  ].map((content) => ({
     threadId: null,
     kind: "memory",
     content,
     evidence: null,
   }));
 
+  const now = args.now ?? Date.now();
+  const ttlDays = args.ttlDays ?? DEFAULT_PENDING_CANDIDATE_TTL_DAYS;
   const kept: CandidateItemDto[] = [];
   const rejectIds: string[] = [];
   let dirtySnapshotCount = 0;
   let idleNoiseCount = 0;
   let duplicateCount = 0;
+  let staleExpiredCount = 0;
 
   for (const cand of ordered) {
     if (isDirtySnapshotCandidate(cand)) {
       rejectIds.push(cand.id);
       dirtySnapshotCount += 1;
+      continue;
+    }
+
+    if (isTaskInstructionOrEphemeralNoise(cand.content, cand.kind)) {
+      rejectIds.push(cand.id);
+      idleNoiseCount += 1;
+      continue;
+    }
+
+    if (args.mode === "expire_stale" && isCandidateExpiredByTtl(cand, ttlDays, now)) {
+      rejectIds.push(cand.id);
+      staleExpiredCount += 1;
       continue;
     }
 
@@ -351,9 +492,9 @@ export function planPendingBacklogCleanup(args: {
     }
 
     const dupAgainstMem =
-      existingMemoryComparables.length > 0
-        ? checkDuplicateCandidate(cand, existingMemoryComparables, {
-            similarityThreshold: 0.62,
+      existingKnowledgeComparables.length > 0
+        ? checkDuplicateCandidate(cand, existingKnowledgeComparables, {
+            similarityThreshold: 0.56,
           })
         : { duplicate: false };
     if (dupAgainstMem.duplicate) {
@@ -362,7 +503,9 @@ export function planPendingBacklogCleanup(args: {
       continue;
     }
 
-    const dupAgainstKept = checkDuplicateCandidate(cand, kept);
+    const dupAgainstKept = checkDuplicateCandidate(cand, kept, {
+      similarityThreshold: 0.5,
+    });
     if (dupAgainstKept.duplicate) {
       rejectIds.push(cand.id);
       duplicateCount += 1;
@@ -378,5 +521,6 @@ export function planPendingBacklogCleanup(args: {
     dirtySnapshotCount,
     idleNoiseCount,
     duplicateCount,
+    staleExpiredCount,
   };
 }

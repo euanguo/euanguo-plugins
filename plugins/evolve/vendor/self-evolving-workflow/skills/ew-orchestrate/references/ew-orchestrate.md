@@ -9,7 +9,7 @@ Match the intent to the smallest Evolve chain that can produce and verify the re
   - **1 compatible open Session** (an open Session whose `objective`, `boundary_contract`, and pending/active chain cover the request without topic mismatch) -> resume it (`S_CONTINUE` / `nextAction`).
   - **>1 open Sessions** -> ask the user which `session_id` to continue (`S_FALLBACK`); never select by historical memory similarity.
   - **0 open Sessions (Cold-start fallback)**: check `.git` (`HEAD`), `.evolve/`, `wiki/`, and `.codegraph/`:
-    - If not yet a Git repository with a committed `HEAD` (**pre-Git bootstrap**), run `git init`, `evolve skill install --scope project --yes`, and commit Skill packages to `HEAD` before opening an `ew-init` Session;
+    - If local Skills are not yet available, install with `evolve skill install --scope user --yes` and validate `ew-init`; local snapshots work without Git or a committed `HEAD`;
     - If Git exists but `.evolve/` / `wiki/` / `.codegraph/` are uninitialized, route to `ew-init`;
     - If a bound `current-roadmap` / `current-blueprint` exists, propose the first pending Session/spec scope;
     - Otherwise route bounded work via `ew-companion`, complex multi-module work via `ew-analyze` / `ew-plan`, or ask what to build (`S_FALLBACK`).
@@ -54,7 +54,7 @@ Match the intent to the smallest Evolve chain that can produce and verify the re
 
 ## Validation & Continuation Rules
 
-1. Follow [Run loop and recovery](orchestrator-run-loop.md) for `evolve skill validate <command>` and Git `HEAD` preflight before building chains (`ew-knowledge` runs with `session-mode: none`).
+1. Follow [Run loop and recovery](orchestrator-run-loop.md) for `evolve skill validate <command>` and Skill source binding preflight before building chains (`ew-knowledge` runs with `session-mode: none`).
 2. Pass concrete step arguments cleanly (Runtime supplies `session_id` in every Run packet and expands `{intent}` / positional `{session}` in `run.task.args`; do not invent `--session` flags on step skills); use target scope, issue, or Session IDs instead of legacy milestone/phase numbering.
 3. Under `--goal <goal>`, map `<goal>` to `Session.objective` and derive `--definition-of-done`, `--boundary-contract`, and `--goals` JSON on `evolve session create` (see [planning.md](planning.md) and [auto-policy.md](auto-policy.md)), carrying `--goal-ref` and `--decision-only --decision-ref <gate>` checkpoints where coordinator verdicts are required.
 4. At Run/phase boundaries (never mid-phase), apply the `Continue -> /clear -> /handoff -> Subagent -> /compact` context hygiene tree in [Run loop and recovery](orchestrator-run-loop.md) to preserve primary reasoning while keeping the coordinator window clean.

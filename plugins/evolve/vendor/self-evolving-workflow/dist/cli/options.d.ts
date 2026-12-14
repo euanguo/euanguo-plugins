@@ -1,5 +1,7 @@
 export declare function readCliPackageVersion(): string;
 export declare function knowledgeHelp(invocation?: 'evolve'): string;
+export declare function searchHelp(invocation?: 'evolve'): string;
+export declare function kbHelp(invocation?: 'evolve', showAll?: boolean): string;
 export declare const knowledgeOptions: {
     readonly root: {
         readonly type: "string";
@@ -118,9 +120,6 @@ export declare const knowledgeOptions: {
         readonly type: "string";
     };
     readonly 'include-path-scoped': {
-        readonly type: "boolean";
-    };
-    readonly 'include-memory': {
         readonly type: "boolean";
     };
     readonly trace: {
@@ -296,6 +295,9 @@ export declare const knowledgeOptions: {
     readonly llm: {
         readonly type: "boolean";
     };
+    readonly all: {
+        readonly type: "boolean";
+    };
     readonly 'all-projects': {
         readonly type: "boolean";
     };
@@ -386,10 +388,43 @@ export declare const knowledgeOptions: {
     readonly 'min-cluster': {
         readonly type: "string";
     };
+    readonly 'min-proof': {
+        readonly type: "string";
+    };
     readonly 'max-fuzzy-parents': {
         readonly type: "string";
     };
     readonly 'force-fold': {
         readonly type: "boolean";
+    };
+    readonly 'occurred-at': {
+        readonly type: "string";
+    };
+    readonly 'valid-until': {
+        readonly type: "string";
+    };
+    readonly 'occurred-after': {
+        readonly type: "string";
+    };
+    readonly 'occurred-before': {
+        readonly type: "string";
+    };
+    readonly 'budget-chars': {
+        readonly type: "string";
+    };
+    readonly 'budget-tokens': {
+        readonly type: "string";
+    };
+    readonly 'sync-conflicts': {
+        readonly type: "boolean";
+    };
+    readonly sources: {
+        readonly type: "boolean";
+    };
+    readonly lineage: {
+        readonly type: "boolean";
+    };
+    readonly relationship: {
+        readonly type: "string";
     };
 };

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { buildSessionSignalPrompt } from './agent-memory-prompts.js';
+import { isInjectedHostPromptText } from './memory-reminders.js';
 import { evolvePath, InputError, LEGACY_AGENT_MEMORY_DIR, openDb, pageOffset, pagination, resolveEvolveStorage, searchLimit, transaction, } from './common.js';
 import { defaultMemoryDbPath, extractMemoryInputs, MemoryStore } from './memory.js';
 import { discoverHostTranscripts, parseSinceMs, readHostHistoryEntries, } from './memory-history.js';
@@ -608,6 +609,8 @@ export function queryCollectedSignals(root, options = {}) {
         const needle = queryText.toLowerCase();
         const filtered = [];
         for (const row of all) {
+            if (row.source_kind === 'transcript' && isInjectedHostPromptText(row.summary))
+                continue;
             if (!signalMatchesRoles(row.signal_type, row.anchor, options.roles))
                 continue;
             if (sinceMs !== undefined) {

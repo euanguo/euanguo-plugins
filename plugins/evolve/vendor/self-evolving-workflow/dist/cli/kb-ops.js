@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { formatHarvestProgress, harvestCompletion, harvestConversation, publishReference, readCloseoutCandidate, readCompletionReceipts, readHarvest, readSkillCompletions, recordCandidateRoute, recordSkillCompletion, } from '../closeout.js';
+import { dismissCandidates, formatHarvestProgress, harvestCompletion, harvestConversation, parseCandidateRouteStatus, publishReference, readCloseoutCandidate, readCompletionReceipts, readHarvest, readSkillCompletions, recordCandidateRoute, recordSkillCompletion, restoreCandidates, } from '../closeout.js';
 import { CodeGraph } from '../code.js';
 import { InputError, NotFoundError, evolvePath, requireText } from '../common.js';
 import { collectHistorySignals } from '../history-signals.js';
@@ -10,13 +10,14 @@ import {} from '../kb.js';
 import { buildKnowledgeExportBundle, discoverExporterAdapters, runKnowledgeExport, } from '../knowledge-export.js';
 import { lintKnowledge, renderKbLintCompact } from '../knowledge-lint.js';
 import { validateKnowledgeReads } from '../knowledge-reads.js';
-import { computeKnowledgeAnalytics, getKnowledgeLineage, listConflicts, renderKbAnalyticsCompact, resolveConflictById, syncLintConflicts, telemetryRootsForScope, } from '../knowledge-telemetry.js';
+import { computeKnowledgeAnalytics, getMergedKnowledgeLineage, listMergedConflicts, renderKbAnalyticsCompact, resolveConflictById, syncLintConflictsByScope, telemetryRootsForScope, } from '../knowledge-telemetry.js';
 import { configureMemory, inspectMemoryHooks, installCodexMemoryHook, memoryModelSettings, parseMemoryHosts, } from '../memory-config.js';
 import { handleMemoryHook, handleSessionStartHook, memoryHookTarget, readHostConversationMessages, readMemoryConversation, syncMemoryHost } from '../memory-history.js';
-import { drainMemoryHookJobs, enqueueMemoryHook, hasPendingMemoryHookJobs, readMemoryHookJobs, retryMemoryHookJobs, startMemoryHookWorker, } from '../memory-hook-jobs.js';
+import { dismissMemoryHookJobs, drainMemoryHookJobs, enqueueMemoryHook, hasPendingMemoryHookJobs, readMemoryHookJobs, restoreMemoryHookJobs, retryMemoryHookJobs, startMemoryHookWorker, } from '../memory-hook-jobs.js';
 import { acknowledgeReminders, findUnharvestedSessions, readReminders } from '../memory-reminders.js';
 import { defaultMemoryDbPath, MemoryStore } from '../memory.js';
 import { consolidateMemories, renderConsolidateCompact, } from '../memory-consolidate.js';
+import { proposeObservationToWiki, refreshLivingObservations, renderObservationsCompact, } from '../living-observations.js';
 import { createModelClient } from '../upstream/llm.js';
 import { drainNativeCloseouts, hasPendingNativeCloseouts, matchesCloseoutStateFilter, nativeCloseoutStatus, normalizeCloseoutStateFilter, processNativeCloseout, } from '../native-closeout.js';
 import { evolveSessionReceipt, readEvolveSessions, readNativeCloseoutJobs, workflowDbPath, } from '../runtime/session-queries.js';
@@ -25,10 +26,40 @@ import { createSkillDesignTask, resolveSkillEntry } from '../skill-design.js';
 import { learningBloat, readSkillLearnings } from '../skill-learnings.js';
 import { decideSkillRoute } from '../skill-route.js';
 import { migrateKnowledgeStorage } from '../storage-migration.js';
-import { applyWikiChange, listWikiChanges, proposeWikiChange } from '../wiki-change.js';
+import { applyWikiChange, detectAndRecordWikiProposalConflicts, listWikiChanges, proposeWikiChange } from '../wiki-change.js';
 import { migrateLegacyWiki } from '../wiki-migration.js';
-import { initWiki } from '../wiki.js';
+import { initWiki, readWikiPurpose } from '../wiki.js';
 import { commandFlags, floatOption, hasOtherPage, numberOption, readJsonWithBom, } from './context.js';
+function resolveLinkedCandidate(wiki, values) {
+    if (values.closeout === undefined && values.candidate === undefined)
+        return undefined;
+    const closeout = requireText(values.closeout, 'candidate receipt ID');
+    const candidate = readCloseoutCandidate(wiki, closeout, requireText(values.candidate, 'candidate ID'));
+    return {
+        closeout,
+        id: candidate.id,
+        sources: candidate.sources,
+        related: [...(candidate.matched_entry ? [candidate.matched_entry] : []), ...(candidate.related_entries ?? []).map(entry => entry.id)],
+    };
+}
+function resolveMemorySourcesFallback(memory, record) {
+    const msgs = record.storageKind === 'memory' && memory ? memory.sources(record.rawId) : [];
+    return msgs.length ? msgs : record.sources.map(ref => ({ id: ref, kind: 'evidence_ref' }));
+}
+function resolveSynthesisModeAndLlm(values, root, modelClient, label) {
+    if (values['no-llm'] && values.mode === 'llm') {
+        throw new InputError(`Cannot combine ${label} --mode llm with --no-llm`);
+    }
+    const rawMode = typeof values.mode === 'string' ? values.mode : (values['no-llm'] ? 'extractive' : 'auto');
+    if (rawMode !== 'auto' && rawMode !== 'extractive' && rawMode !== 'llm') {
+        throw new InputError(`${label} --mode must be auto, extractive or llm`);
+    }
+    const mode = values['no-llm'] ? 'extractive' : rawMode;
+    const settings = memoryModelSettings(root);
+    const hasModel = Boolean(settings.baseUrl && settings.model);
+    const llm = mode === 'extractive' ? undefined : (mode === 'llm' || hasModel ? modelClient() : undefined);
+    return { mode, llm };
+}
 function resolveGetTargets(args, pick, fromSearch, knowledgeReads) {
     if (pick !== undefined) {
         if (!knowledgeReads)
@@ -58,9 +89,30 @@ function resolveGetTargets(args, pick, fromSearch, knowledgeReads) {
     });
 }
 async function executeGetTargets(targets, context) {
-    const { kb, root, filters, knowledgeReads, fromSearch } = context;
+    const { kb, root, globalRoot, wikiRoot, filters, knowledgeReads, fromSearch, includeArchivedHistory, includeSources, includeLineage, } = context;
     let codeGraph;
     const getCodeGraph = () => (codeGraph ??= new CodeGraph(root));
+    const memoryForScope = (layerScope) => kb.getLayers().find(layer => layer.scope === layerScope)?.memory;
+    const enrichRecord = (record) => {
+        if (!record)
+            return null;
+        const extras = {};
+        if (includeArchivedHistory && record.storageKind === 'memory') {
+            const memStore = memoryForScope(record.scope);
+            if (memStore)
+                extras.history = memStore.history(record.rawId);
+        }
+        if (includeSources) {
+            extras.source_messages = resolveMemorySourcesFallback(memoryForScope(record.scope), record);
+        }
+        if (includeLineage) {
+            const roots = telemetryRootsForScope(root, globalRoot, filters.scope ?? 'local');
+            if (wikiRoot && !roots.includes(wikiRoot))
+                roots.push(wikiRoot);
+            extras.lineage = getMergedKnowledgeLineage(roots, record.rawId);
+        }
+        return Object.keys(extras).length ? { ...record, ...extras } : record;
+    };
     const recordCodeSymbol = (symbol, resolvedFromSearch) => {
         if (knowledgeReads) {
             knowledgeReads.recordRead({
@@ -87,7 +139,27 @@ async function executeGetTargets(targets, context) {
                 ...(storageKind ? { storageKind } : {}),
                 fromSearchId: resolvedFromSearch,
             });
-            results.push(record ?? null);
+            results.push(enrichRecord(record));
+            continue;
+        }
+        if (!knowledgeReads) {
+            const direct = kb.get(target.directId, filters);
+            if (direct) {
+                results.push(enrichRecord(direct));
+                continue;
+            }
+            if (filters.kind === undefined && filters.scope !== 'global' && CodeGraph.hasIndex(root)) {
+                try {
+                    const symbol = await getCodeGraph().getSymbol(target.directId);
+                    results.push(recordCodeSymbol(symbol, undefined));
+                    continue;
+                }
+                catch (error) {
+                    if (!(error instanceof NotFoundError))
+                        throw error;
+                }
+            }
+            results.push(null);
             continue;
         }
         const peek = kb.get(target.directId, { ...filters, knowledgeReads: undefined, trackUsage: false });
@@ -95,7 +167,7 @@ async function executeGetTargets(targets, context) {
             if (filters.kind === undefined && filters.scope !== 'global' && CodeGraph.hasIndex(root)) {
                 try {
                     const symbol = await getCodeGraph().getSymbol(target.directId);
-                    const resolvedFromSearch = knowledgeReads?.resolveFromSearch(fromSearch, 'code', symbol.id, 'project');
+                    const resolvedFromSearch = knowledgeReads.resolveFromSearch(fromSearch, 'code', symbol.id, 'project');
                     results.push(recordCodeSymbol(symbol, resolvedFromSearch));
                     continue;
                 }
@@ -107,14 +179,14 @@ async function executeGetTargets(targets, context) {
             results.push(null);
             continue;
         }
-        const resolvedFromSearch = knowledgeReads?.resolveFromSearch(fromSearch, peek.storageKind, peek.rawId, peek.scope);
+        const resolvedFromSearch = knowledgeReads.resolveFromSearch(fromSearch, peek.storageKind, peek.rawId, peek.scope);
         const record = kb.get(peek.rawId, {
             ...filters,
             storageKind: peek.storageKind,
             scope: peek.scope,
             fromSearchId: resolvedFromSearch,
         });
-        results.push(record ?? null);
+        results.push(enrichRecord(record));
     }
     if (targets.length === 1)
         return results[0];
@@ -128,16 +200,30 @@ async function executeGetTargets(targets, context) {
     };
 }
 async function handleKbCrud(env) {
-    const { action, args, values, root, scope, writeScope, kind, format, verbose, filters, traceFile, knowledgeReads, print, persistTrace, withTrace, openKnowledge, prefix } = env;
+    const { action, args, values, root, globalRoot, writeScope, wiki, kind, format, verbose, filters, traceFile, knowledgeReads, print, persistTrace, withTrace, openKnowledge, prefix } = env;
     const kb = openKnowledge(['add', 'update', 'delete'].includes(action));
     const evidence = values.evidence;
     const fromSearch = typeof values['from-search'] === 'string' ? values['from-search'] : undefined;
+    const linkedCandidate = (action === 'add' || action === 'update')
+        ? resolveLinkedCandidate(wiki, values)
+        : undefined;
+    let reviewDecision;
+    if (typeof values.relationship === 'string') {
+        if (values.relationship !== 'overlap' && values.relationship !== 'conflict' && values.relationship !== 'independent') {
+            throw new InputError('relationship must be overlap, conflict or independent');
+        }
+        reviewDecision = {
+            relationship: values.relationship,
+            rationale: requireText(values.reason, 'Wiki relationship rationale (--reason)'),
+        };
+    }
     const mutationOptions = {
         scope: writeScope,
         kind,
         evidence,
         apply: Boolean(values.apply),
         supersededBy: typeof values['superseded-by'] === 'string' ? values['superseded-by'] : undefined,
+        ...(linkedCandidate ? { candidate: linkedCandidate } : {}),
         knowledgeReads,
         fromSearchId: fromSearch,
     };
@@ -156,6 +242,8 @@ async function handleKbCrud(env) {
             : undefined,
         topic: typeof values.topic === 'string' ? values.topic : undefined,
         tags: Array.isArray(values.tag) ? values.tag : undefined,
+        occurredAt: typeof values['occurred-at'] === 'string' ? values['occurred-at'] : undefined,
+        validUntil: typeof values['valid-until'] === 'string' ? values['valid-until'] : undefined,
         supersedes: values.supersedes,
         supersededBy: typeof values['superseded-by'] === 'string' ? values['superseded-by'] : undefined,
         promotedFrom: values['promoted-from'],
@@ -163,12 +251,19 @@ async function handleKbCrud(env) {
         scope: values['entry-scope'],
         categories: values.category,
         sources: evidence,
+        ...(reviewDecision ? { review: reviewDecision } : {}),
     });
     if (action === 'add')
         return print(withTrace(await kb.add(input(typeof values.content === 'string' ? values.content : args.join(' ')), mutationOptions)));
     if (action === 'get') {
         const targets = resolveGetTargets(args, typeof values.pick === 'string' ? values.pick : undefined, fromSearch, knowledgeReads);
-        const payload = await executeGetTargets(targets, { kb, root, filters, knowledgeReads, fromSearch });
+        const payload = await executeGetTargets(targets, {
+            kb, root, globalRoot, wikiRoot: typeof values['wiki-root'] === 'string' ? wiki.root : undefined,
+            filters, knowledgeReads, fromSearch,
+            includeArchivedHistory: Boolean(values.history),
+            includeSources: Boolean(values.sources),
+            includeLineage: Boolean(values.lineage),
+        });
         if (format === 'compact') {
             persistTrace();
             process.stdout.write(renderKbGetCompact(payload));
@@ -198,9 +293,14 @@ async function handleKbCrud(env) {
     }
     if (verbose) {
         const results = result.results.map((record, index) => {
-            const itemSearchId = knowledgeReads?.findSearchId(record.storageKind, record.rawId, record.scope);
+            const itemSearchId = format === 'compact' ? undefined : knowledgeReads?.findSearchId(record.storageKind, record.rawId, record.scope);
             return { ...record, ...(searchId ? { idx: index + 1 } : {}), ...(itemSearchId ? { search_id: itemSearchId } : {}) };
         });
+        if (format === 'compact') {
+            persistTrace();
+            process.stdout.write(renderKbSearchCompact({ ...(searchId ? { search_id: searchId } : {}), results, pagination: result.pagination }));
+            return;
+        }
         const commands = {
             prefix: prefix(),
             get: ['get', '--kind', { arg: 'kind' }, ...commandFlags({ reads: traceFile, trace: Boolean(values.trace) }),
@@ -216,11 +316,6 @@ async function handleKbCrud(env) {
                     '--verbose', '--page', { arg: 'page' }, ...(action === 'search' ? ['--', args.join(' ')] : [])] } : {}),
         };
         const payload = { ...(searchId ? { search_id: searchId } : {}), ...result, results, commands };
-        if (format === 'compact') {
-            persistTrace();
-            process.stdout.write(renderKbSearchCompact(payload));
-            return;
-        }
         return print(withTrace(payload));
     }
     const allIds = result.results.map(record => record.id);
@@ -281,6 +376,7 @@ async function handleKbDoctor(env) {
             top_ranked_record_updated: latest?.updatedAt ?? null,
             pending_hook_jobs: hookJobs.filter(job => job.state === 'pending' || job.state === 'running').length,
             failed_hook_jobs: hookJobs.filter(job => job.state === 'failed').length,
+            dismissed_hook_jobs: hookJobs.filter(job => job.state === 'dismissed').length,
         },
         closeouts: nativeCloseoutStatus(root),
         unharvested: findUnharvestedSessions(root),
@@ -302,28 +398,32 @@ async function handleKbDoctor(env) {
     });
 }
 async function handleKbMemoryAndHooks(env) {
-    const { action, args, values, root, globalRoot, writeScope, writeRoot, filters, page, limit, modelClient, hookInput, openMemory, openKnowledge, prefix, print } = env;
+    const { action, args, values, root, writeScope, writeRoot, filters, page, limit, modelClient, hookInput, openMemory, openKnowledge, prefix, print } = env;
     if (!action || !['sources', 'history', 'conversation', 'extract', 'codex-hook', 'host-hook', 'codex-sync', 'sync'].includes(action)) {
         return false;
     }
-    const readOnly = action === 'sources' || action === 'history' || action === 'conversation';
-    const memory = openMemory(writeRoot, readOnly, writeScope === 'project');
     if (action === 'history') {
         const id = requireText(args[0], 'record ID');
-        const selected = openKnowledge().get(id, { ...filters, kind: 'episodic' });
-        const store = selected ? openMemory(selected.scope === 'global' ? globalRoot : root, true, selected.scope === 'project') : memory;
-        print({ id, current: selected ?? null, history: store.history(selected?.rawId ?? id) });
+        const kb = openKnowledge(false);
+        const selected = kb.get(id, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
+        const layers = kb.getLayers();
+        const matchedStore = selected ? layers.find(l => l.scope === selected.scope)?.memory : undefined;
+        const history = matchedStore
+            ? matchedStore.history(selected.rawId)
+            : layers.flatMap(l => l.memory ? l.memory.history(id) : []);
+        print({ id, current: selected ?? null, history });
         return true;
     }
     if (action === 'sources') {
         const id = requireText(args[0], 'record ID');
-        const selected = openKnowledge().get(id, { ...filters, kind: 'episodic' });
+        const kb = openKnowledge(false);
+        const selected = kb.get(id, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
         if (!selected) {
             print([]);
             return true;
         }
-        const selectedRoot = selected.scope === 'global' ? globalRoot : root;
-        print(openMemory(selectedRoot, true, selected.scope === 'project').sources(selected.rawId));
+        const store = kb.getLayers().find(l => l.scope === selected.scope)?.memory;
+        print(resolveMemorySourcesFallback(store, selected));
         return true;
     }
     if (action === 'conversation') {
@@ -331,8 +431,11 @@ async function handleKbMemoryAndHooks(env) {
         if (hosts.length > 1)
             throw new InputError('Choose one host for the conversation');
         const target = requireText(args[0], 'session or record ID');
-        const selected = openKnowledge().get(target, { ...filters, kind: 'episodic' });
-        const selectedMemory = selected?.scope === 'global' ? openMemory(globalRoot, true, false) : memory;
+        const kb = openKnowledge(false);
+        const selected = kb.get(target, { ...filters, kind: 'episodic', status: 'all', trackUsage: false });
+        const selectedMemory = (selected ? kb.getLayers().find(l => l.scope === selected.scope)?.memory : undefined)
+            ?? kb.getLayers().find(l => l.scope === writeScope)?.memory
+            ?? openMemory(writeRoot, true, writeScope === 'project');
         const result = await readMemoryConversation(selected?.rawId ?? target, { root, memory: selectedMemory, host: hosts[0], page, limit });
         const commands = hasOtherPage(result.pagination) ? {
             prefix: prefix(), page: ['conversation', '--host', result.host, '--limit', String(result.pagination.limit), '--page', { arg: 'page' }, '--', target],
@@ -340,6 +443,7 @@ async function handleKbMemoryAndHooks(env) {
         print({ ...result, ...(commands ? { commands } : {}) });
         return true;
     }
+    const memory = openMemory(writeRoot, false, writeScope === 'project');
     if (action === 'extract') {
         const messages = readJsonWithBom(requireText(args[0], 'messages file'));
         if (!Array.isArray(messages))
@@ -347,8 +451,10 @@ async function handleKbMemoryAndHooks(env) {
         const mode = typeof values.mode === 'string' ? values.mode : 'chat';
         if (mode !== 'chat' && mode !== 'code')
             throw new InputError('mode must be chat or code');
+        const mission = readWikiPurpose(writeRoot);
         print(await memory.extract(messages, {
             session: requireText(values.session, 'session'), mode, llm: modelClient(),
+            ...(mission ? { mission } : {}),
         }));
         return true;
     }
@@ -375,22 +481,52 @@ async function handleKbHarvestAndCandidates(env) {
     const [operation, ...targets] = args;
     const allowed = action === 'harvest'
         ? ['receipt', 'session', 'conversation', 'skill', 'scan', 'pending']
-        : ['show', 'route', 'publish'];
+        : ['show', 'route', 'publish', 'dismiss', 'restore'];
     if (!operation || !allowed.includes(operation))
         throw new InputError('Unknown kb ' + action + ' operation');
+    if (operation === 'dismiss') {
+        const closeoutId = requireText(targets[0], 'closeout ID');
+        return print(dismissCandidates(wiki, {
+            closeoutId,
+            candidateIds: targets.slice(1),
+            all: Boolean(values.all),
+            reason: values.reason,
+        }));
+    }
+    if (operation === 'restore') {
+        const closeoutId = requireText(targets[0], 'closeout ID');
+        return print(restoreCandidates(wiki, {
+            closeoutId,
+            candidateIds: targets.slice(1),
+            all: Boolean(values.all),
+        }));
+    }
     if (operation === 'publish') {
         return print(publishReference(wiki, requireText(targets[0], 'closeout ID'), requireText(targets[1], 'candidate ID'), targets.slice(2).join(' '), values.entry));
     }
     if (operation === 'route') {
         const closeoutId = requireText(targets[0], 'closeout ID');
         const candidateId = requireText(targets[1], 'candidate ID');
+        const routeStatus = values.status === undefined ? 'routed' : parseCandidateRouteStatus(values.status);
+        const reason = typeof values.reason === 'string' && values.reason.trim() ? values.reason.trim() : undefined;
         const candidate = readCloseoutCandidate(wiki, closeoutId, candidateId);
+        if (routeStatus === 'dismissed') {
+            recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'dismissed', status: 'dismissed', ...(reason ? { reason } : {}) });
+            return print({
+                route: 'dismissed',
+                status: 'dismissed',
+                ...(reason ? { reason } : {}),
+                confidence: 'high',
+                reasons: [reason ?? 'Candidate dismissed during review'],
+                invoke_meta_skill: false,
+            });
+        }
         if (candidate.candidate_kind === 'deterministic_check') {
-            recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'deterministic-check', status: 'routed' });
+            recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'deterministic-check', status: routeStatus, ...(reason ? { reason } : {}) });
             return print({ route: 'deterministic-check', confidence: 'medium', reasons: ['Review reproducible rule for code, lint, test or hook; do not add Skill prose'], invoke_meta_skill: false });
         }
         if (candidate.candidate_kind === 'constraint') {
-            recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'wiki', status: 'routed' });
+            recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'wiki', status: routeStatus, ...(reason ? { reason } : {}) });
             return print({ route: 'wiki', confidence: 'medium', reasons: ['Durable constraint requires governed proposal and explicit approval'], invoke_meta_skill: false });
         }
         if (candidate.candidate_kind === 'workflow_issue' && !values.skill && !values['skill-intent']) {
@@ -417,7 +553,7 @@ async function handleKbHarvestAndCandidates(env) {
         });
         if (decision.route !== 'skill-design') {
             recordCandidateRoute(wiki, {
-                closeoutId, candidateId, route: decision.route, status: 'routed', ...(skillId ? { skillId } : {}),
+                closeoutId, candidateId, route: decision.route, status: routeStatus, ...(skillId ? { skillId } : {}), ...(reason ? { reason } : {}),
             });
             return print(decision);
         }
@@ -426,7 +562,7 @@ async function handleKbHarvestAndCandidates(env) {
             decision, skillId, skillVersion: values['skill-version'],
         });
         recordCandidateRoute(wiki, {
-            closeoutId, candidateId, route: 'skill-design', status: 'routed', ...(skillId ? { skillId } : {}), designTaskId: task.id,
+            closeoutId, candidateId, route: 'skill-design', status: routeStatus, ...(skillId ? { skillId } : {}), designTaskId: task.id, ...(reason ? { reason } : {}),
         });
         return print({ ...decision, design_task: task });
     }
@@ -651,12 +787,21 @@ export async function handleKbCommand(env) {
         return true;
     }
     if (action === 'hook-jobs') {
-        if (args.length > 2 || (args.length && args[0] !== 'retry'))
-            throw new InputError('Usage: evolve kb hook-jobs [retry [id]]');
-        const retried = args[0] === 'retry' ? await retryMemoryHookJobs(root, args[1]) : undefined;
-        if (retried)
+        const sub = args[0];
+        if (args.length > 2 || (sub !== undefined && sub !== 'retry' && sub !== 'dismiss' && sub !== 'restore')) {
+            throw new InputError('Usage: evolve kb hook-jobs [retry|dismiss|restore [id]]');
+        }
+        const retried = sub === 'retry' ? await retryMemoryHookJobs(root, args[1]) : undefined;
+        const dismissed = sub === 'dismiss' ? await dismissMemoryHookJobs(root, args[1]) : undefined;
+        const restored = sub === 'restore' ? await restoreMemoryHookJobs(root, args[1]) : undefined;
+        if (retried || restored)
             await startMemoryHookWorker(root);
-        print({ jobs: readMemoryHookJobs(root).map(({ event, ...job }) => job), ...(retried === undefined ? {} : { retried }) });
+        print({
+            jobs: readMemoryHookJobs(root).map(({ event, ...job }) => job),
+            ...(retried === undefined ? {} : { retried }),
+            ...(dismissed === undefined ? {} : { dismissed }),
+            ...(restored === undefined ? {} : { restored }),
+        });
         return true;
     }
     if (action === 'hook-worker') {
@@ -729,8 +874,8 @@ export async function handleKbCommand(env) {
     if (action === 'lint') {
         const kb = openKnowledge(false);
         const report = lintKnowledge({ root, scope, layers: kb.getLayers() });
-        for (const tRoot of telemetryRootsForScope(root, globalRoot, scope)) {
-            syncLintConflicts(tRoot, report);
+        if (values['sync-conflicts']) {
+            syncLintConflictsByScope(root, globalRoot, scope, report);
         }
         if (format === 'compact') {
             process.stdout.write(renderKbLintCompact(report));
@@ -740,16 +885,12 @@ export async function handleKbCommand(env) {
         return true;
     }
     if (action === 'consolidate') {
-        const rawMode = typeof values.mode === 'string' ? values.mode : (values['no-llm'] ? 'extractive' : 'auto');
-        if (rawMode !== 'auto' && rawMode !== 'extractive' && rawMode !== 'llm') {
-            throw new InputError('consolidate --mode must be auto, extractive or llm');
-        }
-        const mode = values['no-llm'] ? 'extractive' : rawMode;
+        const { mode, llm } = resolveSynthesisModeAndLlm(values, root, modelClient, 'consolidate');
         const dryRun = Boolean(values['dry-run']);
         const memory = env.openMemory(writeRoot, dryRun, writeScope === 'project');
-        const settings = memoryModelSettings(root);
-        const hasModel = Boolean(settings.baseUrl && settings.model);
-        const llm = mode === 'extractive' ? undefined : (mode === 'llm' || hasModel ? modelClient() : undefined);
+        if (!dryRun) {
+            memory.backfillGraph();
+        }
         const report = await consolidateMemories(memory, {
             mode,
             dryRun,
@@ -765,6 +906,70 @@ export async function handleKbCommand(env) {
             return true;
         }
         print(report);
+        return true;
+    }
+    if (action === 'observations') {
+        const sub = args[0] ?? 'list';
+        if (!['list', 'refresh', 'get', 'propose'].includes(sub)) {
+            throw new InputError('kb observations expects list, refresh, get or propose');
+        }
+        if (sub === 'refresh') {
+            const { mode, llm } = resolveSynthesisModeAndLlm(values, root, modelClient, 'observations refresh');
+            const dryRun = Boolean(values['dry-run']);
+            const memory = env.openMemory(writeRoot, dryRun, writeScope === 'project');
+            const report = await refreshLivingObservations(memory, {
+                mode,
+                dryRun,
+                minProofCount: numberOption(values['min-proof'], 'min-proof'),
+                maxObservations: env.limit,
+                llm,
+                telemetryRoot: writeRoot,
+                globalRoot,
+                scope: writeScope,
+            });
+            if (format === 'compact') {
+                process.stdout.write(renderObservationsCompact(report.observations));
+                return true;
+            }
+            print(report);
+            return true;
+        }
+        if (sub === 'get') {
+            const target = requireText(args[1], 'observation ID or topic');
+            const kb = openKnowledge(false);
+            const obs = kb.getObservation(target, scope);
+            if (!obs)
+                throw new NotFoundError(`Observation not found: ${target}`);
+            if (format === 'compact') {
+                process.stdout.write(renderObservationsCompact([obs]));
+                return true;
+            }
+            print(obs);
+            return true;
+        }
+        if (sub === 'propose') {
+            const target = requireText(args[1], 'observation ID or topic');
+            const kb = openKnowledge(false);
+            const obs = kb.getObservation(target, scope);
+            if (!obs)
+                throw new NotFoundError(`Observation not found: ${target}`);
+            const proposed = proposeObservationToWiki(wiki, obs, {
+                scope: values['entry-scope'],
+                categories: values.category,
+            });
+            print(values.apply ? applyWikiChange(wiki, proposed.id) : proposed);
+            return true;
+        }
+        const kb = openKnowledge(false);
+        const observations = kb.listObservations(scope, {
+            topic: typeof values.topic === 'string' ? values.topic : undefined,
+            limit: env.limit,
+        });
+        if (format === 'compact') {
+            process.stdout.write(renderObservationsCompact(observations));
+            return true;
+        }
+        print({ scope, total: observations.length, observations });
         return true;
     }
     if (action === 'topics') {
@@ -822,16 +1027,11 @@ export async function handleKbCommand(env) {
             throw new InputError('Invalid conflict status filter');
         }
         const entryFilter = typeof values.entry === 'string' ? values.entry : undefined;
-        const seen = new Set();
-        const items = [];
-        for (const tRoot of telemetryRootsForScope(root, globalRoot, scope)) {
-            for (const item of listConflicts(tRoot, { status: statusFilter, entryId: entryFilter, limit: env.limit })) {
-                if (!seen.has(item.conflict_id)) {
-                    seen.add(item.conflict_id);
-                    items.push(item);
-                }
-            }
-        }
+        const items = listMergedConflicts(telemetryRootsForScope(root, globalRoot, scope), {
+            status: statusFilter,
+            entryId: entryFilter,
+            limit: env.limit,
+        });
         print({ scope, status: statusFilter, total: items.length, conflicts: items });
         return true;
     }
@@ -840,43 +1040,14 @@ export async function handleKbCommand(env) {
         const kb = openKnowledge(false);
         const resolved = kb.get(rawId, { ...filters, status: 'all', trackUsage: false });
         const targetId = resolved?.rawId ?? rawId;
-        const roots = resolved
-            ? [resolved.scope === 'global' ? globalRoot : root]
-            : telemetryRootsForScope(root, globalRoot, scope);
-        const merged = {
-            id: targetId,
+        const roots = telemetryRootsForScope(root, globalRoot, scope);
+        if (typeof values['wiki-root'] === 'string' && !roots.includes(wiki.root))
+            roots.push(wiki.root);
+        const graph = getMergedKnowledgeLineage(roots, targetId);
+        print({
+            ...graph,
             ...(resolved ? { kind: resolved.kind, scope: resolved.scope, status: resolved.status, title: resolved.title } : {}),
-            supersedes: [],
-            superseded_by: [],
-            merges: [],
-            merged_into: [],
-            promotes_to: [],
-            promoted_from: [],
-            consolidates: [],
-            consolidated_into: [],
-            tier_promotions: [],
-            conflicts: [],
-        };
-        const seenEdge = new Set();
-        const seenConf = new Set();
-        for (const tRoot of roots) {
-            const part = getKnowledgeLineage(tRoot, targetId);
-            for (const key of ['supersedes', 'superseded_by', 'merges', 'merged_into', 'promotes_to', 'promoted_from', 'consolidates', 'consolidated_into', 'tier_promotions']) {
-                for (const edge of part[key]) {
-                    if (!seenEdge.has(`${key}:${edge.id}`)) {
-                        seenEdge.add(`${key}:${edge.id}`);
-                        merged[key].push(edge);
-                    }
-                }
-            }
-            for (const conflict of part.conflicts) {
-                if (!seenConf.has(conflict.conflict_id)) {
-                    seenConf.add(conflict.conflict_id);
-                    merged.conflicts.push(conflict);
-                }
-            }
-        }
-        print(merged);
+        });
         return true;
     }
     if (action === 'export') {
@@ -945,16 +1116,14 @@ export async function handleKbCommand(env) {
     }
     if (action === 'propose') {
         const change = readJsonWithBom(requireText(args[0], 'change file'));
-        if (values.closeout !== undefined || values.candidate !== undefined) {
-            const closeout = requireText(values.closeout, 'candidate receipt ID');
-            const candidate = readCloseoutCandidate(wiki, closeout, requireText(values.candidate, 'candidate ID'));
-            print(proposeWikiChange(wiki, change, values.evidence ?? [], {
-                closeout, id: candidate.id, sources: candidate.sources,
-                related: [...(candidate.matched_entry ? [candidate.matched_entry] : []), ...(candidate.related_entries ?? []).map(entry => entry.id)],
-            }));
-            return true;
-        }
-        print(proposeWikiChange(wiki, change, values.evidence ?? []));
+        const evidenceList = values.evidence ?? [];
+        const linked = resolveLinkedCandidate(wiki, values);
+        const proposed = proposeWikiChange(wiki, change, evidenceList, linked);
+        const conflicts = detectAndRecordWikiProposalConflicts(wiki, proposed, {
+            detectedBy: 'wiki_change',
+            scope: writeScope,
+        });
+        print(conflicts.length ? { ...proposed, conflicts } : proposed);
         return true;
     }
     if (action === 'changes') {

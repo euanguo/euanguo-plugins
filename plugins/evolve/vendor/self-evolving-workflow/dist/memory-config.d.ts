@@ -16,6 +16,18 @@ export type MemoryHost = keyof typeof hosts;
 export type MemoryConfigScope = 'project' | 'user';
 export type MemoryHookAction = 'host-hook' | 'session-start-hook';
 export declare const memoryHosts: MemoryHost[];
+export interface StableHookPathDeps {
+    existsSync?: (path: string) => boolean;
+    realpathSync?: (path: string) => string;
+    env?: NodeJS.ProcessEnv;
+}
+/**
+ * Collapse symlink-expanded realpaths (mise/pnpm virtual stores and version-manager
+ * versioned directories) back to their stable alias path (e.g. `latest`, `current`,
+ * `opt/<pkg>`, `aliases/default`), verified via `realpathSync` so pinned non-default
+ * versions are never silently redirected.
+ */
+export declare function resolveStableHookPath(targetPath: string, deps?: StableHookPathDeps): string;
 export declare function installCodexMemoryHook(root: string): {
     path: string;
     changed: boolean;

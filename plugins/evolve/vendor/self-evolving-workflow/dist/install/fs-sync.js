@@ -170,6 +170,37 @@ export function validateInstallDirectory(base, targetDir, label = 'Skills') {
         }
     }
 }
+/** Windows 下当目标目录被运行中的子进程（如 MCP Server）占用 CWD 导致 rename EBUSY 时，原地镜像同步内容并清理过期条目。 */
+function syncDirectoryInPlace(staged, dest) {
+    mkdirSync(dest, { recursive: true });
+    const stagedNames = new Set();
+    for (const entry of readdirSync(staged, { withFileTypes: true })) {
+        if (entry.isSymbolicLink())
+            continue;
+        stagedNames.add(entry.name);
+        const srcPath = join(staged, entry.name);
+        const dstPath = join(dest, entry.name);
+        if (entry.isDirectory()) {
+            const dstInfo = lstatSync(dstPath, { throwIfNoEntry: false });
+            if (dstInfo && (!dstInfo.isDirectory() || dstInfo.isSymbolicLink())) {
+                rmSync(dstPath, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+            }
+            syncDirectoryInPlace(srcPath, dstPath);
+        }
+        else if (entry.isFile()) {
+            const dstInfo = lstatSync(dstPath, { throwIfNoEntry: false });
+            if (dstInfo && (dstInfo.isDirectory() || dstInfo.isSymbolicLink())) {
+                rmSync(dstPath, { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+            }
+            writeFileSync(dstPath, readFileSync(srcPath));
+        }
+    }
+    for (const entry of readdirSync(dest, { withFileTypes: true })) {
+        if (stagedNames.has(entry.name))
+            continue;
+        rmSync(join(dest, entry.name), { recursive: true, force: true, ...RM_RETRY_OPTIONS });
+    }
+}
 /** 将备份放在独立同级路径而非会被 `finally` 清理的 `stage` 目录内，确保回滚失败时原目录仍可恢复。 */
 export function replacePathAtomic(staged, dest, backup = false) {
     if (!backup) {
@@ -177,7 +208,19 @@ export function replacePathAtomic(staged, dest, backup = false) {
         return;
     }
     const backupPath = `${dest}.evolve-backup-${process.pid}-${randomUUID().slice(0, 6)}`;
-    renameWithRetry(dest, backupPath);
+    try {
+        renameWithRetry(dest, backupPath);
+    }
+    catch (error) {
+        const code = error?.code;
+        const destInfo = lstatSync(dest, { throwIfNoEntry: false });
+        const stagedInfo = lstatSync(staged, { throwIfNoEntry: false });
+        if ((code === 'EBUSY' || code === 'EPERM') && destInfo?.isDirectory() && !destInfo.isSymbolicLink() && stagedInfo?.isDirectory()) {
+            syncDirectoryInPlace(staged, dest);
+            return;
+        }
+        throw error;
+    }
     try {
         renameWithRetry(staged, dest);
     }

@@ -11,11 +11,66 @@ const MAX_ACTIVE_REMINDERS = 20;
 export const CORRECTION_PATTERN = /(?:不对|不是这样|搞错了|做错了|不要再|别再|重新来|为什么还是|没生效|漏掉了|你忘了|\b(?:wrong|incorrect|stop doing|instead|still failing|not working|forgot to|missed)\b)/i;
 export const ERROR_PATTERN = /(?:SyntaxError|TypeError|ReferenceError|ENOENT|SQLITE_|unable to open database|timed out|HTTP 5\d\d|\bexit(?:ed)? with code [1-9]|\bError:\s|\bfatal:\s)/i;
 const CLOSEOUT_PATTERN = /(?:修复了|已解决|根因|真正原因|最佳实践|约束|规范|教训|踩坑|\b(?:root cause|workaround|invariant|fixed the|lesson learned)\b)/i;
-/** 对单条消息或工具输出执行确定性信号标签识别；不对 assistant 文本或 tool_call 入参误报错误。 */
+const INJECTED_WRAPPER_TAGS = [
+    'INSTRUCTIONS',
+    'environment_context',
+    'recommended_plugins',
+    'permissions instructions',
+    'collaboration_mode',
+    'skills_instructions',
+    'user_instructions',
+    'turn_aborted',
+    'system-reminder',
+    'system_instruction',
+    'local-command-caveat',
+];
+const INJECTED_TAG_GROUP = INJECTED_WRAPPER_TAGS.join('|');
+const CLOSED_INJECTED_BLOCK_RE = new RegExp(`(?:^|\\r?\\n)[ \\t]*(?:# AGENTS\\.md instructions(?:\\s+for\\b[^\\r\\n]*)?\\s*)?<(${INJECTED_TAG_GROUP})>[\\s\\S]*?<\\/\\1>[ \\t]*(?=\\r?\\n|$)`, 'g');
+const INJECTED_HEAD_RE = new RegExp(`^(?:# AGENTS\\.md instructions(?:\\s+for\\s|\\s*(?:\\r?\\n\\s*)?<INSTRUCTIONS>|\\s*\\r?\\n\\s*These AGENTS\\.md instructions\\b|\\s*$)|<(?:${INJECTED_TAG_GROUP})>)`);
+const STANDALONE_EVOLVE_REMINDER_RE = /^\[Evolve Knowledge & Self-Evolution Reminder\](?:\r?\n[ \t]*-[^\r\n]*)*\s*$/;
+const EMBEDDED_EVOLVE_REMINDER_RE = /(?:^|\r?\n)\[Evolve Knowledge & Self-Evolution Reminder\](?:\r?\n[ \t]*-[^\r\n]*)*/g;
+const EVOLVE_REMINDER_HEAD_RE = /^\[Evolve Knowledge & Self-Evolution Reminder\](?:\s|$)/;
+/**
+ * 识别宿主在用户消息通道注入的系统指令、环境上下文或 Evolve 会话启动提醒，避免误判为真实用户输入。
+ */
+export function isInjectedHostPromptText(text) {
+    const trimmed = text.trimStart();
+    if (!trimmed)
+        return false;
+    return INJECTED_HEAD_RE.test(trimmed) || EVOLVE_REMINDER_HEAD_RE.test(trimmed);
+}
+/**
+ * 从用户输入文本中剥离 Codex / Claude / Agy 注入的 AGENTS.md、环境块及独立会话提醒，保留真实用户输入。
+ */
+export function stripInjectedHostContext(text) {
+    if (!text)
+        return '';
+    let result = text.replace(CLOSED_INJECTED_BLOCK_RE, '');
+    const modified = result !== text;
+    if (modified)
+        result = result.trim();
+    const trimmed = result.trimStart();
+    if (!trimmed)
+        return '';
+    if (INJECTED_HEAD_RE.test(trimmed) || STANDALONE_EVOLVE_REMINDER_RE.test(trimmed))
+        return '';
+    return modified ? result : text;
+}
+function stripSignalNoise(text, isUser) {
+    const base = isUser ? stripInjectedHostContext(text) : text;
+    if (!base)
+        return '';
+    const cleaned = base.replace(EMBEDDED_EVOLVE_REMINDER_RE, '').trim();
+    return cleaned;
+}
+/** 对单条消息或工具输出执行确定性信号标签识别；不对 assistant 文本、tool_call 入参或宿主注入上下文误报。 */
 export function detectEntrySignals(role, content, explicitError = false, kind) {
     const signals = [];
-    if (role === 'user' && CORRECTION_PATTERN.test(content))
-        signals.push('user_correction');
+    if (role === 'user') {
+        const cleaned = stripSignalNoise(content, true);
+        if (cleaned && CORRECTION_PATTERN.test(cleaned))
+            signals.push('user_correction');
+    }
     const isToolOutput = kind === 'tool_result' || (kind === undefined && role === 'tool');
     if (explicitError || role === 'error' || (isToolOutput && ERROR_PATTERN.test(content))) {
         signals.push('tool_or_runtime_error');
@@ -34,7 +89,10 @@ function loadStore(root) {
         if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) {
             throw new InputError(`Invalid reminders file: ${path}`);
         }
-        return { schema_version: 'evolve-reminders/1.0', items: parsed.items };
+        return {
+            schema_version: 'evolve-reminders/1.0',
+            items: parsed.items.filter(item => !isInjectedHostPromptText(String(item?.summary ?? ''))),
+        };
     }
     catch (error) {
         console.warn(`[memory-reminders] Resetting unreadable reminders file (${path}): ${error instanceof Error ? error.message : String(error)}`);
@@ -56,15 +114,21 @@ function stableId(parts) {
  */
 export function recordConversationSignals(root, params) {
     const { host, session, messages, errorCount = 0 } = params;
-    if (!messages.length && errorCount < 2)
+    const cleanedMessages = messages
+        .map(item => ({
+        ...item,
+        content: item.role === 'tool' ? item.content : stripSignalNoise(item.content, item.role === 'user'),
+    }))
+        .filter(item => item.content.trim().length > 0);
+    if (!cleanedMessages.length && errorCount < 2)
         return [];
-    const corrections = messages.filter(item => item.role === 'user' && CORRECTION_PATTERN.test(item.content));
-    const errors = messages.filter(item => item.role === 'tool' && ERROR_PATTERN.test(item.content));
-    const closeouts = messages.filter(item => item.content.trim().length >= 25 && CLOSEOUT_PATTERN.test(item.content));
+    const corrections = cleanedMessages.filter(item => item.role === 'user' && CORRECTION_PATTERN.test(item.content));
+    const errors = cleanedMessages.filter(item => item.role === 'tool' && ERROR_PATTERN.test(item.content));
+    const closeouts = cleanedMessages.filter(item => item.content.trim().length >= 25 && CLOSEOUT_PATTERN.test(item.content));
     const created = [];
     const now = new Date().toISOString();
     const projectFlag = '--project <project-id>';
-    if (corrections.length > 0 || errorCount >= 2 || (errors.length > 0 && messages.length >= 2)) {
+    if (corrections.length > 0 || errorCount >= 2 || (errors.length > 0 && cleanedMessages.length >= 2)) {
         const signals = [
             ...(corrections.length > 0 ? ['user_correction'] : []),
             ...(errorCount >= 2 || errors.length > 0 ? ['tool_or_runtime_error'] : []),

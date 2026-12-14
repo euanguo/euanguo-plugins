@@ -365,18 +365,25 @@ metadata 字段说明：
 ]
 
 请严格按上述 JSON 数组格式输出，不要输出任何额外的 Markdown 代码块修饰符（如 \`\`\`json）或解释文本。`;
-export function getExtractMemoriesSystemPrompt(mode = "chat") {
-    return getExtractMemoriesAgentPrompt(mode).system;
+export function getExtractMemoriesSystemPrompt(mode = "chat", options = {}) {
+    return getExtractMemoriesAgentPrompt(mode, options).system;
 }
-export function getExtractMemoriesAgentPrompt(mode = "chat") {
-    return createAgentMemoryPrompt('memory-extract', mode === "code" ? EXTRACT_WORK_MEMORIES_SYSTEM_PROMPT + [
+export function getExtractMemoriesAgentPrompt(mode = "chat", options = {}) {
+    const mission = options.mission?.trim();
+    const missionBlock = mission
+        ? `\n\n## Project Mission (from wiki/purpose.md)\nAlign retention with this repository's declared mission and discard off-scope chatter:\n${mission}`
+        : '';
+    return createAgentMemoryPrompt('memory-extract', (mode === "code" ? EXTRACT_WORK_MEMORIES_SYSTEM_PROMPT + [
         '\n\n## Evolve engineering retention policy (takes precedence over generic work-task examples)',
-        '- Do not save the current request, ordinary progress, checklist items, generic confirmation, or routine task state as a long-lived memory. Session/Run or the source transcript already retains them.',
-        '- Retain a work_task only when it describes a persistent cross-session blocker or a concrete handoff that cannot be reconstructed from workflow state.',
-        '- Prioritize confirmed corrections, non-obvious verified fixes, failure conditions, reproducible methods, and durable project decisions; use correction/error/verified_fix for those explicit categories.',
+        '- Separate World Facts from Agent Experiences:',
+        '  - World Facts (type: "work_fact"): objective, durable repository/environment/architecture facts, invariants, and confirmed project decisions.',
+        '  - Agent Experiences (type: "verified_fix", "error", "correction", "work_method"): concrete action -> outcome -> root-cause/condition trajectories from real execution.',
+        '- Do NOT save transient user requests, one-off instructions ("check X", "fix Y for me"), ordinary progress, checklist items, generic confirmation, or routine task state as long-lived memories. Session/Run or the source transcript already retains them.',
+        '- Retain a work_task ONLY when it describes a persistent cross-session blocker or a concrete handoff that cannot be reconstructed from workflow state.',
+        '- Preserve temporal provenance when explicit dates/windows are stated in evidence by populating metadata.activity_start_time / activity_end_time (ISO 8601).',
         '- Optionally include a concise dynamic "topic" (2–4 words or kebab-case, e.g. "sqlite-wal-locking") and up to 5 lowercase "tags" per memory for hierarchical clustering; omit if unclear.',
         '- A test count or assertion of completion alone does not establish a reusable fix. Preserve evidence IDs and applicability. Return [] when there is no material knowledge.',
-    ].join('\n') : EXTRACT_MEMORIES_SYSTEM_PROMPT);
+    ].join('\n') : EXTRACT_MEMORIES_SYSTEM_PROMPT) + missionBlock);
 }
 // ============================
 // Prompt Builder

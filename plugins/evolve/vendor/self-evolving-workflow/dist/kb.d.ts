@@ -1,5 +1,7 @@
 import { type KnowledgeOutcome, type KnowledgeReads } from './knowledge-reads.js';
 import type { MemoryLifecycleStatus, MemoryRecordKind, MemoryStore, MemorySynthesisMode, MemoryTier, MemoryTopicSummary } from './memory.js';
+import type { LivingObservationRecord } from './living-observations.js';
+import { type WikiChangeCandidate } from './wiki-change.js';
 import { type WikiConfidence } from './wiki-entry.js';
 import { Wiki, type WikiHit } from './wiki.js';
 export type KnowledgeKind = 'episodic' | 'reference' | 'constraint';
@@ -29,6 +31,8 @@ export interface KnowledgeInput {
     topic?: string;
     tags?: string[];
     synthesisMode?: MemorySynthesisMode;
+    occurredAt?: string;
+    validUntil?: string;
     supersededBy?: string;
     supersedes?: string[];
     promotedFrom?: string[];
@@ -39,6 +43,10 @@ export interface KnowledgeInput {
     repositories?: string[];
     keywords?: string[];
     sources?: string[];
+    review?: {
+        relationship: 'overlap' | 'conflict' | 'independent';
+        rationale: string;
+    };
 }
 export interface KnowledgeMutationOptions {
     scope?: KnowledgeLayerScope;
@@ -46,6 +54,7 @@ export interface KnowledgeMutationOptions {
     evidence?: string[];
     apply?: boolean;
     supersededBy?: string;
+    candidate?: WikiChangeCandidate;
     knowledgeReads?: KnowledgeReads;
     fromSearchId?: string;
 }
@@ -72,6 +81,10 @@ export interface KnowledgeFilters {
     withinFuzzyId?: string;
     expandFuzzy?: boolean;
     includeMembers?: boolean;
+    occurredAfter?: string;
+    occurredBefore?: string;
+    seedEntities?: readonly string[];
+    graphHops?: number;
     limit?: number;
     page?: number;
     hop?: number;
@@ -85,6 +98,10 @@ export interface KnowledgeFilters {
     telemetrySession?: string;
     telemetryRunId?: string;
     telemetryHost?: string;
+    usageSignals?: {
+        penalties: Map<string, number>;
+        hitCounts: Map<string, number>;
+    };
 }
 export interface KnowledgeRecord {
     id: string;
@@ -134,6 +151,8 @@ export interface KnowledgeRecord {
     supersededBy?: string;
     exactValues?: string[];
     sourceMessageScope?: 'messages' | 'turn';
+    occurredAt?: string;
+    validUntil?: string;
     createdAt?: string;
     updatedAt?: string;
     version?: number;
@@ -154,6 +173,7 @@ export declare class KnowledgeStore {
     private layersForScope;
     private writableLayer;
     add(input: KnowledgeInput, options?: KnowledgeMutationOptions): Promise<{
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -166,7 +186,7 @@ export declare class KnowledgeStore {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
@@ -222,6 +242,8 @@ export declare class KnowledgeStore {
         supersededBy?: string;
         exactValues?: string[];
         sourceMessageScope?: "messages" | "turn";
+        occurredAt?: string;
+        validUntil?: string;
         createdAt?: string;
         updatedAt?: string;
         version?: number;
@@ -231,6 +253,7 @@ export declare class KnowledgeStore {
         related?: WikiHit["related"];
     } | {
         conflicts: import("./knowledge-conflict.js").ConflictMatch[];
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -243,7 +266,7 @@ export declare class KnowledgeStore {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
@@ -253,6 +276,7 @@ export declare class KnowledgeStore {
     }>;
     get(id: string, filters?: KnowledgeFilters): KnowledgeRecord | undefined;
     update(id: string, input: KnowledgeInput, options?: KnowledgeMutationOptions): Promise<{
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -265,15 +289,16 @@ export declare class KnowledgeStore {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
         result_sha256: string;
         before: string | null;
         after: string;
-    } | KnowledgeRecord>;
-    delete(id: string, options?: KnowledgeMutationOptions): Promise<{
+    } | KnowledgeRecord | {
+        conflicts: import("./knowledge-conflict.js").ConflictMatch[];
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -286,7 +311,29 @@ export declare class KnowledgeStore {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
+        state: "pending" | "applying" | "applied";
+        sources: string[];
+        baseline_sha256: string | null;
+        result_sha256: string;
+        before: string | null;
+        after: string;
+    }>;
+    delete(id: string, options?: KnowledgeMutationOptions): Promise<{
+        warnings?: string[] | undefined;
+        applied_at?: string | undefined;
+        review?: {
+            relationship: "overlap" | "conflict" | "independent";
+            rationale: string;
+            related: string[];
+        } | undefined;
+        candidate?: {
+            closeout: string;
+            id: string;
+        } | undefined;
+        id: string;
+        entry: string;
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
@@ -375,6 +422,8 @@ export declare class KnowledgeStore {
             supersededBy?: string;
             exactValues?: string[];
             sourceMessageScope?: "messages" | "turn";
+            occurredAt?: string;
+            validUntil?: string;
             createdAt?: string;
             updatedAt?: string;
             version?: number;
@@ -391,5 +440,41 @@ export declare class KnowledgeStore {
     }>;
     listTopics(scope?: KnowledgeScope): Array<MemoryTopicSummary & {
         scope: KnowledgeLayerScope;
+    }>;
+    /**
+     * 通过外部实体锚点（如 CodeGraph 命中的文件路径或符号名）跨层检索关联记忆。
+     */
+    searchMemoriesByEntities(rawEntities: readonly string[], filters?: Pick<KnowledgeFilters, 'scope' | 'limit' | 'type' | 'scene' | 'session' | 'tier' | 'recordKind' | 'topic' | 'tag' | 'occurredAfter' | 'occurredBefore' | 'graphHops' | 'nowMs' | 'applyDecay'>): Array<KnowledgeRecord & {
+        score: number;
+    }>;
+    listObservations(scope?: KnowledgeScope, options?: {
+        status?: 'active' | 'archived' | 'all';
+        topic?: string;
+        limit?: number;
+    }): Array<LivingObservationRecord & {
+        scope: KnowledgeLayerScope;
+    }>;
+    getObservation(idOrTopic: string, scope?: KnowledgeScope): (LivingObservationRecord & {
+        scope: KnowledgeLayerScope;
+    }) | undefined;
+    getFuzzyMemberIds(fuzzyRefs: ReadonlyArray<{
+        scope: KnowledgeLayerScope;
+        id: string;
+    }>): Set<string>;
+    searchObservations(query: string, options?: {
+        scope?: KnowledgeScope;
+        limit?: number;
+    }): Array<{
+        id: string;
+        topic: string;
+        title: string;
+        summary: string;
+        proof_count: number;
+        source_memory_ids: string[];
+        entities: string[];
+        confidence: 'high' | 'medium' | 'low' | 'contested';
+        has_conflicts: boolean;
+        scope: KnowledgeLayerScope;
+        updated_at: string;
     }>;
 }

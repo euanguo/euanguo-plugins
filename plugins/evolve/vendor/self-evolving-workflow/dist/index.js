@@ -1,13 +1,15 @@
 export { CodeGraph } from './code.js';
 export { AGENT_MEMORY_ENVELOPE_VERSION, AGENT_MEMORY_CONTEXT_LEVEL, AGENT_MEMORY_TRUST_BOUNDARY, createAgentMemoryEnvelope, } from './context-envelope.js';
-export { AGENT_MEMORY_PROMPT_VERSION, buildCloseoutHarvestPrompt, buildFuzzyConsolidatePrompt, buildSessionSignalPrompt, buildWikiMergePrompt, buildWikiRelationPrompt, createAgentMemoryPrompt, } from './agent-memory-prompts.js';
-export { initWiki, Wiki } from './wiki.js';
+export { AGENT_MEMORY_PROMPT_VERSION, buildCloseoutHarvestPrompt, buildFuzzyConsolidatePrompt, buildLivingObservationPrompt, buildSessionSignalPrompt, buildWikiMergePrompt, buildWikiRelationPrompt, createAgentMemoryPrompt, } from './agent-memory-prompts.js';
+export { initWiki, readWikiPurpose, Wiki } from './wiki.js';
 export { reviewSession, reviewSkillExecution } from './retrospective.js';
 export { draftSkillAddition, draftSkillRetirement, listSkillLearnings, } from './skill-addition.js';
 export { decideSkillRoute } from './skill-route.js';
 export { applySkillDesign, createSkillDesignTask, readSkillDesignTask, replaySkillDesign, reviewSkillDesign, runSkillDesign, } from './skill-design.js';
 export { MemoryStore, } from './memory.js';
 export { classifyMemoryDynamic, consolidateMemories, maybeAutoConsolidate, renderConsolidateCompact, } from './memory-consolidate.js';
+export { extractMemoryEntities, extractQueryEntities, extractTemporalCue, normalizeSeedEntities, } from './memory-graph.js';
+export { proposeObservationToWiki, refreshLivingObservations, renderObservationsCompact, } from './living-observations.js';
 export { context, prioritizeMemoryHits, search, } from './search.js';
 export { createPanelServer, createSearchServer } from './http.js';
 export { KNOWLEDGE_READS_VERSION, KnowledgeReads, contentSha256, validateKnowledgeReads, } from './knowledge-reads.js';

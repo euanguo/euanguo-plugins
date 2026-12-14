@@ -3,6 +3,8 @@ import { type MemorySource } from './memory-evidence.js';
 import { type LlmClient } from './upstream/llm.js';
 import type { KnowledgeOutcome, KnowledgeReads } from './knowledge-reads.js';
 import { type KnowledgeUsageRecord, type MemoryTier } from './knowledge-decay.js';
+import { type MemoryLinkType } from './memory-graph.js';
+import { type LivingObservationRecord } from './living-observations.js';
 export type { MemorySource } from './memory-evidence.js';
 export type { MemoryTier } from './knowledge-decay.js';
 export type MemoryLifecycleStatus = 'active' | 'superseded' | 'archived';
@@ -69,6 +71,8 @@ export interface MemoryInput {
     synthesisMode?: MemorySynthesisMode;
     cooldownUntil?: string;
     supersededBy?: string;
+    occurredAt?: string;
+    validUntil?: string;
     sourceMessageIds?: string[];
     exactValues?: string[];
     embedding?: ArrayLike<number>;
@@ -88,6 +92,11 @@ export interface MemoryRecord {
     synthesisMode?: MemorySynthesisMode;
     tierUpdatedAt?: string;
     cooldownUntil?: string;
+    occurredAt?: string;
+    validUntil?: string;
+    hop?: number;
+    via?: string;
+    linkType?: MemoryLinkType | 'direct_entity';
     fuzzyMemberCount?: number;
     fuzzyTotalMemberCount?: number;
     parentFuzzyIds?: string[];
@@ -131,12 +140,17 @@ export interface MemorySearchOptions {
     withinFuzzyId?: string;
     expandFuzzy?: boolean;
     expandLimit?: number;
+    occurredAfter?: string;
+    occurredBefore?: string;
+    seedEntities?: readonly string[];
+    graphHops?: number;
+    enableGraph?: boolean;
     embedding?: ArrayLike<number>;
     nowMs?: number;
     applyDecay?: boolean;
     trackUsage?: boolean;
 }
-export type MemoryListOptions = Pick<MemorySearchOptions, 'limit' | 'page' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId'>;
+export type MemoryListOptions = Pick<MemorySearchOptions, 'limit' | 'page' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'withinFuzzyId' | 'occurredAfter' | 'occurredBefore'>;
 export interface MemoryStoreOptions {
     namespace?: string;
     embed?: (text: string) => Promise<ArrayLike<number>>;
@@ -201,6 +215,7 @@ interface ExtractionOptions {
     llm: LlmClient;
     session: string;
     mode?: 'chat' | 'code';
+    mission?: string;
     agentMemoryPrompt?: AgentMemoryPrompt;
     systemPrompt?: string;
     onProgress?: (event: ExtractionProgress) => void;
@@ -319,8 +334,39 @@ export declare class MemoryStore {
             previousPage: number | null;
             nextPage: number | null;
         } | undefined;
-        strategy: "embedding" | "exact" | "fts" | "hybrid";
+        strategy: "exact" | "temporal" | "embedding" | "fts" | "graph" | "hybrid";
         results: Hit[];
+    }>;
+    /**
+     * 幂等补建存量记忆的实体与图边索引。
+     */
+    backfillGraph(): {
+        indexed: number;
+    };
+    /**
+     * 读取单条记忆在内存图中的直接关联邻居（因果、实体、时序、替代边）。
+     */
+    getGraphNeighbors(id: string): Array<{
+        id: string;
+        type: string;
+        linkType: MemoryLinkType;
+        weight: number;
+        via?: string;
+        content: string;
+    }>;
+    /**
+     * 通过外部实体锚点（如 CodeGraph 命中的文件路径或符号名）直接检索关联记忆并支持 1–2 跳扩散。
+     */
+    searchByEntities(rawEntities: readonly string[], options?: Pick<MemorySearchOptions, 'limit' | 'type' | 'scene' | 'session' | 'status' | 'tier' | 'tiers' | 'recordKind' | 'topic' | 'tag' | 'occurredAfter' | 'occurredBefore' | 'graphHops' | 'nowMs' | 'applyDecay'>): Hit[];
+    upsertObservation(record: LivingObservationRecord): void;
+    listObservations(options?: {
+        status?: 'active' | 'archived' | 'all';
+        topic?: string;
+        limit?: number;
+    }): LivingObservationRecord[];
+    getObservation(idOrTopic: string): LivingObservationRecord | undefined;
+    searchObservations(query: string, limit?: number): Array<LivingObservationRecord & {
+        score: number;
     }>;
     extract(messages: ConversationMessage[], options: ExtractionOptions): Promise<MemoryRecord[]>;
     extractionOffset(source: string, session: string): number;

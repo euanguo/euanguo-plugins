@@ -5,6 +5,11 @@ export type TelemetryCommand = 'search_context' | 'search_merged' | 'kb_search';
 export type UsageEventType = 'hit' | 'read' | 'feedback';
 export type ConflictStatus = 'open' | 'contested' | 'resolved_superseded' | 'resolved_merged' | 'dismissed';
 export type LineageRelation = 'supersedes' | 'merges' | 'splits' | 'promotes_to' | 'consolidates' | 'promotes_tier';
+/** 统一规范化血缘目标引用：区分 Wiki `entries/*` 与 Episodic（去除 `memory:`/`episodic:` 前缀与 `@version` 后缀）。 */
+export declare function normalizeLineageRef(raw: string): {
+    id: string;
+    kind: 'wiki' | 'memory';
+};
 export interface QueryReturnedItem {
     id: string;
     raw_id: string;
@@ -269,8 +274,19 @@ export declare function listConflicts(root: string, filters?: {
     entryId?: string;
     limit?: number;
 }): ConflictRecord[];
-/** 将 `kb lint` 报告中的冲突与重复发现同步到冲突账本。 */
-export declare function syncLintConflicts(root: string, report: KnowledgeLintReport, now?: string): number;
+/** 将 `kb lint` 报告中的冲突与重复发现同步到冲突账本（支持按 scope 过滤，防止跨层污染）。 */
+export declare function syncLintConflicts(root: string, report: KnowledgeLintReport, nowOrOptions?: string | {
+    now?: string;
+    scopeFilter?: KnowledgeLayerScope;
+}): number;
+/** 按项目/全局作用域分别同步 Lint 冲突发现，避免 local 模式下将项目冲突写入全局库或反之。 */
+export declare function syncLintConflictsByScope(root: string, globalRoot: string, scope: KnowledgeScope, report: KnowledgeLintReport, now?: string): number;
+/** 跨多遥测根查询冲突并去重，合并后再应用最终 limit 截断。 */
+export declare function listMergedConflicts(roots: readonly string[], filters?: {
+    status?: ConflictStatus | 'unresolved' | 'all';
+    entryId?: string;
+    limit?: number;
+}): ConflictRecord[];
 export declare function recordLineageEdge(root: string, input: LineageInput): string | undefined;
 export declare function listLineageEdges(root: string, entryId?: string): LineageRecord[];
 /** 汇总单条知识的全生命周期血缘图（前置、后继、合并与晋升来源）。 */
@@ -287,6 +303,9 @@ export declare function getKnowledgeLineage(root: string, entryId: string): {
     tier_promotions: LineageRecord[];
     conflicts: ConflictRecord[];
 };
+export type KnowledgeLineageGraph = ReturnType<typeof getKnowledgeLineage>;
+/** 跨多遥测根动态合并单条知识的完整血缘边与冲突记录。 */
+export declare function getMergedKnowledgeLineage(roots: readonly string[], entryId: string): KnowledgeLineageGraph;
 export declare function readSyncStateMap(root: string, targetProfile: string): Map<string, ExportSyncStateRecord>;
 export declare function upsertSyncState(root: string, record: ExportSyncStateRecord): void;
 export declare function parseSinceOption(since: string | undefined, nowMs?: number): string | undefined;

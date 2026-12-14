@@ -23,7 +23,15 @@ export interface UnharvestedSession {
 }
 export declare const CORRECTION_PATTERN: RegExp;
 export declare const ERROR_PATTERN: RegExp;
-/** 对单条消息或工具输出执行确定性信号标签识别；不对 assistant 文本或 tool_call 入参误报错误。 */
+/**
+ * 识别宿主在用户消息通道注入的系统指令、环境上下文或 Evolve 会话启动提醒，避免误判为真实用户输入。
+ */
+export declare function isInjectedHostPromptText(text: string): boolean;
+/**
+ * 从用户输入文本中剥离 Codex / Claude / Agy 注入的 AGENTS.md、环境块及独立会话提醒，保留真实用户输入。
+ */
+export declare function stripInjectedHostContext(text: string): string;
+/** 对单条消息或工具输出执行确定性信号标签识别；不对 assistant 文本、tool_call 入参或宿主注入上下文误报。 */
 export declare function detectEntrySignals(role: string, content: string, explicitError?: boolean, kind?: string): string[];
 export declare function remindersPath(root: string): string;
 /**

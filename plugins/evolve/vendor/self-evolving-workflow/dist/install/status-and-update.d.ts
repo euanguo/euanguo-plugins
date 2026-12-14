@@ -90,7 +90,7 @@ export declare function installStatus(root: string, options?: {
         skills_dir: string;
         agents_dir: string;
         instructions: string;
-        instructions_status: "missing" | "up_to_date" | "outdated" | "custom" | "invalid" | "unmanaged";
+        instructions_status: "custom" | "missing" | "up_to_date" | "outdated" | "invalid" | "unmanaged";
         manifest_recorded: boolean;
         package_version: string;
         updated_at: string;

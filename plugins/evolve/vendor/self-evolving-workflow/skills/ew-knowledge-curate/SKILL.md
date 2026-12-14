@@ -28,7 +28,7 @@ version: 0.2.0
 
 ## 核心不变式
 
-1. **整理写入不越过治理**：Wiki 合并、替换（`supersedes` / `superseded_by`）、晋升（`promoted_from`）和退役必须经 `evolve kb propose` 暂存并获得固定 ID 人工授权后执行 `evolve kb apply`（与 `ew-knowledge` 治理边界完全一致）。
+1. **整理写入不越过治理**：Wiki 合并、替换（`supersedes` / `superseded_by`）、晋升（`promoted_from`）和退役必须经 `evolve kb propose` 暂存并获得固定 ID 人工授权后执行 `evolve kb apply`（与 `ew-knowledge` 治理边界完全一致）；无论是新建 Wiki 还是更新/合并进现有 Wiki 吸收 `promotion_candidates`，都必须携带 `promoted_from: ["memory:<id>"]` 以写入 `promotes_to` 血缘并消卡。
 2. **先诊断再整理**：优先基于 `kb analytics`、`kb conflicts` 与 `kb lineage` 的真实证据提出行动项，禁止为凑条目凭空生成规则。
 3. **先预演再远程同步**：向 Notion 或其他外部目标导出前，先使用 `--dry-run` 核对 `create` / `update_content` / `update_props` / `archive` / `skip` 变更量，绝不将密钥硬编码进仓库文件或提交到 Git。
 4. **增量非破坏性同步**：远端页面若在外部被人工编辑且晚于本地 `remote_revision`，默认报错保护人工修改，仅在明确确认覆盖时使用 `--force`。

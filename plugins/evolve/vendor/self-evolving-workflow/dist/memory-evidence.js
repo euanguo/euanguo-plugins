@@ -12,6 +12,15 @@ export function exactMemoryValues(text) {
     }
     return [...values];
 }
+function deriveOccurredAt(messages) {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const message of messages) {
+        const ms = typeof message.timestamp === 'number' ? message.timestamp : Date.parse(message.timestamp);
+        if (Number.isFinite(ms) && ms < earliest)
+            earliest = ms;
+    }
+    return Number.isFinite(earliest) ? new Date(earliest).toISOString() : undefined;
+}
 export function groundMemories(inputs, messages) {
     const byId = new Map(messages.map(message => [message.id, message]));
     const users = messages.filter(message => message.role === 'user');
@@ -29,10 +38,12 @@ export function groundMemories(inputs, messages) {
         const quotes = sources.filter(message => message.role === 'user');
         const content = unverified ? (quotes.length ? quotes : sources).map(message => message.content).join('\n\n') : input.content;
         const sourceMessageIds = sources.map(message => message.id).sort();
+        const occurredAt = input.occurredAt ?? deriveOccurredAt(cited.length ? cited : sources);
         // 相同摘要来自不同回合时独立入库，防止新的来源覆盖旧标识。
         const id = extractedMemoryId(input.session, input.type, content, sourceMessageIds);
         if (!grounded.has(id))
             grounded.set(id, { ...input, id, content, sourceMessageIds,
+                ...(occurredAt ? { occurredAt } : {}),
                 evidence: { messages: sources, scope: cited.length === sources.length ? 'messages' : 'turn' },
             });
     }

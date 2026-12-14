@@ -18,6 +18,7 @@ import {
   createBbHiddenThreadLlmClient,
   deterministicSignalsFromTranscript,
   resolveCandidateAction,
+  runCloseoutCapturePipeline,
 } from "../bridge/closeout-pipeline.ts";
 import {
   ensureExternalEvolveRoot,
@@ -508,5 +509,171 @@ describe("upstream embed & zero-intrusion external bridge", () => {
     const recall = registered.find((tool) => tool.name === "evolve_recall");
     assert.ok(recall);
     assert.equal(recall.experimental_alwaysListed, true);
+  });
+
+  it("deduplicates across federated member Memory/Wiki/Overlays and auto-routes ephemeral draft candidates to target repo", async () => {
+    const pluginRoot = resolvePluginRoot();
+    const storageRoot = path.join(tempRoot, "fed-closeout-storage");
+    const upstream = await loadUpstreamCore({ pluginRoot, storageRoot });
+    const db = new DatabaseSync(path.join(tempRoot, "fed-closeout.db"));
+    for (const stmt of EVOLVE_MIGRATIONS) db.exec(stmt);
+    const store = createEvolveRepoStore(db as unknown as SqlDatabase);
+
+    const draftKey = "draft-bright-meadow-1111";
+    const draftRoot = resolveExternalProjectRoot(storageRoot, draftKey);
+    ensureExternalEvolveRoot({ evolveRoot: draftRoot, pluginRoot, upstream });
+    store.upsertProject({
+      projectKey: draftKey,
+      displayName: "draft-bright-meadow",
+      bbProjectId: null,
+      identitySource: "directory",
+      topology: "composite-workspace",
+      normalizedRemote: null,
+      commonDir: null,
+      evolveRoot: draftRoot,
+    });
+
+    const targetKey = "acme-web-2222";
+    const targetRoot = resolveExternalProjectRoot(storageRoot, targetKey);
+    ensureExternalEvolveRoot({ evolveRoot: targetRoot, pluginRoot, upstream });
+    store.upsertProject({
+      projectKey: targetKey,
+      displayName: "acme-web",
+      bbProjectId: "proj_web",
+      identitySource: "git-remote",
+      topology: "single-repo",
+      normalizedRemote: "github.com/example/acme-web",
+      commonDir: "/repos/acme-web/.git",
+      evolveRoot: targetRoot,
+    });
+
+    // Seed an active memory AND an overlay AND a wiki entry inside targetRoot
+    const targetMem = new upstream.memory.MemoryStore(
+      upstream.memory.defaultMemoryDbPath(targetRoot),
+    );
+    await targetMem.put({
+      content: "所有支付请求必须经过幂等校验中间件，禁止直接跳过签名验证",
+      type: "constraint",
+      scene: "seed",
+      priority: 9,
+    });
+    targetMem.close();
+
+    upsertRuleOverlay(targetRoot, {
+      title: "弹窗 Portal 隔离",
+      content: "禁止在 DialogPortal 外部绑定全局快捷键拦截",
+      enabled: true,
+      priority: 80,
+    });
+
+    const wiki = new upstream.wiki.Wiki(targetRoot);
+    if (upstream.wikiChange) {
+      const stagedWiki = upstream.wikiChange.proposeWikiChange(
+        wiki,
+        {
+          operation: "create",
+          entry: "entries/auth-token-rule",
+          title: "Token 自动续期约定",
+          mode: "constraint",
+          body: "前端请求鉴权失败后必须统一经由 refreshToken 单飞队列重放",
+        },
+        ["seed"],
+      );
+      upstream.wikiChange.applyWikiChange(wiki, stagedWiki.id);
+    }
+
+    // Fake BB SDK returning:
+    // - m1: read-only subagent noise
+    // - m2: duplicate of target Memory
+    // - m3: duplicate of target Wiki page
+    // - m4: duplicate of target Rule Overlay
+    // - m5: fresh rule specifically naming acme-web that should auto-route to targetKey.
+    const fakeBb = {
+      log: { warn() {}, info() {}, error() {}, debug() {} },
+      sdk: {
+        threads: {
+          async get() {
+            return { id: "thr_draft_1", title: "Draft Session" };
+          },
+          async conversationOutline() {
+            return {
+              items: [
+                {
+                  id: "m1",
+                  role: "user",
+                  preview:
+                    "【硬约束】只读：禁止修改/创建任何仓库文件，禁止 commit。请检查代码。",
+                },
+                {
+                  id: "m2",
+                  role: "user",
+                  preview:
+                    "严禁在 acme-web 中绕过签名验证或跳过支付请求的幂等校验中间件。",
+                },
+                {
+                  id: "m3",
+                  role: "user",
+                  preview:
+                    "规范：前端请求鉴权失败后必须统一经由 refreshToken 单飞队列重放。",
+                },
+                {
+                  id: "m4",
+                  role: "user",
+                  preview:
+                    "严禁在 DialogPortal 外部绑定全局快捷键拦截事件。",
+                },
+                {
+                  id: "m5",
+                  role: "user",
+                  preview:
+                    "约定：acme-web 表单提交按钮在请求未返回前必须进入 loading 防重点击态。",
+                },
+              ],
+            };
+          },
+          async output() {
+            return { output: "" };
+          },
+        },
+      },
+    } as unknown as Parameters<typeof runCloseoutCapturePipeline>[0]["bb"];
+
+    const res = await runCloseoutCapturePipeline({
+      bb: fakeBb,
+      store,
+      upstream,
+      projectKey: draftKey,
+      evolveRoot: draftRoot,
+      bbProjectId: "proj_draft",
+      environmentId: null,
+      worktreeKey: null,
+      worktreeDirtyFiles: [],
+      memberDirToProjectKey: new Map([["acme-web", targetKey]]),
+      extraDedupScopes: [{ projectKey: targetKey, evolveRoot: targetRoot }],
+      routableTargetRoots: new Map([[targetKey, targetRoot]]),
+      isEphemeralWorkspace: true,
+      isEphemeralPlainWorkspace: false,
+      ignoreEphemeralWorkspaces: true,
+      autoRouteTempWorkspaceCandidates: true,
+      threadId: "thr_draft_1",
+      trigger: "thread.archived",
+      closeoutMode: "capture_only",
+      autoSettleLowRiskMemories: true,
+      extractorProviderId: null,
+      extractorModel: null,
+    });
+
+    assert.ok(res);
+    // Ephemeral workspace must never auto-settle silently
+    assert.equal(res.autoSettledCount, 0);
+    // Only the fresh acme-web rule survives; read-only noise & duplicate of target memory are dropped!
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.candidates[0]?.projectKey, targetKey);
+    assert.match(res.candidates[0]?.content ?? "", /loading 防重点击态/);
+    assert.deepEqual(res.routedTargetProjectKeys, [targetKey]);
+    assert.equal(store.countPendingCandidates(draftKey), 0);
+    assert.equal(store.countPendingCandidates(targetKey), 1);
+
+    db.close();
   });
 });

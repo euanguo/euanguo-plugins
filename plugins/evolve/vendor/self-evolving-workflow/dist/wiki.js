@@ -52,6 +52,23 @@ function wikiFingerprint(root) {
     walk(wikiRoot, 'wiki');
     return createHash('sha256').update(`tok:v2\n${entries.join('\n')}`).digest('hex');
 }
+export function readWikiPurpose(root, maxChars = 600) {
+    const purposePath = join(resolve(root), 'wiki', 'purpose.md');
+    if (!existsSync(purposePath))
+        return undefined;
+    try {
+        const raw = readFileSync(purposePath, 'utf8')
+            .replace(/^\uFEFF/, '')
+            .replace(/^#\s+Wiki Purpose\s*/i, '')
+            .trim();
+        if (!raw || raw === DEFAULT_PURPOSE.trim())
+            return undefined;
+        return raw.length > maxChars ? `${raw.slice(0, maxChars).trimEnd()}...` : raw;
+    }
+    catch {
+        return undefined;
+    }
+}
 export function initWiki(root, options = {}) {
     const resolvedRoot = resolve(root);
     const wikiDir = join(resolvedRoot, 'wiki');

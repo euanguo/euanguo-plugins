@@ -424,10 +424,10 @@ export function EvolveSettingsSection() {
           <SettingsRow className="justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">
-                分层自动沉淀（减少低风险待审）
+                分层自动沉淀（默认关闭，仅建议高确定场景开启）
               </div>
               <div className="text-xs text-muted-foreground">
-                开启后，收尾提取的无 Wiki 冲突普通工作决策/事实将自动低优写入外置工作记忆；强约束、规则叠加、流程缺陷及 Wiki 冲突仍进入待审队列人工确认
+                开启后，非临时工作区内无 Wiki 冲突、非流水账的普通决策/事实将直接写入工作记忆；强约束、规则叠加、临时工作区及 Wiki 冲突始终不静默入库
               </div>
             </div>
             <Switch
@@ -437,6 +437,70 @@ export function EvolveSettingsSection() {
                 void patchSettings({ autoSettleLowRiskMemories: checked })
               }
             />
+          </SettingsRow>
+
+          <SettingsRow className="justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                忽略临时草稿目录自动收尾（`draft-*` / `tmp-*`）
+              </div>
+              <div className="text-xs text-muted-foreground">
+                无成员仓的纯临时目录跳过自动 Closeout；含真实成员仓的临时多仓工作区禁止自动静默入库，仅保留跨仓约束或自动归巢至目标仓的候选
+              </div>
+            </div>
+            <Switch
+              checked={settings.ignoreEphemeralWorkspaces}
+              disabled={saving}
+              onCheckedChange={(checked) =>
+                void patchSettings({ ignoreEphemeralWorkspaces: checked })
+              }
+            />
+          </SettingsRow>
+
+          <SettingsRow className="justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                多仓 / 临时工作区候选自动归巢至目标仓
+              </div>
+              <div className="text-xs text-muted-foreground">
+                当候选能唯一归因到某个已开启的真实成员仓库时，收尾时直接写入目标仓待审队列，避免知识孤悬临时工作区
+              </div>
+            </div>
+            <Switch
+              checked={settings.autoRouteTempWorkspaceCandidates}
+              disabled={saving}
+              onCheckedChange={(checked) =>
+                void patchSettings({ autoRouteTempWorkspaceCandidates: checked })
+              }
+            />
+          </SettingsRow>
+
+          <SettingsRow className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-foreground">
+                待审候选自动过期收口（TTL）
+              </div>
+              <div className="text-xs text-muted-foreground">
+                低优先级决策/事实超期自动归档忽略（强约束保留 2 倍周期），防止待审列表长期无人审批导致堆积
+              </div>
+            </div>
+            <Select
+              value={String(settings.pendingCandidateTtlDays)}
+              disabled={saving}
+              onValueChange={(v) =>
+                void patchSettings({ pendingCandidateTtlDays: Number(v) })
+              }
+            >
+              <SelectTrigger className="w-full sm:w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent data-bb-plugin="evolve">
+                <SelectItem value="0">关闭自动过期</SelectItem>
+                <SelectItem value="7">7 天（强约束 14 天）</SelectItem>
+                <SelectItem value="14">14 天（推荐，强约束 28 天）</SelectItem>
+                <SelectItem value="30">30 天（强约束 60 天）</SelectItem>
+              </SelectContent>
+            </Select>
           </SettingsRow>
 
           <SettingsRow className="justify-between gap-3">

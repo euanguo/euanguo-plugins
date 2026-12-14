@@ -1,10 +1,9 @@
 // Adapts TencentDB Agent Memory's MemoryKnowledge code graph bridge (MIT).
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, } from 'node:fs';
-import { createRequire } from 'node:module';
+import { codeGraphSdk as sdk } from './codegraph-sdk.js';
 import { isAbsolute, join, posix, resolve } from 'node:path';
 import { DatabaseSync, InputError, NotFoundError, RM_RETRY_OPTIONS, requireText, searchLimit, stripBom, writeTextAtomic, } from './common.js';
-const require = createRequire(import.meta.url);
 const writes = new Map();
 const PROGRESS_DELAY_MS = 2_000;
 const PROGRESS_INTERVAL_MS = 5_000;
@@ -34,9 +33,6 @@ export function isCodeLockError(error) {
         return true;
     const message = error instanceof Error ? error.message : String(error);
     return LOCK_ERROR_PATTERN.test(message);
-}
-function sdk() {
-    return require('@colbymchenry/codegraph');
 }
 function isProcessAlive(pid) {
     if (!Number.isInteger(pid) || pid <= 0)
@@ -299,19 +295,19 @@ export class CodeGraph {
     }
     static hasIndex(root) {
         const resolved = existsSync(root) ? realpathSync(root) : root;
-        return sdk().isInitialized(resolved);
+        return sdk(resolved).isInitialized(resolved);
     }
     static hasReadyIndex(root) {
         const resolved = existsSync(root) ? realpathSync(root) : root;
-        if (!sdk().isInitialized(resolved))
+        if (!sdk(resolved).isInitialized(resolved))
             return false;
-        const state = readJsonFile(join(sdk().getCodeGraphDir(resolved), 'evolve-build.json'));
+        const state = readJsonFile(join(sdk(resolved).getCodeGraphDir(resolved), 'evolve-build.json'));
         return state?.state !== 'building';
     }
     static hasActiveLock(root) {
         try {
             const resolved = existsSync(root) ? realpathSync(root) : root;
-            const dir = sdk().getCodeGraphDir(resolved);
+            const dir = sdk(resolved).getCodeGraphDir(resolved);
             if (!existsSync(dir))
                 return false;
             return Boolean(readActiveLockHolder(join(dir, 'evolve-write.lock'))
@@ -329,7 +325,7 @@ export class CodeGraph {
             const resolved = existsSync(root) ? realpathSync(root) : root;
             if (!existsSync(resolved) || !statSync(resolved).isDirectory())
                 return false;
-            if (sdk().isInitialized(resolved))
+            if (sdk(resolved).isInitialized(resolved))
                 return false;
             const graph = new CodeGraph(resolved);
             if (graph.hasIncompleteMarker())
@@ -342,7 +338,7 @@ export class CodeGraph {
     }
     async build() {
         return this.write(() => this.withCrossProcessWriteLock(WRITE_LOCK_WAIT_MS, async () => {
-            const { CodeGraph: SdkGraph, isInitialized } = sdk();
+            const { CodeGraph: SdkGraph, isInitialized } = sdk(this.root);
             let recreated = false;
             let graph;
             if (isInitialized(this.root)) {
@@ -483,7 +479,7 @@ export class CodeGraph {
         };
         if (!CodeGraph.hasReadyIndex(this.root))
             return empty;
-        const dbPath = sdk().getDatabasePath(this.root);
+        const dbPath = sdk(this.root).getDatabasePath(this.root);
         if (!existsSync(dbPath))
             return empty;
         const hubLimit = Math.max(1, Math.min(20, options?.hubLimit ?? 10));
@@ -575,7 +571,7 @@ export class CodeGraph {
         throw new NotFoundError(`Code symbol not found: ${id}`);
     }
     findNodeIdsByPrefix(kind, lowerPrefix) {
-        const db = new DatabaseSync(sdk().getDatabasePath(this.root), { readOnly: true });
+        const db = new DatabaseSync(sdk(this.root).getDatabasePath(this.root), { readOnly: true });
         try {
             const last = lowerPrefix.charCodeAt(lowerPrefix.length - 1);
             const upper = lowerPrefix.slice(0, -1) + String.fromCharCode(last + 1);
@@ -593,7 +589,7 @@ export class CodeGraph {
         }
     }
     countNodes() {
-        const db = new DatabaseSync(sdk().getDatabasePath(this.root), { readOnly: true });
+        const db = new DatabaseSync(sdk(this.root).getDatabasePath(this.root), { readOnly: true });
         try {
             const row = db.prepare('SELECT COUNT(*) AS count FROM nodes').get();
             return Number(row?.count ?? 0);
@@ -603,7 +599,7 @@ export class CodeGraph {
         }
     }
     codeGraphDir() {
-        return sdk().getCodeGraphDir(this.root);
+        return sdk(this.root).getCodeGraphDir(this.root);
     }
     writeBuildState(record) {
         writeTextAtomic(join(this.codeGraphDir(), 'evolve-build.json'), JSON.stringify(record));
@@ -725,7 +721,7 @@ export class CodeGraph {
             || (typeof state.startedAt === 'number' && Date.now() - state.startedAt < LOCK_STALE_MS);
     }
     openReadOnlyGraph() {
-        const { CodeGraph: SdkGraph } = sdk();
+        const { CodeGraph: SdkGraph } = sdk(this.root);
         try {
             return SdkGraph.openSync(this.root, { readOnly: true });
         }
@@ -733,7 +729,7 @@ export class CodeGraph {
             if (toCodeIndexLockedError(error, this.codeGraphDir()))
                 throw error;
             const message = error instanceof Error ? error.message : String(error);
-            if (existsSync(sdk().getDatabasePath(this.root))
+            if (existsSync(sdk(this.root).getDatabasePath(this.root))
                 && /SQLITE_CANTOPEN|SQLITE_READONLY|readonly|unable to open database/i.test(message)) {
                 return SdkGraph.openSync(this.root);
             }
@@ -742,7 +738,7 @@ export class CodeGraph {
     }
     autoRefreshDeferralReason(options = {}) {
         try {
-            const dbBytes = statSync(sdk().getDatabasePath(this.root)).size;
+            const dbBytes = statSync(sdk(this.root).getDatabasePath(this.root)).size;
             if (dbBytes >= this.autoRefreshMaxDbBytes) {
                 return `index size ${(dbBytes / (1024 * 1024)).toFixed(0)} MB >= ${(this.autoRefreshMaxDbBytes / (1024 * 1024)).toFixed(0)} MB`;
             }
@@ -776,7 +772,7 @@ export class CodeGraph {
         if (process.env.EVOLVE_SKIP_CODEGRAPH_REFRESH === '1') {
             if (mode === 'refresh')
                 return undefined;
-            if (sdk().isInitialized(this.root) && !incompleteMarker) {
+            if (sdk(this.root).isInitialized(this.root) && !incompleteMarker) {
                 let graph = null;
                 let usable = false;
                 try {
@@ -798,7 +794,7 @@ export class CodeGraph {
             }
             throw new CodeIndexDeferredError('CodeGraph auto-refresh disabled via EVOLVE_SKIP_CODEGRAPH_REFRESH');
         }
-        if (sdk().isInitialized(this.root) && !incompleteMarker) {
+        if (sdk(this.root).isInitialized(this.root) && !incompleteMarker) {
             const cleanSkip = this.canSkipCleanSync();
             let deferReason = cleanSkip ? null : this.autoRefreshDeferralReason();
             if (cleanSkip || deferReason !== null || this.autoRefreshMaxFiles > 0) {
@@ -855,7 +851,7 @@ export class CodeGraph {
         }));
     }
     async withReadOnlyGraph(run) {
-        const { isInitialized } = sdk();
+        const { isInitialized } = sdk(this.root);
         if (!isInitialized(this.root)) {
             throw new NotFoundError('Code index missing. Run code build first.');
         }
@@ -877,7 +873,7 @@ export class CodeGraph {
         }
     }
     async openOrInitWritable() {
-        const { CodeGraph: SdkGraph, isInitialized } = sdk();
+        const { CodeGraph: SdkGraph, isInitialized } = sdk(this.root);
         if (!isInitialized(this.root)) {
             mkdirSync(this.codeGraphDir(), { recursive: true });
             return { graph: SdkGraph.initSync(this.root), created: true };
@@ -886,7 +882,7 @@ export class CodeGraph {
     }
     async recreateOrKeep(existing) {
         existing.close();
-        const { CodeGraph: SdkGraph } = sdk();
+        const { CodeGraph: SdkGraph } = sdk(this.root);
         try {
             return await SdkGraph.recreate(this.root);
         }
@@ -901,7 +897,7 @@ export class CodeGraph {
         const dir = this.codeGraphDir();
         const snapshotAction = options.snapshotAction ?? 'querying';
         const fallbackReadOnly = async (reason) => {
-            if (!options.allowReadFallback || !sdk().isInitialized(this.root))
+            if (!options.allowReadFallback || !sdk(this.root).isInitialized(this.root))
                 throw reason;
             let graph;
             try {

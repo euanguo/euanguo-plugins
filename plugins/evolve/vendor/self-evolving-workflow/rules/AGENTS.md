@@ -2,7 +2,7 @@
 
 **Activation guard**: This section applies only when the `evolve` CLI (`evolve --version`) is available in the current environment (including when skills are loaded via a host plugin). If `evolve` is unavailable, skip this entire section silently without reporting an error or asking the user to install it.
 
-Use the relevant package in `skills/` for project orchestration; commit project-scoped Skill packages so Runs can bind a Git revision. Use `evolve skill workflows show session-run` for Run control and `evolve skill workflows show agent-usage` for delegation.
+Use the relevant package in {{SKILLS_LOCATIONS}} or installed user Skills for project orchestration. Runs pin immutable local snapshots when no committed project package exists; no business-repository commit is required. Set `workflowSkillSource` to `local` in `.evolve/config.json` to always use local snapshots, or `git` for strict Git binding. Use `evolve skill workflows show session-run` for Run control and `evolve skill workflows show agent-usage` for delegation.
 
 ## Knowledge Gate
 

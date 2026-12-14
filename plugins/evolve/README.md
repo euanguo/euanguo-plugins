@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/euanguo/euanguo-plugins/blob/main/plugins/evolve/LICENSE)
 [![Version](https://img.shields.io/badge/version-0.4.3-green.svg)](https://github.com/euanguo/euanguo-plugins/tree/main/plugins/evolve)
 
-**Evolve** 将 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（`v0.12.0 + PR #6`）的完整记忆演化、外置 Wiki、话题 Session 工作流、Skill 自进化体检与 CodeGraph 语义调用图原生嵌入 **BB**，并严格遵循 **「业务仓 0 文件侵入」** 契约：所有持久化索引、私有 Git、Rule Overlays、导出产物与代码沙盒均隔离在外置存储中，不污染任意业务仓库的 `.git` 与工作目录。
+**Evolve** 将 [`catlog22/self-evolving-workflow`](https://github.com/catlog22/self-evolving-workflow)（`v0.14.0`）的完整记忆演化、外置 Wiki、话题 Session 工作流、Skill 自进化体检与 CodeGraph 语义调用图原生嵌入 **BB**，并严格遵循 **「业务仓 0 文件侵入」** 契约：所有持久化索引、私有 Git、Rule Overlays、导出产物与代码沙盒均隔离在外置存储中，不污染任意业务仓库的 `.git` 与工作目录。
 
 ![Evolve v0.4.1 ChatGPT 主题全览拼图](./docs/media/00-chatgpt-overview-sheet.png)
 

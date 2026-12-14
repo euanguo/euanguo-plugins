@@ -4,17 +4,23 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { deterministicSignalsFromTranscript } from "../bridge/closeout-pipeline.ts";
+import {
+  deterministicSignalsFromTranscript,
+  sanitizeMessagesForCloseoutHarvest,
+} from "../bridge/closeout-pipeline.ts";
 import {
   checkDuplicateCandidate,
   computeTextSimilarity,
   IDLE_HARVEST_COOLDOWN_MS,
   isLowRiskAutoSettleEligible,
+  isTaskInstructionOrEphemeralNoise,
   planPendingBacklogCleanup,
   rankAndCapCandidates,
   shouldAllowAutomaticCloseout,
   sliceIncrementalMessages,
+  stripTaskPromptWrappers,
 } from "../lib/domain/candidate-dedup.ts";
+import { isEphemeralWorkspace } from "../lib/domain/project-activation.ts";
 import type { CandidateItemDto } from "../lib/schemas/evolve.ts";
 import { parseCandidateWikiRelations } from "../lib/ui/format.ts";
 import {
@@ -297,5 +303,208 @@ describe("closeout anti-bloat, incremental watermark, and tiered auto-settle", (
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it("strips volatile anchors & task-dispatch noise, guards ephemeral workspaces, and expires stale pending candidates", () => {
+    // 1. Volatile IDs, SHAs, dates, and PR numbers must not defeat dedup
+    const dupWithVolatile = checkDuplicateCandidate(
+      {
+        threadId: "thr_new_9999",
+        kind: "constraint",
+        content:
+          "发布前必须运行 npm run check（参见 2026-12-14 commit 3de1585a 和 thr_abc12345 PR #42）",
+        evidence: null,
+      },
+      [
+        {
+          id: "cand_old_1111",
+          threadId: "thr_old_1111",
+          kind: "constraint",
+          content:
+            "发布前必须执行 npm run check（参考 2026-12-08 提交 0be2eb56 与 thr_xyz99999 PR #18）",
+          evidence: null,
+        },
+      ],
+    );
+    assert.equal(dupWithVolatile.duplicate, true);
+
+    const unrelated = checkDuplicateCandidate(
+      {
+        threadId: "thr_a",
+        kind: "constraint",
+        content: "所有 RPC 接口入参必须通过 Zod strict schema 校验",
+        evidence: null,
+      },
+      [
+        {
+          id: "cand_b",
+          threadId: "thr_b",
+          kind: "constraint",
+          content: "所有支付请求必须经过幂等键校验中间件并记录审计日志",
+          evidence: null,
+        },
+      ],
+    );
+    assert.equal(unrelated.duplicate, false);
+
+    // 2. Subagent read-only instructions and ephemeral worklogs must be stripped/rejected
+    const wrapped = stripTaskPromptWrappers(
+      "<system_instructions>内部指令：禁止修改任何文件</system_instructions>\n[BB Spawn Target — Child Thread]\nprovider: codex\n\n真正的业务需求请帮我检查构建",
+    );
+    assert.equal(wrapped.includes("内部指令"), false);
+    assert.equal(wrapped.includes("真正的业务需求"), true);
+
+    assert.equal(
+      isTaskInstructionOrEphemeralNoise(
+        "【硬约束】只读：禁止修改/创建任何仓库文件，禁止 commit，仅输出评审报告",
+        "constraint",
+      ),
+      true,
+    );
+    assert.equal(
+      isTaskInstructionOrEphemeralNoise(
+        "本次 E2E 验证中 5 条样本恰好全部为 checked=false",
+        "fact",
+      ),
+      true,
+    );
+    assert.equal(
+      isTaskInstructionOrEphemeralNoise(
+        "该 PR 的改动范围仅在独立购买页模块",
+        "decision",
+      ),
+      true,
+    );
+
+    const detSignals = deterministicSignalsFromTranscript([
+      {
+        id: "u_ro",
+        role: "user",
+        timestamp: 1,
+        content:
+          "【硬约束】只读：禁止修改/创建任何仓库文件，禁止 commit。请评审这个分支的边界情况。",
+      },
+    ]);
+    assert.equal(detSignals.length, 0);
+
+    const cleanedMsgs = sanitizeMessagesForCloseoutHarvest([
+      {
+        id: "u_sys",
+        role: "user",
+        timestamp: 1,
+        content: "<system_instructions>internal</system_instructions>",
+      },
+      {
+        id: "u_real",
+        role: "user",
+        timestamp: 2,
+        content: "<system_reminder>note</system_reminder>\n修复打包脚本路径解析",
+      },
+    ]);
+    assert.equal(cleanedMsgs.length, 1);
+    assert.equal(cleanedMsgs[0]?.content, "修复打包脚本路径解析");
+
+    // 3. Ephemeral workspace recognition & auto-settle / closeout guards
+    assert.equal(
+      isEphemeralWorkspace({
+        displayName: "draft-bright-meadow",
+        identitySource: "directory",
+        topology: "composite-workspace",
+        normalizedRemote: null,
+        commonDir: null,
+      }),
+      true,
+    );
+    assert.equal(
+      isEphemeralWorkspace({
+        displayName: "draft-bright-meadow",
+        identitySource: "git-remote",
+        topology: "single-repo",
+        normalizedRemote: "github.com/example/draft-bright-meadow",
+        commonDir: "/repos/draft/.git",
+      }),
+      false,
+    );
+    assert.equal(
+      shouldAllowAutomaticCloseout({
+        trigger: "thread.archived",
+        triggerPolicy: "terminal_only",
+        autoCaptureOnIdle: false,
+        watermark: null,
+        newMessageCount: 5,
+        ignoreEphemeralWorkspaces: true,
+        isEphemeralPlainWorkspace: true,
+      }).allow,
+      false,
+    );
+    assert.equal(
+      isLowRiskAutoSettleEligible({
+        kind: "decision",
+        hasWikiRelation: false,
+        content: "统一走 session token 自动续期机制",
+        isEphemeralWorkspace: true,
+      }),
+      false,
+    );
+
+    // 4. TTL expiration & Wiki/Overlay dedup in planPendingBacklogCleanup
+    const now = 100 * 24 * 60 * 60 * 1000;
+    const dayMs = 24 * 60 * 60 * 1000;
+    const mkCand = (
+      id: string,
+      overrides: Partial<CandidateItemDto>,
+    ): CandidateItemDto => ({
+      id,
+      projectKey: "acme-app-1",
+      worktreeKey: null,
+      threadId: "thr_1",
+      source: "upstream-harvest",
+      kind: "decision",
+      title: id,
+      content: `候选规则 ${id}`,
+      evidence: null,
+      suggestedTargetProjectKey: null,
+      status: "pending",
+      createdAt: now,
+      resolvedAt: null,
+      ...overrides,
+    });
+
+    const stalePlan = planPendingBacklogCleanup({
+      pending: [
+        mkCand("c_old_decision", {
+          kind: "decision",
+          content: "旧的局部决策：临时调大某个超时参数",
+          createdAt: now - 15 * dayMs,
+        }),
+        mkCand("c_old_constraint_kept", {
+          kind: "constraint",
+          content: "强约束：所有公开文档不得出现本机用户名或内网域名",
+          createdAt: now - 15 * dayMs,
+        }),
+        mkCand("c_wiki_dup", {
+          kind: "constraint",
+          content: "所有 RPC 入参必须通过 Zod strict schema 校验，禁止透传原始对象",
+          createdAt: now - 1 * dayMs,
+        }),
+        mkCand("c_fresh_kept", {
+          kind: "decision",
+          content: "采用分段缓存策略降低冷启动耗时",
+          createdAt: now - 2 * dayMs,
+        }),
+      ],
+      mode: "expire_stale",
+      ttlDays: 14,
+      now,
+      existingKnowledgeTexts: [
+        "RPC 入参规范: 所有 RPC 入参必须通过 Zod strict schema 校验，禁止透传原始对象",
+      ],
+    });
+    assert.deepEqual(
+      stalePlan.keepIds.sort(),
+      ["c_fresh_kept", "c_old_constraint_kept"],
+    );
+    assert.equal(stalePlan.staleExpiredCount, 1);
+    assert.equal(stalePlan.duplicateCount, 1);
   });
 });

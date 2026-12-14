@@ -71,7 +71,9 @@ export interface ProposeWikiChangeInput {
     };
 }
 export declare function mapKnowledgeRecord(record: KnowledgeRecord): PanelKnowledgeItemDto;
-export declare function mapWikiChange(raw: ReturnType<typeof listWikiChanges>[number]): PanelWikiChangeDto;
+export declare function mapWikiChange(raw: ReturnType<typeof listWikiChanges>[number] & {
+    warnings?: string[];
+}): PanelWikiChangeDto;
 export declare class PanelKbService {
     private readonly manager;
     constructor(manager: PanelContextManager);
@@ -94,6 +96,7 @@ export declare class PanelKbService {
     addEpisodic(input: Omit<KnowledgeInput, 'scope'> & {
         layerScope?: 'project' | 'global';
     }, workspace?: string): Promise<{
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -106,7 +109,7 @@ export declare class PanelKbService {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
@@ -162,6 +165,8 @@ export declare class PanelKbService {
         supersededBy?: string;
         exactValues?: string[];
         sourceMessageScope?: "messages" | "turn";
+        occurredAt?: string;
+        validUntil?: string;
         createdAt?: string;
         updatedAt?: string;
         version?: number;
@@ -171,6 +176,7 @@ export declare class PanelKbService {
         related?: import("../wiki.js").WikiHit["related"];
     } | {
         conflicts: import("../knowledge-conflict.js").ConflictMatch[];
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -183,7 +189,7 @@ export declare class PanelKbService {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
@@ -194,6 +200,7 @@ export declare class PanelKbService {
     updateEpisodic(id: string, input: KnowledgeInput & {
         layerScope?: 'project' | 'global';
     }, workspace?: string): Promise<{
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -206,15 +213,16 @@ export declare class PanelKbService {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;
         result_sha256: string;
         before: string | null;
         after: string;
-    } | KnowledgeRecord>;
-    deleteEpisodic(id: string, layerScope?: 'project' | 'global', workspace?: string): Promise<{
+    } | KnowledgeRecord | {
+        conflicts: import("../knowledge-conflict.js").ConflictMatch[];
+        warnings?: string[] | undefined;
         applied_at?: string | undefined;
         review?: {
             relationship: "overlap" | "conflict" | "independent";
@@ -227,7 +235,29 @@ export declare class PanelKbService {
         } | undefined;
         id: string;
         entry: string;
-        operation: "update" | "create" | "promote" | "retire";
+        operation: "create" | "update" | "promote" | "retire";
+        state: "pending" | "applying" | "applied";
+        sources: string[];
+        baseline_sha256: string | null;
+        result_sha256: string;
+        before: string | null;
+        after: string;
+    }>;
+    deleteEpisodic(id: string, layerScope?: 'project' | 'global', workspace?: string): Promise<{
+        warnings?: string[] | undefined;
+        applied_at?: string | undefined;
+        review?: {
+            relationship: "overlap" | "conflict" | "independent";
+            rationale: string;
+            related: string[];
+        } | undefined;
+        candidate?: {
+            closeout: string;
+            id: string;
+        } | undefined;
+        id: string;
+        entry: string;
+        operation: "create" | "update" | "promote" | "retire";
         state: "pending" | "applying" | "applied";
         sources: string[];
         baseline_sha256: string | null;

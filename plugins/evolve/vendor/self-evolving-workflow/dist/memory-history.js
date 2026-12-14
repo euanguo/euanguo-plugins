@@ -4,6 +4,7 @@ import { InputError, NotFoundError, pageOffset, pagination, searchLimit } from '
 import { memoryHosts, memoryModelSettings } from './memory-config.js';
 import { buildSessionStartNotice, recordConversationSignals } from './memory-reminders.js';
 import { maybeAutoConsolidate } from './memory-consolidate.js';
+import { readWikiPurpose } from './wiki.js';
 import { claudeSession, claudeTurns, clipText, codexSession, codexTurns, discoverHostTranscripts, iterHostConversationMessages, locateHostConversation, objectRecord, parseSinceMs, projectContains, readableText, readAgyTurnsAndErrorCount, readHostHistoryEntries, resolveAgyTranscriptPath, savedTranscripts, warnTranscriptError, workspacePath, } from './history/transcript-adapters.js';
 export { discoverHostTranscripts, parseSinceMs, readHostHistoryEntries };
 const nonAgyTurnReaders = { codex: codexTurns, claude: claudeTurns };
@@ -34,11 +35,13 @@ async function importTranscript(host, transcript, { root, memory, model, allowUn
     else {
         turns = nonAgyTurnReaders[host](target, session, offset, info.size);
     }
+    const mission = readWikiPurpose(root);
     for await (const turn of turns) {
         recordConversationSignals(root, { host, session, messages: turn.messages, errorCount });
         if (!skipModel && memory.extractionOffset(host, session) === offset) {
             const records = await memory.extractIncremental(turn.messages, {
                 source: host, from: offset, to: turn.end, llm: model(), session, mode: 'code',
+                ...(mission ? { mission } : {}),
             });
             if (records) {
                 remembered += records.length;

@@ -93,7 +93,7 @@ function readJob(path) {
         throw new InputError(`Invalid hook job ${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (job?.schema_version !== 'memory-hook-job/1.0' || !/^[a-f0-9]{64}$/.test(job.id) ||
-        !['pending', 'running', 'done', 'failed'].includes(job.state) ||
+        !['pending', 'running', 'done', 'failed', 'dismissed'].includes(job.state) ||
         !['codex', 'claude', 'agy'].includes(job.host) || typeof job.session !== 'string' ||
         !Number.isSafeInteger(job.generation) || job.generation < 1) {
         throw new InputError(`Invalid hook job metadata: ${path}`);
@@ -189,6 +189,38 @@ export async function retryMemoryHookJobs(root, id) {
         });
     return retried;
 }
+export async function dismissMemoryHookJobs(root, id) {
+    if (id !== undefined && !/^[a-f0-9]{64}$/.test(id))
+        throw new InputError('Expected an exact hook job ID');
+    const jobs = readMemoryHookJobs(root).filter(job => (job.state === 'pending' || job.state === 'running' || job.state === 'failed') && (id === undefined || job.id === id));
+    let dismissed = 0;
+    for (const job of jobs)
+        await withJobLock(root, job.id, () => {
+            const current = readJob(join(memoryHookJobsPath(root), `${job.id}.json`));
+            if (!current || (current.state !== 'pending' && current.state !== 'running' && current.state !== 'failed'))
+                return;
+            const now = new Date().toISOString();
+            writeJob(root, { ...current, state: 'dismissed', dismissed_at: now, generation: current.generation + 1, updated_at: now });
+            dismissed++;
+        });
+    return dismissed;
+}
+export async function restoreMemoryHookJobs(root, id) {
+    if (id !== undefined && !/^[a-f0-9]{64}$/.test(id))
+        throw new InputError('Expected an exact hook job ID');
+    const jobs = readMemoryHookJobs(root).filter(job => job.state === 'dismissed' && (id === undefined || job.id === id));
+    let restored = 0;
+    for (const job of jobs)
+        await withJobLock(root, job.id, () => {
+            const current = readJob(join(memoryHookJobsPath(root), `${job.id}.json`));
+            if (current?.state !== 'dismissed')
+                return;
+            const { last_error: _omitErr, dismissed_at: _dismissedAt, ...rest } = current;
+            writeJob(root, { ...rest, state: 'pending', generation: current.generation + 1, updated_at: new Date().toISOString() });
+            restored++;
+        });
+    return restored;
+}
 export async function startMemoryHookWorker(root, hasCloseouts = false) {
     if (!hasPendingMemoryHookJobs(root) && !hasCloseouts)
         return { started: false };
@@ -236,7 +268,7 @@ export async function drainMemoryHookJobs(root, processJob) {
                         const current = readJob(join(memoryHookJobsPath(root), `${job.id}.json`));
                         if (!current || current.generation !== job.generation)
                             return;
-                        const { last_error: previousError, ...rest } = current;
+                        const { last_error: previousError, dismissed_at: _dismissedAt, ...rest } = current;
                         writeJob(root, { ...rest, state: lastError === undefined ? 'done' : 'failed',
                             ...(lastError === undefined ? {} : { last_error: lastError }), updated_at: new Date().toISOString() });
                     });

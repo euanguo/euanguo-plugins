@@ -5,4 +5,4 @@ export declare function buildManagedInstructions(skillsLabels: string[], newline
 export declare function buildPluginRulesMarkdown(): string;
 export declare function provisionInstructions(path: string, skillsLabels: string[], installBase?: string): void;
 export declare function activeInstructionLabels(root: string, scope: InstallScope, instructionsPath: string, explicitLabels: string[]): string[];
-export declare function managedInstructionStatus(path: string, skillsLabels: string[]): "missing" | "up_to_date" | "outdated" | "custom" | "invalid" | "unmanaged";
+export declare function managedInstructionStatus(path: string, skillsLabels: string[]): "custom" | "missing" | "up_to_date" | "outdated" | "invalid" | "unmanaged";

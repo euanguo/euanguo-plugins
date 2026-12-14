@@ -9,7 +9,7 @@
 [![npm version](https://img.shields.io/npm/v/self-evolving-workflow?color=cb3837&logo=npm)](https://www.npmjs.com/package/self-evolving-workflow)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.16.0-339933?logo=node.js&logoColor=white)](package.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Codex%20%C2%B7%20Claude%20%C2%B7%20Antigravity-111827)](docs/install.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.12.0-2563eb)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.13.0-2563eb)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [快速开始](#快速开始) · [核心能力](#核心能力) · [工作流 Skills](#工作流-skills) · [安装与升级](docs/install.md) · [更新日志](CHANGELOG.md)
@@ -142,3 +142,15 @@ evolve skill workflows show ew-impeccable
 - 工作流设计与代码图谱钩子延续/参考自 [Maestro Flow](https://github.com/catlog22/maestro-flow)（[图谱初始化](https://github.com/catlog22/maestro-flow/blob/master/src/hooks/kg-auto-init.ts) · [图谱同步](https://github.com/catlog22/maestro-flow/blob/master/src/hooks/kg-sync-hook.ts)）。
 - 记忆与 Wiki 引擎复用了 [TencentDB Agent Memory](https://github.com/TencentCloud/TencentDB-Agent-Memory/tree/42d4cde50c5a83182fced8c584f9ddb32a620615) 的部分 MIT 实现。
 - `ew-impeccable` 保留 Paul Bakaus / Maestro Flow 适配版 Apache-2.0 声明（[来源](skills/ew-impeccable/UPSTREAM.md) · [许可](skills/ew-impeccable/LICENSE) · [说明](skills/ew-impeccable/NOTICE.md)）；其余代码基于 [MIT 许可证](LICENSE) 开源。
+
+## 显式选择 CodeGraph SDK
+
+默认使用随 Evolve 安装的 CodeGraph。需要验证兼容的自定义构建时，可将
+`EVOLVE_CODEGRAPH_PATH` 设为已构建的 `@colbymchenry/codegraph` 包根目录绝对路径，
+或在项目本机 `.evolve/config.json` 中设置 `codegraphPath`。环境变量优先，
+项目设置按实际 `--root` 读取；不从业务项目依赖或 PATH 自动选择 SDK。
+
+`evolve code backend` 返回实际 SDK 来源、版本与入口。显式配置无效时会报错，
+不会静默回退。每个进程固定一个后端，切换配置后须重启长驻进程。
+配置的包应为可信本地构建；加载 SDK 会执行其中的代码。此选项不负责下载、
+构建或更新 SDK，也不改变组件代码索引的范围。

@@ -42,7 +42,7 @@
    - `--auto` / `--goal` 链默认重试上限为 **`retry_max = 3`**。注意：`evolve session create --chain` 快捷语法创建的步骤不带 `retry_max`，因此需要有界重试的步骤必须通过 `evolve session step add ... --retry-max 3`（或 `session step update`）写入上限，并按需绑定 `--decision-ref "<gate>"`；独立核验节点使用 `--decision-only --decision-ref "<gate>" --step-id <id>`。
    - 存在 `goals` 分解时：在末个产出阶段后插入 `--decision-only --decision-ref post-goal-audit --step-id goal-audit`；每连续配置 **3 个可执行步骤**（从链首或上一个 `post-reground-<n-1>` 之后起算，只要后续仍有可执行步骤且段内已累积 3 个可执行步骤）插入一次 `--decision-only --decision-ref post-reground-<n> --step-id reground-<n>`（递增编号 `post-reground-1`, `post-reground-2`, ...，确保 Session 内 `decision_ref` 唯一）。
    - 链尾以 `--decision-only --decision-ref post-execution --step-id session-complete`（需 `run decide proceed`）收尾，再调用 `evolve session complete`。
-4. **参数与契约校验**: 建链前按 [执行循环](orchestrator-run-loop.md) 的 Start and Dispatch 规范校验步骤契约并确保 Skill 已提交至 Git `HEAD`。
+4. **参数与契约校验**: 建链前按 [执行循环](orchestrator-run-loop.md) 的 Start and Dispatch 规范校验步骤契约并核对返回的 skill 版本；本地快照不要求业务仓提交，仅显式 Git 模式需要已提交包。
 5. **`scope_verdict` 门控（宏分析起点）**: `ew-analyze` 在 `outputs/findings.json` 产出 `scope_verdict: small | medium | large | unknown`：
    - `small` / `medium`: 直接按计划下游进入 `ew-plan`（`small` 为单/少文件计划，`medium` 为 1–2 个可并行子系统）；
    - `large`: 保留多子系统分解进入 `ew-plan`（若涉及多 release 强耦合则先插 `ew-roadmap` 拆多 Session）；

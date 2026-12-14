@@ -127,10 +127,10 @@ function upsertCodexMarketplace(marketplacePath, pluginRelPath) {
     };
     writeJsonAtomic(marketplacePath, next);
 }
-function buildPluginMcpConfig(entryArg) {
+function buildPluginMcpConfig(entryArg, serverName = 'evolve-studio') {
     return {
         mcpServers: {
-            'evolve-studio': {
+            [serverName]: {
                 command: 'node',
                 args: [entryArg],
             },
@@ -161,7 +161,7 @@ function collectPluginGeneratedFiles(kind, selectedSkills, version) {
     }
     if (kind === 'agy') {
         files.push(['plugin.json', serializeJson(buildAgyPluginManifest(version))]);
-        files.push(['mcp_config.json', serializeJson(buildPluginMcpConfig('${PLUGIN_ROOT}/bin/evolve-mcp.mjs'))]);
+        files.push(['mcp_config.json', serializeJson(buildPluginMcpConfig('${PLUGIN_ROOT}/bin/evolve-mcp.mjs', 'ui'))]);
         files.push(['rules/AGENTS.md', buildPluginRulesMarkdown()]);
         return files;
     }
@@ -174,8 +174,8 @@ function collectPluginGeneratedFiles(kind, selectedSkills, version) {
             plugins: [buildCodexMarketplaceEntry('./')],
         })]);
     files.push(['.antigravity-plugin/plugin.json', serializeJson(buildAgyPluginManifest(version))]);
-    files.push(['.mcp.json', serializeJson(buildPluginMcpConfig('./bin/evolve-mcp.mjs'))]);
-    files.push(['mcp_config.json', serializeJson(buildPluginMcpConfig('${PLUGIN_ROOT}/bin/evolve-mcp.mjs'))]);
+    files.push(['.mcp.json', serializeJson(buildPluginMcpConfig('./bin/evolve-mcp.mjs', 'evolve-studio'))]);
+    files.push(['mcp_config.json', serializeJson(buildPluginMcpConfig('${PLUGIN_ROOT}/bin/evolve-mcp.mjs', 'ui'))]);
     files.push(['rules/AGENTS.md', buildPluginRulesMarkdown()]);
     return files;
 }

@@ -3,30 +3,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { InputError, NotFoundError } from '../common.js';
-import { normalizeCloseoutStateFilter } from '../native-closeout.js';
-import { normalizeKnowledgeScope } from './context.js';
+import { createPanelApiDispatcher, PANEL_API_CAPABILITIES, PANEL_API_VERSION, } from './api-router.js';
 import { createPanelServices } from './index.js';
-import { normalizeMemoryTierFilter, normalizeRecordKindFilter, } from './kb-service.js';
-export const PANEL_API_VERSION = 1;
+export { PANEL_API_CAPABILITIES, PANEL_API_VERSION };
 export const PANEL_TOKEN_ENV = 'EVOLVE_PANEL_TOKEN';
-export const PANEL_API_CAPABILITIES = [
-    'triage',
-    'kb',
-    'kb-tiers',
-    'kb-consolidate',
-    'telemetry',
-    'sessions',
-    'codegraph',
-    'doctor',
-    'events',
-];
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PANEL_CSP = [
     "default-src 'none'",
     "script-src 'unsafe-inline'",
     "style-src 'unsafe-inline'",
     "connect-src 'self'",
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "frame-ancestors 'none'",
 ].join('; ');
@@ -78,6 +65,9 @@ function safeHtmlAttribute(value) {
     return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 function resolveDefaultHtmlPath() {
+    const envPath = process.env.EVOLVE_APP_HTML?.trim();
+    if (envPath && existsSync(envPath))
+        return envPath;
     const candidates = [
         fileURLToPath(new URL('../app-panel.html', import.meta.url)),
         fileURLToPath(new URL('../../dist/app-panel.html', import.meta.url)),
@@ -129,33 +119,6 @@ function qStr(url, key) {
     const value = url.searchParams.get(key);
     return value !== null && value !== '' ? value : undefined;
 }
-function qInt(url, key) {
-    const raw = qStr(url, key);
-    if (raw === undefined)
-        return undefined;
-    const num = Number(raw);
-    if (!Number.isInteger(num))
-        throw new InputError(`${key} must be an integer`);
-    return num;
-}
-function qList(url, key) {
-    const all = url.searchParams.getAll(key).flatMap(item => item.split(',')).map(item => item.trim()).filter(Boolean);
-    return all.length ? all : undefined;
-}
-function qBool(url, key) {
-    const raw = qStr(url, key);
-    if (raw === undefined)
-        return undefined;
-    return raw === '1' || raw === 'true';
-}
-function asString(value) {
-    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-function asStringArray(value) {
-    if (!Array.isArray(value))
-        return undefined;
-    return value.filter((item) => typeof item === 'string');
-}
 export function createPanelServer(root, options = {}) {
     const bindHost = assertLoopbackBindHost(options.host);
     const requestedPort = options.port ?? 0;
@@ -165,7 +128,9 @@ export function createPanelServer(root, options = {}) {
     const token = options.token !== undefined
         ? validatePanelToken(options.token)
         : randomBytes(24).toString('hex');
-    const services = createPanelServices(root, options);
+    const ownsServices = !options.services;
+    const services = options.services ?? createPanelServices(root, options);
+    const dispatcher = createPanelApiDispatcher(services);
     const sseClients = new Map();
     let activeUrl = `http://${bindHost === '::1' ? '[::1]' : bindHost}:${requestedPort}`;
     let activePort = requestedPort;
@@ -184,257 +149,9 @@ export function createPanelServer(root, options = {}) {
     const unsubscribeAgent = services.manager.getAgentManager().onEvent(event => {
         broadcastEvent('agent', event);
     });
-    const getRoutes = new Map([
-        ['/api/v1/health', () => ({
-                ok: true,
-                version: services.manager.version,
-                apiVersion: PANEL_API_VERSION,
-                capabilities: [...PANEL_API_CAPABILITIES],
-            })],
-        ['/api/v1/overview', (url, ws) => services.triage.getOverview(normalizeKnowledgeScope(qStr(url, 'scope')), ws)],
-        ['/api/v1/workspaces', () => ({ current: services.manager.getRoot(), workspaces: services.manager.listWorkspaces() })],
-        ['/api/v1/triage', (url, ws) => services.triage.getTriage(ws, {
-                closeoutState: normalizeCloseoutStateFilter(qStr(url, 'closeoutState')),
-            })],
-        ['/api/v1/kb/list', (url, ws) => services.kb.listRecords({
-                scope: normalizeKnowledgeScope(qStr(url, 'scope')),
-                kind: qStr(url, 'kind'),
-                status: qStr(url, 'status'),
-                tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
-                recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
-                topic: qStr(url, 'topic'),
-                tag: qStr(url, 'tag'),
-                withinFuzzyId: qStr(url, 'withinFuzzyId'),
-                limit: qInt(url, 'limit'),
-                page: qInt(url, 'page'),
-                includeHistory: qBool(url, 'includeHistory'),
-            }, ws)],
-        ['/api/v1/kb/search', (url, ws) => services.kb.searchKnowledge({
-                query: qStr(url, 'q') ?? '',
-                mode: qStr(url, 'mode') ?? 'merged',
-                from: qStr(url, 'from'),
-                scope: normalizeKnowledgeScope(qStr(url, 'scope')),
-                kind: qStr(url, 'kind'),
-                tier: normalizeMemoryTierFilter(qStr(url, 'tier')),
-                recordKind: normalizeRecordKindFilter(qStr(url, 'recordKind')),
-                topic: qStr(url, 'topic'),
-                tag: qStr(url, 'tag'),
-                withinFuzzyId: qStr(url, 'withinFuzzyId'),
-                expandFuzzy: qBool(url, 'expandFuzzy'),
-                task: qStr(url, 'task'),
-                paths: qList(url, 'path'),
-                categories: qList(url, 'category'),
-                limit: qInt(url, 'limit'),
-                page: qInt(url, 'page'),
-                hop: qInt(url, 'hop'),
-                trackUsage: qBool(url, 'trackUsage'),
-            }, ws)],
-        ['/api/v1/kb/item', (url, ws) => services.kb.getDetail(qStr(url, 'id') ?? '', {
-                scope: normalizeKnowledgeScope(qStr(url, 'scope')),
-                kind: qStr(url, 'kind'),
-                resolved: qBool(url, 'resolved'),
-                includeMembers: qBool(url, 'includeMembers'),
-            }, ws)],
-        ['/api/v1/kb/topics', (url, ws) => services.kb.listTopics(normalizeKnowledgeScope(qStr(url, 'scope')), ws)],
-        ['/api/v1/wiki/changes', (url, ws) => services.kb.listChanges({
-                scope: qStr(url, 'scope') === 'global' ? 'global' : 'project',
-                entry: qStr(url, 'entry'),
-                id: qStr(url, 'id'),
-            }, ws)],
-        ['/api/v1/telemetry', (url, ws) => services.kb.telemetry({
-                scope: normalizeKnowledgeScope(qStr(url, 'scope')),
-                since: qStr(url, 'since'),
-                syncLint: qBool(url, 'syncLint'),
-            }, ws)],
-        ['/api/v1/exporters', (_url, ws) => services.kb.listExporters(ws)],
-        ['/api/v1/sessions', (url, ws) => services.sessions.getOverview({
-                selectedWorkflowId: qStr(url, 'selectedWorkflowId'),
-                allProjects: qBool(url, 'allProjects'),
-                limit: qInt(url, 'limit'),
-            }, ws)],
-        ['/api/v1/sessions/workflow', (url, ws) => services.sessions.getWorkflowSession(qStr(url, 'id') ?? '', ws)],
-        ['/api/v1/sessions/artifact', (url, ws) => services.sessions.readWorkflowArtifact(qStr(url, 'sessionId') ?? '', qStr(url, 'artifactId') ?? '', ws)],
-        ['/api/v1/sessions/managed', (url, ws) => services.sessions.listManagedAgents({
-                provider: qStr(url, 'provider'),
-                status: qStr(url, 'status'),
-            }, ws)],
-        ['/api/v1/sessions/host', (url, ws) => services.sessions.listHostSessions({
-                hosts: qList(url, 'host'),
-                session: qStr(url, 'session'),
-                since: qStr(url, 'since'),
-                signalsOnly: qBool(url, 'signalsOnly'),
-                allProjects: qBool(url, 'allProjects'),
-                limit: qInt(url, 'limit'),
-            }, ws)],
-        ['/api/v1/sessions/host/search', (url, ws) => services.sessions.searchHostSessions({
-                query: qStr(url, 'q'),
-                regex: qBool(url, 'regex'),
-                hosts: qList(url, 'host'),
-                session: qStr(url, 'session'),
-                roles: qList(url, 'role'),
-                skill: qStr(url, 'skill'),
-                signalsOnly: qBool(url, 'signalsOnly'),
-                since: qStr(url, 'since'),
-                allProjects: qBool(url, 'allProjects'),
-                includeTools: qBool(url, 'includeTools'),
-                limit: qInt(url, 'limit'),
-                page: qInt(url, 'page'),
-            }, ws)],
-        ['/api/v1/sessions/host/show', (url, ws) => services.sessions.showHostSession({
-                session: qStr(url, 'session') ?? '',
-                host: qStr(url, 'host'),
-                anchor: qStr(url, 'anchor'),
-                context: qInt(url, 'context'),
-                includeTools: qBool(url, 'includeTools'),
-                allProjects: qBool(url, 'allProjects'),
-                page: qInt(url, 'page'),
-                limit: qInt(url, 'limit'),
-            }, ws)],
-        ['/api/v1/code/overview', (url, ws) => services.triage.getCodeOverview({
-                hubLimit: qInt(url, 'hubLimit'),
-                fileLimit: qInt(url, 'fileLimit'),
-                edgeLimit: qInt(url, 'edgeLimit'),
-            }, ws)],
-        ['/api/v1/code/search', (url, ws) => services.triage.searchCode(qStr(url, 'q') ?? '', qInt(url, 'limit') ?? 30, qList(url, 'path'), ws)],
-        ['/api/v1/code/symbol', (url, ws) => services.triage.getCodeSymbol(qStr(url, 'id') ?? '', ws)],
-        ['/api/v1/code/neighbors', (url, ws) => services.triage.getCodeNeighbors(qStr(url, 'id') ?? '', qStr(url, 'direction') ?? 'callers', qInt(url, 'depth') ?? 1, ws)],
-        ['/api/v1/doctor', (_url, ws) => services.triage.doctor(ws)],
-    ]);
-    const postRoutes = new Map([
-        ['/api/v1/workspaces/select', body => ({ current: services.manager.selectWorkspace(asString(body.root) ?? '') })],
-        ['/api/v1/reminders/ack', (body, _url, ws) => services.triage.ackReminder(asString(body.id), ws)],
-        ['/api/v1/hook-jobs/retry', (body, _url, ws) => services.triage.retryHookJobs(asString(body.id), ws)],
-        ['/api/v1/candidates/publish', (body, _url, ws) => services.triage.publishCandidate({
-                closeoutId: asString(body.closeoutId) ?? '',
-                candidateId: asString(body.candidateId) ?? '',
-                title: asString(body.title) ?? '',
-                entry: asString(body.entry),
-                scope: body.scope === 'global' ? 'global' : 'project',
-            }, ws)],
-        ['/api/v1/candidates/route', (body, _url, ws) => services.triage.routeCandidate({
-                closeoutId: asString(body.closeoutId) ?? '',
-                candidateId: asString(body.candidateId) ?? '',
-                route: (asString(body.route) ?? 'wiki'),
-                status: (asString(body.status) ?? 'routed'),
-                skillId: asString(body.skillId),
-                designTaskId: asString(body.designTaskId),
-                designReceiptId: asString(body.designReceiptId),
-                scope: body.scope === 'global' ? 'global' : 'project',
-            }, ws)],
-        ['/api/v1/kb/episodic', (body, _url, ws) => {
-                const { scope: rawScope, ...rest } = body;
-                return services.kb.addEpisodic({
-                    ...rest,
-                    layerScope: rawScope === 'global' ? 'global' : 'project',
-                }, ws);
-            }],
-        ['/api/v1/kb/episodic/update', (body, _url, ws) => services.kb.updateEpisodic(asString(body.id) ?? '', body, ws)],
-        ['/api/v1/kb/episodic/delete', (body, _url, ws) => services.kb.deleteEpisodic(asString(body.id) ?? '', body.layerScope === 'global' ? 'global' : body.layerScope === 'project' ? 'project' : undefined, ws)],
-        ['/api/v1/kb/feedback', (body, _url, ws) => services.kb.recordFeedback(asString(body.id) ?? '', (asString(body.outcome) ?? 'helpful'), normalizeKnowledgeScope(body.scope), ws)],
-        ['/api/v1/kb/consolidate', (body, _url, ws) => {
-                const rawScope = body.scope;
-                if (rawScope !== undefined && rawScope !== null && rawScope !== '' && rawScope !== 'project' && rawScope !== 'global') {
-                    throw new InputError('scope must be project or global');
-                }
-                if (body.mode !== undefined && (typeof body.mode !== 'string' || !body.mode.trim())) {
-                    throw new InputError('Invalid consolidate mode (expected auto, extractive or llm)');
-                }
-                if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
-                    throw new InputError('dryRun must be a boolean');
-                }
-                if (body.forceFold !== undefined && typeof body.forceFold !== 'boolean') {
-                    throw new InputError('forceFold must be a boolean');
-                }
-                if (body.minClusterSize !== undefined && typeof body.minClusterSize !== 'number') {
-                    throw new InputError('minClusterSize must be an integer between 2 and 50');
-                }
-                if (body.maxFuzzyParents !== undefined && typeof body.maxFuzzyParents !== 'number') {
-                    throw new InputError('maxFuzzyParents must be an integer between 1 and 10');
-                }
-                return services.kb.consolidate({
-                    scope: rawScope === 'global' ? 'global' : 'project',
-                    mode: typeof body.mode === 'string' ? body.mode.trim() : undefined,
-                    dryRun: body.dryRun === true,
-                    minClusterSize: body.minClusterSize,
-                    maxFuzzyParents: body.maxFuzzyParents,
-                    forceFold: body.forceFold === true,
-                }, ws);
-            }],
-        ['/api/v1/wiki/propose', (body, _url, ws) => services.kb.proposeChange(body, ws)],
-        ['/api/v1/wiki/apply', (body, _url, ws) => services.kb.applyChange(asString(body.id) ?? '', {
-                scope: body.scope === 'global' ? 'global' : 'project',
-                ...(Object.hasOwn(body, 'expectedBaselineSha256')
-                    ? { expectedBaselineSha256: body.expectedBaselineSha256 === null ? null : asString(body.expectedBaselineSha256) }
-                    : {}),
-            }, ws)],
-        ['/api/v1/conflicts/resolve', (body, _url, ws) => services.kb.resolveConflict({
-                conflictId: asString(body.conflictId) ?? '',
-                status: (asString(body.status) ?? 'dismissed'),
-                rationale: asString(body.rationale),
-                changeId: asString(body.changeId),
-            }, ws)],
-        ['/api/v1/export', (body, _url, ws) => services.kb.exportKnowledge({
-                target: asString(body.target),
-                scope: normalizeKnowledgeScope(body.scope),
-                kind: asString(body.kind),
-                categories: asStringArray(body.categories),
-                since: asString(body.since),
-                includeDeprecated: body.includeDeprecated === true,
-                dryRun: body.dryRun === true,
-                targetProfile: asString(body.targetProfile),
-                out: asString(body.out),
-            }, ws)],
-        ['/api/v1/sessions/workflow/decide', (body, _url, ws) => services.sessions.decideWorkflowStep(asString(body.sessionId) ?? '', {
-                decisionId: asString(body.decisionId) ?? '',
-                verdict: (asString(body.verdict) ?? 'proceed'),
-                summary: asString(body.summary) ?? '',
-                actor: asString(body.actor),
-                revision: typeof body.revision === 'number' ? body.revision : undefined,
-                evidence: asStringArray(body.evidence),
-                targetStepId: asString(body.targetStepId),
-                confidence: typeof body.confidence === 'number' ? body.confidence : undefined,
-            }, ws)],
-        ['/api/v1/sessions/workflow/transition', (body, _url, ws) => services.sessions.transitionWorkflowRun(asString(body.sessionId) ?? '', asString(body.runId) ?? '', {
-                status: (asString(body.status) ?? 'cancelled'),
-                reason: asString(body.reason) ?? '',
-                actor: asString(body.actor),
-                revision: typeof body.revision === 'number' ? body.revision : undefined,
-                runRevision: typeof body.runRevision === 'number' ? body.runRevision : undefined,
-                evidence: asStringArray(body.evidence),
-            }, ws)],
-        ['/api/v1/sessions/workflow/complete', (body, _url, ws) => services.sessions.completeWorkflowSession(asString(body.sessionId) ?? '', {
-                actor: asString(body.actor),
-                revision: typeof body.revision === 'number' ? body.revision : undefined,
-                evidence: asStringArray(body.evidence),
-                project: asString(body.project),
-            }, ws)],
-        ['/api/v1/sessions/managed', (body, _url, ws) => services.sessions.createManagedAgent({
-                provider: asString(body.provider) ?? '',
-                mode: asString(body.mode) ?? 'analysis',
-                model: asString(body.model),
-                worktree: typeof body.worktree === 'boolean' || (body.worktree && typeof body.worktree === 'object')
-                    ? body.worktree
-                    : undefined,
-                cwd: asString(body.cwd),
-            }, ws)],
-        ['/api/v1/sessions/managed/turn', (body, _url, ws) => services.sessions.sendManagedAgentTurn(asString(body.sessionId) ?? '', {
-                prompt: asString(body.prompt) ?? '',
-                timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
-            }, ws)],
-        ['/api/v1/sessions/managed/interrupt', (body, _url, ws) => services.sessions.interruptManagedAgent(asString(body.sessionId) ?? '', asString(body.reason), ws)],
-        ['/api/v1/sessions/managed/close', (body, _url, ws) => services.sessions.closeManagedAgent(asString(body.sessionId) ?? '', {
-                removeWorktree: body.removeWorktree === true,
-                forceWorktree: body.forceWorktree === true,
-                deleteBranch: body.deleteBranch !== false,
-            }, ws)],
-        ['/api/v1/sessions/host/sync', (body, _url, ws) => services.sessions.syncHost(asString(body.host) ?? 'all', asString(body.session), ws)],
-        ['/api/v1/sessions/host/harvest', (body, _url, ws) => services.sessions.harvestHostSession(asString(body.sessionId) ?? '', asString(body.host), ws)],
-        ['/api/v1/code/rebuild', (body, _url, ws) => services.triage.rebuildCodeGraph(body.mode === 'build' ? 'build' : 'sync', ws)],
-        ['/api/v1/hooks/configure', (body, _url, ws) => services.triage.configureHooks({
-                host: asString(body.host) ?? 'off',
-                scope: body.scope === 'user' ? 'user' : 'project',
-            }, ws)],
-    ]);
+    const unsubscribeStudio = services.studio.onEvent((eventName, data) => {
+        broadcastEvent(eventName, data);
+    });
     const server = createServer(async (req, res) => {
         try {
             if (!isLoopbackHostHeader(req.headers.host)) {
@@ -496,25 +213,20 @@ export function createPanelServer(root, options = {}) {
                 });
                 return;
             }
-            const workspace = qStr(url, 'workspace');
-            if (req.method === 'GET') {
-                const handler = getRoutes.get(url.pathname);
-                if (!handler)
-                    return json(res, 404, { error: 'Not found' });
-                const result = await handler(url, workspace);
-                return json(res, 200, result);
+            if (req.method !== 'GET' && req.method !== 'POST') {
+                return json(res, 405, { error: 'Method not allowed' });
             }
-            if (req.method === 'POST') {
-                const handler = postRoutes.get(url.pathname);
-                if (!handler)
-                    return json(res, 404, { error: 'Not found' });
-                const body = await readJsonBody(req);
-                const bodyWorkspace = asString(body.workspace) ?? workspace;
-                const result = await handler(body, url, bodyWorkspace);
+            const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
+            const result = await dispatcher.dispatch({
+                method: req.method,
+                path: url.pathname,
+                query: url,
+                body,
+            });
+            if (result.status === 200 && result.mutated) {
                 broadcastEvent('mutation', { path: url.pathname, workspace: services.manager.getRoot() });
-                return json(res, 200, result);
             }
-            return json(res, 405, { error: 'Method not allowed' });
+            return json(res, result.status, result.data);
         }
         catch (error) {
             if (error instanceof InputError) {
@@ -554,6 +266,7 @@ export function createPanelServer(root, options = {}) {
         }),
         close: async () => {
             unsubscribeAgent();
+            unsubscribeStudio();
             for (const [client, timer] of sseClients.entries()) {
                 clearInterval(timer);
                 try {
@@ -564,7 +277,9 @@ export function createPanelServer(root, options = {}) {
                 }
             }
             sseClients.clear();
-            await services.close();
+            if (ownsServices) {
+                await services.close();
+            }
             if (server.listening) {
                 server.closeAllConnections?.();
                 await new Promise(resolveClose => server.close(() => resolveClose()));

@@ -41,6 +41,8 @@ export declare function projectKnowledgeHit(hit: KnowledgeRecord, options?: Comp
     path?: string | undefined;
     entryScope?: string[] | undefined;
     categories?: string[] | undefined;
+    validUntil?: string | undefined;
+    occurredAt?: string | undefined;
     scene?: string | undefined;
     conflictsWith?: string[] | undefined;
     confidence?: "contested" | "low" | undefined;
@@ -84,6 +86,8 @@ export declare function projectKnowledgeHit(hit: KnowledgeRecord, options?: Comp
     path?: string | undefined;
     entryScope?: string[] | undefined;
     categories?: string[] | undefined;
+    validUntil?: string | undefined;
+    occurredAt?: string | undefined;
     scene?: string | undefined;
     conflictsWith?: string[] | undefined;
     confidence?: "contested" | "low" | undefined;
@@ -144,6 +148,7 @@ export declare function projectCodeGraphItem(item: RawCodeGraphItem, allIds: rea
         name: string;
     };
     idx?: number | undefined;
+    edge?: {} | null | undefined;
 };
 export interface UnifiedContextJsonOptions {
     searchId?: string;
@@ -172,9 +177,40 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
     episodic: Array<KnowledgeRecord & {
         score: number;
     }>;
+    observations?: import("./search.js").UnifiedObservationHit[];
     code: UnifiedCodeHit[];
+    context_budget?: import("./search.js").UnifiedContextBudgetSummary;
     search_id?: string | undefined;
 } | {
+    context_budget?: import("./search.js").UnifiedContextBudgetSummary | undefined;
+    code: ({
+        content: string;
+        title: string;
+        loc: string;
+        kind?: "code" | undefined;
+        id: string;
+        idx?: number | undefined;
+    } | {
+        snippet: string;
+        truncated: true;
+        title: string;
+        loc: string;
+        kind?: "code" | undefined;
+        id: string;
+        idx?: number | undefined;
+    })[];
+    observations?: {
+        summary: string;
+        entities?: string[] | undefined;
+        scope: "project" | "global";
+        source_memory_ids: string[];
+        has_conflicts?: boolean | undefined;
+        id: string;
+        topic: string;
+        title: string;
+        proof_count: number;
+        confidence: "contested" | "high" | "medium" | "low";
+    }[] | undefined;
     references: ({
         content: string;
         expandedMembers?: ({
@@ -199,6 +235,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -242,6 +280,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -285,6 +325,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -328,6 +370,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -344,22 +388,6 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         tier?: "fuzzy" | "warm" | "deep" | undefined;
         type?: string | undefined;
         kind?: import("./kb.js").KnowledgeKind | undefined;
-        id: string;
-        idx?: number | undefined;
-    })[];
-    code: ({
-        content: string;
-        title: string;
-        loc: string;
-        kind?: "code" | undefined;
-        id: string;
-        idx?: number | undefined;
-    } | {
-        snippet: string;
-        truncated: true;
-        title: string;
-        loc: string;
-        kind?: "code" | undefined;
         id: string;
         idx?: number | undefined;
     })[];
@@ -396,6 +424,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -439,6 +469,8 @@ export declare function formatUnifiedContextJson(result: UnifiedContextResults, 
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -495,6 +527,8 @@ export declare function formatUnifiedMergedJson(result: UnifiedMergedResults, op
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;
@@ -538,6 +572,8 @@ export declare function formatUnifiedMergedJson(result: UnifiedMergedResults, op
         path?: string | undefined;
         entryScope?: string[] | undefined;
         categories?: string[] | undefined;
+        validUntil?: string | undefined;
+        occurredAt?: string | undefined;
         scene?: string | undefined;
         conflictsWith?: string[] | undefined;
         confidence?: "contested" | "low" | undefined;

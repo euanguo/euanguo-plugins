@@ -7,7 +7,7 @@ import { evolveDir, InputError, NotFoundError, openDb, requireText, transaction 
 import { upsertConflict } from './knowledge-telemetry.js';
 import { memoryModelSettings } from './memory-config.js';
 import { extractMemoryInputs, validateConversationMessages } from './memory.js';
-import { chatWithFormatRetry, extractJsonArray } from './upstream/llm.js';
+import { chatWithFormatRetry, extractJsonArrayDetailed } from './upstream/llm.js';
 import { readWikiPages } from './wiki.js';
 import { findHeuristicConflicts } from './knowledge-conflict.js';
 import { parseFrontmatter, readSources } from './upstream/frontmatter.js';
@@ -45,6 +45,31 @@ export function formatHarvestProgress(event) {
 }
 const terminalStatuses = new Set(['succeeded', 'failed', 'cancelled']);
 const maintenanceSkills = new Set(['ew-knowledge', 'workflow-closeout', 'workflow-evolve']);
+export const CANDIDATE_ROUTES = ['wiki', 'skill-addition', 'skill-design', 'deterministic-check', 'dismissed'];
+export const CANDIDATE_ROUTE_STATUSES = ['routed', 'applied', 'rolled_back', 'dismissed'];
+const CANDIDATE_ROUTE_SET = new Set(CANDIDATE_ROUTES);
+const CANDIDATE_ROUTE_STATUS_SET = new Set(CANDIDATE_ROUTE_STATUSES);
+const CANDIDATE_HASH_RE = /^[a-f0-9]{64}$/;
+export function parseCandidateRoute(value) {
+    if (typeof value !== 'string' || !CANDIDATE_ROUTE_SET.has(value)) {
+        throw new InputError(`Invalid candidate route (expected ${CANDIDATE_ROUTES.join(', ')})`);
+    }
+    return value;
+}
+export function parseCandidateRouteStatus(value) {
+    if (typeof value !== 'string' || !CANDIDATE_ROUTE_STATUS_SET.has(value)) {
+        throw new InputError(`Invalid candidate route status (expected ${CANDIDATE_ROUTE_STATUSES.join(', ')})`);
+    }
+    return value;
+}
+function normalizeOptionalReason(value) {
+    if (value === undefined || value === null)
+        return undefined;
+    if (typeof value !== 'string')
+        throw new InputError('Candidate reason must be a string');
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+}
 const DEFAULT_COMPARE_BATCH_SIZE = 6;
 const DEFAULT_COMPARE_MAX_CHARS = 12_000;
 const DEFAULT_COMPARE_CONCURRENCY = 2;
@@ -69,10 +94,14 @@ async function compareSingleWithMatches(content, matches, model) {
             })) }),
         label: promptSpec.label,
     }, raw => {
-        const array = extractJsonArray(raw, ['relations', 'items', 'results', 'data']);
-        if (!array)
+        const extracted = extractJsonArrayDetailed(raw, ['relations', 'items', 'results', 'data']);
+        if (!extracted.items) {
+            if (extracted.errorKind === 'syntax') {
+                throw new InputError(`Wiki comparison response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON array`);
+            }
             throw new InputError('Wiki comparison did not return a JSON array');
-        return array;
+        }
+        return extracted.items;
     }, 'Return ONLY a JSON array of {"id":"supplied entry ID","relation":"conflict|overlap"} or [].');
     const known = new Map(matches.map(entry => [entry.id, entry]));
     for (const value of parsed) {
@@ -169,9 +198,14 @@ async function compareBatchWithFallback(batch, model) {
             }),
             label: promptSpec.label,
         }, raw => {
-            const array = extractJsonArray(raw, ['relations', 'items', 'results', 'data']);
-            if (!array)
+            const extracted = extractJsonArrayDetailed(raw, ['relations', 'items', 'results', 'data']);
+            if (!extracted.items) {
+                if (extracted.errorKind === 'syntax') {
+                    throw new InputError(`Batch wiki comparison response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON array`);
+                }
                 throw new InputError('Batch wiki comparison did not return a JSON array');
+            }
+            const array = extracted.items;
             for (const value of array) {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) {
                     throw new InputError('Batch wiki comparison item must be a JSON object');
@@ -516,6 +550,9 @@ function addCloseoutColumn(db, column) {
             throw error;
     }
 }
+function candidateRouteColumns(db) {
+    return new Set(db.prepare('PRAGMA table_info(candidate_routes)').all().map(col => col.name));
+}
 function ensureCandidateRoutesTable(db) {
     db.exec(`CREATE TABLE IF NOT EXISTS candidate_routes (
     closeout_id TEXT NOT NULL,
@@ -525,41 +562,208 @@ function ensureCandidateRoutesTable(db) {
     skill_id TEXT,
     design_task_id TEXT,
     design_receipt_id TEXT,
+    reason TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (closeout_id, candidate_id)
   )`);
+    if (!candidateRouteColumns(db).has('reason')) {
+        db.exec('ALTER TABLE candidate_routes ADD COLUMN reason TEXT');
+    }
 }
 export function recordCandidateRoute(wiki, input) {
+    const route = parseCandidateRoute(input.route);
+    const status = parseCandidateRouteStatus(input.status);
+    if (route === 'dismissed' && status !== 'dismissed') {
+        throw new InputError('Candidate route "dismissed" requires status "dismissed"');
+    }
+    const cleanReason = normalizeOptionalReason(input.reason);
     const path = ledgerPath(wiki);
     mkdirSync(dirname(path), { recursive: true });
     const db = openDb(path);
     try {
-        ensureCandidateRoutesTable(db);
         const updatedAt = new Date().toISOString();
-        db.prepare(`
-      INSERT INTO candidate_routes (
-        closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
-        route = excluded.route,
-        status = excluded.status,
-        skill_id = COALESCE(excluded.skill_id, candidate_routes.skill_id),
-        design_task_id = COALESCE(excluded.design_task_id, candidate_routes.design_task_id),
-        design_receipt_id = COALESCE(excluded.design_receipt_id, candidate_routes.design_receipt_id),
-        updated_at = excluded.updated_at
-    `).run(input.closeoutId, input.candidateId, input.route, input.status, input.skillId ?? null, input.designTaskId ?? null, input.designReceiptId ?? null, updatedAt);
+        transaction(db, () => {
+            ensureCandidateRoutesTable(db);
+            if (status === 'dismissed') {
+                const existing = db.prepare('SELECT status FROM candidate_routes WHERE closeout_id = ? AND candidate_id = ?')
+                    .get(input.closeoutId, input.candidateId);
+                if (existing && existing.status !== 'rolled_back' && existing.status !== 'dismissed') {
+                    throw new InputError(`Cannot dismiss candidate with status "${existing.status}"`);
+                }
+            }
+            db.prepare(`
+        INSERT INTO candidate_routes (
+          closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
+          route = excluded.route,
+          status = excluded.status,
+          skill_id = COALESCE(excluded.skill_id, candidate_routes.skill_id),
+          design_task_id = COALESCE(excluded.design_task_id, candidate_routes.design_task_id),
+          design_receipt_id = COALESCE(excluded.design_receipt_id, candidate_routes.design_receipt_id),
+          reason = CASE WHEN excluded.status = 'dismissed' THEN COALESCE(excluded.reason, candidate_routes.reason) ELSE excluded.reason END,
+          updated_at = excluded.updated_at
+      `).run(input.closeoutId, input.candidateId, route, status, input.skillId ?? null, input.designTaskId ?? null, input.designReceiptId ?? null, cleanReason ?? null, updatedAt);
+        });
         return {
-            route: input.route,
-            status: input.status,
+            route,
+            status,
             ...(input.skillId ? { skill_id: input.skillId } : {}),
             ...(input.designTaskId ? { design_task_id: input.designTaskId } : {}),
             ...(input.designReceiptId ? { design_receipt_id: input.designReceiptId } : {}),
+            ...(cleanReason ? { reason: cleanReason } : {}),
             updated_at: updatedAt,
         };
     }
     finally {
         db.close();
     }
+}
+function validateBatchCandidateTargets(input) {
+    const closeoutId = requireText(input.closeoutId, 'closeout ID');
+    if (!CANDIDATE_HASH_RE.test(closeoutId)) {
+        throw new InputError('Expected exact closeout ID');
+    }
+    const all = Boolean(input.all);
+    const rawIds = input.candidateIds ?? [];
+    if (!Array.isArray(rawIds)) {
+        throw new InputError('candidateIds must be an array of candidate IDs');
+    }
+    if (all && rawIds.length > 0) {
+        throw new InputError('Cannot specify candidate IDs together with all');
+    }
+    if (!all && rawIds.length === 0) {
+        throw new InputError('Specify at least one candidate ID or pass all');
+    }
+    const seen = new Set();
+    const candidateIds = [];
+    for (const raw of rawIds) {
+        const id = requireText(raw, 'candidate ID');
+        if (!CANDIDATE_HASH_RE.test(id)) {
+            throw new InputError(`Expected exact candidate ID: ${id}`);
+        }
+        if (!seen.has(id)) {
+            seen.add(id);
+            candidateIds.push(id);
+        }
+    }
+    return { closeoutId, candidateIds, all };
+}
+function withCloseoutCandidatesDb(wiki, input, run) {
+    const { closeoutId, candidateIds, all } = validateBatchCandidateTargets(input);
+    const path = ledgerPath(wiki);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+        throw new NotFoundError('Closeout not found');
+    }
+    const db = openDb(path);
+    try {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'closeouts' AND type = 'table'").get()) {
+            throw new NotFoundError('Closeout not found');
+        }
+        const row = db.prepare('SELECT candidates FROM closeouts WHERE id = ?').get(closeoutId);
+        if (!row)
+            throw new NotFoundError('Closeout not found');
+        const candidates = JSON.parse(String(row.candidates));
+        const knownIds = new Set(candidates.map(item => item.id));
+        for (const id of candidateIds) {
+            if (!knownIds.has(id))
+                throw new InputError(`Candidate does not belong to the selected closeout: ${id}`);
+        }
+        return run({ db, closeoutId, candidates, candidateIds, all });
+    }
+    finally {
+        db.close();
+    }
+}
+export function dismissCandidates(wiki, input) {
+    const reason = normalizeOptionalReason(input.reason);
+    return withCloseoutCandidatesDb(wiki, input, ({ db, closeoutId, candidates, candidateIds, all }) => {
+        const updatedAt = new Date().toISOString();
+        const dismissedIds = transaction(db, () => {
+            ensureCandidateRoutesTable(db);
+            const existing = db.prepare('SELECT candidate_id, status FROM candidate_routes WHERE closeout_id = ?')
+                .all(closeoutId);
+            const statusById = new Map(existing.map(item => [item.candidate_id, item.status]));
+            const sourceIds = all ? candidates.map(item => item.id) : candidateIds;
+            const targets = sourceIds.filter(id => {
+                const st = statusById.get(id);
+                return !st || st === 'rolled_back';
+            });
+            const stmt = db.prepare(`
+        INSERT INTO candidate_routes (
+          closeout_id, candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at
+        ) VALUES (?, ?, 'dismissed', 'dismissed', NULL, NULL, NULL, ?, ?)
+        ON CONFLICT(closeout_id, candidate_id) DO UPDATE SET
+          route = 'dismissed',
+          status = 'dismissed',
+          reason = excluded.reason,
+          updated_at = excluded.updated_at
+      `);
+            for (const id of targets) {
+                stmt.run(closeoutId, id, reason ?? null, updatedAt);
+            }
+            return targets;
+        });
+        return {
+            closeout_id: closeoutId,
+            dismissed: dismissedIds.length,
+            candidate_ids: dismissedIds,
+            route: 'dismissed',
+            status: 'dismissed',
+            ...(reason ? { reason } : {}),
+            updated_at: updatedAt,
+        };
+    });
+}
+export function restoreCandidates(wiki, input) {
+    return withCloseoutCandidatesDb(wiki, input, ({ db, closeoutId, candidates, candidateIds, all }) => {
+        const restoredIds = transaction(db, () => {
+            const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
+            if (!hasRoutes)
+                return [];
+            const dismissedRows = db.prepare("SELECT candidate_id FROM candidate_routes WHERE closeout_id = ? AND status = 'dismissed'")
+                .all(closeoutId);
+            const dismissedSet = new Set(dismissedRows.map(item => item.candidate_id));
+            const targets = all
+                ? candidates.map(item => item.id).filter(id => dismissedSet.has(id))
+                : candidateIds.filter(id => dismissedSet.has(id));
+            const del = db.prepare("DELETE FROM candidate_routes WHERE closeout_id = ? AND candidate_id = ? AND status = 'dismissed'");
+            for (const id of targets) {
+                del.run(closeoutId, id);
+            }
+            return targets;
+        });
+        return {
+            closeout_id: closeoutId,
+            restored: restoredIds.length,
+            candidate_ids: restoredIds,
+        };
+    });
+}
+export function dismissCloseoutCandidate(wiki, input) {
+    const result = dismissCandidates(wiki, {
+        closeoutId: input.closeoutId,
+        candidateIds: [input.candidateId],
+        reason: input.reason,
+    });
+    return {
+        dismissed: result.dismissed,
+        ...(result.dismissed === 1 ? {
+            route_state: {
+                route: result.route,
+                status: result.status,
+                ...(result.reason ? { reason: result.reason } : {}),
+                updated_at: result.updated_at,
+            },
+        } : {}),
+    };
+}
+export function restoreCloseoutCandidate(wiki, input) {
+    const result = restoreCandidates(wiki, {
+        closeoutId: input.closeoutId,
+        candidateIds: [input.candidateId],
+    });
+    return { restored: result.restored };
 }
 export function readHarvest(wiki, project, receipt) {
     const id = closeoutId(requireText(project, 'source project ID'), requireText(receipt, 'completion receipt ID'));
@@ -579,7 +783,11 @@ export function readHarvest(wiki, project, receipt) {
         const candidates = JSON.parse(String(row.candidates));
         const hasRoutes = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'candidate_routes' AND type = 'table'").get());
         if (hasRoutes) {
-            const routes = db.prepare('SELECT candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at FROM candidate_routes WHERE closeout_id = ?')
+            const hasReasonCol = candidateRouteColumns(db).has('reason');
+            const selectCols = hasReasonCol
+                ? 'candidate_id, route, status, skill_id, design_task_id, design_receipt_id, reason, updated_at'
+                : 'candidate_id, route, status, skill_id, design_task_id, design_receipt_id, updated_at';
+            const routes = db.prepare(`SELECT ${selectCols} FROM candidate_routes WHERE closeout_id = ?`)
                 .all(id);
             const routeMap = new Map(routes.map(item => [item.candidate_id, item]));
             for (const candidate of candidates) {
@@ -591,6 +799,7 @@ export function readHarvest(wiki, project, receipt) {
                         ...(state.skill_id ? { skill_id: state.skill_id } : {}),
                         ...(state.design_task_id ? { design_task_id: state.design_task_id } : {}),
                         ...(state.design_receipt_id ? { design_receipt_id: state.design_receipt_id } : {}),
+                        ...(state.reason ? { reason: state.reason } : {}),
                         updated_at: state.updated_at,
                     };
                 }
@@ -853,5 +1062,6 @@ export function publishReference(wiki, closeoutId, candidateId, title, entry) {
         operation: 'create', entry: id, title, mode: 'reference', body: candidate.content,
     }, [], { closeout: closeoutId, id: candidate.id, sources: candidate.sources, related: [] });
     const applied = applyWikiChange(wiki, proposal.id);
+    recordCandidateRoute(wiki, { closeoutId, candidateId, route: 'wiki', status: 'applied' });
     return { id, replayed: applied.replayed };
 }

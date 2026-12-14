@@ -4,18 +4,62 @@ import { findCorpusConflicts, textSimilarity } from './knowledge-conflict.js';
 import { computeDecayFactor, DEFAULT_TIER_CONFIG, evaluateAtomicTierAction, } from './knowledge-decay.js';
 import { listConflicts, recordLineageEdge, upsertConflict, } from './knowledge-telemetry.js';
 import { exactMemoryValues } from './memory-evidence.js';
-import { chatWithFormatRetry } from './upstream/llm.js';
+import { chatWithFormatRetry, extractJsonObjectDetailed } from './upstream/llm.js';
 import { slugify } from './upstream/slug.js';
 import { STOP_WORDS, tokenizeWiki } from './wiki-tokens.js';
 const CODE_PATH_RE = /(?:^|[\s`"'(])((?:src|test|skills|docs|scripts|agents|rules|apps|packages)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)/g;
+const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+const CJK_BOUNDARY_RE = /([\u4e00-\u9fff\u3400-\u4dbf]+)/;
+const TOKEN_SPLIT_RE = /[\s,.;:!?=()[\]{}"'`/\\|，。、；：“”‘’！？（）【】《》—…·「」『』]+/;
+const zhWordSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+    : undefined;
 const EXTRA_STOP_WORDS = new Set([
     '用户', '系统', '项目', '问题', '方式', '使用', '需要', '进行', '通过', '当前', '已经', '可以', '应该', '因为', '所以',
     '如果', '时候', '处理', '相关', '以及', '或者', '但是', '然后', '并且', '支持', '避免', '确保', '实现', '方案', '功能',
+    '必须', '禁止', '严禁', '不能', '不要', '不得', '统一', '设置', '启用', '导致', '防止', '建议', '直接', '自动', '默认',
+    '所有', '全部', '每次', '同时', '超过', '低于', '以内', '以上', '之后', '之前', '期间', '场景', '情况', '机制', '流程',
+    '操作', '环境', '配置', '时间', '报错', '失败', '成功', '异常', '正常', '最终', '明显', '持续', '稳定', '强制', '立即',
     'memory', 'episodic', 'project', 'system', 'issue', 'error', 'check', 'using', 'should', 'would', 'could', 'when',
     'always', 'never', 'must', 'before', 'after', 'during', 'under', 'over', 'until', 'with', 'from', 'into', 'that',
-    'this', 'when', 'where', 'while', 'only', 'use', 'set', 'add', 'keep', 'stay', 'needs', 'prevent', 'prevents',
+    'this', 'where', 'while', 'only', 'use', 'set', 'add', 'keep', 'stay', 'needs', 'prevent', 'prevents',
+    'avoid', 'ensure', 'enable', 'disable', 'update', 'create', 'delete', 'default',
     'causing', 'fails', 'failed', 'immediately', 'freshly', 'requires', 'rejects', 'happens', 'completes',
 ]);
+function segmentMixedTokens(text) {
+    const out = [];
+    for (const chunk of text.split(TOKEN_SPLIT_RE)) {
+        if (!chunk)
+            continue;
+        if (!CJK_RE.test(chunk)) {
+            out.push(chunk);
+            continue;
+        }
+        // 先按中英边界拆开，保留 cache-ttl / SQLITE_BUSY 等 ASCII 复合词，再对纯中文段做词切分。
+        for (const piece of chunk.split(CJK_BOUNDARY_RE)) {
+            if (!piece)
+                continue;
+            if (!CJK_RE.test(piece)) {
+                out.push(piece);
+                continue;
+            }
+            if (zhWordSegmenter) {
+                for (const seg of zhWordSegmenter.segment(piece)) {
+                    if (!seg.isWordLike)
+                        continue;
+                    const word = seg.segment.trim();
+                    if (word)
+                        out.push(word);
+                }
+            }
+            else {
+                for (const part of tokenizeWiki(piece))
+                    out.push(part);
+            }
+        }
+    }
+    return out;
+}
 function extractPathModules(text) {
     const paths = new Set();
     const modules = new Set();
@@ -41,16 +85,18 @@ function isMeaningfulTerm(token) {
         return false;
     if (/^\d+$/.test(token))
         return false;
-    if (/^[\u4e00-\u9fff\u3400-\u4dbf]+$/.test(token))
-        return [...token].length >= 2;
-    return token.length >= 2;
+    if (/^[\u4e00-\u9fff\u3400-\u4dbf]+$/.test(token)) {
+        const len = [...token].length;
+        return len >= 2 && len <= 12;
+    }
+    return token.length >= 2 && token.length <= 40;
 }
 function extractAnchorTerms(content, pathModules) {
     const anchors = new Set();
-    // 1) 提取句首靠前的高信息量实词（主语位置通常承载主题）
-    const rawTokens = content.split(/[\s,.;:!?()[\]{}"'`/\\|]+/).filter(Boolean);
+    // 1) 提取句首靠前的高信息量实词（主语位置通常承载主题，支持中英混合分词）
+    const rawTokens = segmentMixedTokens(content);
     let meaningfulSeen = 0;
-    for (let i = 0; i < rawTokens.length && i < 12; i++) {
+    for (let i = 0; i < rawTokens.length && i < 16; i++) {
         const raw = rawTokens[i];
         const lower = raw.toLowerCase();
         if (!isMeaningfulTerm(lower))
@@ -63,12 +109,12 @@ function extractAnchorTerms(content, pathModules) {
             anchors.add(lower);
         }
     }
-    // 扫描全文专有名词/技术缩略词
-    for (const raw of rawTokens.slice(12)) {
+    // 扫描全文专有名词/技术缩略词（覆盖 WAL / CamelCase / SQLite / OAuth / OpenAI / IPv6）
+    for (const raw of rawTokens.slice(16)) {
         const lower = raw.toLowerCase();
         if (!isMeaningfulTerm(lower))
             continue;
-        if (/^[A-Z][A-Z0-9_-]{1,}$/.test(raw) || /^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$/.test(raw)) {
+        if (/^[A-Z][A-Z0-9_-]{1,}$/.test(raw) || /^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$/.test(raw) || /^[A-Z]{2,}[a-z][A-Za-z0-9]*$/.test(raw)) {
             anchors.add(lower);
         }
     }
@@ -77,7 +123,7 @@ function extractAnchorTerms(content, pathModules) {
     return anchors;
 }
 function extractMemoryFeature(record, vector) {
-    const combined = [record.content, record.topic, ...(record.tags ?? []), record.scene].filter(Boolean).join(' ');
+    const combined = [record.content, record.topic, ...(record.tags ?? [])].filter(Boolean).join(' ');
     const { paths, modules } = extractPathModules(record.content);
     const exacts = new Set((record.exactValues ?? exactMemoryValues(record.content)).map(v => v.trim()).filter(Boolean));
     const anchors = extractAnchorTerms(record.content, modules);
@@ -93,8 +139,13 @@ function extractMemoryFeature(record, vector) {
         pos++;
         termFreq.set(clean, (termFreq.get(clean) ?? 0) + weight);
     };
-    for (const token of tokenizeWiki(combined))
+    for (const token of segmentMixedTokens(combined)) {
         addTerm(token, 1);
+        if (!CJK_RE.test(token) && /[-_]/.test(token)) {
+            for (const sub of token.split(/[-_]+/))
+                addTerm(sub, 1);
+        }
+    }
     for (const anchor of anchors)
         addTerm(anchor, 2);
     for (const mod of modules)
@@ -281,10 +332,10 @@ function normalizeTopicSlug(parts) {
         const trimmed = raw.trim().toLowerCase();
         if (!trimmed)
             continue;
-        const isCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(trimmed);
+        const isCjk = CJK_RE.test(trimmed);
         const token = isCjk
-            ? trimmed.replace(/[^\u4e00-\u9fff\u3400-\u4dbfa-z0-9_-]+/g, '')
-            : slugify(trimmed).replace(/^-+|-+$/g, '');
+            ? [...trimmed.replace(/[^\u4e00-\u9fff\u3400-\u4dbfa-z0-9_-]+/g, '')].slice(0, 10).join('')
+            : slugify(trimmed).replace(/^-+|-+$/g, '').slice(0, 20);
         if (!token || seen.has(token))
             continue;
         seen.add(token);
@@ -292,7 +343,27 @@ function normalizeTopicSlug(parts) {
         if (cleaned.length >= 3)
             break;
     }
-    return cleaned.join('-') || 'general';
+    const slug = cleaned.join('-');
+    return (slug.length > 48 ? slug.slice(0, 48).replace(/-+$/, '') : slug) || 'general';
+}
+/** 统一加载已有活跃集群与非通用主题词典（cluster 优先），供 kb.add / consolidate / observations 共用。 */
+export function loadKnownTaxonomy(memory) {
+    const known = new Map();
+    for (const cluster of memory.listClusters('active')) {
+        const name = cluster.name.trim();
+        const key = name.toLowerCase();
+        if (!name || key === 'general' || key === 'misc')
+            continue;
+        known.set(key, { name, keywords: [...cluster.keywords] });
+    }
+    for (const item of memory.listTopics()) {
+        const name = item.topic.trim();
+        const key = name.toLowerCase();
+        if (!name || key === 'general' || key === 'misc' || known.has(key))
+            continue;
+        known.set(key, { name, keywords: [...item.keywords] });
+    }
+    return [...known.values()];
 }
 /**
  * 在线轻量动态分类（零 LLM 成本）：优先匹配已有活跃主题簇，否则从正文和代码锚点自底向上提炼主题与标签。
@@ -301,7 +372,6 @@ export function classifyMemoryDynamic(input, existingClusters = []) {
     const feat = extractMemoryFeature({
         id: 'draft',
         content: input.content,
-        scene: input.scene,
         exactValues: input.exactValues,
     });
     const rankedTerms = [...feat.termFreq.entries()]
@@ -322,8 +392,12 @@ export function classifyMemoryDynamic(input, existingClusters = []) {
         const overlap = setOverlap(feat.terms, kwSet);
         if (overlap === 0)
             continue;
-        const score = overlap / Math.min(kwSet.size, Math.max(2, feat.terms.size));
-        if (score > bestScore && (overlap >= 2 || score >= 0.45)) {
+        // 分母至少取 2 防止单关键词主题在单字命中时虚高为 1.0；常规要求 >= 2 个共享词且达比例门槛（>= 0.25）。
+        const denom = Math.max(2, Math.min(kwSet.size, Math.max(2, feat.terms.size)));
+        const score = overlap / denom;
+        const matchedSingleAnchor = overlap === 1 && kwSet.size === 1 && feat.terms.size <= 4 &&
+            [...kwSet].some(kw => feat.anchors.has(kw));
+        if (score > bestScore && ((overlap >= 2 && score >= 0.25) || matchedSingleAnchor)) {
             bestScore = score;
             bestClusterName = cluster.name;
         }
@@ -443,28 +517,6 @@ function buildExtractiveFuzzyContent(topic, tags, members, features) {
     ];
     return { content: lines.join('\n'), exactValues };
 }
-function extractJsonObject(raw) {
-    const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const tryParse = (text) => {
-        try {
-            const parsed = JSON.parse(text);
-            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-                ? parsed
-                : undefined;
-        }
-        catch {
-            return undefined;
-        }
-    };
-    const direct = tryParse(trimmed);
-    if (direct)
-        return direct;
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start >= 0 && end > start)
-        return tryParse(trimmed.slice(start, end + 1));
-    return undefined;
-}
 async function synthesizeWithLlm(llm, members, fallbackTopic, fallbackTags) {
     const promptSpec = buildFuzzyConsolidatePrompt();
     const validIds = new Set(members.map(m => m.id));
@@ -484,9 +536,14 @@ async function synthesizeWithLlm(llm, members, fallbackTopic, fallbackTags) {
         prompt: JSON.stringify(payload),
         label: promptSpec.label,
     }, raw => {
-        const parsed = extractJsonObject(raw);
-        if (!parsed)
+        const extracted = extractJsonObjectDetailed(raw);
+        if (!extracted.object) {
+            if (extracted.errorKind === 'syntax') {
+                throw new Error(`Fuzzy consolidation response has JSON syntax error (${extracted.syntaxError ?? 'invalid JSON'}); expected a JSON object`);
+            }
             throw new Error('Fuzzy consolidation response must be a JSON object');
+        }
+        const parsed = extracted.object;
         const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
         if (!summary)
             throw new Error('Fuzzy consolidation response requires non-empty summary');
@@ -534,7 +591,7 @@ export async function consolidateMemories(memory, options = {}) {
     const activeFuzzies = listAllRecords(memory, { status: 'active', tier: 'fuzzy', recordKind: 'fuzzy' });
     const usageMap = memory.getUsageMap(allActiveAtomics.map(m => m.id));
     const vectors = memory.getVectorsByIds([...allActiveAtomics.map(m => m.id), ...activeFuzzies.map(f => f.id)]);
-    const existingClusters = memory.listClusters('active');
+    const existingClusters = loadKnownTaxonomy(memory);
     // 1. 在线补全缺失动态分类的活跃原子记忆
     let classifiedUpdated = 0;
     for (let i = 0; i < allActiveAtomics.length; i++) {
@@ -629,12 +686,20 @@ export async function consolidateMemories(memory, options = {}) {
             foldCandidates.push(rec);
         }
     }
-    // 4. 增量吸收进现有活跃模糊记忆（支持多归属）
+    // 4. 增量吸收进现有活跃模糊记忆（支持多归属；预计算每个模糊簇画像与成员 Set 避免内层重复构图）
     const candidateById = new Map(allActiveAtomics.map(m => [m.id, m]));
     const fuzzyExistingMemberIds = new Map();
+    const fuzzyExistingMemberSets = new Map();
+    const fuzzyClusterProfiles = new Map();
     for (const fuzzy of activeFuzzies) {
         const members = memory.getFuzzyMembers(fuzzy.id, { state: 'folded', includeRecords: false });
-        fuzzyExistingMemberIds.set(fuzzy.id, members.map(m => m.memberId));
+        const ids = members.map(m => m.memberId);
+        fuzzyExistingMemberIds.set(fuzzy.id, ids);
+        fuzzyExistingMemberSets.set(fuzzy.id, new Set(ids));
+        const fuzzyFeat = fuzzyFeatureMap.get(fuzzy.id);
+        fuzzyClusterProfiles.set(fuzzy.id, ids.length
+            ? buildClusterProfile(ids, featureMap, docFreq, allActiveAtomics.length)
+            : { profile: fuzzyFeat, allTerms: fuzzyFeat.terms });
     }
     const candidateAssignedFuzzies = new Map();
     const absorbAdditions = new Map();
@@ -643,14 +708,12 @@ export async function consolidateMemories(memory, options = {}) {
         const matches = [];
         for (const fuzzy of activeFuzzies) {
             const existingMembers = fuzzyExistingMemberIds.get(fuzzy.id) ?? [];
-            if (existingMembers.includes(cand.id))
+            if (fuzzyExistingMemberSets.get(fuzzy.id)?.has(cand.id))
                 continue;
             if (hasConflictWithGroup(cand.id, existingMembers, conflictPairSet))
                 continue;
             const fuzzyFeat = fuzzyFeatureMap.get(fuzzy.id);
-            const built = existingMembers.length
-                ? buildClusterProfile(existingMembers, featureMap, docFreq, allActiveAtomics.length)
-                : { profile: fuzzyFeat, allTerms: fuzzyFeat.terms };
+            const built = fuzzyClusterProfiles.get(fuzzy.id);
             const sim = Math.max(featureSimilarity(candFeat, fuzzyFeat, docFreq, allActiveAtomics.length), featureSimilarity(candFeat, built.profile, docFreq, allActiveAtomics.length));
             if (sim >= absorbThreshold && setOverlap(candFeat.terms, built.allTerms) >= 2) {
                 matches.push({ fuzzy, score: sim });
@@ -740,11 +803,12 @@ export async function consolidateMemories(memory, options = {}) {
     const scope = options.scope ?? 'project';
     const synthesizeCluster = async (members, preferredTopic) => {
         const derived = deriveClusterTaxonomy(members, featureMap, docFreq, allActiveAtomics.length, preferredTopic);
-        const extractive = buildExtractiveFuzzyContent(derived.topic, derived.tags, members, featureMap);
+        const buildExtractive = () => buildExtractiveFuzzyContent(derived.topic, derived.tags, members, featureMap);
         if (!canUseLlm || !options.llm) {
             if (mode === 'llm') {
                 throw new Error('LLM mode requested for fuzzy consolidation, but no LLM client is configured');
             }
+            const extractive = buildExtractive();
             return {
                 topic: derived.topic,
                 tags: derived.tags,
@@ -791,6 +855,7 @@ export async function consolidateMemories(memory, options = {}) {
         catch (error) {
             if (mode === 'llm')
                 throw error;
+            const extractive = buildExtractive();
             return {
                 topic: derived.topic,
                 tags: derived.tags,

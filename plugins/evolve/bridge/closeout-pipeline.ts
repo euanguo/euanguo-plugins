@@ -6,9 +6,11 @@ import {
   DEFAULT_MAX_CANDIDATES_PER_CLOSEOUT,
   type DedupComparableCandidate,
   isLowRiskAutoSettleEligible,
+  isTaskInstructionOrEphemeralNoise,
   rankAndCapCandidates,
   shouldAllowAutomaticCloseout,
   sliceIncrementalMessages,
+  stripTaskPromptWrappers,
   type ThreadHarvestWatermark,
 } from "../lib/domain/candidate-dedup.ts";
 import { paginatedMemoryList } from "../lib/domain/memory-helpers.ts";
@@ -25,12 +27,17 @@ import type {
   LlmClient,
 } from "../vendor/self-evolving-workflow/dist/index.js";
 import { commitExternalRootChanges } from "./external-root.ts";
-import { upsertRuleOverlay } from "./overlay-manager.ts";
+import { readRuleOverlays, upsertRuleOverlay } from "./overlay-manager.ts";
 import type { UpstreamCoreBundle } from "./upstream-loader.ts";
 
 export interface ExtractedTranscript {
   readonly title: string | null;
   readonly messages: ConversationMessage[];
+}
+
+export interface DedupProjectScope {
+  readonly projectKey: string;
+  readonly evolveRoot: string;
 }
 
 const INTERROGATIVE_SENTENCE_PATTERN =
@@ -49,12 +56,15 @@ export function isLikelyInterrogativeText(text: string): boolean {
 }
 
 export function extractDeclarativeRuleClauses(text: string): string[] {
-  return text
+  const cleaned = stripTaskPromptWrappers(text);
+  if (!cleaned) return [];
+  return cleaned
     .split(/[\r\n。!！；;]+/u)
     .map((part) => part.trim())
     .filter((part) => {
       if (part.length < 10 || part.length > 360) return false;
       if (isLikelyInterrogativeText(part)) return false;
+      if (isTaskInstructionOrEphemeralNoise(part, "constraint")) return false;
       if (STRONG_CONSTRAINT_PATTERN.test(part)) return true;
       return (
         IMPERATIVE_MUST_PATTERN.test(part) &&
@@ -82,14 +92,14 @@ export function deterministicSignalsFromTranscript(
 
   for (const msg of messages) {
     if (msg.role !== "user") continue;
-    const rawText = msg.content.trim();
+    const rawText = stripTaskPromptWrappers(msg.content).trim();
     if (rawText.length < 16 || rawText.length > 800) continue;
 
     // Split voice/multi-sentence dumps so an exploratory question with a trailing
     // "还是说必须..." or "不要只看..." does not pollute Pending Candidates.
     const clauses = extractDeclarativeRuleClauses(rawText);
     for (const clause of clauses) {
-      if (candidates.length >= 3) break;
+      if (candidates.length >= 12) break;
       const key = clause.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -104,6 +114,111 @@ export function deterministicSignalsFromTranscript(
   }
 
   return candidates;
+}
+
+export function sanitizeMessagesForCloseoutHarvest(
+  messages: readonly ConversationMessage[],
+): ConversationMessage[] {
+  const sanitized: ConversationMessage[] = [];
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const cleaned = stripTaskPromptWrappers(msg.content).trim();
+      if (!cleaned) continue;
+      sanitized.push({
+        ...msg,
+        content: cleaned,
+      });
+      continue;
+    }
+    if (msg.content.trim()) {
+      sanitized.push(msg);
+    }
+  }
+  return sanitized;
+}
+
+/**
+ * Collects existing memories, enabled Rule Overlays, and active Wiki pages across
+ * the current project plus any federated member / Personal scopes for deduplication.
+ */
+export function collectKnowledgeComparables(args: {
+  readonly upstream: UpstreamCoreBundle | null;
+  readonly scopes: readonly DedupProjectScope[];
+}): DedupComparableCandidate[] {
+  const comparables: DedupComparableCandidate[] = [];
+  const seenRoots = new Set<string>();
+
+  for (const scope of args.scopes) {
+    if (!scope.evolveRoot || seenRoots.has(scope.evolveRoot)) continue;
+    seenRoots.add(scope.evolveRoot);
+    if (!existsSync(scope.evolveRoot)) continue;
+
+    if (args.upstream) {
+      const memDbPath = args.upstream.memory.defaultMemoryDbPath(scope.evolveRoot);
+      if (existsSync(memDbPath)) {
+        const mem = new args.upstream.memory.MemoryStore(memDbPath, {
+          readOnly: true,
+        });
+        try {
+          for (const r of paginatedMemoryList(mem, {
+            status: "active",
+            tier: "all",
+          })) {
+            comparables.push({
+              id: r.id,
+              threadId: null,
+              kind: r.type,
+              content: r.content,
+              evidence: null,
+            });
+          }
+        } finally {
+          mem.close();
+        }
+      }
+
+      try {
+        const pages = args.upstream.wiki.readWikiPages(scope.evolveRoot, false);
+        for (const page of pages) {
+          const summaryBody = (page.snippet || page.body || "")
+            .replace(/\s+/gu, " ")
+            .trim()
+            .slice(0, 600);
+          const text = page.title
+            ? summaryBody && !summaryBody.startsWith(page.title)
+              ? `${page.title}: ${summaryBody}`
+              : summaryBody || page.title
+            : summaryBody;
+          if (!text) continue;
+          comparables.push({
+            id: `wiki:${page.id}`,
+            threadId: null,
+            kind: page.type === "constraint" ? "constraint" : "wiki",
+            content: text,
+            evidence: null,
+          });
+        }
+      } catch {
+        // Ignore missing/uninitialized wiki directory.
+      }
+    }
+
+    for (const overlay of readRuleOverlays(scope.evolveRoot)) {
+      if (!overlay.enabled) continue;
+      const overlayText = overlay.title
+        ? `${overlay.title}: ${overlay.content}`
+        : overlay.content;
+      comparables.push({
+        id: `overlay:${overlay.id}`,
+        threadId: null,
+        kind: "rule_overlay",
+        content: overlayText,
+        evidence: null,
+      });
+    }
+  }
+
+  return comparables;
 }
 
 export async function readThreadTranscriptViaSdk(
@@ -323,6 +438,12 @@ export async function runCloseoutCapturePipeline(args: {
   readonly worktreeDirtyFiles: readonly string[];
   readonly memberDirToProjectKey?: ReadonlyMap<string, string>;
   readonly dirtyFilesByMember?: ReadonlyMap<string, number>;
+  readonly extraDedupScopes?: readonly DedupProjectScope[];
+  readonly routableTargetRoots?: ReadonlyMap<string, string>;
+  readonly isEphemeralWorkspace?: boolean;
+  readonly isEphemeralPlainWorkspace?: boolean;
+  readonly ignoreEphemeralWorkspaces?: boolean;
+  readonly autoRouteTempWorkspaceCandidates?: boolean;
   readonly threadId: string;
   readonly trigger: CaptureRecordDto["trigger"];
   readonly closeoutMode: CloseoutMode;
@@ -340,6 +461,7 @@ export async function runCloseoutCapturePipeline(args: {
   readonly capture: CaptureRecordDto;
   readonly candidates: CandidateItemDto[];
   readonly autoSettledCount: number;
+  readonly routedTargetProjectKeys?: string[];
 } | null> {
   const transcript = await readThreadTranscriptViaSdk(args.bb, args.threadId);
   const now = Date.now();
@@ -364,6 +486,8 @@ export async function runCloseoutCapturePipeline(args: {
     autoCaptureOnIdle: args.autoCaptureOnIdle ?? false,
     watermark,
     newMessageCount: incrementalMessages.length,
+    ignoreEphemeralWorkspaces: args.ignoreEphemeralWorkspaces,
+    isEphemeralPlainWorkspace: args.isEphemeralPlainWorkspace,
     now,
   });
   if (!gate.allow) {
@@ -371,46 +495,42 @@ export async function runCloseoutCapturePipeline(args: {
   }
 
   const isManual = Boolean(args.forceModel || args.trigger === "manual");
-  const messagesToAnalyze =
+  const rawMessagesToAnalyze =
     incrementalMessages.length >= 2
       ? incrementalMessages
       : isManual && !watermark?.lastHarvestedAt
         ? transcript.messages.slice(-40)
         : incrementalMessages;
+  const messagesToAnalyze = sanitizeMessagesForCloseoutHarvest(rawMessagesToAnalyze);
 
-  // Build semantic dedup corpus from recent pending/resolved candidates + active memories.
-  const dedupCorpus: DedupComparableCandidate[] = args.store
-    .listCandidatesForDedup(args.projectKey, 500)
-    .map((c) => ({
-      id: c.id,
-      threadId: c.threadId,
-      kind: c.kind,
-      content: c.content,
-      evidence: c.evidence,
-    }));
-
-  if (args.upstream && existsSync(args.evolveRoot)) {
-    const memDbPath = args.upstream.memory.defaultMemoryDbPath(args.evolveRoot);
-    if (existsSync(memDbPath)) {
-      const mem = new args.upstream.memory.MemoryStore(memDbPath, { readOnly: true });
-      try {
-        for (const r of paginatedMemoryList(mem, {
-          status: "active",
-          tier: "all",
-        })) {
-          dedupCorpus.push({
-            id: r.id,
-            threadId: null,
-            kind: r.type,
-            content: r.content,
-            evidence: null,
-          });
-        }
-      } finally {
-        mem.close();
-      }
+  // Build federated semantic dedup corpus across current project, member repos, Personal,
+  // active memories, enabled Rule Overlays, and active Wiki pages.
+  const allScopes: DedupProjectScope[] = [
+    { projectKey: args.projectKey, evolveRoot: args.evolveRoot },
+    ...(args.extraDedupScopes ?? []),
+  ];
+  const dedupProjectKeys = Array.from(
+    new Set(allScopes.map((s) => s.projectKey).filter(Boolean)),
+  );
+  const dedupCorpus: DedupComparableCandidate[] = [];
+  for (const scopeKey of dedupProjectKeys) {
+    const limit = scopeKey === args.projectKey ? 500 : 200;
+    for (const c of args.store.listCandidatesForDedup(scopeKey, limit)) {
+      dedupCorpus.push({
+        id: c.id,
+        threadId: c.threadId,
+        kind: c.kind,
+        content: c.content,
+        evidence: c.evidence,
+      });
     }
   }
+  dedupCorpus.push(
+    ...collectKnowledgeComparables({
+      upstream: args.upstream,
+      scopes: allScopes,
+    }),
+  );
 
   interface StagedProposal extends DedupComparableCandidate {
     readonly id: string;
@@ -423,7 +543,7 @@ export async function runCloseoutCapturePipeline(args: {
   const staged: StagedProposal[] = [];
 
   const detSignals = deterministicSignalsFromTranscript(
-    messagesToAnalyze,
+    rawMessagesToAnalyze,
     args.worktreeDirtyFiles,
   );
   for (const sig of detSignals) {
@@ -483,6 +603,9 @@ export async function runCloseoutCapturePipeline(args: {
 
       for (const upstreamCand of harvest.candidates) {
         const mappedKind = mapUpstreamCandidateKind(upstreamCand.candidate_kind);
+        if (isTaskInstructionOrEphemeralNoise(upstreamCand.content, mappedKind)) {
+          continue;
+        }
         const candTitle =
           upstreamCand.content.split(/[\n。!?]/u)[0]?.slice(0, 72) ||
           "Closeout 候选记忆";
@@ -523,9 +646,13 @@ export async function runCloseoutCapturePipeline(args: {
     }
   }
 
-  // Filter against historical corpus (pending + resolved + active memories), then rank & cap.
+  // Filter against historical federated corpus (pending + resolved + memories + wiki + overlays),
+  // dedup within the same batch, then rank & cap.
   const freshProposals: StagedProposal[] = [];
   for (const proposal of staged) {
+    if (isTaskInstructionOrEphemeralNoise(proposal.content, proposal.kind)) {
+      continue;
+    }
     if (
       args.store.hasMatchingCandidate({
         projectKey: args.projectKey,
@@ -538,6 +665,8 @@ export async function runCloseoutCapturePipeline(args: {
     }
     const dup = checkDuplicateCandidate(proposal, dedupCorpus);
     if (dup.duplicate) continue;
+    const batchDup = checkDuplicateCandidate(proposal, freshProposals);
+    if (batchDup.duplicate) continue;
     freshProposals.push(proposal);
   }
 
@@ -547,28 +676,75 @@ export async function runCloseoutCapturePipeline(args: {
   );
 
   const createdCandidates: CandidateItemDto[] = [];
+  const routedTargetSet = new Set<string>();
   let autoSettledCount = 0;
   const autoSettleEnabled = Boolean(args.autoSettleLowRiskMemories);
+  const autoRouteEnabled = args.autoRouteTempWorkspaceCandidates ?? true;
+  const isEphemeral = Boolean(args.isEphemeralWorkspace);
   let autoMemStore: InstanceType<UpstreamCoreBundle["memory"]["MemoryStore"]> | null =
     null;
 
   try {
     for (const item of capped) {
-      const canAutoSettle =
-        autoSettleEnabled &&
-        args.upstream !== null &&
-        existsSync(args.evolveRoot) &&
-        isLowRiskAutoSettleEligible({
-          kind: item.kind,
-          hasWikiRelation: item.hasWikiRelation,
-        });
-
       const suggestedTargetProjectKey = inferSuggestedTargetProjectKey({
         title: item.title,
         content: item.content,
         memberDirToProjectKey: args.memberDirToProjectKey,
         dirtyFilesByMember: args.dirtyFilesByMember,
       });
+
+      const canRouteDirectly =
+        autoRouteEnabled &&
+        Boolean(suggestedTargetProjectKey) &&
+        suggestedTargetProjectKey !== args.projectKey &&
+        Boolean(
+          suggestedTargetProjectKey &&
+            args.routableTargetRoots?.has(suggestedTargetProjectKey),
+        );
+
+      const effectiveProjectKey =
+        canRouteDirectly && suggestedTargetProjectKey
+          ? suggestedTargetProjectKey
+          : args.projectKey;
+
+      // Never leave low-priority unrouted chatter inside transient `draft-*` workspaces.
+      if (
+        isEphemeral &&
+        !canRouteDirectly &&
+        (item.kind === "decision" || item.kind === "fact" || item.kind === "preference")
+      ) {
+        continue;
+      }
+
+      if (
+        effectiveProjectKey !== args.projectKey &&
+        args.store.hasMatchingCandidate({
+          projectKey: effectiveProjectKey,
+          kind: item.kind,
+          content: item.content,
+          threadId: args.threadId,
+        })
+      ) {
+        continue;
+      }
+
+      const canAutoSettle =
+        autoSettleEnabled &&
+        args.upstream !== null &&
+        effectiveProjectKey === args.projectKey &&
+        existsSync(args.evolveRoot) &&
+        isLowRiskAutoSettleEligible({
+          kind: item.kind,
+          hasWikiRelation: item.hasWikiRelation,
+          content: item.content,
+          isEphemeralWorkspace: isEphemeral,
+        });
+
+      const routedEvidence = canRouteDirectly
+        ? [item.evidence, `[routed_from:${args.projectKey}]`]
+            .filter(Boolean)
+            .join(", ")
+        : item.evidence;
 
       if (canAutoSettle && args.upstream) {
         if (!autoMemStore) {
@@ -624,21 +800,24 @@ export async function runCloseoutCapturePipeline(args: {
 
       const cand: CandidateItemDto = {
         id: item.id,
-        projectKey: args.projectKey,
-        worktreeKey: args.worktreeKey,
+        projectKey: effectiveProjectKey,
+        worktreeKey: effectiveProjectKey === args.projectKey ? args.worktreeKey : null,
         threadId: args.threadId,
         source: item.source,
         kind: item.kind,
         title: item.title,
         content: item.content,
-        evidence: item.evidence,
-        suggestedTargetProjectKey,
+        evidence: routedEvidence || null,
+        suggestedTargetProjectKey: canRouteDirectly ? null : suggestedTargetProjectKey,
         status: "pending",
         createdAt: now,
         resolvedAt: null,
       };
       args.store.insertCandidate(cand);
       createdCandidates.push(cand);
+      if (canRouteDirectly) {
+        routedTargetSet.add(effectiveProjectKey);
+      }
     }
   } finally {
     if (autoMemStore) {
@@ -680,6 +859,9 @@ export async function runCloseoutCapturePipeline(args: {
     ...(dirtyCount > 0 ? [`${dirtyCount} 个脏文件`] : []),
     extractedWithModel ? "终态模型提炼" : "轻量确定性捕获",
     ...(autoSettledCount > 0 ? [`自动沉淀 ${autoSettledCount} 条记忆`] : []),
+    ...(routedTargetSet.size > 0
+      ? [`自动归巢 ${routedTargetSet.size} 个目标仓`]
+      : []),
   ];
 
   const capture: CaptureRecordDto = {
@@ -697,7 +879,12 @@ export async function runCloseoutCapturePipeline(args: {
   };
   args.store.insertCapture(capture);
 
-  return { capture, candidates: createdCandidates, autoSettledCount };
+  return {
+    capture,
+    candidates: createdCandidates,
+    autoSettledCount,
+    routedTargetProjectKeys: Array.from(routedTargetSet),
+  };
 }
 
 export async function resolveCandidateAction(args: {

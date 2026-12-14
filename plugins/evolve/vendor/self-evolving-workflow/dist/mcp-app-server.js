@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,9 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE, } from '@mode
 import { z } from 'zod';
 import { EVOLVE_DIR } from './common.js';
 import { readCliPackageVersion } from './cli/options.js';
+import { createPanelApiDispatcher } from './panel/api-router.js';
 import { normalizeKnowledgeScope } from './panel/context.js';
+import { createPanelServer } from './panel/http-server.js';
 import { createPanelServices } from './panel/index.js';
 export const PANEL_RESOURCE_URI = 'ui://evolve/panel.html';
 export const MODEL_VISIBLE_TOOLS = [
@@ -35,6 +38,29 @@ function readAppHtml(options) {
     }
     return readFileSync(targetPath, 'utf8');
 }
+function openExternalBrowser(url) {
+    if (process.env.EVOLVE_NO_BROWSER === '1')
+        return;
+    try {
+        if (process.platform === 'win32') {
+            const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
+                detached: true,
+                stdio: 'ignore',
+            });
+            child.unref();
+            return;
+        }
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+        const child = spawn(opener, [url], {
+            detached: true,
+            stdio: 'ignore',
+        });
+        child.unref();
+    }
+    catch {
+        // Non-fatal: still return the loopback URL in tool output
+    }
+}
 function toToolSuccess(data) {
     const payload = data === undefined ? { ok: true } : data;
     const isPlainObject = payload !== null && typeof payload === 'object' && !Array.isArray(payload);
@@ -54,6 +80,35 @@ export function createEvolveMcpServer(options = {}) {
     const globalRoot = options.globalRoot ?? join(homedir(), EVOLVE_DIR);
     const version = readCliPackageVersion();
     const services = createPanelServices(root, { ...options, globalRoot });
+    const dispatcher = createPanelApiDispatcher(services);
+    // Lazy loopback web workbench fallback for non-UI MCP hosts (Claude Code CLI, Codex CLI, etc.)
+    let webFallbackHandle = null;
+    let webFallbackStartPromise = null;
+    async function ensureWebFallbackUrl(queryParams) {
+        if (!webFallbackStartPromise) {
+            webFallbackStartPromise = (async () => {
+                const handle = createPanelServer(services.manager.getRoot(), {
+                    host: '127.0.0.1',
+                    port: 0,
+                    globalRoot,
+                    html: options.html,
+                    htmlPath: options.htmlPath,
+                    services,
+                });
+                webFallbackHandle = handle;
+                const started = await handle.start();
+                return started.url;
+            })();
+        }
+        const baseUrl = await webFallbackStartPromise;
+        const params = new URLSearchParams();
+        for (const [k, v] of Object.entries(queryParams ?? {})) {
+            if (v)
+                params.set(k, v);
+        }
+        const qs = params.toString();
+        return qs ? `${baseUrl}/?${qs}` : `${baseUrl}/`;
+    }
     const server = new McpServer({ name: 'evolve-studio', version }, { capabilities: { tools: {}, resources: {} } });
     const resourceUiMeta = {
         prefersBorder: false,
@@ -78,13 +133,14 @@ export function createEvolveMcpServer(options = {}) {
                 },
             }],
     }));
-    // 1. Minimal Model-Visible Entrypoints (only 3 lightweight open_* tools exposed to the LLM)
+    // 1. Minimal Model-Visible Entrypoints (strictly 3 lightweight open_* tools exposed to the LLM)
     registerAppTool(server, 'evolve_open_workspace', {
         title: 'Open Evolve Studio',
-        description: 'Open Evolve Studio workbench for knowledge governance, closeout triage, telemetry, CodeGraph, and sessions.',
+        description: 'Open Evolve Studio workbench (Antigravity MCP App side pane/global view, or loopback browser fallback for Claude Code/Codex via openBrowser=true) for triage, KB, telemetry, sessions, CodeGraph, and doctor.',
         inputSchema: {
-            tab: z.enum(['triage', 'kb', 'telemetry', 'sessions', 'codegraph', 'plugins']).optional(),
+            tab: z.enum(['triage', 'kb', 'telemetry', 'sessions', 'codegraph', 'doctor', 'plugins']).optional(),
             workspace: z.string().optional(),
+            openBrowser: z.boolean().optional(),
         },
         annotations: { readOnlyHint: true, openWorldHint: false },
         _meta: {
@@ -103,16 +159,27 @@ export function createEvolveMcpServer(options = {}) {
         try {
             const ws = args?.workspace ? services.manager.selectWorkspace(args.workspace) : services.manager.getRoot();
             const overview = await services.triage.getOverview('local', ws);
-            const tab = args?.tab ?? 'triage';
+            const rawTab = args?.tab ?? 'triage';
+            const tab = rawTab === 'plugins' ? 'doctor' : rawTab;
+            const launchWeb = args?.openBrowser === true || process.env.EVOLVE_MCP_WEB_FALLBACK === '1';
+            let webUrl;
+            if (launchWeb) {
+                webUrl = await ensureWebFallbackUrl({ tab });
+                if (args?.openBrowser === true)
+                    openExternalBrowser(webUrl);
+            }
+            const summaryText = [
+                `Opened Evolve Studio (${tab}) for workspace ${overview.root}`,
+                `pending changes: ${overview.counts.pendingChanges}, open conflicts: ${overview.counts.openConflicts}, open reminders: ${overview.counts.openReminders}, KB: ${overview.counts.constraints}C/${overview.counts.references}R/${overview.counts.episodic}E`,
+                webUrl ? `Loopback web workbench: ${webUrl}` : 'Tip: For non-UI CLI hosts (Claude Code / Codex), pass openBrowser=true or run `evolve kb ui --open`.',
+            ].join(' — ');
             return {
-                content: [{
-                        type: 'text',
-                        text: `Opened Evolve Studio (${tab}) for workspace ${overview.root} — pending changes: ${overview.counts.pendingChanges}, open conflicts: ${overview.counts.openConflicts}, open reminders: ${overview.counts.openReminders}.`,
-                    }],
+                content: [{ type: 'text', text: summaryText }],
                 structuredContent: {
                     tab,
                     workspace: overview.root,
                     counts: overview.counts,
+                    ...(webUrl ? { webUrl } : {}),
                 },
             };
         }
@@ -122,12 +189,13 @@ export function createEvolveMcpServer(options = {}) {
     });
     registerAppTool(server, 'evolve_open_knowledge_item', {
         title: 'Open Knowledge Item in Evolve Studio',
-        description: 'Open Evolve Studio focused on a specific knowledge entry or memory ID.',
+        description: 'Open Evolve Studio focused on a specific knowledge entry or memory ID (supports Antigravity MCP App and optional browser fallback via openBrowser=true).',
         inputSchema: {
             id: z.string().optional(),
             kind: z.enum(['episodic', 'reference', 'constraint']).optional(),
             scope: z.enum(['project', 'global', 'local']).optional(),
             workspace: z.string().optional(),
+            openBrowser: z.boolean().optional(),
         },
         annotations: { readOnlyHint: true, openWorldHint: false },
         _meta: {
@@ -139,23 +207,37 @@ export function createEvolveMcpServer(options = {}) {
     }, async (args) => {
         try {
             const ws = args?.workspace ? services.manager.selectWorkspace(args.workspace) : services.manager.getRoot();
+            const launchWeb = args?.openBrowser === true || process.env.EVOLVE_MCP_WEB_FALLBACK === '1';
             if (args?.id) {
                 const detail = services.kb.getDetail(args.id, { scope: args.scope ?? 'local', kind: args.kind }, ws);
+                let webUrl;
+                if (launchWeb) {
+                    webUrl = await ensureWebFallbackUrl({ tab: 'kb', itemId: detail.record.id });
+                    if (args?.openBrowser === true)
+                        openExternalBrowser(webUrl);
+                }
                 return {
                     content: [{
                             type: 'text',
-                            text: `Opened knowledge item ${detail.record.id} (${detail.record.title}) in Evolve Studio.`,
+                            text: `Opened knowledge item ${detail.record.id} (${detail.record.title}) in Evolve Studio.${webUrl ? ` Web UI: ${webUrl}` : ''}`,
                         }],
                     structuredContent: {
                         tab: 'kb',
                         workspace: ws,
                         itemId: detail.record.id,
+                        ...(webUrl ? { webUrl } : {}),
                     },
                 };
             }
+            let webUrl;
+            if (launchWeb) {
+                webUrl = await ensureWebFallbackUrl({ tab: 'kb' });
+                if (args?.openBrowser === true)
+                    openExternalBrowser(webUrl);
+            }
             return {
-                content: [{ type: 'text', text: `Opened Knowledge Base view in Evolve Studio (${ws}).` }],
-                structuredContent: { tab: 'kb', workspace: ws },
+                content: [{ type: 'text', text: `Opened Knowledge Base view in Evolve Studio (${ws}).${webUrl ? ` Web UI: ${webUrl}` : ''}` }],
+                structuredContent: { tab: 'kb', workspace: ws, ...(webUrl ? { webUrl } : {}) },
             };
         }
         catch (err) {
@@ -164,11 +246,12 @@ export function createEvolveMcpServer(options = {}) {
     });
     registerAppTool(server, 'evolve_open_session', {
         title: 'Open Session in Evolve Studio',
-        description: 'Open Evolve Studio focused on a Workflow Session, Managed Agent session, or Host Transcript.',
+        description: 'Open Evolve Studio focused on a Workflow Session, Managed Agent session, or Host Transcript (supports Antigravity MCP App and optional browser fallback via openBrowser=true).',
         inputSchema: {
             sessionId: z.string().optional(),
             tier: z.enum(['workflow', 'managed', 'host']).optional(),
             workspace: z.string().optional(),
+            openBrowser: z.boolean().optional(),
         },
         annotations: { readOnlyHint: true, openWorldHint: false },
         _meta: {
@@ -180,18 +263,30 @@ export function createEvolveMcpServer(options = {}) {
     }, async (args) => {
         try {
             const ws = args?.workspace ? services.manager.selectWorkspace(args.workspace) : services.manager.getRoot();
+            const launchWeb = args?.openBrowser === true || process.env.EVOLVE_MCP_WEB_FALLBACK === '1';
+            let webUrl;
+            if (launchWeb) {
+                webUrl = await ensureWebFallbackUrl({
+                    tab: 'sessions',
+                    sessionId: args?.sessionId,
+                    tier: args?.tier,
+                });
+                if (args?.openBrowser === true)
+                    openExternalBrowser(webUrl);
+            }
             return {
                 content: [{
                         type: 'text',
-                        text: args?.sessionId
+                        text: (args?.sessionId
                             ? `Opened ${args.tier ?? 'workflow'} session ${args.sessionId} in Evolve Studio.`
-                            : `Opened Sessions view in Evolve Studio (${ws}).`,
+                            : `Opened Sessions view in Evolve Studio (${ws}).`) + (webUrl ? ` Web UI: ${webUrl}` : ''),
                     }],
                 structuredContent: {
                     tab: 'sessions',
                     workspace: ws,
                     ...(args?.sessionId ? { sessionId: args.sessionId } : {}),
                     ...(args?.tier ? { sessionTier: args.tier } : {}),
+                    ...(webUrl ? { webUrl } : {}),
                 },
             };
         }
@@ -199,7 +294,7 @@ export function createEvolveMcpServer(options = {}) {
             return toToolError(err);
         }
     });
-    // 2. App-Only Governance, CRUD, Telemetry, Sessions, CodeGraph & Diagnostics Tools (hidden from model)
+    // 2. App-Only Unified Proxy + Legacy Governance Tools (hidden from model)
     function registerAppOnly(name, description, inputSchema, handler, readOnly = false) {
         const concreteSchema = inputSchema;
         registerAppTool(server, name, {
@@ -223,6 +318,21 @@ export function createEvolveMcpServer(options = {}) {
             }
         });
     }
+    // Unified in-process proxy giving MCP App UI 100% parity with /api/v1/* and /api/v1/studio/*
+    registerAppOnly('evolve_app_http_proxy', 'Dispatch whitelisted /api/v1/* panel request in-process', {
+        method: z.enum(['GET', 'POST']),
+        path: z.string(),
+        query: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
+        body: z.record(z.string(), z.unknown()).optional(),
+        workspace: z.string().optional(),
+    }, async (args) => dispatcher.dispatch({
+        method: args.method,
+        path: args.path,
+        query: args.query,
+        body: args.body,
+        workspace: args.workspace,
+    }));
+    // Preserve full suite of explicit app-only tools for backward compatibility
     registerAppOnly('evolve_app_overview', 'Load workspace overview and counts', {
         scope: z.enum(['project', 'global', 'local']).optional(),
         workspace: z.string().optional(),
@@ -242,6 +352,15 @@ export function createEvolveMcpServer(options = {}) {
         id: z.string().optional(),
         workspace: z.string().optional(),
     }, args => services.triage.retryHookJobs(args.id, args.workspace));
+    registerAppOnly('evolve_app_hook_dismiss', 'Dismiss pending or failed hook jobs', {
+        id: z.string().optional(),
+        workspace: z.string().optional(),
+    }, args => services.triage.dismissHookJobs(args.id, args.workspace));
+    registerAppOnly('evolve_app_hook_restore', 'Restore dismissed hook jobs and re-queue them', {
+        id: z.string().optional(),
+        run: z.boolean().optional(),
+        workspace: z.string().optional(),
+    }, args => services.triage.restoreHookJobs(args.id, args.workspace, { startWorker: args.run !== false }));
     registerAppOnly('evolve_app_candidate_publish', 'Publish closeout candidate as reference', {
         closeoutId: z.string(),
         candidateId: z.string(),
@@ -253,18 +372,41 @@ export function createEvolveMcpServer(options = {}) {
     registerAppOnly('evolve_app_candidate_route', 'Record closeout candidate route decision', {
         closeoutId: z.string(),
         candidateId: z.string(),
-        route: z.enum(['wiki', 'skill-addition', 'skill-design', 'deterministic-check']),
-        status: z.enum(['routed', 'applied', 'rolled_back']),
+        route: z.enum(['wiki', 'skill-addition', 'skill-design', 'deterministic-check', 'dismissed']),
+        status: z.enum(['routed', 'applied', 'rolled_back', 'dismissed']),
         skillId: z.string().optional(),
         designTaskId: z.string().optional(),
         designReceiptId: z.string().optional(),
+        reason: z.string().optional(),
         scope: z.enum(['project', 'global']).optional(),
         workspace: z.string().optional(),
     }, args => services.triage.routeCandidate(args, args.workspace));
+    registerAppOnly('evolve_app_candidate_dismiss', 'Dismiss one or more closeout candidates', {
+        closeoutId: z.string(),
+        candidateId: z.string().optional(),
+        candidateIds: z.array(z.string()).optional(),
+        all: z.boolean().optional(),
+        reason: z.string().optional(),
+        scope: z.enum(['project', 'global']).optional(),
+        workspace: z.string().optional(),
+    }, args => services.triage.dismissCandidates(args, args.workspace));
+    registerAppOnly('evolve_app_candidate_restore', 'Restore dismissed closeout candidates back to pending', {
+        closeoutId: z.string(),
+        candidateId: z.string().optional(),
+        candidateIds: z.array(z.string()).optional(),
+        all: z.boolean().optional(),
+        scope: z.enum(['project', 'global']).optional(),
+        workspace: z.string().optional(),
+    }, args => services.triage.restoreCandidates(args, args.workspace));
     registerAppOnly('evolve_app_kb_list', 'List knowledge items', {
         scope: z.enum(['project', 'global', 'local']).optional(),
         kind: z.enum(['episodic', 'reference', 'constraint']).optional(),
         status: z.enum(['active', 'deprecated', 'needs_review', 'all']).optional(),
+        tier: z.enum(['hot', 'warm', 'fuzzy', 'deep', 'top', 'all']).optional(),
+        recordKind: z.enum(['atomic', 'fuzzy']).optional(),
+        topic: z.string().optional(),
+        tag: z.string().optional(),
+        withinFuzzyId: z.string().optional(),
         limit: z.number().optional(),
         page: z.number().optional(),
         includeHistory: z.boolean().optional(),
@@ -276,6 +418,12 @@ export function createEvolveMcpServer(options = {}) {
         from: z.string().optional(),
         scope: z.enum(['project', 'global', 'local']).optional(),
         kind: z.enum(['episodic', 'reference', 'constraint']).optional(),
+        tier: z.enum(['hot', 'warm', 'fuzzy', 'deep', 'top', 'all']).optional(),
+        recordKind: z.enum(['atomic', 'fuzzy']).optional(),
+        topic: z.string().optional(),
+        tag: z.string().optional(),
+        withinFuzzyId: z.string().optional(),
+        expandFuzzy: z.boolean().optional(),
         task: z.string().optional(),
         paths: z.array(z.string()).optional(),
         categories: z.array(z.string()).optional(),
@@ -289,6 +437,7 @@ export function createEvolveMcpServer(options = {}) {
         scope: z.enum(['project', 'global', 'local']).optional(),
         kind: z.enum(['episodic', 'reference', 'constraint']).optional(),
         resolved: z.boolean().optional(),
+        includeMembers: z.boolean().optional(),
         workspace: z.string().optional(),
     }, args => services.kb.getDetail(args.id, args, args.workspace), true);
     registerAppOnly('evolve_app_episodic_add', 'Add episodic memory record', {
@@ -296,6 +445,8 @@ export function createEvolveMcpServer(options = {}) {
         type: z.string().optional(),
         scene: z.string().optional(),
         session: z.string().optional(),
+        topic: z.string().optional(),
+        tags: z.array(z.string()).optional(),
         priority: z.number().optional(),
         sources: z.array(z.string()).optional(),
         scope: z.enum(['project', 'global']).optional(),
@@ -306,6 +457,8 @@ export function createEvolveMcpServer(options = {}) {
         content: z.string().optional(),
         type: z.string().optional(),
         scene: z.string().optional(),
+        topic: z.string().optional(),
+        tags: z.array(z.string()).optional(),
         status: z.string().optional(),
         supersededBy: z.string().optional(),
         sources: z.array(z.string()).optional(),
@@ -337,6 +490,10 @@ export function createEvolveMcpServer(options = {}) {
         mode: z.enum(['constraint', 'reference']).optional(),
         entryScope: z.array(z.string()).optional(),
         categories: z.array(z.string()).optional(),
+        supersedes: z.array(z.string()).optional(),
+        supersededBy: z.string().optional(),
+        promotedFrom: z.array(z.string()).optional(),
+        mergedFrom: z.array(z.string()).optional(),
         body: z.string().optional(),
         evidence: z.array(z.string()),
         workspace: z.string().optional(),
@@ -493,6 +650,10 @@ export function createEvolveMcpServer(options = {}) {
         server,
         services,
         close: async () => {
+            if (webFallbackHandle) {
+                await webFallbackHandle.close().catch(() => undefined);
+                webFallbackHandle = null;
+            }
             await server.close().catch(() => undefined);
             await services.close();
         },

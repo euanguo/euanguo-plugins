@@ -56,6 +56,8 @@ export interface UnifiedSearchOptions extends KnowledgeFilters {
     contextScope?: AgentMemoryContextScope;
     constraintLimit?: number;
     constraintBudgetChars?: number;
+    budgetChars?: number;
+    budgetTokens?: number;
     nowMs?: number;
     applyDecay?: boolean;
     trackUsage?: boolean;
@@ -80,8 +82,32 @@ export type UnifiedSearchHit = (KnowledgeRecord & {
     score: number;
 }) | UnifiedCodeHit;
 export interface UnifiedSearchSources {
-    kb?: Pick<KnowledgeStore, 'search' | 'constraints'> & Partial<Pick<KnowledgeStore, 'recordHits' | 'getSearchHitCounts' | 'getFeedbackPenalties' | 'getUsageSignals' | 'getTelemetryRoot'>>;
+    kb?: Pick<KnowledgeStore, 'search' | 'constraints'> & Partial<Pick<KnowledgeStore, 'recordHits' | 'getSearchHitCounts' | 'getFeedbackPenalties' | 'getUsageSignals' | 'getTelemetryRoot' | 'searchMemoriesByEntities' | 'searchObservations' | 'getFuzzyMemberIds'>>;
     code?: Pick<CodeGraph, 'search'>;
+}
+export interface UnifiedContextBudgetSummary {
+    budget_chars: number;
+    used_chars: number;
+    truncated: boolean;
+    omitted_counts: {
+        constraints: number;
+        references: number;
+        episodic: number;
+        code: number;
+    };
+}
+export interface UnifiedObservationHit {
+    id: string;
+    topic: string;
+    title: string;
+    summary: string;
+    proof_count: number;
+    source_memory_ids: string[];
+    entities: string[];
+    confidence: 'high' | 'medium' | 'low' | 'contested';
+    has_conflicts: boolean;
+    scope: 'project' | 'global';
+    updated_at: string;
 }
 export interface UnifiedMergedResults {
     schema_version: 'evolve-search/1.0';
@@ -112,11 +138,17 @@ export interface UnifiedContextResults {
     episodic: Array<KnowledgeRecord & {
         score: number;
     }>;
+    observations?: UnifiedObservationHit[];
     code: UnifiedCodeHit[];
+    context_budget?: UnifiedContextBudgetSummary;
 }
 export declare function parseSearchFrom(value?: string | readonly UnifiedSearchSource[]): UnifiedSearchSource[];
 export declare const DEFAULT_MAX_CONTEXT_CONSTRAINTS = 20;
 export declare const DEFAULT_MAX_CONTEXT_CONSTRAINT_CHARS = 4000;
+export declare function extractQueryConcepts(query: string): string[];
+export declare function computeQueryCoverageFactor(hit: Pick<UnifiedSearchHit, 'source' | 'title' | 'content' | 'snippet' | 'path'> & {
+    hop?: number;
+}, concepts: readonly string[]): number;
 /**
  * 在源内保留相关性次序，以 RRF 和权威度权重合并知识与代码。
  */

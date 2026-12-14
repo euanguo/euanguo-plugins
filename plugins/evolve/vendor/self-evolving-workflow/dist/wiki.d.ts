@@ -31,6 +31,7 @@ export interface WikiHit extends Page {
         direction: 'in' | 'out' | 'both';
     }>;
 }
+export declare function readWikiPurpose(root: string, maxChars?: number): string | undefined;
 export declare function initWiki(root: string, options?: {
     purpose?: string;
     schema?: string;
@@ -57,6 +58,7 @@ export declare class Wiki {
     private ensureIndexPath;
     ingest(source: string, options: WikiIngestOptions): Promise<{
         proposed_changes?: {
+            warnings?: string[] | undefined;
             applied_at?: string | undefined;
             review?: {
                 relationship: "overlap" | "conflict" | "independent";
@@ -69,7 +71,7 @@ export declare class Wiki {
             } | undefined;
             id: string;
             entry: string;
-            operation: "update" | "create" | "promote" | "retire";
+            operation: "create" | "update" | "promote" | "retire";
             state: "pending" | "applying" | "applied";
             sources: string[];
             baseline_sha256: string | null;

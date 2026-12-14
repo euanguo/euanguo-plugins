@@ -125,7 +125,7 @@ export declare class PanelSessionService {
         knowledge_profile: {
             memory_types?: string[] | undefined;
             wiki?: string[] | undefined;
-            categories?: ("coding" | "arch" | "debug" | "test" | "review" | "learning" | "ui")[] | undefined;
+            categories?: ("debug" | "coding" | "arch" | "test" | "review" | "learning" | "ui")[] | undefined;
             task: string;
         };
         upstream: {

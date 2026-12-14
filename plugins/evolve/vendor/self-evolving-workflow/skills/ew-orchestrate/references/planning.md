@@ -35,7 +35,7 @@
 ## Chain Creation (`S_CREATE`)
 
 1. **Knowledge Gate**: 建链前通过 `evolve search "<query>" --mode context` 检索适用 Wiki 约束并记录读取。
-2. **Skill 契约校验与 Git 绑定**: 按 [执行循环](orchestrator-run-loop.md) 的 Start and Dispatch 规范校验步骤契约并确保 Skill 已提交至 Git `HEAD`。
+2. **Skill 契约校验与版本绑定**: 按 [执行循环](orchestrator-run-loop.md) 的 Start and Dispatch 规范校验步骤契约并核对返回的 skill 版本；本地快照不要求业务仓提交，仅显式 Git 模式需要已提交包。
 3. **持久化 Session 与 Chain**:
    - 通过 `evolve session create "<intent>" --id ew-<slug> [--definition-of-done "<text>"] [--boundary-contract '<json>'] [--goals '<json>'] [--auto] [--goal-mode] [--chain <commands...>] [--reason "<reason>"]` 持久化目标、边界与策略（不再停留在对话内存；单协调者顺序流省略 `--actor` 与 revision 参数，多 Worker/并行/重试竞态时再附带 `--actor`、`--request-id` 与 `--expected-orchestration-revision`）。
    - 带领域参数、`--retry-max`、`--goal-ref`、`--stage`、`--decision-ref` 或 `--decision-only` 的步骤，通过 `evolve session step add` 逐条写入（启用并发守卫时传入 `create` 返回的 `--expected-orchestration-revision`）。

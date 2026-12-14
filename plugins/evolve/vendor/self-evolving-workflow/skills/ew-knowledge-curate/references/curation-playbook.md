@@ -12,7 +12,7 @@ evolve kb lint --root <project> --scope local --format compact
 evolve kb conflicts --root <project> --status unresolved
 ```
 
-重点关注 `analytics` 输出的 5 类整理信号：
+重点关注 `analytics` 输出的 5 类整理信号及 `kb lint` 的冷记忆聚合信号：
 
 1. **零命中高频词（`zero_hit_queries`）**：近期多次搜索却命中 `0` 条结果的查询词，通常对应缺失的 `reference` 指南或 `aliases`/`keywords` 缺口。
 2. **高命中低阅读（`high_hit_low_read`）**：`search_hits >= 3` 且 `read_count / search_hits <= 0.25`，说明条目 `title`、`snippet` 或标签误导召回，需重写标题或收窄 `scope`。
@@ -39,11 +39,12 @@ evolve kb conflicts --root <project> --status unresolved
 2. 对被合并的旧条目执行 `retire` 并设置 `superseded_by` 指向主条目；
 3. `kb apply` 会自动写入 `merges` 血缘并将涉及冲突标记为 `resolved_merged`。
 
-### C. 将高频 Episodic 晋升为 Wiki（Promote）
+### C. 将高频 Episodic 晋升或合并入 Wiki（Promote）
 
-1. 通过 `evolve kb get <memory-id>` 与 `evolve kb sources <memory-id>` 核对原始依据；
-2. 提案创建新 Wiki `reference` 或 `constraint`，设置 `promoted_from: ["memory:<memory-id>"]` 与真实 `--evidence`；
-3. 应用后系统自动写入 `promotes_to` 边，后续 `analytics` 不再重复将其列为 `promotion_candidates`。
+1. 通过 `evolve kb get <memory-id>` 与 `evolve kb sources <memory-id>` 核对原始依据，并检索现有 Wiki 判断是**新建条目**、**更新 / 合并进现有条目**，还是**属于过时/冲突噪音**：
+2. **新建 Wiki 条目**或**更新 / 合并进现有 Wiki 条目**（含「正文已被现有 Wiki 覆盖，仅需补登血缘」场景）时，**必须**携带 `promoted_from: ["memory:<memory-id>"]`（多条可合并传数组，或分批通过 `operation: "update"` / `evolve kb update <entry> --promoted-from memory:<memory-id> --evidence <ref>` 追加；`update` 会自动与既有 `promoted_from` 做并集保留，不覆盖历史记录）以及真实 `--evidence`；
+3. 应用（`evolve kb apply <change-id>`）后系统自动写入 `promotes_to` 边，后续 `analytics` 不再重复将其列为 `promotion_candidates`；若仅在 `--evidence` 中引用了 `memory:<id>` 而遗漏 `promoted_from`，`kb propose` 预览会返回告警提示补齐。
+4. 对经核实属于错误、过时或冲突噪音的候选记忆，不要强行写入 Wiki，改用 `evolve kb add --supersedes <id>` 替代或 `evolve kb delete <id>` 清理。
 
 ### D. 单独裁决冲突状态
 

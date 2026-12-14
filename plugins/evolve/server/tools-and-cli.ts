@@ -1435,9 +1435,11 @@ export function registerEvolveToolsAndCli(
         const mode =
           rawMode === "clear-idle" || rawMode === "clear_idle"
             ? "clear_idle"
-            : rawMode === "clear-all" || rawMode === "clear_all"
-              ? "clear_all"
-              : "dedupe";
+            : rawMode === "expire-stale" || rawMode === "expire_stale"
+              ? "expire_stale"
+              : rawMode === "clear-all" || rawMode === "clear_all"
+                ? "clear_all"
+                : "dedupe";
         const projIdx = argv.indexOf("--project");
         const projectKey = projIdx >= 0 ? argv[projIdx + 1] : undefined;
         const res = await service.cleanupPendingBacklog({
@@ -1448,7 +1450,7 @@ export function registerEvolveToolsAndCli(
           exitCode: 0,
           stdout: asJson
             ? JSON.stringify(res, null, 2)
-            : `Cleanup (${res.mode}): scanned ${res.scannedCount}, rejected ${res.rejectedCount} (dirty=${res.dirtySnapshotCount}, idle=${res.idleNoiseCount}, dup=${res.duplicateCount}), kept ${res.keptCount} across ${res.affectedProjects.length} project(s).`,
+            : `Cleanup (${res.mode}): scanned ${res.scannedCount}, rejected ${res.rejectedCount} (dirty=${res.dirtySnapshotCount}, idle=${res.idleNoiseCount}, dup=${res.duplicateCount}, stale=${res.staleExpiredCount}), kept ${res.keptCount} across ${res.affectedProjects.length} project(s).`,
           stderr: "",
         };
       }
