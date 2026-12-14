@@ -482,9 +482,11 @@ export function registerSpecHarnessToolsAndCli(
             const stageFlag = takeFlag(args, "--stage");
             const idFlag = takeFlag(args, "--id");
             const toFlag = takeFlag(args, "--to");
-            const stage = (stageFlag ?? args[0]) as ModelStage | undefined;
-            const candidateId = idFlag ?? (stageFlag ? args[0] : args[1]);
-            const target = toFlag ?? (stageFlag || idFlag ? args[args.length - 1] : args[2]);
+            let pos = 0;
+            const nextPos = () => args[pos++];
+            const stage = (stageFlag ?? nextPos()) as ModelStage | undefined;
+            const candidateId = idFlag ?? nextPos();
+            const target = toFlag ?? nextPos();
             if (!stage || !MODEL_STAGES.includes(stage) || !candidateId || !target) {
               return {
                 exitCode: 1,
@@ -529,9 +531,11 @@ export function registerSpecHarnessToolsAndCli(
           if (action === "toggle") {
             const stageFlag = takeFlag(args, "--stage");
             const idFlag = takeFlag(args, "--id");
-            const stage = (stageFlag ?? args[0]) as ModelStage | undefined;
-            const candidateId = idFlag ?? (stageFlag ? args[0] : args[1]);
-            const state = stageFlag || idFlag ? args[args.length - 1] : args[2];
+            let pos = 0;
+            const nextPos = () => args[pos++];
+            const stage = (stageFlag ?? nextPos()) as ModelStage | undefined;
+            const candidateId = idFlag ?? nextPos();
+            const state = nextPos();
             if (!stage || !MODEL_STAGES.includes(stage) || !candidateId || (state !== "on" && state !== "off")) {
               return {
                 exitCode: 1,

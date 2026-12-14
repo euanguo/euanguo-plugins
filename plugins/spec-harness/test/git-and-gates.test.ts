@@ -79,6 +79,16 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       assert.equal(guard.passed, false);
       assert.ok(guard.violations.some((v) => v.ruleId === "test-skip-added"));
 
+      // Large (>128KB) untracked text file triggers Fail-Closed truncated=true so it cannot bypass scan
+      writeFileSync(
+        path.join(repo, "oversized.test.ts"),
+        `${"// pad\n".repeat(20_000)}it.skip('hidden', () => {});\n`,
+        "utf8",
+      );
+      const largeDiff = await readWorkspaceDiff({ cwd: repo, baseSha: cp.headSha });
+      assert.equal(largeDiff.truncated, true);
+      rmSync(path.join(repo, "oversized.test.ts"), { force: true });
+
       // Roll back checkpoint -> restores pre-wave dirty edit, removes wave stray files,
       // AND preserves pre-wave-draft.md untouched!
       const rb = await rollbackCheckpoint({

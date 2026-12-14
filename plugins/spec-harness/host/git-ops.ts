@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { TreeFingerprint } from "../lib/schemas.ts";
@@ -342,14 +342,32 @@ export async function readWorkspaceDiff(params: {
     .map((l) => l.trim())
     .filter(Boolean);
   let combinedDiff = diffRes.stdout;
+  let truncated = false;
   const repoRoot = path.resolve(params.cwd);
   for (const rel of untrackedFiles) {
-    if (Buffer.byteLength(combinedDiff, "utf8") >= maxBytes) break;
+    if (Buffer.byteLength(combinedDiff, "utf8") >= maxBytes) {
+      truncated = true;
+      break;
+    }
     const absPath = path.resolve(repoRoot, rel);
     if (!absPath.startsWith(`${repoRoot}${path.sep}`) || !existsSync(absPath)) continue;
     try {
       const st = statSync(absPath);
-      if (!st.isFile() || st.size > 128_000) continue;
+      if (!st.isFile()) continue;
+      if (st.size > 128_000) {
+        // Peek first 4KB: only flag Fail-Closed truncation for large text files, not binary assets.
+        const fd = openSync(absPath, "r");
+        try {
+          const sample = Buffer.alloc(Math.min(4096, st.size));
+          readSync(fd, sample, 0, sample.length, 0);
+          if (!sample.includes(0)) {
+            truncated = true;
+          }
+        } finally {
+          closeSync(fd);
+        }
+        continue;
+      }
       const buf = readFileSync(absPath);
       // Skip binary files containing NUL bytes
       if (buf.includes(0)) continue;
@@ -370,7 +388,6 @@ export async function readWorkspaceDiff(params: {
   }
 
   let unifiedDiff = combinedDiff;
-  let truncated = false;
   if (Buffer.byteLength(unifiedDiff, "utf8") > maxBytes) {
     unifiedDiff = Buffer.from(unifiedDiff, "utf8").subarray(0, maxBytes).toString("utf8");
     truncated = true;

@@ -78,7 +78,7 @@ interface ModelCandidate {
    - `test-skip-added`: detects newly added `.skip(`, `.only(`, `xit(`, `xdescribe(`, `test.fixme(`, `@pytest.mark.skip`, `t.Skip(`.
    - `test-file-deleted`: flags deleted test/spec files unless explicitly authorized.
    - `assertion-drop`: flags test files where removed assertion calls significantly outnumber added ones.
-   - `threshold-downgrade`: flags newly added zeroed/weakened thresholds (e.g. `minKillRatePct: 0`, `coverageThreshold: 0`, `threshold: 0`, `@ts-ignore`, `@ts-nocheck`, `eslint-disable` spikes).
+   - `threshold-downgrade`: flags newly added zeroed/weakened thresholds (e.g. `minKillRatePct: 0`, `coverageThreshold: 0`, `minCoverage: 0`, `@ts-ignore`, `@ts-nocheck`, `eslint-disable` spikes).
    - `protected-path` & `out-of-scope`: rejects edits to protected globs or outside the wave's declared allowed scope.
    - Supports arbitrary per-project custom regex/glob rules.
 
