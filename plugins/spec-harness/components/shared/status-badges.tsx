@@ -1,4 +1,4 @@
-import { Badge } from "@bb-ui/badge";
+import { Pill } from "@bb-ui/pill";
 import type {
   FindingSeverity,
   ModelStage,
@@ -45,7 +45,7 @@ export const RUN_STATUS_META: Record<
   running: { label: "推进中", className: "sh-badge-info" },
   waiting_agent: { label: "等待 Agent", className: "sh-badge-info" },
   waiting_approval: { label: "待人工审批", className: "sh-badge-warning" },
-  paused: { label: "已暂停", className: "bg-muted text-muted-foreground" },
+  paused: { label: "已暂停", className: "" },
   blocked: { label: "已熔断 / 阻塞", className: "sh-badge-danger" },
   completed: { label: "已交付", className: "sh-badge-success" },
   failed: { label: "失败", className: "sh-badge-danger" },
@@ -54,12 +54,13 @@ export const RUN_STATUS_META: Record<
 export function RunStatusBadge({ status }: { readonly status: RunStatus }) {
   const meta = RUN_STATUS_META[status];
   return (
-    <Badge
+    <Pill
       variant="secondary"
-      className={`${meta.className} shrink-0 border-0 px-1.5 py-0.5 text-[11px] font-medium`}
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
     >
       {meta.label}
-    </Badge>
+    </Pill>
   );
 }
 
@@ -71,12 +72,13 @@ export function TrackBadge({ track }: { readonly track: Track }) {
         ? "sh-badge-success"
         : "sh-badge-info";
   return (
-    <Badge
+    <Pill
       variant="secondary"
-      className={`${tone} shrink-0 border-0 px-1.5 py-0.5 text-[10px] font-medium uppercase`}
+      size="sm"
+      className={`${tone} shrink-0 font-medium uppercase`}
     >
       {track}
-    </Badge>
+    </Pill>
   );
 }
 
@@ -88,12 +90,13 @@ export function SeverityBadge({ severity }: { readonly severity: FindingSeverity
         ? "sh-badge-warning"
         : "sh-badge-info";
   return (
-    <Badge
+    <Pill
       variant="secondary"
-      className={`${tone} sh-tabular shrink-0 border-0 px-1.5 py-0.5 text-[10px] font-semibold`}
+      size="sm"
+      className={`${tone} sh-tabular shrink-0 font-semibold`}
     >
       {severity}
-    </Badge>
+    </Pill>
   );
 }
 
@@ -105,6 +108,21 @@ export function formatRelativeTime(ts: number): string {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h 前`;
   return `${Math.floor(diffHr / 24)}d 前`;
+}
+
+export function formatDurationMs(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ${sec % 60}s`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
+}
+
+export function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(tokens);
 }
 
 export function formatCooldownRemaining(cooldownUntil: number | null): string | null {

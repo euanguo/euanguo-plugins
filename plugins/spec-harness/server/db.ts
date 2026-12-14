@@ -18,6 +18,7 @@ import {
   type RunRecord,
   type RunStage,
   type RunStatus,
+  type RunThreadRecord,
   type TreeFingerprint,
   type WaveRecord,
   type WaveStatus,
@@ -741,6 +742,43 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .prepare("SELECT 1 AS ok FROM sh_run_threads WHERE thread_id = ? LIMIT 1")
         .get(threadId) as { ok: number } | undefined;
       return row?.ok === 1;
+    },
+
+    listRunThreads(runId: string): RunThreadRecord[] {
+      const rows = db
+        .prepare(
+          `SELECT thread_id, run_id, stage, provider_id, model, created_at
+           FROM sh_run_threads
+           WHERE run_id = ?
+           ORDER BY created_at ASC`,
+        )
+        .all(runId) as Array<{
+        thread_id: string;
+        run_id: string;
+        stage: RunStage;
+        provider_id: string;
+        model: string;
+        created_at: number;
+      }>;
+      return rows.map((r) => ({
+        threadId: r.thread_id,
+        runId: r.run_id,
+        stage: r.stage,
+        providerId: r.provider_id,
+        model: r.model,
+        createdAt: r.created_at,
+      }));
+    },
+
+    deleteRun(runId: string): boolean {
+      db.prepare("DELETE FROM sh_waves WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_checkpoints WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_findings WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_amendments WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_events WHERE run_id = ?").run(runId);
+      db.prepare("DELETE FROM sh_run_threads WHERE run_id = ?").run(runId);
+      const res = db.prepare("DELETE FROM sh_runs WHERE id = ?").run(runId);
+      return Number(res.changes ?? 0) > 0;
     },
 
     upsertWave(wave: WaveRecord): void {

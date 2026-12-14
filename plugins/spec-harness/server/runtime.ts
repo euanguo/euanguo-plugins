@@ -12,8 +12,10 @@ import {
 } from "../lib/realtime-channels.ts";
 import {
   type AmendmentRecord,
+  type BbProjectOption,
   type CheckpointRecord,
   type DashboardData,
+  type DetectedGateSuggestion,
   type FindingRecord,
   type GateRunSummary,
   type GlobalSettings,
@@ -28,6 +30,7 @@ import {
   type RunDetail,
   type RunRecord,
   type RunSummary,
+  type RunWorkspacePreview,
   type StageModelCascades,
   type ThreadHarnessSnapshot,
   type Track,
@@ -473,13 +476,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       findings: store.listFindings(run.id),
       amendments: store.listAmendments(run.id),
       events: store.listEvents(run.id, 100),
+      threads: store.listRunThreads(run.id),
       holdouts,
       modelHealth: store.listModelHealth(),
       effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
+      budget: settings.budget,
     };
   }
 
-  function getDashboard(): DashboardData {
+  async function getDashboard(): Promise<DashboardData> {
     const settings = store.getSettings();
     const projects = store.listProjects();
     const runs = store.listRuns(50).map(buildRunSummary);
@@ -494,9 +499,45 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       return acc + item.pendingAmendments;
     }, 0);
+
+    const projectKeyByBbId = new Map<string, string>();
+    for (const proj of projects) {
+      if (proj.bbProjectId) {
+        projectKeyByBbId.set(proj.bbProjectId, proj.projectKey);
+      }
+    }
+
+    const bbProjects: BbProjectOption[] = [];
+    const seenBbIds = new Set<string>();
+    try {
+      const sdkProjects = await bb.sdk.projects.list();
+      for (const p of sdkProjects) {
+        if (!p?.id || seenBbIds.has(p.id)) continue;
+        seenBbIds.add(p.id);
+        bbProjects.push({
+          id: p.id,
+          name: p.name || p.id,
+          projectKey: projectKeyByBbId.get(p.id) ?? null,
+        });
+      }
+    } catch {
+      // Fallback gracefully when SDK projects list is unavailable in tests or cold start
+    }
+    for (const proj of projects) {
+      if (proj.bbProjectId && !seenBbIds.has(proj.bbProjectId)) {
+        seenBbIds.add(proj.bbProjectId);
+        bbProjects.push({
+          id: proj.bbProjectId,
+          name: proj.displayName,
+          projectKey: proj.projectKey,
+        });
+      }
+    }
+
     return {
       settings,
       projects,
+      bbProjects,
       runs,
       modelHealth,
       totalNeedsAttention,
@@ -2548,6 +2589,560 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       });
       publishSettingsUpdate();
       return res.ok;
+    },
+
+    async deleteRun(runId: string): Promise<boolean> {
+      let deleted = false;
+      await withRunLock(runId, async () => {
+        deleted = store.deleteRun(runId);
+        if (deleted) {
+          publishRunUpdate(runId, "run.deleted");
+        }
+      });
+      return deleted;
+    },
+
+    async switchNextModel(input: {
+      readonly runId: string;
+      readonly reason?: string;
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        let run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed") {
+          throw new Error("Run is already completed.");
+        }
+        const modelStage = run.activeModelStage ?? stageToModelStage(run.stage);
+        if (!modelStage) {
+          throw new Error(
+            `Stage "${run.stage}" runs on Host and does not use a model thread.`,
+          );
+        }
+
+        const settings = store.getSettings();
+        const project = store.getProject(run.projectKey);
+        const cascades = resolveEffectiveCascades(settings.cascades, project);
+        let catalog: ProviderCatalogEntry[] = [];
+        try {
+          const res = await listProviderCatalog(run.hostId);
+          catalog = res.providers;
+        } catch {
+          catalog = [];
+        }
+
+        const excludeIds = new Set<string>(run.attemptedCandidateIds ?? []);
+        if (run.activeCandidateId) excludeIds.add(run.activeCandidateId);
+
+        const lastWorkerSignature =
+          run.lastWorkerProviderId && run.lastWorkerModel
+            ? makeModelSignature(run.lastWorkerProviderId, run.lastWorkerModel)
+            : null;
+
+        let picked = selectModelCandidate({
+          stage: modelStage,
+          hostId: run.hostId,
+          cascades,
+          healthRecords: store.listModelHealth(),
+          catalog,
+          excludeCandidateIds: excludeIds,
+          lastWorkerSignature,
+          heterogeneousReview: settings.failover.heterogeneousReview,
+          now: Date.now(),
+        });
+
+        // If all non-current candidates were already attempted earlier, wrap around excluding only activeCandidateId
+        if (!picked.candidate && run.activeCandidateId) {
+          picked = selectModelCandidate({
+            stage: modelStage,
+            hostId: run.hostId,
+            cascades,
+            healthRecords: store.listModelHealth(),
+            catalog,
+            excludeCandidateIds: new Set([run.activeCandidateId]),
+            lastWorkerSignature,
+            heterogeneousReview: settings.failover.heterogeneousReview,
+            now: Date.now(),
+          });
+        }
+
+        if (!picked.candidate) {
+          throw new Error(
+            `当前阶段 (${modelStage}) 没有可切换的下一候选模型，请先在模型池添加备选或解冻冷却中的模型。`,
+          );
+        }
+
+        const nextCandidate = picked.candidate;
+        const reason =
+          input.reason?.trim() || "Operator manually switched to next model candidate";
+        const attempted = new Set<string>(run.attemptedCandidateIds ?? []);
+        if (run.activeCandidateId) attempted.add(run.activeCandidateId);
+        attempted.add(nextCandidate.id);
+
+        const sameProvider =
+          Boolean(run.activeThreadId) &&
+          run.activeProviderId === nextCandidate.providerId;
+        const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
+
+        if (sameProvider && run.activeThreadId) {
+          const compactFirst =
+            Boolean(nextCandidate.compactOnSwitch) ||
+            settings.failover.compactOnSameProviderSwitch;
+          await sendSameProviderSwitch({
+            threadId: run.activeThreadId,
+            candidate: nextCandidate,
+            permissionMode: picked.resolvedPermissionMode,
+            compactFirst,
+            prompt: `[Spec Harness — Manual Same-Provider Model Switch]\nOperator switched this thread to \`${nextCandidate.model}\` (${reason}). Continue seamlessly from the existing conversation context and call the required \`spec_harness_*\` tool when finished.`,
+          });
+          run = {
+            ...run,
+            status: "waiting_agent",
+            activeModelStage: modelStage,
+            activeCandidateId: nextCandidate.id,
+            activeProviderId: nextCandidate.providerId,
+            activeModel: nextCandidate.model,
+            attemptedCandidateIds: Array.from(attempted),
+            lastWorkerProviderId: isWorkerStage
+              ? nextCandidate.providerId
+              : run.lastWorkerProviderId,
+            lastWorkerModel: isWorkerStage ? nextCandidate.model : run.lastWorkerModel,
+            blockedReason: null,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "failover.manual",
+            stage: run.stage,
+            message: `Manual same-provider switch to ${nextCandidate.providerId}/${nextCandidate.model} on thread ${run.activeThreadId}.`,
+            payload: {
+              threadId: run.activeThreadId,
+              toProviderId: nextCandidate.providerId,
+              toModel: nextCandidate.model,
+              mode: "same_provider",
+            },
+          });
+          publishRunUpdate(run.id, "failover.manual");
+          return;
+        }
+
+        let transcriptDigest = "";
+        if (run.activeThreadId) {
+          try {
+            const out = await bb.sdk.threads.output({ threadId: run.activeThreadId });
+            transcriptDigest = typeof out.output === "string" ? out.output : "";
+          } catch {
+            transcriptDigest = "";
+          }
+        }
+
+        let gitStatusShort: string | null = null;
+        let gitDiffStat: string | null = null;
+        try {
+          const diff = await hostClient.call(
+            "readDiff",
+            {
+              cwd: run.environmentPath,
+              baseSha: run.baseSha,
+              maxBytes: 16_000,
+            },
+            { hostId: run.hostId, timeoutMs: 30_000 },
+          );
+          gitStatusShort = diff.statusShort;
+          gitDiffStat = diff.stat;
+        } catch {
+          gitStatusShort = null;
+        }
+
+        const waves = store.listWaves(run.id);
+        const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
+        const previousThreadId = run.activeThreadId ?? "none";
+        const capsule = buildHandoffCapsule({
+          run,
+          wave: activeWave,
+          previousThreadId,
+          previousProviderId: run.activeProviderId,
+          previousModel: run.activeModel,
+          failureReason: reason,
+          inputAccepted: true,
+          transcriptDigest,
+          gitStatusShort,
+          gitDiffStat,
+          maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
+        });
+
+        const newThreadId = await spawnStageThread({
+          run,
+          candidate: nextCandidate,
+          permissionMode: picked.resolvedPermissionMode,
+          prompt: capsule,
+          title: `[SH:${run.changeId}] Switch -> ${nextCandidate.providerId}/${nextCandidate.model}`,
+        });
+
+        run = {
+          ...run,
+          status: "waiting_agent",
+          activeThreadId: newThreadId,
+          activeModelStage: modelStage,
+          activeCandidateId: nextCandidate.id,
+          activeProviderId: nextCandidate.providerId,
+          activeModel: nextCandidate.model,
+          attemptedCandidateIds: Array.from(attempted),
+          lastWorkerProviderId: isWorkerStage
+            ? nextCandidate.providerId
+            : run.lastWorkerProviderId,
+          lastWorkerModel: isWorkerStage ? nextCandidate.model : run.lastWorkerModel,
+          blockedReason: null,
+          updatedAt: Date.now(),
+        };
+        store.updateRun(run);
+        if (run.stage === "waves" && activeWave) {
+          store.upsertWave({
+            ...activeWave,
+            threadId: newThreadId,
+            updatedAt: Date.now(),
+          });
+        }
+        store.appendEvent({
+          runId: run.id,
+          kind: "failover.manual",
+          stage: run.stage,
+          message: `Manual cross-provider handoff to ${nextCandidate.providerId}/${nextCandidate.model} (new thread: ${newThreadId}).`,
+          payload: {
+            previousThreadId,
+            newThreadId,
+            toProviderId: nextCandidate.providerId,
+            toModel: nextCandidate.model,
+            mode: "cross_provider",
+          },
+        });
+        publishRunUpdate(run.id, "failover.manual");
+      });
+      return getRunDetail(input.runId);
+    },
+
+    async copyModelCascade(input: {
+      readonly fromStage: ModelStage;
+      readonly toStage: ModelStage;
+      readonly projectKey?: string | null;
+    }) {
+      const settings = store.getSettings();
+      const project = input.projectKey ? store.getProject(input.projectKey) : null;
+      const effective = resolveEffectiveCascades(settings.cascades, project);
+      const source = effective[input.fromStage] ?? [];
+      const cloned: ModelCandidate[] = source.map((c, idx) => ({
+        ...c,
+        id: `mc_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      }));
+      return mutateCascade(input.toStage, input.projectKey, () => cloned);
+    },
+
+    resetProjectCascadeOverride(input: {
+      readonly projectKey: string;
+      readonly stage?: ModelStage | null;
+    }): { readonly settings: GlobalSettings; readonly project: ProjectConfig } {
+      const settings = store.getSettings();
+      const project = store.getProject(input.projectKey);
+      if (!project) throw new Error(`Project not found: ${input.projectKey}`);
+      const nextOverrides = { ...project.cascadeOverrides };
+      if (input.stage) {
+        delete nextOverrides[input.stage];
+      } else {
+        for (const k of Object.keys(nextOverrides) as ModelStage[]) {
+          delete nextOverrides[k];
+        }
+      }
+      const updatedProject: ProjectConfig = {
+        ...project,
+        cascadeOverrides: nextOverrides,
+        updatedAt: Date.now(),
+      };
+      store.upsertProject(updatedProject);
+      publishSettingsUpdate();
+      return { settings, project: updatedProject };
+    },
+
+    async seedRecommendedCascades(input: {
+      readonly hostId?: string | null;
+      readonly projectKey?: string | null;
+      readonly overwrite?: boolean;
+    }): Promise<{
+      readonly settings: GlobalSettings;
+      readonly project: ProjectConfig | null;
+      readonly seededCount: number;
+      readonly summary: string;
+    }> {
+      const catalogRes = await listProviderCatalog(input.hostId);
+      const availableProviders = catalogRes.providers.filter(
+        (p) => p.available && p.models.length > 0,
+      );
+      if (availableProviders.length === 0) {
+        throw new Error(
+          "当前 Host 上未发现可用且包含模型的 Provider，请先在 BB 中登录或启用至少一个供应商。",
+        );
+      }
+
+      // Pick default model from up to 3 distinct available providers first, then secondary models if only 1 provider.
+      const pickedEntries: Array<{
+        readonly providerId: string;
+        readonly model: string;
+        readonly reasoningLevel?: string;
+      }> = [];
+      for (const provider of availableProviders) {
+        const primary =
+          provider.models.find((m) => m.isDefault) ?? provider.models[0];
+        if (!primary) continue;
+        pickedEntries.push({
+          providerId: provider.providerId,
+          model: primary.model,
+          ...(primary.defaultReasoningLevel
+            ? { reasoningLevel: primary.defaultReasoningLevel }
+            : {}),
+        });
+        if (pickedEntries.length >= 3) break;
+      }
+      if (pickedEntries.length === 1 && availableProviders[0]) {
+        const provider = availableProviders[0];
+        for (const m of provider.models) {
+          if (pickedEntries.some((p) => p.model === m.model)) continue;
+          pickedEntries.push({
+            providerId: provider.providerId,
+            model: m.model,
+            ...(m.defaultReasoningLevel
+              ? { reasoningLevel: m.defaultReasoningLevel }
+              : {}),
+          });
+          if (pickedEntries.length >= 2) break;
+        }
+      }
+
+      const makeCandidates = (
+        entries: typeof pickedEntries,
+        tag: string,
+      ): ModelCandidate[] =>
+        entries.map((entry, idx) => ({
+          id: `mc_seed_${tag}_${idx}_${Date.now().toString(36)}`,
+          providerId: entry.providerId,
+          model: entry.model,
+          ...(entry.reasoningLevel ? { reasoningLevel: entry.reasoningLevel } : {}),
+          enabled: true,
+        }));
+
+      const firstPicked = pickedEntries[0];
+      const rotatedForReview =
+        pickedEntries.length > 1 && firstPicked
+          ? [...pickedEntries.slice(1), firstPicked]
+          : pickedEntries;
+
+      const workerList = makeCandidates(pickedEntries, "worker");
+      const reviewList = makeCandidates(rotatedForReview, "review");
+      const specReviewList = makeCandidates(rotatedForReview, "spec");
+
+      const settings = store.getSettings();
+      const overwrite = Boolean(input.overwrite);
+
+      if (input.projectKey) {
+        const project = store.getProject(input.projectKey);
+        if (!project) throw new Error(`Project not found: ${input.projectKey}`);
+        const nextOverrides = { ...project.cascadeOverrides };
+        let seededCount = 0;
+        if (overwrite || !nextOverrides.worker?.length) {
+          nextOverrides.worker = workerList;
+          seededCount += workerList.length;
+        }
+        if (overwrite || !nextOverrides.diff_review?.length) {
+          nextOverrides.diff_review = reviewList;
+          seededCount += reviewList.length;
+        }
+        if (overwrite || !nextOverrides.spec_review?.length) {
+          nextOverrides.spec_review = specReviewList;
+          seededCount += specReviewList.length;
+        }
+        const updatedProject: ProjectConfig = {
+          ...project,
+          cascadeOverrides: nextOverrides,
+          updatedAt: Date.now(),
+        };
+        store.upsertProject(updatedProject);
+        publishSettingsUpdate();
+        return {
+          settings,
+          project: updatedProject,
+          seededCount,
+          summary: `已为项目初始化主实现 (${workerList.length}) 与异构审查 (${reviewList.length}) 候选模型队列（其余阶段默认继承主实现队列）。`,
+        };
+      }
+
+      const nextCascades: StageModelCascades = { ...settings.cascades };
+      let seededCount = 0;
+      if (overwrite || nextCascades.worker.length === 0) {
+        nextCascades.worker = workerList;
+        seededCount += workerList.length;
+      }
+      if (overwrite || nextCascades.diff_review.length === 0) {
+        nextCascades.diff_review = reviewList;
+        seededCount += reviewList.length;
+      }
+      if (overwrite || nextCascades.spec_review.length === 0) {
+        nextCascades.spec_review = specReviewList;
+        seededCount += specReviewList.length;
+      }
+      const saved = store.saveSettings({
+        ...settings,
+        cascades: nextCascades,
+      });
+      publishSettingsUpdate();
+      return {
+        settings: saved,
+        project: null,
+        seededCount,
+        summary: `已根据本机在线 Provider 初始化主实现 (${workerList.length}) 与异构审查 (${reviewList.length}) 推荐队列（其余阶段默认继承主实现队列）。`,
+      };
+    },
+
+    async getProjectWorkspaceInfo(input: {
+      readonly bbProjectId?: string | null;
+      readonly projectKey?: string | null;
+    }): Promise<{
+      readonly project: ProjectConfig;
+      readonly holdouts: HoldoutSlot[];
+      readonly effectiveCascades: StageModelCascades;
+      readonly detectedGates: DetectedGateSuggestion[];
+      readonly openspecDetected: boolean;
+      readonly openspecCliAvailable: boolean;
+      readonly changes: OpenSpecChangeInfo[];
+    }> {
+      const settings = store.getSettings();
+      let project: ProjectConfig | null = input.projectKey
+        ? store.getProject(input.projectKey)
+        : null;
+      let hostId: string | null = project?.hostId ?? null;
+      let workspacePath: string | null = project?.workspacePath ?? null;
+      let openspecDetected = false;
+      let openspecCliAvailable = false;
+
+      const targetBbProjectId = input.bbProjectId ?? project?.bbProjectId ?? null;
+      if (targetBbProjectId) {
+        try {
+          const resolved = await resolveProjectContext({
+            bbProjectId: targetBbProjectId,
+          });
+          project = resolved.project;
+          hostId = resolved.hostId;
+          workspacePath = resolved.environmentPath;
+          openspecDetected = resolved.openspecDetected;
+          openspecCliAvailable = resolved.openspecCliAvailable;
+        } catch (err) {
+          if (!project) throw err;
+        }
+      }
+      if (!project) {
+        throw new Error("Project could not be resolved; select a valid BB project.");
+      }
+
+      const resolvedHostId = hostId ?? (await resolveDefaultHostId());
+      let holdouts: HoldoutSlot[] = [];
+      try {
+        const res = await hostClient.call(
+          "listHoldouts",
+          { projectKey: project.projectKey },
+          { hostId: resolvedHostId, timeoutMs: 10_000 },
+        );
+        holdouts = res.slots;
+      } catch {
+        holdouts = [];
+      }
+
+      let detectedGates: DetectedGateSuggestion[] = [];
+      let changes: OpenSpecChangeInfo[] = [];
+      if (workspacePath) {
+        try {
+          const detected = await hostClient.call(
+            "detectProjectGates",
+            { cwd: workspacePath },
+            { hostId: resolvedHostId, timeoutMs: 10_000 },
+          );
+          detectedGates = detected.suggestions;
+        } catch {
+          detectedGates = [];
+        }
+        try {
+          const listed = await hostClient.call(
+            "listOpenSpecChanges",
+            { cwd: workspacePath, openspecRoot: project.openspecRoot },
+            { hostId: resolvedHostId, timeoutMs: 10_000 },
+          );
+          changes = listed.changes;
+          if (listed.openspecRoot !== null) openspecDetected = true;
+        } catch {
+          changes = [];
+        }
+      }
+
+      return {
+        project,
+        holdouts,
+        effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
+        detectedGates,
+        openspecDetected,
+        openspecCliAvailable,
+        changes,
+      };
+    },
+
+    async getRunWorkspacePreview(runId: string): Promise<RunWorkspacePreview> {
+      const run = store.getRun(runId);
+      if (!run) throw new Error(`Run not found: ${runId}`);
+      const project = store.getProject(run.projectKey);
+
+      let changeInfo: OpenSpecChangeInfo | null = null;
+      try {
+        const listed = await hostClient.call(
+          "listOpenSpecChanges",
+          {
+            cwd: run.environmentPath,
+            openspecRoot: project?.openspecRoot ?? null,
+          },
+          { hostId: run.hostId, timeoutMs: 10_000 },
+        );
+        changeInfo = listed.changes.find((c) => c.id === run.changeId) ?? null;
+      } catch {
+        changeInfo = null;
+      }
+
+      let diffStat = "";
+      let statusShort = "";
+      let changedFiles: string[] = [];
+      let deletedFiles: string[] = [];
+      let truncated = false;
+      try {
+        const diff = await hostClient.call(
+          "readDiff",
+          {
+            cwd: run.environmentPath,
+            baseSha: run.baseSha,
+            maxBytes: 32_000,
+          },
+          { hostId: run.hostId, timeoutMs: 15_000 },
+        );
+        diffStat = diff.stat;
+        statusShort = diff.statusShort;
+        changedFiles = diff.changedFiles;
+        deletedFiles = diff.deletedFiles;
+        truncated = diff.truncated;
+      } catch {
+        // Leave empty preview if workspace is unreachable
+      }
+
+      return {
+        changeId: run.changeId,
+        changeInfo,
+        diffStat,
+        statusShort,
+        changedFiles,
+        deletedFiles,
+        truncated,
+      };
     },
 
     dispose(): void {

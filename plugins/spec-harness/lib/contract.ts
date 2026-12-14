@@ -3,6 +3,7 @@ import { defineRpcContract } from "./rpc-contract.ts";
 import {
   antiGoodhartConfigSchema,
   dashboardDataSchema,
+  detectedGateSuggestionSchema,
   gateCommandSchema,
   gateRunSummarySchema,
   globalSettingsSchema,
@@ -13,6 +14,8 @@ import {
   projectConfigSchema,
   providerCatalogEntrySchema,
   runDetailSchema,
+  runWorkspacePreviewSchema,
+  stageModelCascadesSchema,
   threadHarnessSnapshotSchema,
   trackSchema,
 } from "./schemas.ts";
@@ -242,6 +245,76 @@ export const specHarnessRpcContract = defineRpcContract({
     output: z.object({
       ok: z.boolean(),
     }),
+  },
+  deleteRun: {
+    input: z.object({
+      runId: z.string().min(1),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+    }),
+  },
+  switchNextModel: {
+    input: z.object({
+      runId: z.string().min(1),
+      reason: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  copyModelCascade: {
+    input: z.object({
+      fromStage: modelStageSchema,
+      toStage: modelStageSchema,
+      projectKey: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      settings: globalSettingsSchema,
+      project: projectConfigSchema.nullable(),
+    }),
+  },
+  resetProjectCascadeOverride: {
+    input: z.object({
+      projectKey: z.string().min(1),
+      stage: modelStageSchema.nullable().optional(),
+    }),
+    output: z.object({
+      settings: globalSettingsSchema,
+      project: projectConfigSchema,
+    }),
+  },
+  seedRecommendedCascades: {
+    input: z.object({
+      hostId: z.string().nullable().optional(),
+      projectKey: z.string().nullable().optional(),
+      overwrite: z.boolean().optional(),
+    }),
+    output: z.object({
+      settings: globalSettingsSchema,
+      project: projectConfigSchema.nullable(),
+      seededCount: z.number().int().nonnegative(),
+      summary: z.string(),
+    }),
+  },
+  getProjectWorkspaceInfo: {
+    input: z.object({
+      bbProjectId: z.string().nullable().optional(),
+      projectKey: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      project: projectConfigSchema,
+      holdouts: z.array(holdoutSlotSchema),
+      effectiveCascades: stageModelCascadesSchema,
+      detectedGates: z.array(detectedGateSuggestionSchema),
+      openspecDetected: z.boolean(),
+      openspecCliAvailable: z.boolean(),
+      changes: z.array(openspecChangeInfoSchema),
+    }),
+  },
+  getRunWorkspacePreview: {
+    input: z.object({
+      runId: z.string().min(1),
+    }),
+    output: runWorkspacePreviewSchema,
   },
 });
 

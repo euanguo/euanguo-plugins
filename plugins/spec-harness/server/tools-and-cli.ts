@@ -304,7 +304,7 @@ export function registerSpecHarnessToolsAndCli(
               stderr: "",
             };
           }
-          const dash = runtime.getDashboard();
+          const dash = await runtime.getDashboard();
           return {
             exitCode: 0,
             stdout: asJson

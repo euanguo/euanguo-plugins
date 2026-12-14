@@ -524,6 +524,42 @@ export const gateProgressPayloadSchema = z.object({
 });
 export type GateProgressPayload = z.infer<typeof gateProgressPayloadSchema>;
 
+export const runThreadRecordSchema = z.object({
+  threadId: z.string(),
+  runId: z.string(),
+  stage: runStageSchema,
+  providerId: z.string(),
+  model: z.string(),
+  createdAt: z.number().int(),
+});
+export type RunThreadRecord = z.infer<typeof runThreadRecordSchema>;
+
+export const bbProjectOptionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  projectKey: z.string().nullable().default(null),
+});
+export type BbProjectOption = z.infer<typeof bbProjectOptionSchema>;
+
+export const detectedGateSuggestionSchema = z.object({
+  name: z.string(),
+  command: z.string(),
+  kind: z.enum(["fast", "milestone"]),
+  source: z.string(),
+});
+export type DetectedGateSuggestion = z.infer<typeof detectedGateSuggestionSchema>;
+
+export const runWorkspacePreviewSchema = z.object({
+  changeId: z.string(),
+  changeInfo: openspecChangeInfoSchema.nullable().default(null),
+  diffStat: z.string().default(""),
+  statusShort: z.string().default(""),
+  changedFiles: z.array(z.string()).default([]),
+  deletedFiles: z.array(z.string()).default([]),
+  truncated: z.boolean().default(false),
+});
+export type RunWorkspacePreview = z.infer<typeof runWorkspacePreviewSchema>;
+
 export const runDetailSchema = z.object({
   run: runRecordSchema,
   project: projectConfigSchema,
@@ -532,15 +568,23 @@ export const runDetailSchema = z.object({
   findings: z.array(findingRecordSchema),
   amendments: z.array(amendmentRecordSchema),
   events: z.array(auditEventRecordSchema),
+  threads: z.array(runThreadRecordSchema).default([]),
   holdouts: z.array(holdoutSlotSchema),
   modelHealth: z.array(modelHealthRecordSchema),
   effectiveCascades: stageModelCascadesSchema,
+  budget: budgetConfigSchema.default({
+    maxTokens: 1_500_000,
+    maxDurationMin: 120,
+    maxReviewRounds: 4,
+    maxPremiseStrikes: 2,
+  }),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
 export const dashboardDataSchema = z.object({
   settings: globalSettingsSchema,
   projects: z.array(projectConfigSchema),
+  bbProjects: z.array(bbProjectOptionSchema).default([]),
   runs: z.array(runSummarySchema),
   modelHealth: z.array(modelHealthRecordSchema),
   totalNeedsAttention: z.number().int().nonnegative(),

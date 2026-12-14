@@ -1,13 +1,25 @@
 import { useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import { Alert, AlertDescription } from "@bb-ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@bb-ui/confirm-delete-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import { Pill } from "@bb-ui/pill";
 import {
   Select,
   SelectContent,
@@ -15,7 +27,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
+import {
+  SETTINGS_CARD_CLASS,
+  SettingsListItem,
+  SettingsListRows,
+  SettingsWithControl,
+} from "@bb-ui/settings-section";
 import { Switch } from "@bb-ui/switch";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import { useProviderCatalog } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
@@ -24,8 +48,10 @@ import {
   type ModelHealthRecord,
   type ModelStage,
   type PermissionMode,
+  type ProjectConfig,
   type StageModelCascades,
 } from "../../lib/schemas.ts";
+import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
 import { ResponsiveModal } from "./responsive-modal.tsx";
 import {
   MODEL_STAGE_LABELS,
@@ -36,8 +62,10 @@ export interface ModelCascadeEditorProps {
   readonly cascades: StageModelCascades;
   readonly modelHealth: readonly ModelHealthRecord[];
   readonly projectKey?: string | null;
+  readonly projectOverrides?: ProjectConfig["cascadeOverrides"] | null;
   readonly hostId?: string | null;
   readonly compact?: boolean;
+  readonly surfaceTone?: "background" | "surface-raised";
   readonly onChanged?: () => void;
 }
 
@@ -69,8 +97,10 @@ export function ModelCascadeEditor({
   cascades,
   modelHealth,
   projectKey = null,
+  projectOverrides = null,
   hostId = null,
   compact = false,
+  surfaceTone = "background",
   onChanged,
 }: ModelCascadeEditorProps) {
   const rpc = useRpc<SpecHarnessRpcContract>();
@@ -79,9 +109,12 @@ export function ModelCascadeEditor({
   const [stage, setStage] = useState<ModelStage>("worker");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Add candidate form state
+  // Add / Edit candidate modal state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingCandidateId, setEditingCandidateId] = useState<string | null>(null);
+  const [manualInputMode, setManualInputMode] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [modelName, setModelName] = useState("");
   const [reasoningLevel, setReasoningLevel] = useState("");
@@ -91,13 +124,45 @@ export function ModelCascadeEditor({
   const [quotaPoolKey, setQuotaPoolKey] = useState("");
   const [compactOnSwitch, setCompactOnSwitch] = useState(false);
 
+  // Confirm delete candidate dialog
+  const [deleteTarget, setDeleteTarget] = useState<ModelCandidate | null>(null);
+
   const activeList = cascades[stage] ?? [];
+  const totalConfigured = useMemo(
+    () =>
+      MODEL_STAGES.reduce(
+        (sum, st) => sum + (cascades[st] ?? []).filter((c) => c.enabled).length,
+        0,
+      ),
+    [cascades],
+  );
   const activeCooldownCount = useMemo(
     () =>
       modelHealth.filter((h) => h.cooldownUntil && h.cooldownUntil > Date.now())
         .length,
     [modelHealth],
   );
+  const hasStageOverride = Boolean(
+    projectKey && projectOverrides && projectOverrides[stage] !== undefined,
+  );
+
+  // Detect potential heterogeneous review collision
+  const reviewCollisionWarning = useMemo(() => {
+    if (stage !== "diff_review" && stage !== "spec_review") return null;
+    const workerEnabled = (cascades.worker ?? []).filter((c) => c.enabled);
+    const workerPrimary = workerEnabled[0];
+    if (!workerPrimary) return null;
+    const reviewEnabled = activeList.filter((c) => c.enabled);
+    if (reviewEnabled.length === 0) return null;
+    const distinctCount = reviewEnabled.filter(
+      (c) =>
+        c.providerId !== workerPrimary.providerId || c.model !== workerPrimary.model,
+    ).length;
+    if (distinctCount === 0) {
+      return `当前队列仅包含与主实现首选相同的模型 (${workerPrimary.providerId}/${workerPrimary.model})，建议追加至少 1 个异构候选以启用盲审防碰撞。`;
+    }
+    return null;
+  }, [activeList, cascades.worker, stage]);
 
   const selectedProvider = useMemo(
     () => providers.find((p) => p.providerId === providerId) ?? null,
@@ -108,8 +173,18 @@ export function ModelCascadeEditor({
     [modelName, selectedProvider],
   );
 
+  const copyableStages = useMemo(
+    () =>
+      MODEL_STAGES.filter(
+        (st) => st !== stage && (cascades[st] ?? []).length > 0,
+      ),
+    [cascades, stage],
+  );
+
   const openAddDialog = () => {
     setError(null);
+    setNotice(null);
+    setEditingCandidateId(null);
     const firstAvail =
       providers.find((p) => p.available && p.models.length > 0) ??
       providers[0] ??
@@ -128,7 +203,28 @@ export function ModelCascadeEditor({
     setPermissionMode("inherit");
     setQuotaPoolKey("");
     setCompactOnSwitch(false);
-    setAddOpen(true);
+    setManualInputMode(providers.length === 0);
+    setEditorOpen(true);
+  };
+
+  const openEditDialog = (cand: ModelCandidate) => {
+    setError(null);
+    setNotice(null);
+    setEditingCandidateId(cand.id);
+    setProviderId(cand.providerId);
+    setModelName(cand.model);
+    setReasoningLevel(cand.reasoningLevel ?? "");
+    setPermissionMode(cand.permissionMode ?? "inherit");
+    setQuotaPoolKey(cand.quotaPoolKey ?? "");
+    setCompactOnSwitch(Boolean(cand.compactOnSwitch));
+    const providerInCatalog = providers.find(
+      (p) => p.providerId === cand.providerId,
+    );
+    const modelInCatalog = providerInCatalog?.models.some(
+      (m) => m.model === cand.model,
+    );
+    setManualInputMode(!providerInCatalog || !modelInCatalog);
+    setEditorOpen(true);
   };
 
   const handleMove = async (
@@ -186,7 +282,9 @@ export function ModelCascadeEditor({
     }
   };
 
-  const handleRemove = async (candidateId: string) => {
+  const handleConfirmRemove = async () => {
+    if (!deleteTarget) return;
+    const candidateId = deleteTarget.id;
     setBusyId(candidateId);
     setError(null);
     try {
@@ -195,6 +293,7 @@ export function ModelCascadeEditor({
         candidateId,
         projectKey,
       });
+      setDeleteTarget(null);
       onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -216,16 +315,80 @@ export function ModelCascadeEditor({
     }
   };
 
-  const handleSaveNewCandidate = async () => {
+  const handleSeedRecommended = async (overwrite = false) => {
+    setBusyId("seed");
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await rpc.call("seedRecommendedCascades", {
+        hostId,
+        projectKey,
+        overwrite,
+      });
+      setNotice(res.summary);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCopyFromStage = async (fromStage: ModelStage) => {
+    setBusyId("copy");
+    setError(null);
+    setNotice(null);
+    try {
+      await rpc.call("copyModelCascade", {
+        fromStage,
+        toStage: stage,
+        projectKey,
+      });
+      setNotice(
+        `已从“${MODEL_STAGE_LABELS[fromStage]}”复制队列到“${MODEL_STAGE_LABELS[stage]}”。`,
+      );
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetProjectOverride = async () => {
+    if (!projectKey) return;
+    setBusyId("reset-override");
+    setError(null);
+    setNotice(null);
+    try {
+      await rpc.call("resetProjectCascadeOverride", {
+        projectKey,
+        stage,
+      });
+      setNotice(`“${MODEL_STAGE_LABELS[stage]}”已恢复继承全局模型池。`);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveCandidate = async () => {
     if (!providerId.trim() || !modelName.trim()) {
       setError("请选择或填写 Provider 与模型名称。");
       return;
     }
-    setBusyId("add");
+    setBusyId("save");
     setError(null);
     try {
+      const existing = editingCandidateId
+        ? activeList.find((c) => c.id === editingCandidateId)
+        : null;
       const candidate: ModelCandidate = {
-        id: `mc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        id:
+          editingCandidateId ??
+          `mc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         providerId: providerId.trim(),
         model: modelName.trim(),
         ...(reasoningLevel.trim()
@@ -234,14 +397,15 @@ export function ModelCascadeEditor({
         ...(permissionMode !== "inherit" ? { permissionMode } : {}),
         ...(quotaPoolKey.trim() ? { quotaPoolKey: quotaPoolKey.trim() } : {}),
         ...(compactOnSwitch ? { compactOnSwitch: true } : {}),
-        enabled: true,
+        enabled: existing ? existing.enabled : true,
       };
       await rpc.call("upsertModelCandidate", {
         stage,
         candidate,
         projectKey,
       });
-      setAddOpen(false);
+      setEditorOpen(false);
+      setEditingCandidateId(null);
       onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -251,346 +415,544 @@ export function ModelCascadeEditor({
   };
 
   return (
-    <div className="space-y-3" data-bb-plugin="spec-harness">
-      {/* Single-row touch-scrollable stage selector */}
-      <div className="sh-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
-        {MODEL_STAGES.map((st) => {
-          const count = (cascades[st] ?? []).filter((c) => c.enabled).length;
-          const active = st === stage;
-          return (
-            <Button
-              key={st}
-              type="button"
-              size="sm"
-              variant={active ? "secondary" : "ghost"}
-              onClick={() => setStage(st)}
-              className="shrink-0 gap-1.5"
-            >
-              <span>{MODEL_STAGE_LABELS[st]}</span>
-              <Badge
-                variant={active ? "default" : "outline"}
-                className="sh-tabular px-1 py-0 text-[10px]"
-              >
-                {count}
-              </Badge>
-            </Button>
-          );
-        })}
-      </div>
-
-      {/* Stage toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 text-xs text-muted-foreground">
-          {projectKey
-            ? "当前正在热调此项目的有序模型池；同供应商将复用同一线程无缝切换，跨供应商自动携带 Handoff Capsule 切换。"
-            : "按序从 #1 依次回退；同供应商复用原线程无缝切换，跨供应商同工作区接力。"}
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {activeCooldownCount > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busyId === "reset"}
-              onClick={() => void handleResetCooldowns(null)}
-            >
-              重置全部冷却 ({activeCooldownCount})
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            onClick={openAddDialog}
-          >
-            <Icon name="Plus" />
-            添加候选模型
-          </Button>
-        </div>
-      </div>
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription className="sh-wrap-safe text-xs">
-            {error}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {/* Ordered candidate cards (stacked, zero horizontal overflow on mobile) */}
-      {activeList.length === 0 ? (
-        <EmptyStatePanel className="py-5 text-xs">
-          {stage !== "worker" && (cascades.worker ?? []).length > 0
-            ? `“${MODEL_STAGE_LABELS[stage]}”暂未单独配置，运行时将自动回退使用“主实现 Worker”模型池。点击“添加候选模型”可为此阶段定制独立异构队列。`
-            : `“${MODEL_STAGE_LABELS[stage]}”尚无模型候选。点击“添加候选模型”按优先顺序编排多个模型。`}
-        </EmptyStatePanel>
-      ) : (
-        <div className="space-y-2">
-          {activeList.map((cand, idx) => {
-            const cooldownRec = findCandidateCooldown(cand, modelHealth);
-            const cooldownText = formatCooldownRemaining(
-              cooldownRec?.cooldownUntil ?? null,
-            );
-            const prevCand = idx > 0 ? activeList[idx - 1] : null;
-            const transitionHint = prevCand
-              ? prevCand.providerId === cand.providerId
-                ? "同供应商 · 复用原线程"
-                : "跨供应商 · Handoff 新线程"
-              : "首选模型";
-
-            return (
-              <div
-                key={cand.id}
-                className="min-w-0 rounded-lg border border-border bg-card p-3 transition-colors"
-              >
-                <div
-                  className={
-                    compact
-                      ? "flex flex-col gap-2"
-                      : "flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-                  }
+    <TooltipProvider>
+      <div className="space-y-3" data-bb-plugin="spec-harness">
+        {/* Single-row touch-scrollable stage selector with native OverflowFade */}
+        <HorizontalFadeStrip tone={surfaceTone}>
+          <div className="flex w-max items-center gap-1.5 pb-1">
+            {MODEL_STAGES.map((st) => {
+              const count = (cascades[st] ?? []).filter((c) => c.enabled).length;
+              const active = st === stage;
+              const overridden = Boolean(
+                projectKey && projectOverrides && projectOverrides[st] !== undefined,
+              );
+              return (
+                <Button
+                  key={st}
+                  type="button"
+                  size="sm"
+                  variant={active ? "secondary" : "ghost"}
+                  onClick={() => {
+                    setStage(st);
+                    setNotice(null);
+                  }}
+                  className="shrink-0 gap-1.5"
                 >
-                  {/* Left: rank + model info */}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge
-                        variant={idx === 0 ? "default" : "secondary"}
-                        className="sh-tabular px-1.5 py-0 text-[11px] font-semibold"
+                  <span>{MODEL_STAGE_LABELS[st]}</span>
+                  <Badge
+                    variant={active ? "default" : "outline"}
+                    className="sh-tabular px-1.5 py-0"
+                  >
+                    {count}
+                  </Badge>
+                  {overridden ? (
+                    <span
+                      className="size-1.5 rounded-full bg-primary"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </Button>
+              );
+            })}
+          </div>
+        </HorizontalFadeStrip>
+
+        {/* Stage toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {projectKey ? (
+              <Pill
+                variant={hasStageOverride ? "emphasis" : "outline"}
+                size="sm"
+              >
+                {hasStageOverride ? "项目独立覆盖" : "继承全局模型池"}
+              </Pill>
+            ) : null}
+            <span>
+              按序从 #1 回退；同供应商复用原线程，跨供应商携带 Handoff 接力。
+            </span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {activeCooldownCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busyId === "reset"}
+                onClick={() => void handleResetCooldowns(null)}
+              >
+                <Icon name="RotateCcw" />
+                解冻全部 ({activeCooldownCount})
+              </Button>
+            ) : null}
+            <Button type="button" size="sm" onClick={openAddDialog}>
+              <Icon name="Plus" />
+              添加候选模型
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  aria-label="队列快捷操作"
+                  className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                >
+                  <Icon name="MoreHorizontal" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" data-bb-plugin="spec-harness">
+                <DropdownMenuItem
+                  disabled={busyId === "seed"}
+                  onSelect={() => void handleSeedRecommended(false)}
+                >
+                  <Icon name="Play" className="mr-2 size-4" />
+                  一键初始化空阶段推荐队列
+                </DropdownMenuItem>
+                {totalConfigured > 0 ? (
+                  <DropdownMenuItem
+                    disabled={busyId === "seed"}
+                    onSelect={() => void handleSeedRecommended(true)}
+                  >
+                    <Icon name="RotateCcw" className="mr-2 size-4" />
+                    按在线 Provider 重新生成推荐队列
+                  </DropdownMenuItem>
+                ) : null}
+                {copyableStages.length > 0 ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    {copyableStages.map((fromSt) => (
+                      <DropdownMenuItem
+                        key={fromSt}
+                        disabled={busyId === "copy"}
+                        onSelect={() => void handleCopyFromStage(fromSt)}
                       >
-                        #{idx + 1}
-                      </Badge>
-                      <span className="sh-wrap-safe text-xs font-semibold text-foreground">
-                        {cand.providerId} / {cand.model}
+                        <Icon name="Copy" className="mr-2 size-4" />
+                        复制自“{MODEL_STAGE_LABELS[fromSt]}”
+                      </DropdownMenuItem>
+                    ))}
+                  </>
+                ) : null}
+                {hasStageOverride ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      disabled={busyId === "reset-override"}
+                      onSelect={() => void handleResetProjectOverride()}
+                    >
+                      <Icon name="RotateCcw" className="mr-2 size-4" />
+                      本阶段恢复继承全局
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        {error ? (
+          <Alert variant="destructive">
+            <Icon name="AlertCircle" className="size-4" />
+            <AlertDescription className="sh-wrap-safe">{error}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {notice ? (
+          <Alert className="sh-surface-success">
+            <Icon name="Info" className="size-4" />
+            <AlertDescription className="sh-wrap-safe">{notice}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {reviewCollisionWarning ? (
+          <Alert className="sh-surface-warning">
+            <Icon name="AlertTriangle" className="size-4" />
+            <AlertTitle>盲审异构防碰撞提醒</AlertTitle>
+            <AlertDescription className="sh-wrap-safe">
+              {reviewCollisionWarning}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {/* Ordered candidate list (native SettingsListRows + SettingsListItem) */}
+        {activeList.length === 0 ? (
+          <EmptyStatePanel className="space-y-3 py-6">
+            <p className="text-sm text-muted-foreground">
+              {stage !== "worker" && (cascades.worker ?? []).length > 0
+                ? `“${MODEL_STAGE_LABELS[stage]}”暂未单独配置，运行时自动回退使用“主实现 Worker”队列。`
+                : `“${MODEL_STAGE_LABELS[stage]}”尚无模型候选。可按本机已在线 Provider 一键初始化，或手动编排顺序。`}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {totalConfigured === 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busyId === "seed"}
+                  onClick={() => void handleSeedRecommended(false)}
+                >
+                  <Icon name="Play" />
+                  {busyId === "seed" ? "初始化中..." : "一键按在线模型初始化"}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant={totalConfigured === 0 ? "outline" : "default"}
+                onClick={openAddDialog}
+              >
+                <Icon name="Plus" />
+                手动添加候选模型
+              </Button>
+            </div>
+          </EmptyStatePanel>
+        ) : (
+          <div className={SETTINGS_CARD_CLASS}>
+            <SettingsListRows label={`${MODEL_STAGE_LABELS[stage]} 模型队列`}>
+              {activeList.map((cand, idx) => {
+                const cooldownRec = findCandidateCooldown(cand, modelHealth);
+                const cooldownText = formatCooldownRemaining(
+                  cooldownRec?.cooldownUntil ?? null,
+                );
+                const prevCand = idx > 0 ? activeList[idx - 1] : null;
+                const transitionHint = prevCand
+                  ? prevCand.providerId === cand.providerId
+                    ? "同供应商 · 复用原线程"
+                    : "跨供应商 · Handoff 新线程"
+                  : "首选模型";
+
+                return (
+                  <SettingsListItem
+                    key={cand.id}
+                    title={
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <Pill
+                          variant={idx === 0 ? "emphasis" : "secondary"}
+                          size="sm"
+                          className="sh-tabular font-semibold"
+                        >
+                          #{idx + 1}
+                        </Pill>
+                        <span className="sh-wrap-safe">
+                          {cand.providerId} / {cand.model}
+                        </span>
                       </span>
-                      {cand.reasoningLevel ? (
-                        <Badge
-                          variant="outline"
-                          className="px-1.5 py-0 text-[10px]"
-                        >
-                          {cand.reasoningLevel}
-                        </Badge>
-                      ) : null}
-                      {cand.permissionMode ? (
-                        <Badge
-                          variant="outline"
-                          className="px-1.5 py-0 text-[10px]"
-                        >
-                          {cand.permissionMode}
-                        </Badge>
-                      ) : null}
-                      {cooldownText ? (
-                        <Badge
+                    }
+                    badge={
+                      cooldownText ? (
+                        <Pill
                           variant="secondary"
-                          className="sh-badge-warning border-0 px-1.5 py-0 text-[10px]"
+                          size="sm"
+                          className="sh-badge-warning"
                         >
                           {cooldownText}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
-                      <span>{transitionHint}</span>
-                      {cand.quotaPoolKey ? (
-                        <span>共享额度池: {cand.quotaPoolKey}</span>
-                      ) : null}
-                      {cand.compactOnSwitch ? <span>切换前自动 Compact</span> : null}
-                      {cooldownRec?.lastError ? (
-                        <span className="sh-wrap-safe text-destructive">
-                          最近错误: {cooldownRec.lastError}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
+                        </Pill>
+                      ) : undefined
+                    }
+                    meta={[
+                      cand.reasoningLevel ?? null,
+                      cand.permissionMode ?? null,
+                    ]}
+                    description={
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                        <span>{transitionHint}</span>
+                        {cand.quotaPoolKey ? (
+                          <span>共享额度池: {cand.quotaPoolKey}</span>
+                        ) : null}
+                        {cand.compactOnSwitch ? (
+                          <span>切换前自动 Compact</span>
+                        ) : null}
+                      </div>
+                    }
+                    error={
+                      cooldownRec?.lastError
+                        ? `最近错误: ${cooldownRec.lastError}`
+                        : undefined
+                    }
+                    control={
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="outline"
+                              disabled={idx === 0 || busyId === cand.id}
+                              onClick={() => void handleMove(cand.id, "up")}
+                              aria-label={`上移 ${cand.model}`}
+                              className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                            >
+                              <Icon name="ChevronUp" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>上移优先级</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="outline"
+                              disabled={
+                                idx === activeList.length - 1 || busyId === cand.id
+                              }
+                              onClick={() => void handleMove(cand.id, "down")}
+                              aria-label={`下移 ${cand.model}`}
+                              className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                            >
+                              <Icon name="ChevronDown" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>下移优先级</TooltipContent>
+                        </Tooltip>
+                        {!compact && idx > 0 ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={busyId === cand.id}
+                            onClick={() => void handleMove(cand.id, "top")}
+                          >
+                            置顶
+                          </Button>
+                        ) : null}
+                        {cooldownRec ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={busyId === "reset"}
+                            onClick={() =>
+                              void handleResetCooldowns(cooldownRec.key)
+                            }
+                          >
+                            解冻
+                          </Button>
+                        ) : null}
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={busyId === cand.id}
+                              onClick={() => openEditDialog(cand)}
+                              aria-label={`编辑 ${cand.model}`}
+                              className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                            >
+                              <Icon name="Edit" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>编辑模型参数</TooltipContent>
+                        </Tooltip>
+                        <div className="flex items-center px-1">
+                          <Switch
+                            checked={cand.enabled}
+                            disabled={busyId === cand.id}
+                            aria-label={`启用 ${cand.providerId}/${cand.model}`}
+                            onCheckedChange={(checked) =>
+                              void handleToggle(cand.id, checked)
+                            }
+                          />
+                        </div>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={busyId === cand.id}
+                              onClick={() => setDeleteTarget(cand)}
+                              aria-label={`移除 ${cand.model}`}
+                              className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
+                            >
+                              <Icon name="Trash2" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>从队列移除</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    }
+                  />
+                );
+              })}
+            </SettingsListRows>
+          </div>
+        )}
 
-                  {/* Right: BB native compact icon & reorder controls */}
-                  <div className="flex shrink-0 flex-wrap items-center gap-1">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="outline"
-                      disabled={idx === 0 || busyId === cand.id}
-                      onClick={() => void handleMove(cand.id, "up")}
-                      aria-label={`上移 ${cand.model}`}
-                      className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
-                    >
-                      ↑
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="outline"
-                      disabled={idx === activeList.length - 1 || busyId === cand.id}
-                      onClick={() => void handleMove(cand.id, "down")}
-                      aria-label={`下移 ${cand.model}`}
-                      className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
-                    >
-                      ↓
-                    </Button>
-                    {!compact && idx > 0 ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busyId === cand.id}
-                        onClick={() => void handleMove(cand.id, "top")}
-                      >
-                        置顶
-                      </Button>
-                    ) : null}
-                    {cooldownRec ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busyId === "reset"}
-                        onClick={() => void handleResetCooldowns(cooldownRec.key)}
-                      >
-                        解冻
-                      </Button>
-                    ) : null}
-                    <div className="flex items-center px-1">
-                      <Switch
-                        checked={cand.enabled}
-                        disabled={busyId === cand.id}
-                        aria-label={`启用 ${cand.providerId}/${cand.model}`}
-                        onCheckedChange={(checked) =>
-                          void handleToggle(cand.id, checked)
-                        }
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={busyId === cand.id}
-                      onClick={() => void handleRemove(cand.id)}
-                      aria-label={`移除 ${cand.model}`}
-                      className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
-                    >
-                      <Icon name="Trash2" />
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+        {/* Confirm Remove Candidate Dialog */}
+        <ConfirmDeleteDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null);
+          }}
+        >
+          <ConfirmDeleteDialogContent
+            title="移除候选模型"
+            description={
+              deleteTarget
+                ? `确认从“${MODEL_STAGE_LABELS[stage]}”队列移除 ${deleteTarget.providerId} / ${deleteTarget.model}？该操作不会影响已运行的线程。`
+                : ""
+            }
+            confirmLabel={busyId ? "移除中..." : "确认移除"}
+            pending={busyId !== null}
+            onCancel={() => setDeleteTarget(null)}
+            onConfirm={() => void handleConfirmRemove()}
+          />
+        </ConfirmDeleteDialog>
 
-      {/* Add Candidate Modal (Dialog on desktop, bottom-sheet Drawer on mobile) */}
-      <ResponsiveModal
-        open={addOpen}
-        onOpenChange={setAddOpen}
-        title={`添加候选模型 · ${MODEL_STAGE_LABELS[stage]}`}
-        description="从 BB 实时 Provider 目录选取，或手动输入模型标识；新模型将追加到当前队列末尾并支持随时热调顺序。"
-        footer={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setAddOpen(false)}
-              className="flex-1 sm:flex-none"
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={busyId === "add"}
-              onClick={() => void handleSaveNewCandidate()}
-              className="flex-1 sm:flex-none"
-            >
-              {busyId === "add" ? "保存中..." : "加入队列"}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs">供应商 (Provider)</Label>
+        {/* Streamlined Add / Edit Candidate Modal */}
+        <ResponsiveModal
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          title={
+            editingCandidateId
+              ? `编辑候选模型 · ${MODEL_STAGE_LABELS[stage]}`
+              : `添加候选模型 · ${MODEL_STAGE_LABELS[stage]}`
+          }
+          description="优先从 BB 实时 Provider 目录选取；需要自定义模型 ID 时可按需切换手输模式。"
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditorOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                disabled={busyId === "save"}
+                onClick={() => void handleSaveCandidate()}
+              >
+                {busyId === "save"
+                  ? "保存中..."
+                  : editingCandidateId
+                    ? "保存修改"
+                    : "加入队列"}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={catalogLoading}
+                onClick={() => void refreshCatalog()}
+              >
+                <Icon
+                  name={catalogLoading ? "Loading" : "RotateCcw"}
+                  className={catalogLoading ? "animate-spin" : undefined}
+                />
+                {catalogLoading ? "刷新目录中..." : "刷新实时目录"}
+              </Button>
+              {providers.length > 0 ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
-                  disabled={catalogLoading}
-                  onClick={() => void refreshCatalog()}
-                  className="h-6 px-1.5 text-[11px]"
+                  onClick={() => setManualInputMode((v) => !v)}
                 >
-                  {catalogLoading ? "加载目录..." : "刷新实时目录"}
+                  {manualInputMode ? "切回目录选择" : "手动输入自定义 ID"}
                 </Button>
-              </div>
-              {providers.length > 0 ? (
-                <Select
-                  value={providerId}
-                  onValueChange={(val) => {
-                    setProviderId(val);
-                    const found = providers.find((p) => p.providerId === val);
-                    const nextModel =
-                      found?.models.find((m) => m.isDefault)?.model ??
-                      found?.models[0]?.model ??
-                      "";
-                    setModelName(nextModel);
-                    const nextReason =
-                      found?.models.find((m) => m.model === nextModel)
-                        ?.defaultReasoningLevel ?? "";
-                    setReasoningLevel(nextReason);
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="选择 Provider" />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="spec-harness">
-                    {providers.map((p) => (
-                      <SelectItem key={p.providerId} value={p.providerId}>
-                        {p.name} ({p.providerId})
-                        {p.available ? "" : " [不可用]"}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               ) : null}
-              <Input
-                value={providerId}
-                onChange={(e) => setProviderId(e.target.value)}
-                placeholder="例如: pi / antigravity-pro / codex / claude-code"
-              />
             </div>
 
-            <div className="space-y-1.5">
-              <Label>模型 (Model)</Label>
-              {selectedProvider && selectedProvider.models.length > 0 ? (
-                <Select
-                  value={
-                    selectedProvider.models.some((m) => m.model === modelName)
-                      ? modelName
-                      : ""
-                  }
-                  onValueChange={(val) => {
-                    setModelName(val);
-                    const meta = selectedProvider.models.find(
-                      (m) => m.model === val,
-                    );
-                    if (meta?.defaultReasoningLevel) {
-                      setReasoningLevel(meta.defaultReasoningLevel);
-                    }
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="从实时目录选择模型" />
-                  </SelectTrigger>
-                  <SelectContent data-bb-plugin="spec-harness">
-                    {selectedProvider.models.map((m) => (
-                      <SelectItem key={m.model} value={m.model}>
-                        {m.displayName} ({m.model})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <Input
-                value={modelName}
-                onChange={(e) => setModelName(e.target.value)}
-                placeholder="手动输入或微调模型 ID"
-              />
-            </div>
+            {!manualInputMode && providers.length > 0 ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label>供应商 (Provider)</Label>
+                  <Select
+                    value={providerId}
+                    onValueChange={(val) => {
+                      setProviderId(val);
+                      const found = providers.find((p) => p.providerId === val);
+                      const nextModel =
+                        found?.models.find((m) => m.isDefault)?.model ??
+                        found?.models[0]?.model ??
+                        "";
+                      setModelName(nextModel);
+                      const nextReason =
+                        found?.models.find((m) => m.model === nextModel)
+                          ?.defaultReasoningLevel ?? "";
+                      setReasoningLevel(nextReason);
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="选择 Provider" />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {providers.map((p) => (
+                        <SelectItem key={p.providerId} value={p.providerId}>
+                          {p.name} ({p.providerId})
+                          {p.available ? "" : " [不可用]"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>模型 (Model)</Label>
+                  {selectedProvider && selectedProvider.models.length > 0 ? (
+                    <Select
+                      value={
+                        selectedProvider.models.some((m) => m.model === modelName)
+                          ? modelName
+                          : ""
+                      }
+                      onValueChange={(val) => {
+                        setModelName(val);
+                        const meta = selectedProvider.models.find(
+                          (m) => m.model === val,
+                        );
+                        if (meta?.defaultReasoningLevel) {
+                          setReasoningLevel(meta.defaultReasoningLevel);
+                        }
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="从实时目录选择模型" />
+                      </SelectTrigger>
+                      <SelectContent data-bb-plugin="spec-harness">
+                        {selectedProvider.models.map((m) => (
+                          <SelectItem key={m.model} value={m.model}>
+                            {m.displayName} ({m.model})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      value={modelName}
+                      onChange={(e) => setModelName(e.target.value)}
+                      placeholder="该 Provider 暂无返回目录，请直接输入模型 ID"
+                    />
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <Label>供应商 ID (Provider)</Label>
+                  <Input
+                    value={providerId}
+                    onChange={(e) => setProviderId(e.target.value)}
+                    placeholder="例如: pi / antigravity-pro / codex / claude-code"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>模型 ID (Model)</Label>
+                  <Input
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                    placeholder="例如: magpie/group/deepseek-v4.1-flash-free"
+                  />
+                </div>
+              </>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -653,20 +1015,20 @@ export function ModelCascadeEditor({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium">同供应商切入前先 Compact</div>
-                <div className="text-[11px] text-muted-foreground">
-                  防止上下文窗口小于前任模型时触发截断报错
-                </div>
-              </div>
-              <Switch
-                checked={compactOnSwitch}
-                onCheckedChange={setCompactOnSwitch}
-              />
+            <div className="rounded-lg border border-border px-3.5 py-2.5">
+              <SettingsWithControl
+                label="同供应商切入前先 Compact"
+                description="防止上下文窗口小于前任模型时触发截断报错"
+              >
+                <Switch
+                  checked={compactOnSwitch}
+                  onCheckedChange={setCompactOnSwitch}
+                />
+              </SettingsWithControl>
             </div>
-        </div>
-      </ResponsiveModal>
-    </div>
+          </div>
+        </ResponsiveModal>
+      </div>
+    </TooltipProvider>
   );
 }

@@ -11,6 +11,7 @@ import type {
   GateProgressPayload,
   ProviderCatalogEntry,
   RunDetail,
+  RunWorkspacePreview,
   ThreadHarnessSnapshot,
 } from "../lib/schemas.ts";
 
@@ -228,4 +229,44 @@ export function useLiveGateProgress(runId: string | null) {
     }
   });
   return latest && latest.runId === runId ? latest : null;
+}
+
+export function useRunWorkspacePreview(runId: string | null) {
+  const rpc = useRpc<SpecHarnessRpcContract>();
+  const [data, setData] = useState<RunWorkspacePreview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const seqRef = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!runId) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
+    const seq = ++seqRef.current;
+    setLoading(true);
+    try {
+      const res = await rpc.call("getRunWorkspacePreview", { runId });
+      if (seq !== seqRef.current) return;
+      setData(res);
+    } catch {
+      if (seq !== seqRef.current) return;
+      setData(null);
+    } finally {
+      if (seq === seqRef.current) setLoading(false);
+    }
+  }, [rpc, runId]);
+
+  useEffect(() => {
+    setData(null);
+    void load();
+  }, [load]);
+
+  const refresh = useCallback(() => {
+    void load();
+  }, [load]);
+
+  useCoalescedTrigger([SPEC_HARNESS_RUN_CHANNEL], refresh, 500);
+
+  return { data, loading, refresh };
 }

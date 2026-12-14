@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
-import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import { Pill } from "@bb-ui/pill";
 import { RadioGroup, RadioGroupItem } from "@bb-ui/radio-group";
 import {
   Select,
@@ -13,11 +14,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
+import { Skeleton } from "@bb-ui/skeleton";
 import { Textarea } from "@bb-ui/textarea";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
+  type BbProjectOption,
   type OpenSpecChangeInfo,
   type ProjectConfig,
+  type StageModelCascades,
   TRACKS,
   type Track,
 } from "../../lib/schemas.ts";
@@ -28,57 +32,83 @@ export interface NewRunDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly projects: readonly ProjectConfig[];
+  readonly bbProjects?: readonly BbProjectOption[];
+  readonly globalCascades?: StageModelCascades | null;
   readonly defaultBbProjectId?: string | null;
   readonly defaultTrack?: Track;
   readonly onCreated?: (runId: string) => void;
+  readonly onSettingsChanged?: () => void;
+  readonly onOpenProjectConfig?: (bbProjectId: string) => void;
 }
 
 const TRACK_HINTS: Record<Track, string> = {
   lite: "单波实现 -> 快速门禁 -> Diff 守卫 -> 单次盲审 -> 归档提交",
   standard: "预检探路 -> 单写者波次 -> 双阶段盲审 -> 里程碑验收 -> 归档提交",
-  strict: "规格前置审查 -> 预检 -> 波次 -> 外置 Holdout -> 收敛审查 -> 精简 -> 里程碑验收",
+  strict:
+    "规格前置审查 -> 预检 -> 波次 -> 外置 Holdout -> 收敛审查 -> 精简 -> 里程碑验收",
 };
 
 export function NewRunDialog({
   open,
   onOpenChange,
   projects,
+  bbProjects = [],
+  globalCascades = null,
   defaultBbProjectId = null,
   defaultTrack = "standard",
   onCreated,
+  onSettingsChanged,
+  onOpenProjectConfig,
 }: NewRunDialogProps) {
   const rpc = useRpc<SpecHarnessRpcContract>();
+
+  const projectChoices = useMemo(() => {
+    const map = new Map<string, { readonly id: string; readonly name: string }>();
+    for (const bp of bbProjects) {
+      map.set(bp.id, { id: bp.id, name: bp.name });
+    }
+    for (const p of projects) {
+      if (p.bbProjectId && !map.has(p.bbProjectId)) {
+        map.set(p.bbProjectId, { id: p.bbProjectId, name: p.displayName });
+      }
+    }
+    return Array.from(map.values());
+  }, [bbProjects, projects]);
+
   const [bbProjectId, setBbProjectId] = useState(
-    defaultBbProjectId ?? projects[0]?.bbProjectId ?? "",
+    defaultBbProjectId ?? projectChoices[0]?.id ?? "",
   );
   const [changes, setChanges] = useState<OpenSpecChangeInfo[]>([]);
+  const [openspecDetected, setOpenspecDetected] = useState<boolean | null>(null);
   const [loadingChanges, setLoadingChanges] = useState(false);
   const [changeId, setChangeId] = useState("");
   const [title, setTitle] = useState("");
   const [track, setTrack] = useState<Track>(defaultTrack);
   const [scopeText, setScopeText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const choicesRef = useRef(projectChoices);
+  choicesRef.current = projectChoices;
 
   useEffect(() => {
     if (!open) return;
-    const nextProj =
-      defaultBbProjectId ??
-      projectsRef.current.find((p) => p.bbProjectId)?.bbProjectId ??
-      "";
+    const nextProj = defaultBbProjectId ?? choicesRef.current[0]?.id ?? "";
     setBbProjectId(nextProj);
     setChangeId("");
     setTitle("");
     setScopeText("");
     setTrack(defaultTrack);
     setError(null);
+    setNotice(null);
   }, [defaultBbProjectId, defaultTrack, open]);
 
   useEffect(() => {
     if (!open || !bbProjectId) {
       setChanges([]);
+      setOpenspecDetected(null);
       return;
     }
     let cancelled = false;
@@ -90,6 +120,7 @@ export function NewRunDialog({
       .then((res) => {
         if (cancelled) return;
         setChanges(res.changes);
+        setOpenspecDetected(res.openspecDetected);
         const firstChange = res.changes[0];
         if (firstChange) {
           setChangeId(firstChange.id);
@@ -97,7 +128,10 @@ export function NewRunDialog({
         }
       })
       .catch(() => {
-        if (!cancelled) setChanges([]);
+        if (!cancelled) {
+          setChanges([]);
+          setOpenspecDetected(false);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingChanges(false);
@@ -106,6 +140,47 @@ export function NewRunDialog({
       cancelled = true;
     };
   }, [bbProjectId, open, rpc]);
+
+  const selectedProjectConfig = useMemo(
+    () => projects.find((p) => p.bbProjectId === bbProjectId) ?? null,
+    [bbProjectId, projects],
+  );
+
+  const workerModelCount = useMemo(() => {
+    const override = selectedProjectConfig?.cascadeOverrides.worker;
+    const list = override !== undefined ? override : (globalCascades?.worker ?? []);
+    return list.filter((c) => c.enabled).length;
+  }, [globalCascades, selectedProjectConfig]);
+
+  const reviewModelCount = useMemo(() => {
+    const override = selectedProjectConfig?.cascadeOverrides.diff_review;
+    const list =
+      override !== undefined
+        ? override
+        : (globalCascades?.diff_review ?? globalCascades?.worker ?? []);
+    return list.filter((c) => c.enabled).length;
+  }, [globalCascades, selectedProjectConfig]);
+
+  const gateCount =
+    (selectedProjectConfig?.fastGates.filter((g) => g.enabled).length ?? 0) +
+    (selectedProjectConfig?.milestoneGates.filter((g) => g.enabled).length ?? 0);
+
+  const handleQuickSeedModels = async () => {
+    setSeeding(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await rpc.call("seedRecommendedCascades", {
+        overwrite: false,
+      });
+      setNotice(res.summary);
+      onSettingsChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   const handleSubmit = async () => {
     if (!bbProjectId.trim()) {
@@ -157,14 +232,13 @@ export function NewRunDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="启动 Spec Harness 硬闸门交付"
-      description="绑定一个 OpenSpec 变更并由 Host 确定性状态机推进（本地提交，绝不执行 git push）。"
+      description="绑定一个 OpenSpec 变更并由 Host 确定性状态机推进（仅本地提交，绝不执行 git push）。"
       footer={
         <>
           <Button
             type="button"
             variant="outline"
             onClick={() => onOpenChange(false)}
-            className="flex-1 sm:flex-none"
           >
             取消
           </Button>
@@ -172,143 +246,210 @@ export function NewRunDialog({
             type="button"
             disabled={submitting}
             onClick={() => void handleSubmit()}
-            className="flex-1 sm:flex-none"
           >
             {submitting ? "启动中..." : "启动硬闸门交付"}
           </Button>
         </>
       }
     >
-      <div className="space-y-3.5">
-          {error ? (
-            <Alert variant="destructive">
-              <AlertDescription className="sh-wrap-safe text-xs">
-                {error}
-              </AlertDescription>
-            </Alert>
-          ) : null}
+      <div className="space-y-4">
+        {error ? (
+          <Alert variant="destructive">
+            <Icon name="AlertCircle" className="size-4" />
+            <AlertDescription className="sh-wrap-safe">{error}</AlertDescription>
+          </Alert>
+        ) : null}
 
-          <div className="space-y-1.5">
-            <Label>目标项目</Label>
-            {projects.some((p) => p.bbProjectId) ? (
-              <Select value={bbProjectId} onValueChange={setBbProjectId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="选择已注册项目" />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="spec-harness">
-                  {projects
-                    .filter((p) => Boolean(p.bbProjectId))
-                    .map((p) => (
-                      <SelectItem
-                        key={p.projectKey}
-                        value={p.bbProjectId ?? p.projectKey}
-                      >
-                        {p.displayName}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+        {notice ? (
+          <Alert className="sh-surface-success">
+            <Icon name="Info" className="size-4" />
+            <AlertDescription className="sh-wrap-safe">{notice}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {/* Preflight Readiness Summary */}
+        <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+          <div className="text-xs font-medium text-foreground">启动前就绪预检</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {workerModelCount > 0 ? (
+              <Pill variant="secondary" size="sm" className="sh-badge-success">
+                模型池就绪 (Worker {workerModelCount} · 审查 {reviewModelCount})
+              </Pill>
             ) : (
-              <Input
-                value={bbProjectId}
-                onChange={(e) => setBbProjectId(e.target.value)}
-                placeholder="输入 BB Project ID（或在项目线程内打开 Spec Harness 标签页启动）"
-              />
+              <Pill variant="secondary" size="sm" className="sh-badge-danger">
+                模型池为空（将阻塞派发）
+              </Pill>
+            )}
+            {loadingChanges ? (
+              <Pill variant="outline" size="sm">
+                扫描 OpenSpec...
+              </Pill>
+            ) : openspecDetected ? (
+              <Pill variant="secondary" size="sm" className="sh-badge-info">
+                OpenSpec 已就绪 ({changes.length} 活跃变更)
+              </Pill>
+            ) : openspecDetected === false ? (
+              <Pill variant="secondary" size="sm" className="sh-badge-warning">
+                未检测到 openspec/ 目录
+              </Pill>
+            ) : null}
+            {gateCount > 0 ? (
+              <Pill variant="secondary" size="sm" className="sh-badge-success">
+                已配置 {gateCount} 条 Host 门禁
+              </Pill>
+            ) : (
+              <Pill variant="outline" size="sm">
+                未配置项目门禁 (可选)
+              </Pill>
             )}
           </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label>OpenSpec Change ID</Label>
-              {loadingChanges ? (
-                <span className="text-[11px] text-muted-foreground">
-                  扫描 openspec/changes/...
-                </span>
-              ) : changes.length > 0 ? (
-                <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                  发现 {changes.length} 个活跃变更
-                </Badge>
+          {workerModelCount === 0 || (onOpenProjectConfig && bbProjectId) ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {workerModelCount === 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={seeding}
+                  onClick={() => void handleQuickSeedModels()}
+                >
+                  <Icon name="Play" />
+                  {seeding ? "初始化中..." : "一键初始化推荐模型池"}
+                </Button>
+              ) : null}
+              {onOpenProjectConfig && bbProjectId ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenProjectConfig(bbProjectId);
+                  }}
+                >
+                  <Icon name="SlidersHorizontal" />
+                  配置项目门禁与 Holdout
+                </Button>
               ) : null}
             </div>
+          ) : null}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label>目标项目</Label>
+          {projectChoices.length > 0 ? (
+            <Select value={bbProjectId} onValueChange={setBbProjectId}>
+              <SelectTrigger>
+                <SelectValue placeholder="选择 BB 项目" />
+              </SelectTrigger>
+              <SelectContent data-bb-plugin="spec-harness">
+                {projectChoices.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Input
+              value={bbProjectId}
+              onChange={(e) => setBbProjectId(e.target.value)}
+              placeholder="输入 BB Project ID（或在项目线程内打开 Spec Harness 标签页启动）"
+            />
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label>OpenSpec Change ID</Label>
             {changes.length > 0 ? (
-              <Select
-                value={changes.some((c) => c.id === changeId) ? changeId : ""}
-                onValueChange={(val) => {
-                  setChangeId(val);
-                  const found = changes.find((c) => c.id === val);
-                  if (found) setTitle(found.title);
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="选择活跃 OpenSpec Change" />
-                </SelectTrigger>
-                <SelectContent data-bb-plugin="spec-harness">
-                  {changes.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.id} ({c.tasksCompleted}/{c.tasksTotal} 任务)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Pill variant="outline" size="sm">
+                发现 {changes.length} 个活跃变更
+              </Pill>
             ) : null}
-            <Input
-              value={changeId}
-              onChange={(e) => setChangeId(e.target.value)}
-              placeholder="例如: add-payment-retry"
-            />
           </div>
-
-          <div className="space-y-1.5">
-            <Label>交付标题 (可选)</Label>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="简短可读名称"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs">自适应交付轨</Label>
-            <RadioGroup
-              value={track}
-              onValueChange={(v) => setTrack(v as Track)}
-              className="space-y-2"
+          {loadingChanges ? (
+            <Skeleton className="h-9 w-full" />
+          ) : changes.length > 0 ? (
+            <Select
+              value={changes.some((c) => c.id === changeId) ? changeId : ""}
+              onValueChange={(val) => {
+                setChangeId(val);
+                const found = changes.find((c) => c.id === val);
+                if (found) setTitle(found.title);
+              }}
             >
-              {TRACKS.map((t) => {
-                const radioId = `sh-track-${t}`;
-                return (
-                  <label
-                    key={t}
-                    htmlFor={radioId}
-                    className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border p-2.5 transition-colors hover:bg-accent/30"
-                  >
-                    <RadioGroupItem
-                      id={radioId}
-                      value={t}
-                      className="mt-0.5 shrink-0"
-                    />
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-xs font-medium">{TRACK_LABELS[t]}</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {TRACK_HINTS[t]}
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
-            </RadioGroup>
-          </div>
+              <SelectTrigger>
+                <SelectValue placeholder="选择活跃 OpenSpec Change" />
+              </SelectTrigger>
+              <SelectContent data-bb-plugin="spec-harness">
+                {changes.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.id} ({c.tasksCompleted}/{c.tasksTotal} 任务)
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          <Input
+            value={changeId}
+            onChange={(e) => setChangeId(e.target.value)}
+            placeholder="例如: add-payment-retry"
+          />
+        </div>
 
-          <div className="space-y-1.5">
-            <Label className="text-xs">波次允许改动的路径范围 (可选，逗号或换行分隔)</Label>
-            <Textarea
-              value={scopeText}
-              onChange={(e) => setScopeText(e.target.value)}
-              placeholder="留空表示不限制范围；例如: src/billing/**, test/billing/**"
-              rows={2}
-              className="text-xs"
-            />
-          </div>
+        <div className="space-y-1.5">
+          <Label>交付标题 (可选)</Label>
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="简短可读名称"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <Label>自适应交付轨</Label>
+          <RadioGroup
+            value={track}
+            onValueChange={(v) => setTrack(v as Track)}
+            className="space-y-2"
+          >
+            {TRACKS.map((t) => {
+              const radioId = `sh-track-${t}`;
+              return (
+                <label
+                  key={t}
+                  htmlFor={radioId}
+                  className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border p-3 transition-colors hover:bg-accent/30 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-accent/45"
+                >
+                  <RadioGroupItem
+                    id={radioId}
+                    value={t}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-sm font-medium text-foreground">
+                      {TRACK_LABELS[t]}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {TRACK_HINTS[t]}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </RadioGroup>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label>波次允许改动的路径范围 (可选，逗号或换行分隔)</Label>
+          <Textarea
+            value={scopeText}
+            onChange={(e) => setScopeText(e.target.value)}
+            placeholder="留空表示不限制范围；例如: src/billing/**, test/billing/**"
+            rows={2}
+          />
+        </div>
       </div>
     </ResponsiveModal>
   );

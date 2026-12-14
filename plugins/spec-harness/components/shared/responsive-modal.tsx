@@ -19,9 +19,9 @@ export interface ResponsiveModalProps {
 }
 
 /**
- * Uses BB's native @bb-ui/dialog, which renders a centered Dialog on desktop and
- * switches automatically to ResponsiveDrawerShell on compact/mobile viewports
- * (with nested drawer stack coordination, Esc handling, and virtual-keyboard inset avoidance).
+ * Thin layout wrapper over BB's native @bb-ui/dialog (which renders a centered Dialog
+ * on desktop and ResponsiveDrawerShell bottom sheet on compact/mobile viewports).
+ * Preserves native BB DialogHeader/Title/Description/Footer padding and typography verbatim.
  */
 export function ResponsiveModal({
   open,
@@ -36,22 +36,17 @@ export function ResponsiveModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-bb-plugin="spec-harness"
-        compactContentClassName="p-0"
-        className={`flex max-h-[85dvh] min-w-0 flex-col gap-0 overflow-hidden p-0 ${desktopMaxWidthClass}`}
+        className={`flex max-h-[85dvh] min-w-0 flex-col overflow-hidden ${desktopMaxWidthClass}`}
       >
-        <DialogHeader className="shrink-0 border-b border-border px-4 py-3 text-left">
-          <DialogTitle className="text-sm">{title}</DialogTitle>
-          {description ? (
-            <DialogDescription className="text-xs">
-              {description}
-            </DialogDescription>
-          ) : null}
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{title}</DialogTitle>
+          {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
           {children}
         </div>
         {footer ? (
-          <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t border-border bg-background px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <DialogFooter className="shrink-0 pb-[env(safe-area-inset-bottom)]">
             {footer}
           </DialogFooter>
         ) : null}

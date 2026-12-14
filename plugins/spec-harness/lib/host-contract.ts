@@ -3,6 +3,7 @@ import { defineRpcContract } from "./rpc-contract.ts";
 import {
   antiGoodhartConfigSchema,
   antiGoodhartReportSchema,
+  detectedGateSuggestionSchema,
   gateCommandSchema,
   gateProgressPayloadSchema,
   gateRunSummarySchema,
@@ -185,6 +186,15 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
     }),
     output: gateRunSummarySchema,
+  },
+  detectProjectGates: {
+    input: z.object({
+      cwd: z.string().min(1),
+    }),
+    output: z.object({
+      suggestions: z.array(detectedGateSuggestionSchema),
+    }),
+    experimental_retryable: true,
   },
 });
 

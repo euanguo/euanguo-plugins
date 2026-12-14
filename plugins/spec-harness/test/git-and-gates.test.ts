@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { evaluateAntiGoodhartDiff } from "../host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
+  detectProjectGates,
   executeHostGates,
   executeHostHoldouts,
   listHostHoldouts,
@@ -248,6 +249,52 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
     } finally {
       db.close();
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("detects project-agnostic fast and milestone gate commands from package.json and Cargo/Go", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sh-detect-gates-"));
+    try {
+      writeFileSync(path.join(tmpDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
+      writeFileSync(
+        path.join(tmpDir, "package.json"),
+        JSON.stringify({
+          name: "sample-portal",
+          scripts: {
+            typecheck: "tsc --noEmit",
+            lint: "biome lint .",
+            test: "node --test",
+            build: "tsup",
+          },
+        }),
+        "utf8",
+      );
+      writeFileSync(path.join(tmpDir, "go.mod"), "module example.com/sample\n", "utf8");
+
+      const suggestions = detectProjectGates(tmpDir);
+      assert.ok(
+        suggestions.some(
+          (s) => s.kind === "fast" && s.command === "pnpm run typecheck",
+        ),
+      );
+      assert.ok(
+        suggestions.some((s) => s.kind === "fast" && s.command === "pnpm run lint"),
+      );
+      assert.ok(
+        suggestions.some(
+          (s) => s.kind === "milestone" && s.command === "pnpm run build",
+        ),
+      );
+      assert.ok(
+        suggestions.some((s) => s.kind === "fast" && s.command === "go vet ./..."),
+      );
+      assert.ok(
+        suggestions.some(
+          (s) => s.kind === "milestone" && s.command === "go test ./...",
+        ),
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

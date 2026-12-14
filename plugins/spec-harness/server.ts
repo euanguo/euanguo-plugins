@@ -228,6 +228,27 @@ export default function register(bb: BbPluginApi): void {
     async deleteHoldout(input) {
       return { ok: await runtime.deleteHoldout(input) };
     },
+    async deleteRun(input) {
+      return { ok: await runtime.deleteRun(input.runId) };
+    },
+    async switchNextModel(input) {
+      return runtime.switchNextModel(input);
+    },
+    async copyModelCascade(input) {
+      return runtime.copyModelCascade(input);
+    },
+    async resetProjectCascadeOverride(input) {
+      return runtime.resetProjectCascadeOverride(input);
+    },
+    async seedRecommendedCascades(input) {
+      return runtime.seedRecommendedCascades(input);
+    },
+    async getProjectWorkspaceInfo(input) {
+      return runtime.getProjectWorkspaceInfo(input);
+    },
+    async getRunWorkspacePreview(input) {
+      return runtime.getRunWorkspacePreview(input.runId);
+    },
   });
 
   // Crash/restart recovery sweep without blocking plugin registration.

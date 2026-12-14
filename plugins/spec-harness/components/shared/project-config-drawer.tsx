@@ -1,0 +1,786 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
+import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@bb-ui/confirm-delete-dialog";
+import { EmptyStatePanel } from "@bb-ui/empty-state";
+import { Icon } from "@bb-ui/icon";
+import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
+import { Pill } from "@bb-ui/pill";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
+import {
+  SETTINGS_CARD_CLASS,
+  SettingsListItem,
+  SettingsListRows,
+  SettingsRow,
+  SettingsRowList,
+  SettingsWithControl,
+} from "@bb-ui/settings-section";
+import { Skeleton } from "@bb-ui/skeleton";
+import { Switch } from "@bb-ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
+import { Textarea } from "@bb-ui/textarea";
+import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
+import {
+  type BbProjectOption,
+  type DetectedGateSuggestion,
+  type GateCommand,
+  type HoldoutSlot,
+  type ModelHealthRecord,
+  type OpenSpecChangeInfo,
+  type ProjectConfig,
+  type StageModelCascades,
+  TRACKS,
+  type Track,
+} from "../../lib/schemas.ts";
+import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
+import { ModelCascadeEditor } from "./model-cascade-editor.tsx";
+import { ResponsiveModal } from "./responsive-modal.tsx";
+import { TRACK_LABELS } from "./status-badges.tsx";
+
+export interface ProjectConfigDrawerProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly projects: readonly ProjectConfig[];
+  readonly bbProjects?: readonly BbProjectOption[];
+  readonly modelHealth: readonly ModelHealthRecord[];
+  readonly initialBbProjectId?: string | null;
+  readonly onChanged?: () => void;
+}
+
+interface LoadedWorkspaceInfo {
+  readonly project: ProjectConfig;
+  readonly holdouts: HoldoutSlot[];
+  readonly effectiveCascades: StageModelCascades;
+  readonly detectedGates: DetectedGateSuggestion[];
+  readonly openspecDetected: boolean;
+  readonly openspecCliAvailable: boolean;
+  readonly changes: OpenSpecChangeInfo[];
+}
+
+export function ProjectConfigDrawer({
+  open,
+  onOpenChange,
+  projects,
+  bbProjects = [],
+  modelHealth,
+  initialBbProjectId = null,
+  onChanged,
+}: ProjectConfigDrawerProps) {
+  const rpc = useRpc<SpecHarnessRpcContract>();
+
+  const projectChoices = useMemo(() => {
+    const map = new Map<string, { readonly id: string; readonly name: string }>();
+    for (const bp of bbProjects) {
+      map.set(bp.id, { id: bp.id, name: bp.name });
+    }
+    for (const p of projects) {
+      if (p.bbProjectId && !map.has(p.bbProjectId)) {
+        map.set(p.bbProjectId, { id: p.bbProjectId, name: p.displayName });
+      }
+    }
+    return Array.from(map.values());
+  }, [bbProjects, projects]);
+
+  const [selectedBbId, setSelectedBbId] = useState(
+    initialBbProjectId ?? projectChoices[0]?.id ?? "",
+  );
+  const [info, setInfo] = useState<LoadedWorkspaceInfo | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Add custom gate state
+  const [gateKind, setGateKind] = useState<"fast" | "milestone">("fast");
+  const [gateName, setGateName] = useState("");
+  const [gateCmd, setGateCmd] = useState("");
+
+  // Add holdout state
+  const [holdoutName, setHoldoutName] = useState("");
+  const [holdoutDesc, setHoldoutDesc] = useState("");
+  const [holdoutCmd, setHoldoutCmd] = useState('sh "$HOLDOUT_SCRIPT"');
+  const [holdoutScript, setHoldoutScript] = useState("#!/usr/bin/env sh\nset -e\n");
+
+  // Project basics draft
+  const [openspecRoot, setOpenspecRoot] = useState("");
+
+  // Confirm delete target
+  const [deleteConfirm, setDeleteConfirm] = useState<
+    | { readonly type: "gate"; readonly kind: "fast" | "milestone"; readonly gate: GateCommand }
+    | { readonly type: "holdout"; readonly slot: HoldoutSlot }
+    | null
+  >(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const next = initialBbProjectId ?? projectChoices[0]?.id ?? "";
+    setSelectedBbId(next);
+    setError(null);
+  }, [initialBbProjectId, open, projectChoices]);
+
+  const loadWorkspace = useCallback(
+    async (bbId: string) => {
+      if (!bbId) {
+        setInfo(null);
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await rpc.call("getProjectWorkspaceInfo", {
+          bbProjectId: bbId,
+        });
+        setInfo(res);
+        setOpenspecRoot(res.project.openspecRoot ?? "");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setInfo(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [rpc],
+  );
+
+  useEffect(() => {
+    if (!open || !selectedBbId) return;
+    void loadWorkspace(selectedBbId);
+  }, [loadWorkspace, open, selectedBbId]);
+
+  const runMutation = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await fn();
+      if (selectedBbId) await loadWorkspace(selectedBbId);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addGateCommand = async (
+    kind: "fast" | "milestone",
+    name: string,
+    command: string,
+  ) => {
+    if (!info || !name.trim() || !command.trim()) return;
+    const nextGate: GateCommand = {
+      id: `gate_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: name.trim(),
+      command: command.trim(),
+      timeoutSec: 180,
+      required: true,
+      enabled: true,
+    };
+    await runMutation(`add-gate-${name}`, () =>
+      rpc.call("updateProjectConfig", {
+        projectKey: info.project.projectKey,
+        fastGates:
+          kind === "fast"
+            ? [...info.project.fastGates, nextGate]
+            : info.project.fastGates,
+        milestoneGates:
+          kind === "milestone"
+            ? [...info.project.milestoneGates, nextGate]
+            : info.project.milestoneGates,
+      }),
+    );
+  };
+
+  const toggleGateEnabled = async (
+    kind: "fast" | "milestone",
+    gateId: string,
+    enabled: boolean,
+  ) => {
+    if (!info) return;
+    await runMutation(`toggle-${gateId}`, () =>
+      rpc.call("updateProjectConfig", {
+        projectKey: info.project.projectKey,
+        fastGates:
+          kind === "fast"
+            ? info.project.fastGates.map((g) =>
+                g.id === gateId ? { ...g, enabled } : g,
+              )
+            : info.project.fastGates,
+        milestoneGates:
+          kind === "milestone"
+            ? info.project.milestoneGates.map((g) =>
+                g.id === gateId ? { ...g, enabled } : g,
+              )
+            : info.project.milestoneGates,
+      }),
+    );
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!info || !deleteConfirm) return;
+    if (deleteConfirm.type === "gate") {
+      const { kind, gate } = deleteConfirm;
+      await runMutation(`del-gate-${gate.id}`, () =>
+        rpc.call("updateProjectConfig", {
+          projectKey: info.project.projectKey,
+          fastGates:
+            kind === "fast"
+              ? info.project.fastGates.filter((g) => g.id !== gate.id)
+              : info.project.fastGates,
+          milestoneGates:
+            kind === "milestone"
+              ? info.project.milestoneGates.filter((g) => g.id !== gate.id)
+              : info.project.milestoneGates,
+        }),
+      );
+    } else {
+      await runMutation(`del-ho-${deleteConfirm.slot.id}`, () =>
+        rpc.call("deleteHoldout", {
+          projectKey: info.project.projectKey,
+          holdoutId: deleteConfirm.slot.id,
+        }),
+      );
+    }
+    setDeleteConfirm(null);
+  };
+
+  const existingCommands = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of info?.project.fastGates ?? []) set.add(g.command);
+    for (const g of info?.project.milestoneGates ?? []) set.add(g.command);
+    return set;
+  }, [info]);
+
+  return (
+    <>
+      <ResponsiveModal
+        open={open}
+        onOpenChange={onOpenChange}
+        title="项目级配置（外置 0 侵入）"
+        description="无需先启动 Run，即可预先配置项目的 Host 门禁命令、自动探测脚本、外置 Holdout 槽与项目模型池覆盖。"
+        desktopMaxWidthClass="sm:max-w-2xl"
+        footer={
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            关闭
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          {projectChoices.length > 0 ? (
+            <div className="space-y-1.5">
+              <Label>选择项目</Label>
+              <Select value={selectedBbId} onValueChange={setSelectedBbId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="选择一个 BB 项目" />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  {projectChoices.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <EmptyStatePanel>暂无可配置的 BB 项目。</EmptyStatePanel>
+          )}
+
+          {error ? (
+            <Alert variant="destructive">
+              <Icon name="AlertCircle" className="size-4" />
+              <AlertDescription className="sh-wrap-safe">{error}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {loading ? (
+            <div className="space-y-3">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-32 w-full rounded-lg" />
+            </div>
+          ) : info ? (
+            <>
+              {/* Workspace Readiness Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Pill
+                  variant="secondary"
+                  size="sm"
+                  className={
+                    info.openspecDetected ? "sh-badge-success" : "sh-badge-warning"
+                  }
+                >
+                  {info.openspecDetected
+                    ? `OpenSpec 已发现 (${info.changes.length} 变更)`
+                    : "未检测到 openspec/"}
+                </Pill>
+                <Pill
+                  variant="secondary"
+                  size="sm"
+                  className={
+                    info.openspecCliAvailable ? "sh-badge-info" : undefined
+                  }
+                >
+                  {info.openspecCliAvailable
+                    ? "openspec CLI 可用"
+                    : "openspec CLI 未安装"}
+                </Pill>
+                <Pill variant="outline" size="sm">
+                  Fast {info.project.fastGates.length} · Milestone{" "}
+                  {info.project.milestoneGates.length} · Holdout{" "}
+                  {info.holdouts.length}
+                </Pill>
+              </div>
+
+              <Tabs defaultValue="gates" className="space-y-3">
+                <HorizontalFadeStrip>
+                  <TabsList className="inline-flex w-max min-w-full justify-start sm:w-fit sm:min-w-0">
+                    <TabsTrigger value="gates" className="shrink-0">
+                      Host 门禁命令
+                    </TabsTrigger>
+                    <TabsTrigger value="holdouts" className="shrink-0">
+                      外置 Holdout ({info.holdouts.length})
+                    </TabsTrigger>
+                    <TabsTrigger value="models" className="shrink-0">
+                      项目模型覆盖
+                    </TabsTrigger>
+                    <TabsTrigger value="basics" className="shrink-0">
+                      默认轨与路径
+                    </TabsTrigger>
+                  </TabsList>
+                </HorizontalFadeStrip>
+
+                {/* Tab 1: Auto-Detected & Configured Gates */}
+                <TabsContent value="gates" className="space-y-4">
+                  {info.detectedGates.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        自动探测到的推荐检查命令（一键添加）
+                      </div>
+                      <div className={SETTINGS_CARD_CLASS}>
+                        <SettingsListRows label="推荐门禁命令">
+                          {info.detectedGates.map((s) => {
+                            const added = existingCommands.has(s.command);
+                            return (
+                              <SettingsListItem
+                                key={`${s.kind}-${s.command}`}
+                                title={s.name}
+                                badge={s.kind === "fast" ? "Fast" : "Milestone"}
+                                meta={[s.source]}
+                                description={
+                                  <span className="sh-wrap-safe font-mono">
+                                    $ {s.command}
+                                  </span>
+                                }
+                                control={
+                                  added ? (
+                                    <Pill
+                                      variant="secondary"
+                                      size="sm"
+                                      className="sh-badge-success"
+                                    >
+                                      已添加
+                                    </Pill>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busy !== null}
+                                      onClick={() =>
+                                        void addGateCommand(
+                                          s.kind,
+                                          s.name,
+                                          s.command,
+                                        )
+                                      }
+                                    >
+                                      <Icon name="Plus" />
+                                      添加
+                                    </Button>
+                                  )
+                                }
+                              />
+                            );
+                          })}
+                        </SettingsListRows>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {(["fast", "milestone"] as const).map((kind) => {
+                    const list =
+                      kind === "fast"
+                        ? info.project.fastGates
+                        : info.project.milestoneGates;
+                    return (
+                      <div key={kind} className="space-y-2">
+                        <div className="text-xs font-medium text-muted-foreground">
+                          {kind === "fast"
+                            ? "已配置 Fast 门禁（每波次后执行）"
+                            : "已配置 Milestone 门禁（审查收敛后执行）"}{" "}
+                          ({list.length})
+                        </div>
+                        {list.length === 0 ? (
+                          <EmptyStatePanel className="py-4">
+                            尚未配置此阶段检查命令。
+                          </EmptyStatePanel>
+                        ) : (
+                          <div className={SETTINGS_CARD_CLASS}>
+                            <SettingsListRows label={`${kind} 门禁列表`}>
+                              {list.map((g) => (
+                                <SettingsListItem
+                                  key={g.id}
+                                  title={g.name}
+                                  description={
+                                    <span className="sh-wrap-safe font-mono">
+                                      $ {g.command}
+                                    </span>
+                                  }
+                                  control={
+                                    <div className="flex items-center gap-2">
+                                      <Switch
+                                        checked={g.enabled}
+                                        disabled={busy !== null}
+                                        aria-label={`启用 ${g.name}`}
+                                        onCheckedChange={(checked) =>
+                                          void toggleGateEnabled(kind, g.id, checked)
+                                        }
+                                      />
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        aria-label={`删除 ${g.name}`}
+                                        disabled={busy !== null}
+                                        onClick={() =>
+                                          setDeleteConfirm({
+                                            type: "gate",
+                                            kind,
+                                            gate: g,
+                                          })
+                                        }
+                                        className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
+                                      >
+                                        <Icon name="Trash2" />
+                                      </Button>
+                                    </div>
+                                  }
+                                />
+                              ))}
+                            </SettingsListRows>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Quick inline add custom gate */}
+                  <div className="space-y-3 rounded-lg border border-border p-3.5">
+                    <div className="text-sm font-medium text-foreground">
+                      添加自定义 Host 检查命令
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label>阶段</Label>
+                        <Select
+                          value={gateKind}
+                          onValueChange={(v) =>
+                            setGateKind(v as "fast" | "milestone")
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent data-bb-plugin="spec-harness">
+                            <SelectItem value="fast">Fast 门禁</SelectItem>
+                            <SelectItem value="milestone">Milestone 门禁</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label>名称</Label>
+                        <Input
+                          value={gateName}
+                          onChange={(e) => setGateName(e.target.value)}
+                          placeholder="例如: Typecheck"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Shell 命令</Label>
+                      <Input
+                        value={gateCmd}
+                        onChange={(e) => setGateCmd(e.target.value)}
+                        placeholder="例如: npm run typecheck"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          busy !== null || !gateName.trim() || !gateCmd.trim()
+                        }
+                        onClick={async () => {
+                          await addGateCommand(gateKind, gateName, gateCmd);
+                          setGateName("");
+                          setGateCmd("");
+                        }}
+                      >
+                        <Icon name="Plus" />
+                        保存检查命令
+                      </Button>
+                    </div>
+                  </div>
+                </TabsContent>
+
+                {/* Tab 2: External Holdout Slots */}
+                <TabsContent value="holdouts" className="space-y-4">
+                  {info.holdouts.length === 0 ? (
+                    <EmptyStatePanel className="py-5">
+                      尚未配置外置 Holdout 验收场景槽（仅保存在插件私有目录，Worker 不可见）。
+                    </EmptyStatePanel>
+                  ) : (
+                    <div className={SETTINGS_CARD_CLASS}>
+                      <SettingsListRows label="外置 Holdout 列表">
+                        {info.holdouts.map((slot) => (
+                          <SettingsListItem
+                            key={slot.id}
+                            title={slot.name}
+                            description={
+                              <div className="space-y-0.5">
+                                {slot.description ? (
+                                  <div className="sh-wrap-safe">
+                                    {slot.description}
+                                  </div>
+                                ) : null}
+                                <div className="sh-wrap-safe font-mono">
+                                  $ {slot.command}
+                                </div>
+                              </div>
+                            }
+                            control={
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                aria-label={`删除 ${slot.name}`}
+                                disabled={busy !== null}
+                                onClick={() =>
+                                  setDeleteConfirm({ type: "holdout", slot })
+                                }
+                                className={`${COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS} text-muted-foreground hover:text-destructive`}
+                              >
+                                <Icon name="Trash2" />
+                              </Button>
+                            }
+                          />
+                        ))}
+                      </SettingsListRows>
+                    </div>
+                  )}
+
+                  <div className="space-y-3 rounded-lg border border-border p-3.5">
+                    <div className="text-sm font-medium text-foreground">
+                      新增外置 Holdout 场景槽
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label>名称</Label>
+                        <Input
+                          value={holdoutName}
+                          onChange={(e) => setHoldoutName(e.target.value)}
+                          placeholder="例如: Contract Smoke"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label>说明 (可选)</Label>
+                        <Input
+                          value={holdoutDesc}
+                          onChange={(e) => setHoldoutDesc(e.target.value)}
+                          placeholder="验证关键外部行为"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>执行命令</Label>
+                      <Input
+                        value={holdoutCmd}
+                        onChange={(e) => setHoldoutCmd(e.target.value)}
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>脚本内容 ($HOLDOUT_SCRIPT)</Label>
+                      <Textarea
+                        value={holdoutScript}
+                        onChange={(e) => setHoldoutScript(e.target.value)}
+                        rows={4}
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          busy !== null ||
+                          !holdoutName.trim() ||
+                          !holdoutCmd.trim()
+                        }
+                        onClick={() =>
+                          void runMutation("save-holdout", async () => {
+                            await rpc.call("saveHoldout", {
+                              projectKey: info.project.projectKey,
+                              slot: {
+                                id: `ho_${Date.now().toString(36)}`,
+                                name: holdoutName.trim(),
+                                description: holdoutDesc.trim(),
+                                command: holdoutCmd.trim(),
+                                scriptContent: holdoutScript,
+                                timeoutSec: 180,
+                                enabled: true,
+                              },
+                            });
+                            setHoldoutName("");
+                            setHoldoutDesc("");
+                          })
+                        }
+                      >
+                        <Icon name="Plus" />
+                        保存 Holdout 槽
+                      </Button>
+                    </div>
+                  </div>
+                </TabsContent>
+
+                {/* Tab 3: Project-Level Model Cascade Overrides */}
+                <TabsContent value="models">
+                  <ModelCascadeEditor
+                    cascades={info.effectiveCascades}
+                    modelHealth={modelHealth}
+                    projectKey={info.project.projectKey}
+                    projectOverrides={info.project.cascadeOverrides}
+                    hostId={info.project.hostId}
+                    onChanged={() => {
+                      if (selectedBbId) void loadWorkspace(selectedBbId);
+                      onChanged?.();
+                    }}
+                  />
+                </TabsContent>
+
+                {/* Tab 4: Project Track & OpenSpec Root */}
+                <TabsContent value="basics">
+                  <div className={SETTINGS_CARD_CLASS}>
+                    <SettingsRowList>
+                      <SettingsRow>
+                        <SettingsWithControl
+                          label="本项目默认交付轨"
+                          description="留空则继承全局默认交付轨"
+                        >
+                          <Select
+                            value={info.project.defaultTrack ?? "__inherit__"}
+                            onValueChange={(v) =>
+                              void runMutation("proj-track", () =>
+                                rpc.call("updateProjectConfig", {
+                                  projectKey: info.project.projectKey,
+                                  defaultTrack:
+                                    v === "__inherit__" ? null : (v as Track),
+                                }),
+                              )
+                            }
+                          >
+                            <SelectTrigger className="w-full sm:w-52">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent data-bb-plugin="spec-harness">
+                              <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                              {TRACKS.map((t) => (
+                                <SelectItem key={t} value={t}>
+                                  {TRACK_LABELS[t]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </SettingsWithControl>
+                      </SettingsRow>
+                      <SettingsRow>
+                        <SettingsWithControl
+                          label="OpenSpec 根目录覆盖 (可选)"
+                          description="默认自动探测项目根下的 openspec/，如需指向自定义子目录可在此指定"
+                          controlPlacement="below"
+                        >
+                          <div className="flex flex-col gap-2 sm:flex-row">
+                            <Input
+                              value={openspecRoot}
+                              onChange={(e) => setOpenspecRoot(e.target.value)}
+                              placeholder="例如: openspec 或 docs/openspec"
+                              className="flex-1 font-mono"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busy !== null}
+                              onClick={() =>
+                                void runMutation("proj-openspec", () =>
+                                  rpc.call("updateProjectConfig", {
+                                    projectKey: info.project.projectKey,
+                                    openspecRoot: openspecRoot.trim() || null,
+                                  }),
+                                )
+                              }
+                            >
+                              保存路径
+                            </Button>
+                          </div>
+                        </SettingsWithControl>
+                      </SettingsRow>
+                    </SettingsRowList>
+                  </div>
+                </TabsContent>
+              </Tabs>
+            </>
+          ) : null}
+        </div>
+      </ResponsiveModal>
+
+      <ConfirmDeleteDialog
+        open={deleteConfirm !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setDeleteConfirm(null);
+        }}
+      >
+        <ConfirmDeleteDialogContent
+          title={
+            deleteConfirm?.type === "gate"
+              ? "删除 Host 检查命令"
+              : "删除外置 Holdout 槽"
+          }
+          description={
+            deleteConfirm?.type === "gate"
+              ? `确认删除检查命令“${deleteConfirm.gate.name}”？后续门禁执行将不再包含此命令。`
+              : deleteConfirm?.type === "holdout"
+                ? `确认永久删除外置 Holdout 场景槽“${deleteConfirm.slot.name}”及其私有脚本？`
+                : ""
+          }
+          confirmLabel={busy ? "删除中..." : "确认删除"}
+          pending={busy !== null}
+          onCancel={() => setDeleteConfirm(null)}
+          onConfirm={() => void handleConfirmDelete()}
+        />
+      </ConfirmDeleteDialog>
+    </>
+  );
+}

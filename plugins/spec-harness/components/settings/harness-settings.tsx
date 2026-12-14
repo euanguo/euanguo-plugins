@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
-import { Label } from "@bb-ui/label";
 import {
   Select,
   SelectContent,
@@ -17,6 +17,7 @@ import {
   SettingsSection,
   SettingsWithControl,
 } from "@bb-ui/settings-section";
+import { Skeleton } from "@bb-ui/skeleton";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import { useHarnessDashboard } from "../../hooks/use-harness-data.ts";
@@ -29,6 +30,7 @@ import {
   type Track,
 } from "../../lib/schemas.ts";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
+import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
 import { TRACK_LABELS } from "../shared/status-badges.tsx";
 
 const RULE_LABELS: Record<AntiGoodhartRuleId, string> = {
@@ -49,10 +51,12 @@ export function HarnessSettingsSection() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [projectConfigOpen, setProjectConfigOpen] = useState(false);
 
   const patchDraft = (next: GlobalSettings) => {
     setDraft(next);
     setDirty(true);
+    setMessage(null);
   };
 
   useEffect(() => {
@@ -71,12 +75,28 @@ export function HarnessSettingsSection() {
 
   if (loading && !draft) {
     return (
-      <div className="p-4 text-xs text-muted-foreground">
-        正在加载 Spec Harness 配置...
+      <div className="space-y-6 pb-8" data-bb-plugin="spec-harness">
+        <div className="space-y-3">
+          <Skeleton className="h-5 w-56" />
+          <Skeleton className="h-44 w-full rounded-lg" />
+        </div>
+        <div className="space-y-3">
+          <Skeleton className="h-5 w-44" />
+          <Skeleton className="h-36 w-full rounded-lg" />
+        </div>
       </div>
     );
   }
   if (!draft) return null;
+
+  const resetDraft = () => {
+    if (!data?.settings) return;
+    setDraft(data.settings);
+    setProtectedText(data.settings.antiGoodhart.protectedGlobs.join("\n"));
+    setDirty(false);
+    setError(null);
+    setMessage(null);
+  };
 
   const saveDraft = async () => {
     setSaving(true);
@@ -120,47 +140,47 @@ export function HarnessSettingsSection() {
   };
 
   return (
-    <div className="space-y-6 pb-8" data-bb-plugin="spec-harness">
+    <div className="space-y-6 pb-12" data-bb-plugin="spec-harness">
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription className="sh-wrap-safe text-xs">
-            {error}
-          </AlertDescription>
+          <Icon name="AlertCircle" className="size-4" />
+          <AlertDescription className="sh-wrap-safe">{error}</AlertDescription>
         </Alert>
       ) : null}
       {message ? (
         <Alert className="sh-surface-success">
-          <AlertDescription className="text-xs">{message}</AlertDescription>
+          <Icon name="Info" className="size-4" />
+          <AlertDescription>{message}</AlertDescription>
         </Alert>
       ) : null}
 
-      {/* Section 1: Ordered Per-Stage Model Cascades */}
+      {/* Section 1: Ordered Per-Stage Model Cascades (auto-saved on each change) */}
       <SettingsSection
         title="每阶段有序模型池与自动容灾 (Model Cascades)"
-        description="按序从 #1 依次回退：同供应商模型直接复用当前线程无缝切换，跨供应商自动携带 Handoff Capsule 并在同一工作区拉起接力线程。"
+        description="队列变更实时生效，无需点击保存。同供应商直接复用原线程无缝切换，跨供应商自动携带 Handoff Capsule 在同一工作区接力。"
+        action={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setProjectConfigOpen(true)}
+          >
+            <Icon name="SlidersHorizontal" />
+            项目级门禁与覆盖
+          </Button>
+        }
       >
-        <div className="p-3 sm:p-4">
-          <ModelCascadeEditor
-            cascades={draft.cascades}
-            modelHealth={data?.modelHealth ?? []}
-            onChanged={refresh}
-          />
-        </div>
+        <ModelCascadeEditor
+          cascades={draft.cascades}
+          modelHealth={data?.modelHealth ?? []}
+          onChanged={refresh}
+        />
       </SettingsSection>
 
       {/* Section 2: Delivery Track & Automation */}
       <SettingsSection
         title="默认交付轨与自动化行为"
         description="Spec Harness 严格仅执行本地 git commit，物理禁止 git push。"
-        action={
-          <Button
-            size="sm"
-            disabled={saving}
-            onClick={() => void saveDraft()}
-          >
-            {saving ? "保存中..." : "保存配置"}
-          </Button>
-        }
       >
         <SettingsRowList>
           <SettingsRow>
@@ -295,31 +315,43 @@ export function HarnessSettingsSection() {
             </SettingsWithControl>
           </SettingsRow>
 
-          <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label>瞬时错误原地重试次数 (maxRetries)</Label>
+          <SettingsRow>
+            <SettingsWithControl
+              label="瞬时错误原地重试次数 (maxRetries)"
+              description="网络抖动或 5xx 错误在切换候选前于原线程重试的上限 (0–5)"
+            >
               <Input
                 type="number"
                 min={0}
                 max={5}
+                className="w-full sm:w-28"
                 value={draft.failover.defaultMaxRetries}
                 onChange={(e) =>
                   patchDraft({
                     ...draft,
                     failover: {
                       ...draft.failover,
-                      defaultMaxRetries: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                      defaultMaxRetries: Math.max(
+                        0,
+                        Math.min(5, Number(e.target.value) || 0),
+                      ),
                     },
                   })
                 }
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label>默认故障冷却时长 (秒)</Label>
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="默认故障冷却时长 (秒)"
+              description="触发 401/403/429 或连续失败后的默认跳过冷却时长 (10–3600 秒)"
+            >
               <Input
                 type="number"
                 min={10}
                 max={3600}
+                className="w-full sm:w-28"
                 value={Math.round(draft.failover.defaultCooldownMs / 1000)}
                 onChange={(e) =>
                   patchDraft({
@@ -327,13 +359,14 @@ export function HarnessSettingsSection() {
                     failover: {
                       ...draft.failover,
                       defaultCooldownMs:
-                        Math.max(10, Math.min(3600, Number(e.target.value) || 300)) * 1000,
+                        Math.max(10, Math.min(3600, Number(e.target.value) || 300)) *
+                        1000,
                     },
                   })
                 }
               />
-            </div>
-          </div>
+            </SettingsWithControl>
+          </SettingsRow>
         </SettingsRowList>
       </SettingsSection>
 
@@ -342,80 +375,115 @@ export function HarnessSettingsSection() {
         title="预算上限与 2-Strike 同前提熔断"
         description="超限时确定性暂停并上报，杜绝长循环烧干额度。"
       >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label>最大审查修复轮次 (maxReviewRounds)</Label>
-            <Input
-              type="number"
-              min={1}
-              max={20}
-              value={draft.budget.maxReviewRounds}
-              onChange={(e) =>
-                patchDraft({
-                  ...draft,
-                  budget: {
-                    ...draft.budget,
-                    maxReviewRounds: Math.max(1, Math.min(20, Number(e.target.value) || 4)),
-                  },
-                })
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label>同前提连败熔断阈值 (maxPremiseStrikes)</Label>
-            <Input
-              type="number"
-              min={1}
-              max={10}
-              value={draft.budget.maxPremiseStrikes}
-              onChange={(e) =>
-                patchDraft({
-                  ...draft,
-                  budget: {
-                    ...draft.budget,
-                    maxPremiseStrikes: Math.max(1, Math.min(10, Number(e.target.value) || 2)),
-                  },
-                })
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label>单次 Run 最长耗时 (分钟)</Label>
-            <Input
-              type="number"
-              min={5}
-              max={1440}
-              value={draft.budget.maxDurationMin}
-              onChange={(e) =>
-                patchDraft({
-                  ...draft,
-                  budget: {
-                    ...draft.budget,
-                    maxDurationMin: Math.max(5, Math.min(1440, Number(e.target.value) || 120)),
-                  },
-                })
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label>单次 Run 最大 Token 预算</Label>
-            <Input
-              type="number"
-              min={10000}
-              max={100000000}
-              value={draft.budget.maxTokens}
-              onChange={(e) =>
-                patchDraft({
-                  ...draft,
-                  budget: {
-                    ...draft.budget,
-                    maxTokens: Math.max(10_000, Number(e.target.value) || 1_500_000),
-                  },
-                })
-              }
-            />
-          </div>
-        </div>
+        <SettingsRowList>
+          <SettingsRow>
+            <SettingsWithControl
+              label="最大审查修复轮次 (maxReviewRounds)"
+              description="单次 Run 最多允许的盲审-修复循环次数 (1–20)"
+            >
+              <Input
+                type="number"
+                min={1}
+                max={20}
+                className="w-full sm:w-28"
+                value={draft.budget.maxReviewRounds}
+                onChange={(e) =>
+                  patchDraft({
+                    ...draft,
+                    budget: {
+                      ...draft.budget,
+                      maxReviewRounds: Math.max(
+                        1,
+                        Math.min(20, Number(e.target.value) || 4),
+                      ),
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="同前提连败熔断阈值 (maxPremiseStrikes)"
+              description="同一根因指纹连续失败达到该次数后立刻熔断并升级人工介入 (1–10)"
+            >
+              <Input
+                type="number"
+                min={1}
+                max={10}
+                className="w-full sm:w-28"
+                value={draft.budget.maxPremiseStrikes}
+                onChange={(e) =>
+                  patchDraft({
+                    ...draft,
+                    budget: {
+                      ...draft.budget,
+                      maxPremiseStrikes: Math.max(
+                        1,
+                        Math.min(10, Number(e.target.value) || 2),
+                      ),
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="单次 Run 最长耗时 (分钟)"
+              description="超时后暂停并等待操作者复核 (5–1440 分钟)"
+            >
+              <Input
+                type="number"
+                min={5}
+                max={1440}
+                className="w-full sm:w-28"
+                value={draft.budget.maxDurationMin}
+                onChange={(e) =>
+                  patchDraft({
+                    ...draft,
+                    budget: {
+                      ...draft.budget,
+                      maxDurationMin: Math.max(
+                        5,
+                        Math.min(1440, Number(e.target.value) || 120),
+                      ),
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="单次 Run 最大 Token 预算"
+              description="基于 BB 实时上下文窗口统计，超限自动暂停保护额度"
+            >
+              <Input
+                type="number"
+                min={10000}
+                max={100000000}
+                className="w-full sm:w-36"
+                value={draft.budget.maxTokens}
+                onChange={(e) =>
+                  patchDraft({
+                    ...draft,
+                    budget: {
+                      ...draft.budget,
+                      maxTokens: Math.max(
+                        10_000,
+                        Number(e.target.value) || 1_500_000,
+                      ),
+                    },
+                  })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+        </SettingsRowList>
       </SettingsSection>
 
       {/* Section 5: Anti-Goodhart Diff Guard */}
@@ -451,31 +519,64 @@ export function HarnessSettingsSection() {
               </SettingsRow>
             );
           })}
-          <div className="space-y-1.5 pt-3">
-            <Label>全局受保护路径 Globs（每行一条）</Label>
-            <Textarea
-              value={protectedText}
-              onChange={(e) => {
-                setProtectedText(e.target.value);
-                setDirty(true);
-              }}
-              placeholder="例如: .github/workflows/**"
-              rows={3}
-              className="font-mono"
-            />
-          </div>
+          <SettingsRow>
+            <SettingsWithControl
+              label="全局受保护路径 Globs（每行一条）"
+              description="命中这些路径的改动将被 Host 拦截（例如 CI 配置或密钥模板）"
+              controlPlacement="below"
+            >
+              <Textarea
+                value={protectedText}
+                onChange={(e) => {
+                  setProtectedText(e.target.value);
+                  setDirty(true);
+                  setMessage(null);
+                }}
+                placeholder="例如: .github/workflows/**"
+                rows={3}
+                className="font-mono"
+              />
+            </SettingsWithControl>
+          </SettingsRow>
         </SettingsRowList>
       </SettingsSection>
 
-      <div className="flex justify-end">
-        <Button
-          disabled={saving}
-          onClick={() => void saveDraft()}
-          className="w-full sm:w-auto"
-        >
-          {saving ? "保存中..." : "保存全部配置"}
-        </Button>
-      </div>
+      {/* Unified Sticky Unsaved-Changes Bar (eliminates duplicate Save buttons) */}
+      {dirty ? (
+        <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
+          <span className="text-sm font-medium text-foreground">
+            有尚未保存的全局配置更改
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={resetDraft}
+            >
+              放弃更改
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              onClick={() => void saveDraft()}
+            >
+              {saving ? "保存中..." : "保存更改"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <ProjectConfigDrawer
+        open={projectConfigOpen}
+        onOpenChange={setProjectConfigOpen}
+        projects={data?.projects ?? []}
+        bbProjects={data?.bbProjects ?? []}
+        modelHealth={data?.modelHealth ?? []}
+        onChanged={refresh}
+      />
     </div>
   );
 }

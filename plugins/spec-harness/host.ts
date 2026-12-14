@@ -2,6 +2,7 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { evaluateAntiGoodhartDiff } from "./host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
+  detectProjectGates,
   executeHostGates,
   executeHostHoldouts,
   listHostHoldouts,
@@ -153,6 +154,11 @@ export default experimental_defineHostEntry({
             .catch(() => {});
         },
       });
+    },
+    async detectProjectGates(input) {
+      return {
+        suggestions: detectProjectGates(input.cwd),
+      };
     },
   },
 });

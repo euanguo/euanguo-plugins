@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import {
+  type DetectedGateSuggestion,
   type GateCommand,
   type GateCommandResult,
   type GateRunSummary,
@@ -86,6 +87,131 @@ export function deleteHostHoldout(
     rmSync(scriptPath, { force: true });
   }
   return removed;
+}
+
+export function detectProjectGates(cwd: string): DetectedGateSuggestion[] {
+  if (!existsSync(cwd)) return [];
+  const suggestions: DetectedGateSuggestion[] = [];
+  const seenCommands = new Set<string>();
+  const push = (item: DetectedGateSuggestion) => {
+    if (seenCommands.has(item.command)) return;
+    seenCommands.add(item.command);
+    suggestions.push(item);
+  };
+
+  // 1. Node / TypeScript package.json scripts
+  const pkgPath = path.join(cwd, "package.json");
+  if (existsSync(pkgPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+        scripts?: Record<string, unknown>;
+      };
+      const scripts =
+        parsed && typeof parsed.scripts === "object" && parsed.scripts !== null
+          ? parsed.scripts
+          : {};
+      const runner = existsSync(path.join(cwd, "pnpm-lock.yaml"))
+        ? "pnpm run"
+        : existsSync(path.join(cwd, "yarn.lock"))
+          ? "yarn"
+          : existsSync(path.join(cwd, "bun.lock")) ||
+              existsSync(path.join(cwd, "bun.lockb"))
+            ? "bun run"
+            : "npm run";
+
+      const candidates: Array<{
+        readonly keys: readonly string[];
+        readonly name: string;
+        readonly kind: "fast" | "milestone";
+      }> = [
+        { keys: ["typecheck", "type-check", "check-types"], name: "Typecheck", kind: "fast" },
+        { keys: ["lint", "check:lint"], name: "Lint", kind: "fast" },
+        { keys: ["test:unit", "test"], name: "Unit Tests", kind: "fast" },
+        { keys: ["check"], name: "Full Check", kind: "milestone" },
+        { keys: ["build"], name: "Build", kind: "milestone" },
+        { keys: ["test:e2e", "test:integration"], name: "Integration / E2E", kind: "milestone" },
+      ];
+
+      for (const spec of candidates) {
+        const matchedKey = spec.keys.find(
+          (k) => typeof scripts[k] === "string" && scripts[k].trim().length > 0,
+        );
+        if (!matchedKey) continue;
+        const cmd =
+          matchedKey === "test" && runner === "npm run"
+            ? "npm test"
+            : `${runner} ${matchedKey}`;
+        push({
+          name: spec.name,
+          command: cmd,
+          kind: spec.kind,
+          source: `package.json (${matchedKey})`,
+        });
+      }
+    } catch {
+      // Ignore malformed package.json
+    }
+  }
+
+  // 2. Rust Cargo.toml
+  if (existsSync(path.join(cwd, "Cargo.toml"))) {
+    push({
+      name: "Cargo Check",
+      command: "cargo check",
+      kind: "fast",
+      source: "Cargo.toml",
+    });
+    push({
+      name: "Cargo Test",
+      command: "cargo test",
+      kind: "milestone",
+      source: "Cargo.toml",
+    });
+  }
+
+  // 3. Go go.mod
+  if (existsSync(path.join(cwd, "go.mod"))) {
+    push({
+      name: "Go Vet",
+      command: "go vet ./...",
+      kind: "fast",
+      source: "go.mod",
+    });
+    push({
+      name: "Go Test",
+      command: "go test ./...",
+      kind: "milestone",
+      source: "go.mod",
+    });
+  }
+
+  // 4. Python pyproject.toml
+  const pyprojectPath = path.join(cwd, "pyproject.toml");
+  if (existsSync(pyprojectPath)) {
+    try {
+      const content = readFileSync(pyprojectPath, "utf8");
+      if (content.includes("ruff")) {
+        push({
+          name: "Ruff Check",
+          command: "ruff check .",
+          kind: "fast",
+          source: "pyproject.toml",
+        });
+      }
+      if (content.includes("pytest")) {
+        push({
+          name: "Pytest",
+          command: "pytest",
+          kind: "milestone",
+          source: "pyproject.toml",
+        });
+      }
+    } catch {
+      // Ignore read failure
+    }
+  }
+
+  return suggestions;
 }
 
 function appendBounded(current: string, chunk: string): string {

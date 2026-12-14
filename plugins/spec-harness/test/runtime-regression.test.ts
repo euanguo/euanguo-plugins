@@ -19,7 +19,17 @@ interface RecordedCalls {
   spawnNonceVerifiedInsideSpawn: boolean;
 }
 
-function createMockEnv() {
+function createMockEnv(options?: {
+  readonly modelsByProvider?: Record<
+    string,
+    Array<{
+      readonly model: string;
+      readonly displayName?: string;
+      readonly isDefault?: boolean;
+      readonly defaultReasoningEffort?: string;
+    }>
+  >;
+}) {
   const db = new DatabaseSync(":memory:");
   for (const sql of SPEC_HARNESS_MIGRATIONS) db.exec(sql);
   const store = createSpecHarnessStore(db);
@@ -119,8 +129,12 @@ function createMockEnv() {
             },
           ];
         },
-        async models() {
-          return { models: [], modelLoadError: null };
+        async models(args?: { providerId?: string }) {
+          const pid = args?.providerId ?? "";
+          return {
+            models: options?.modelsByProvider?.[pid] ?? [],
+            modelLoadError: null,
+          };
         },
       },
       threads: {
@@ -522,6 +536,121 @@ describe("runtime regression suite", () => {
       await runtime.reconcileOnStartup();
       // fast_gate (pass) -> diff_guard (pass) -> review (autoDispatch=false stops at review)
       assert.equal(store.getRun("run_reg_1")?.stage, "review");
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("supports cold-start seedRecommendedCascades, copyModelCascade, resetProjectCascadeOverride, switchNextModel, and deleteRun", async () => {
+    const { db, store, runtime, calls } = createMockEnv({
+      modelsByProvider: {
+        pi: [
+          {
+            model: "model-alpha",
+            displayName: "Model Alpha",
+            isDefault: true,
+            defaultReasoningEffort: "high",
+          },
+          {
+            model: "model-alpha-lite",
+            displayName: "Model Alpha Lite",
+          },
+        ],
+        codex: [
+          {
+            model: "model-beta",
+            displayName: "Model Beta",
+            isDefault: true,
+            defaultReasoningEffort: "xhigh",
+          },
+        ],
+      },
+    });
+
+    try {
+      // 1. Cold-start seed generates heterogeneous worker & review cascades
+      const seeded = await runtime.seedRecommendedCascades({ overwrite: true });
+      assert.equal(seeded.settings.cascades.worker.length, 2);
+      assert.equal(seeded.settings.cascades.worker[0]?.providerId, "pi");
+      assert.equal(seeded.settings.cascades.worker[0]?.model, "model-alpha");
+      // diff_review rotates so #1 is heterogeneous (codex/model-beta)
+      assert.equal(seeded.settings.cascades.diff_review[0]?.providerId, "codex");
+      assert.equal(seeded.settings.cascades.diff_review[0]?.model, "model-beta");
+
+      // 2. Copy cascade to another stage & reset project override
+      const copied = await runtime.copyModelCascade({
+        fromStage: "diff_review",
+        toStage: "simplify",
+      });
+      assert.equal(copied.settings.cascades.simplify.length, 2);
+      assert.equal(copied.settings.cascades.simplify[0]?.providerId, "codex");
+
+      store.upsertProject({
+        projectKey: "gitdir_sample0001",
+        displayName: "acme-app",
+        bbProjectId: "proj_sample0001",
+        identitySource: "git-common-dir",
+        normalizedRemote: null,
+        commonDir: null,
+        workspacePath: "/work/acme-app",
+        hostId: "host_local",
+        defaultTrack: null,
+        openspecRoot: null,
+        fastGates: [],
+        milestoneGates: [],
+        antiGoodhartOverride: null,
+        cascadeOverrides: {},
+        updatedAt: Date.now(),
+      });
+      await runtime.copyModelCascade({
+        fromStage: "worker",
+        toStage: "worker",
+        projectKey: "gitdir_sample0001",
+      });
+      assert.ok(store.getProject("gitdir_sample0001")?.cascadeOverrides.worker);
+      const resetRes = runtime.resetProjectCascadeOverride({
+        projectKey: "gitdir_sample0001",
+        stage: "worker",
+      });
+      assert.equal(resetRes.project.cascadeOverrides.worker, undefined);
+
+      // 3. Manual switchNextModel (cross-provider handoff when #2 is codex)
+      const workerFirst = seeded.settings.cascades.worker[0];
+      assert.ok(workerFirst);
+      seedActiveRun(store, {
+        stage: "waves",
+        status: "waiting_agent",
+        activeThreadId: "thr_active_worker",
+        activeModelStage: "worker",
+        activeCandidateId: workerFirst.id,
+        activeProviderId: "pi",
+        activeModel: "model-alpha",
+      });
+      store.recordRunThread({
+        threadId: "thr_active_worker",
+        runId: "run_reg_1",
+        stage: "waves",
+        providerId: "pi",
+        model: "model-alpha",
+      });
+
+      const switched = await runtime.switchNextModel({
+        runId: "run_reg_1",
+        reason: "Manual operator model switch",
+      });
+      assert.equal(switched.run.activeProviderId, "codex");
+      assert.equal(switched.run.activeModel, "model-beta");
+      assert.equal(calls.spawns.length, 1);
+      assert.equal(switched.threads.length, 2);
+      assert.ok(switched.budget.maxTokens > 0);
+      assert.ok(switched.events.some((e) => e.kind === "failover.manual"));
+
+      // 4. Delete run cleanly removes run & child records
+      const removed = await runtime.deleteRun("run_reg_1");
+      assert.equal(removed, true);
+      assert.equal(store.getRun("run_reg_1"), null);
+      assert.equal(store.listRunThreads("run_reg_1").length, 0);
     } finally {
       runtime.dispose();
       db.close();
