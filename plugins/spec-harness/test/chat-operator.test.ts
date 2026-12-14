@@ -24,7 +24,8 @@ interface RegisteredMentionProvider {
   readonly search: (ctx: {
     readonly trigger: string;
     readonly query: string;
-    readonly projectId?: string;
+    readonly projectId?: string | null;
+    readonly threadId?: string | null;
     readonly experimental_signal: AbortSignal;
   }) => Promise<readonly PluginMentionItem[]>;
   readonly resolve: (itemId: string) => Promise<{ readonly context: string }>;
@@ -666,12 +667,13 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     const goodSkillJson = JSON.parse(goodSkill.content[0]?.text ?? "{}") as { skills: string[] };
     assert.deepEqual(goodSkillJson.skills, ["ce-code-review", "oil-frontend"]);
 
-    // 3. Mention search matches the 9th OpenSpec change (after slice cap) instead of truncating before matching
+    // 3. Mention search matches the 9th OpenSpec change, blocks managed threads, and scopes overview
     const mention = host.getMention();
     const foundLate = await mention.search({
       trigger: "@",
       query: "feature-item-10",
       projectId: "proj_sample0001",
+      threadId: "thr_user_chat_1",
       experimental_signal: ac.signal,
     });
     assert.ok(foundLate.some((item) => item.title.includes("feature-item-10")));
@@ -681,10 +683,43 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       { changeId: "add-billing-alerts", track: "standard" },
       userCtx,
     );
-    const started = JSON.parse(startRes.content[0]?.text ?? "{}") as { runId: string };
+    const started = JSON.parse(startRes.content[0]?.text ?? "{}") as {
+      runId: string;
+      activeThreadId: string;
+    };
+
+    // Managed thread calling mention.search receives [] (no operator mention injection)
+    const managedMentionItems = await mention.search({
+      trigger: "@",
+      query: "",
+      projectId: "proj_sample0001",
+      threadId: started.activeThreadId,
+      experimental_signal: ac.signal,
+    });
+    assert.deepEqual(managedMentionItems, []);
+
+    // Overview resolve never dumps cross-project run IDs into hidden context
+    const overviewResolved = await mention.resolve("overview");
+    assert.ok(!overviewResolved.context.includes(started.runId));
+
+    // CLI cascade unknown action reports clear action error (not unknown subcommand)
+    const cli = host.getCli();
+    const unknownCascade = await cli.run(["cascade", "bogus"], {
+      cwd: "/work/acme-app",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(unknownCascade.exitCode, 1);
+    assert.match(unknownCascade.stderr, /Unknown cascade action/i);
+
+    // CLI write command invoked from inside a managed slice worktree WITHOUT threadId is rejected
+    const wtCliBlocked = await cli.run(["pause", started.runId], {
+      cwd: "/work/spec-harness/worktrees/run_1/w1",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(wtCliBlocked.exitCode, 1);
+    assert.match(wtCliBlocked.stderr, /Permission denied/i);
 
     // CLI pause with flag BEFORE positional runId (two-pass parser fix)
-    const cli = host.getCli();
     const pauseCli = await cli.run(["pause", "--reason", "operator hold", started.runId, "--json"], {
       cwd: "/work/acme-app",
       projectId: "proj_sample0001",
@@ -766,6 +801,76 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     );
     assert.equal(explicitCompletePause.isError, true);
     assert.match(explicitCompletePause.content[0]?.text ?? "", /Cannot pause completed run/i);
+
+    // Explicit add_settled_decision, rollback, retry_wave also reject completed runs
+    const explicitCompleteSd = await controlTool.execute(
+      {
+        action: "add_settled_decision",
+        runId: started.runId,
+        topic: "Late",
+        decision: "Should fail",
+      },
+      userCtx,
+    );
+    assert.equal(explicitCompleteSd.isError, true);
+    assert.match(explicitCompleteSd.content[0]?.text ?? "", /completed run/i);
+
+    const explicitCompleteRollback = await controlTool.execute(
+      { action: "rollback", runId: started.runId, checkpointId: "cp_any" },
+      userCtx,
+    );
+    assert.equal(explicitCompleteRollback.isError, true);
+    assert.match(explicitCompleteRollback.content[0]?.text ?? "", /completed run/i);
+
+    const explicitCompleteRetry = await controlTool.execute(
+      { action: "retry_wave", runId: started.runId, waveId: "w_any" },
+      userCtx,
+    );
+    assert.equal(explicitCompleteRetry.isError, true);
+    assert.match(explicitCompleteRetry.content[0]?.text ?? "", /completed run/i);
+
+    // P0-1 permanent tombstone regression: delete the run (clearing sh_run_threads), then verify
+    // historical managed thread AND its child remain permanently locked down!
+    host.threadMap.set("thr_post_delete_child", {
+      id: "thr_post_delete_child",
+      projectId: "proj_sample0001",
+      environmentId: "env_feature_wt",
+      originKind: null,
+      parentThreadId: started.activeThreadId,
+      sourceThreadId: null,
+      ancestorIds: [started.activeThreadId],
+    });
+    host.db.prepare("DELETE FROM sh_run_threads WHERE run_id = ?").run(started.runId);
+    host.db.prepare("DELETE FROM sh_runs WHERE id = ?").run(started.runId);
+
+    const configure = host.getConfigure();
+    for (const [tid, parentId] of [
+      [started.activeThreadId, null],
+      ["thr_post_delete_child", started.activeThreadId],
+    ] as const) {
+      const postDelCfg = configure({
+        thread: { id: tid, parentThreadId: parentId, sourceThreadId: null },
+        origin: { kind: null, pluginId: null },
+        pluginMetadata: {},
+      });
+      assert.deepEqual(postDelCfg.tools, ["spec_harness_status"]);
+
+      const postDelStart: Awaited<ReturnType<RegisteredTool["execute"]>> =
+        await startTool.execute(
+          { changeId: "add-billing-alerts", track: "lite" },
+          { threadId: tid, projectId: "proj_sample0001", signal: ac.signal },
+        );
+      assert.equal(postDelStart.isError, true);
+      assert.match(postDelStart.content[0]?.text ?? "", /Permission denied/i);
+
+      const postDelCli = await cli.run(["start", "add-billing-alerts"], {
+        cwd: "/work/acme-app",
+        projectId: "proj_sample0001",
+        threadId: tid,
+      });
+      assert.equal(postDelCli.exitCode, 1);
+      assert.match(postDelCli.stderr, /Permission denied/i);
+    }
 
     assert.equal(DEFAULT_GLOBAL_SETTINGS.autoApprovePlan, false);
   });

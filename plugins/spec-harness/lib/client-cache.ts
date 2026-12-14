@@ -107,15 +107,17 @@ const LRU_LIMITS = {
   availableSkills: 12,
 } as const;
 
-function isRunSummaryAttention(item: RunSummary): boolean {
-  return (
-    item.run.status === "blocked" ||
-    item.run.status === "waiting_approval" ||
-    item.run.status === "failed" ||
-    item.pendingAmendments > 0 ||
-    item.pendingClarifications > 0 ||
-    item.awaitingPlanApproval
-  );
+function computeTotalNeedsAttention(runs: readonly RunSummary[]): number {
+  return runs.reduce((acc, item) => {
+    if (
+      item.run.status === "blocked" ||
+      item.run.status === "waiting_approval" ||
+      item.run.status === "failed"
+    ) {
+      return acc + 1;
+    }
+    return acc + item.pendingAmendments + item.pendingClarifications;
+  }, 0);
 }
 
 function safeRemoveStorage(storage: SimpleStorageLike | null, key: string): void {
@@ -217,6 +219,9 @@ export function createSpecHarnessClientStore(options?: {
   const listeners = new Set<() => void>();
   const inFlight = new Map<string, Promise<unknown>>();
   const flightGen = new Map<string, number>();
+  const evictedRunIds = new Set<string>();
+  const MAX_EVICTED_TOMBSTONES = 100;
+  const MAX_FLIGHT_GEN_ENTRIES = 250;
   let version = 0;
 
   // Refcounted active resources so realtime & reconnect always refresh what is
@@ -228,6 +233,26 @@ export function createSpecHarnessClientStore(options?: {
     projectInfo: new Map(),
   };
   const threadProjectHints = new Map<string, string | null>();
+
+  function recordEvictedRunTombstone(runId: string): void {
+    if (evictedRunIds.has(runId)) evictedRunIds.delete(runId);
+    evictedRunIds.add(runId);
+    while (evictedRunIds.size > MAX_EVICTED_TOMBSTONES) {
+      const oldest = evictedRunIds.values().next().value;
+      if (oldest !== undefined) evictedRunIds.delete(oldest);
+      else break;
+    }
+  }
+
+  function rememberThreadProjectHint(tid: string, pid: string): void {
+    if (threadProjectHints.has(tid)) threadProjectHints.delete(tid);
+    threadProjectHints.set(tid, pid);
+    while (threadProjectHints.size > LRU_LIMITS.threadSnapshots) {
+      const oldest = threadProjectHints.keys().next().value;
+      if (oldest !== undefined) threadProjectHints.delete(oldest);
+      else break;
+    }
+  }
 
   // Store-owned coalesced realtime queue (survives individual Leader component unmounts).
   let latestRpc: SpecHarnessRpcLike | null = null;
@@ -314,7 +339,16 @@ export function createSpecHarnessClientStore(options?: {
 
   function bumpGen(flightKey: string): number {
     const next = (flightGen.get(flightKey) ?? 0) + 1;
+    if (flightGen.has(flightKey)) flightGen.delete(flightKey);
     flightGen.set(flightKey, next);
+    while (flightGen.size > MAX_FLIGHT_GEN_ENTRIES) {
+      const oldest = flightGen.keys().next().value;
+      if (oldest !== undefined && !inFlight.has(oldest)) {
+        flightGen.delete(oldest);
+      } else {
+        break;
+      }
+    }
     return next;
   }
 
@@ -617,7 +651,7 @@ export function createSpecHarnessClientStore(options?: {
       const tid = params.threadId;
       const pid = params.projectId ?? threadProjectHints.get(tid) ?? null;
       if (params.projectId) {
-        threadProjectHints.set(tid, params.projectId);
+        rememberThreadProjectHint(tid, params.projectId);
       }
       return runDeduped(
         `thread:${tid}`,
@@ -625,7 +659,14 @@ export function createSpecHarnessClientStore(options?: {
         (next) => putBounded(threadSnapshots, tid, next, LRU_LIMITS.threadSnapshots),
         CACHE_TTLS.threadSnapshotMs,
         force,
-        () => rpc.call("getThreadSnapshot", { threadId: tid, projectId: pid }),
+        async () => {
+          const snap = await rpc.call("getThreadSnapshot", { threadId: tid, projectId: pid });
+          // Never resurrect an already-evicted deleted run from a slow thread snapshot response.
+          if (snap.activeRun && evictedRunIds.has(snap.activeRun.run.id)) {
+            return { ...snap, activeRun: null };
+          }
+          return snap;
+        },
       );
     },
 
@@ -643,7 +684,9 @@ export function createSpecHarnessClientStore(options?: {
     },
 
     evictRun(runId: string) {
-      // Bump flight generations so any pre-delete in-flight requests are dropped on arrival.
+      // Record permanent session tombstone & bump flight generations so pre-delete in-flight
+      // responses for run, preview, AND thread snapshots cannot resurrect the deleted run.
+      recordEvictedRunTombstone(runId);
       bumpGen(`run:${runId}`);
       bumpGen(`preview:${runId}`);
       pendingRunIds.delete(runId);
@@ -653,7 +696,7 @@ export function createSpecHarnessClientStore(options?: {
 
       if (dashboardSlice.data) {
         const nextRuns = dashboardSlice.data.runs.filter((item) => item.run.id !== runId);
-        const totalNeedsAttention = nextRuns.filter(isRunSummaryAttention).length;
+        const totalNeedsAttention = computeTotalNeedsAttention(nextRuns);
         dashboardSlice = {
           ...dashboardSlice,
           data: {
@@ -675,8 +718,15 @@ export function createSpecHarnessClientStore(options?: {
         safeRemoveStorage(storage, STORAGE_LAST_RUN_KEY);
       }
 
+      // Bump generation for any in-flight thread snapshot AND clear activeRun from cached matches.
+      for (const flightKey of inFlight.keys()) {
+        if (flightKey.startsWith("thread:")) {
+          bumpGen(flightKey);
+        }
+      }
       for (const [tid, slice] of Array.from(threadSnapshots.entries())) {
         if (slice.data?.activeRun?.run.id === runId) {
+          bumpGen(`thread:${tid}`);
           threadSnapshots.set(tid, {
             ...slice,
             data: {
@@ -710,6 +760,7 @@ export function createSpecHarnessClientStore(options?: {
 
       const refreshedRuns = new Set<string>();
       for (const activeRunId of activeRefs.run.keys()) {
+        if (evictedRunIds.has(activeRunId)) continue;
         if (!targetSet || targetSet.has(activeRunId)) {
           refreshedRuns.add(activeRunId);
           void store.ensureRunDetail(rpc, activeRunId, true);
@@ -718,7 +769,7 @@ export function createSpecHarnessClientStore(options?: {
       // If no active run refs registered (e.g. unit test), refresh explicitly targeted cached runs.
       if (activeRefs.run.size === 0 && targetSet) {
         for (const id of targetSet) {
-          if (runDetails.has(id)) {
+          if (!evictedRunIds.has(id) && runDetails.has(id)) {
             refreshedRuns.add(id);
             void store.ensureRunDetail(rpc, id, true);
           }
@@ -728,6 +779,7 @@ export function createSpecHarnessClientStore(options?: {
 
       const refreshedPreviews = new Set<string>();
       for (const activePreviewRunId of activeRefs.preview.keys()) {
+        if (evictedRunIds.has(activePreviewRunId)) continue;
         if (!targetSet || targetSet.has(activePreviewRunId)) {
           refreshedPreviews.add(activePreviewRunId);
           void store.ensureWorkspacePreview(rpc, activePreviewRunId, true);
@@ -769,6 +821,7 @@ export function createSpecHarnessClientStore(options?: {
 
       const refreshedRuns = new Set<string>();
       for (const activeRunId of activeRefs.run.keys()) {
+        if (evictedRunIds.has(activeRunId)) continue;
         refreshedRuns.add(activeRunId);
         void store.ensureRunDetail(rpc, activeRunId, true);
       }
@@ -860,6 +913,7 @@ export function createSpecHarnessClientStore(options?: {
       latestRpc = rpc;
       void store.ensureDashboard(rpc, false);
       for (const activeRunId of activeRefs.run.keys()) {
+        if (evictedRunIds.has(activeRunId)) continue;
         void store.ensureRunDetail(rpc, activeRunId, false);
       }
       for (const activeThreadId of activeRefs.thread.keys()) {

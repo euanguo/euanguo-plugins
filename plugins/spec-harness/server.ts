@@ -131,14 +131,15 @@ export default function register(bb: BbPluginApi): void {
     const run = activeRun ?? metaRun;
 
     if (!run) {
-      // Historical managed thread OR any child/descendant spawned under a managed thread:
-      // lock down to read-only status only (Zero-Trust anti-escalation).
+      // Historical managed thread (persisted in sh_managed_threads even after deleteRun)
+      // OR any child/descendant spawned under a managed thread: persist tombstone & lock read-only.
       if (
         isManagedOrDescendant(ctx.thread.id) ||
         isManagedOrDescendant(ctx.thread.parentThreadId) ||
         isManagedOrDescendant(ctx.thread.sourceThreadId)
       ) {
         markManagedDescendant(ctx.thread.id);
+        store.recordManagedThreadTombstone(ctx.thread.id, null, "descendant");
         return {
           tools: ["spec_harness_status"],
           skills: ["spec-harness"],

@@ -279,6 +279,16 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_waves ADD COLUMN stalled_at INTEGER`,
   `CREATE INDEX IF NOT EXISTS idx_sh_waves_thread
      ON sh_waves(thread_id)`,
+  // Permanent tombstone registry of every Spec Harness managed thread and detected descendant.
+  // Intentionally NEVER purged by deleteRun() so historical managed threads remain read-only forever.
+  `CREATE TABLE IF NOT EXISTS sh_managed_threads (
+     thread_id  TEXT PRIMARY KEY,
+     run_id     TEXT,
+     stage      TEXT,
+     created_at INTEGER NOT NULL
+   )`,
+  `INSERT OR IGNORE INTO sh_managed_threads (thread_id, run_id, stage, created_at)
+     SELECT thread_id, run_id, stage, created_at FROM sh_run_threads`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -1029,6 +1039,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       readonly providerId: string;
       readonly model: string;
     }): void {
+      const now = Date.now();
       db.prepare(
         `INSERT INTO sh_run_threads (thread_id, run_id, stage, provider_id, model, created_at)
          VALUES (?, ?, ?, ?, ?, ?)
@@ -1042,11 +1053,35 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         input.stage,
         input.providerId,
         input.model,
-        Date.now(),
+        now,
       );
+      db.prepare(
+        `INSERT INTO sh_managed_threads (thread_id, run_id, stage, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           run_id = COALESCE(excluded.run_id, sh_managed_threads.run_id),
+           stage = COALESCE(excluded.stage, sh_managed_threads.stage)`,
+      ).run(input.threadId, input.runId, input.stage, now);
+    },
+
+    recordManagedThreadTombstone(
+      threadId: string,
+      runId: string | null = null,
+      stage: string | null = null,
+    ): void {
+      const tid = threadId.trim();
+      if (!tid) return;
+      db.prepare(
+        `INSERT OR IGNORE INTO sh_managed_threads (thread_id, run_id, stage, created_at)
+         VALUES (?, ?, ?, ?)`,
+      ).run(tid, runId, stage, Date.now());
     },
 
     isManagedThread(threadId: string): boolean {
+      const permanent = db
+        .prepare("SELECT 1 AS ok FROM sh_managed_threads WHERE thread_id = ? LIMIT 1")
+        .get(threadId) as { ok: number } | undefined;
+      if (permanent?.ok === 1) return true;
       const row = db
         .prepare("SELECT 1 AS ok FROM sh_run_threads WHERE thread_id = ? LIMIT 1")
         .get(threadId) as { ok: number } | undefined;

@@ -3309,6 +3309,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot decide amendment on completed run: ${input.runId}`);
+      }
       const now = Date.now();
       const targetAmendment =
         store.listAmendments(run.id).find((a) => a.id === input.amendmentId) ?? null;
@@ -3502,6 +3505,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot dismiss clarification on completed run: ${input.runId}`);
+      }
       const now = Date.now();
       const updatedCount = store.updateClarificationDecision({
         runId: run.id,
@@ -3538,6 +3544,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot add settled decision to completed run: ${input.runId}`);
+      }
       const now = Date.now();
       const record: SettledDecisionRecord = {
         id: `dec_${randomUUID().slice(0, 8)}`,
@@ -4618,6 +4627,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot roll back completed run: ${input.runId}`);
+      }
       const cp = store.getCheckpoint(input.checkpointId);
       if (!cp || cp.runId !== run.id) {
         throw new Error(`Checkpoint not found: ${input.checkpointId}`);
@@ -5099,6 +5111,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot retry wave on completed run: ${input.runId}`);
+      }
       const wave = store.listWaves(run.id).find((w) => w.id === input.waveId);
       if (!wave) throw new Error(`Wave not found: ${input.waveId}`);
       if (wave.status !== "failed" && wave.status !== "rolled_back") {

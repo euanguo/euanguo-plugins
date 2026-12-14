@@ -130,10 +130,12 @@ export function registerSpecHarnessMentionProvider(
 
   async function getProjectChangesCached(
     bbProjectId: string,
+    environmentId: string | null,
     signal: AbortSignal,
   ): Promise<readonly OpenSpecChangeInfo[]> {
+    const cacheKey = `${bbProjectId}:${environmentId ?? ""}`;
     const now = Date.now();
-    const cached = changesCache.get(bbProjectId);
+    const cached = changesCache.get(cacheKey);
     if (cached && now - cached.fetchedAt < CHANGES_CACHE_TTL_MS) {
       return cached.changes;
     }
@@ -141,13 +143,13 @@ export function registerSpecHarnessMentionProvider(
       return cached?.changes ?? [];
     }
 
-    let fetchPromise = inFlightChanges.get(bbProjectId);
+    let fetchPromise = inFlightChanges.get(cacheKey);
     if (!fetchPromise) {
       fetchPromise = runtime
-        .listProjectChanges({ bbProjectId })
+        .listProjectChanges({ bbProjectId, environmentId })
         .then((res) => {
-          if (changesCache.has(bbProjectId)) changesCache.delete(bbProjectId);
-          changesCache.set(bbProjectId, {
+          if (changesCache.has(cacheKey)) changesCache.delete(cacheKey);
+          changesCache.set(cacheKey, {
             fetchedAt: Date.now(),
             changes: res.changes,
           });
@@ -160,9 +162,9 @@ export function registerSpecHarnessMentionProvider(
         })
         .catch(() => cached?.changes ?? [])
         .finally(() => {
-          inFlightChanges.delete(bbProjectId);
+          inFlightChanges.delete(cacheKey);
         });
-      inFlightChanges.set(bbProjectId, fetchPromise);
+      inFlightChanges.set(cacheKey, fetchPromise);
     }
 
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -183,11 +185,35 @@ export function registerSpecHarnessMentionProvider(
     }
   }
 
+  async function resolveSearchThreadEnvId(
+    threadId: string | null,
+    projectId: string,
+  ): Promise<string | null> {
+    if (!threadId) return null;
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (thread.projectId && thread.projectId !== projectId) return null;
+      return thread.environmentId ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   bb.ui.registerMentionProvider({
     id: SPEC_HARNESS_MENTION_PROVIDER_ID,
     label: "Spec Harness 交付流程",
     triggers: ["@", "#"],
     async search(ctx) {
+      // Never offer operator mention items inside Spec Harness managed execution threads.
+      if (
+        ctx.threadId &&
+        (runtime.store.isManagedThread(ctx.threadId) ||
+          Boolean(runtime.store.findRunByCurrentActiveThread(ctx.threadId)) ||
+          Boolean(runtime.store.findRunningWaveByThread(ctx.threadId)))
+      ) {
+        return [];
+      }
+
       const q = ctx.query.trim();
       const items: PluginMentionItem[] = [];
 
@@ -221,10 +247,13 @@ export function registerSpecHarnessMentionProvider(
         });
       }
 
-      // 2. Discovered OpenSpec changes in the current project (filter FIRST, then cap)
+      // 2. Discovered OpenSpec changes in the current project (respect caller thread worktree)
       if (ctx.projectId && isSafeIdentifier(ctx.projectId) && !ctx.experimental_signal.aborted) {
+        const envId = await resolveSearchThreadEnvId(ctx.threadId, ctx.projectId);
+        if (ctx.experimental_signal.aborted) return [];
         const changes = await getProjectChangesCached(
           ctx.projectId,
+          envId,
           ctx.experimental_signal,
         );
         if (ctx.experimental_signal.aborted) return [];
@@ -294,21 +323,15 @@ export function registerSpecHarnessMentionProvider(
       const settings = runtime.store.getSettings();
 
       if (decoded.kind === "overview") {
-        const recent = runtime.store
-          .listActiveRuns(10)
-          .map(
-            (r) =>
-              `- ${r.id} [${sanitizeSingleLine(r.projectName, 60)}/${sanitizeSingleLine(r.changeId, 80)}] track=${r.track} stage=${r.stage} status=${r.status}`,
-          );
+        // Never leak cross-project runs into user-hidden mention context; let spec_harness_status
+        // inspect strictly within the current thread's project scope.
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Overview)]",
-            "The user explicitly invoked Spec Harness from chat to inspect status and pending approvals.",
-            `Active/Non-completed runs (${recent.length}):`,
-            ...(recent.length > 0 ? recent : ["- (none currently active)"]),
+            "The user explicitly invoked Spec Harness from chat to inspect status and pending approvals for the current project.",
             "",
             "Execution instructions:",
-            "1. Call `spec_harness_status` (omitting `runId` inspects the current project's active runs, pending approvals/clarifications/amendments, effective model cascades, and OpenSpec changes).",
+            "1. Call `spec_harness_status` (omitting `runId` inspects the current project's active runs, pending approvals/clarifications/amendments, effective model cascades, active cooldown keys, and OpenSpec changes).",
             "2. Present a clear summary and let the user act directly in chat via `spec_harness_control`, `spec_harness_start_run`, or `spec_harness_configure`.",
           ].join("\n"),
         };
@@ -370,18 +393,16 @@ export function registerSpecHarnessMentionProvider(
       }
 
       // decoded.kind === "flow"
-      const globalWorkerCount = settings.cascades.worker.filter((c) => c.enabled).length;
       return {
         context: [
           `[Spec Harness — Chat Delivery Invocation (Start ${decoded.track} Delivery Flow)]`,
           `- Requested Track: ${decoded.track}`,
           `- Default Auto-Approve Plan: ${settings.autoApprovePlan}`,
-          `- Global Enabled Worker Candidates: ${globalWorkerCount}`,
           "",
           "Execution instructions:",
           `1. The user explicitly wants to run their delivery through **Spec Harness** on the \`${decoded.track}\` track.`,
-          "2. Call `spec_harness_status` (without `runId`) first to inspect the current project's active runs, discovered OpenSpec changes, and effective model cascade readiness.",
-          `3. If a matching OpenSpec change already exists (and is unambiguous, or named in the user's message), call \`spec_harness_start_run\` with ${JSON.stringify({ changeId: "<changeId>", track: decoded.track })} right away (if effective worker cascade is empty, offer or call \`spec_harness_configure\` with \`{"action":"seed_cascades"}\`).`,
+          "2. Call `spec_harness_status` (without `runId`) first to inspect the current project's active runs, discovered OpenSpec changes, and effective project model cascades (resolved with per-project overrides).",
+          `3. If a matching OpenSpec change already exists (and is unambiguous, or named in the user's message), call \`spec_harness_start_run\` with ${JSON.stringify({ changeId: "<changeId>", track: decoded.track })} right away (if effective worker cascade in \`spec_harness_status\` is empty, offer or call \`spec_harness_configure\` with \`{"action":"seed_cascades"}\`).`,
           "4. If NO OpenSpec change exists yet for the user's request, help draft the OpenSpec change under `openspec/changes/<changeId>/` (or confirm which existing change to run) and then launch it with `spec_harness_start_run`.",
           "5. Throughout delivery, handle approvals, clarifications, model switches, and retries right inside this chat using `spec_harness_control` and `spec_harness_configure`.",
         ].join("\n"),

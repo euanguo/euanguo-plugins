@@ -2269,7 +2269,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         <ConfirmDeleteDialog
           open={confirmAction !== null}
           onOpenChange={(isOpen) => {
-            if (!isOpen) setConfirmAction(null);
+            if (!isOpen && busy === null) setConfirmAction(null);
           }}
         >
           <ConfirmDeleteDialogContent

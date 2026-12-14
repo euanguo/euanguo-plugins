@@ -151,6 +151,16 @@ export function ProjectConfigDrawer({
     setHoldoutDesc("");
   }, [initialBbProjectId, initialTab, open]);
 
+  // If the drawer opened before dashboard projects finished loading, auto-select the first
+  // available project once projectChoices arrives (without ever overriding a user selection).
+  useEffect(() => {
+    if (!open || selectedBbId || projectChoices.length === 0) return;
+    const fallback = initialBbProjectId ?? projectChoices[0]?.id ?? "";
+    if (fallback) {
+      setSelectedBbId(fallback);
+    }
+  }, [initialBbProjectId, open, projectChoices, selectedBbId]);
+
   // Clear project-scoped transient inputs & dialogs when user switches project.
   const handleSelectProject = (nextBbId: string) => {
     setSelectedBbId(nextBbId);
@@ -824,7 +834,7 @@ export function ProjectConfigDrawer({
       <ConfirmDeleteDialog
         open={deleteConfirm !== null}
         onOpenChange={(isOpen) => {
-          if (!isOpen) setDeleteConfirm(null);
+          if (!isOpen && busy === null) setDeleteConfirm(null);
         }}
       >
         <ConfirmDeleteDialogContent

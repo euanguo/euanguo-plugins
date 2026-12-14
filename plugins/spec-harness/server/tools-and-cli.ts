@@ -120,6 +120,7 @@ async function inspectCallerThreadPrivilege(
       const ancestorId = isDirectManagedThread(runtime, thread.parentThreadId)
         ? thread.parentThreadId
         : thread.sourceThreadId;
+      runtime.store.recordManagedThreadTombstone(tid, null, "descendant");
       return {
         restricted: true,
         reason:
@@ -130,21 +131,36 @@ async function inspectCallerThreadPrivilege(
       };
     }
 
-    if (typeof bb.sdk.threads.experimental_listAncestors === "function") {
-      const ancestorsRes = await bb.sdk.threads.experimental_listAncestors({
-        threadIds: [tid],
-      });
-      const entry = ancestorsRes.threads.find((row) => row.threadId === tid);
-      for (const ancestorId of entry?.ancestorIds ?? []) {
-        if (isDirectManagedThread(runtime, ancestorId)) {
-          return {
-            restricted: true,
-            reason:
-              "Permission denied: descendants of Spec Harness managed execution threads cannot invoke operator control tools.",
-            boundManagedRunId:
-              runtime.store.findRunByActiveThread(ancestorId)?.id ?? null,
-          };
-        }
+    if (typeof bb.sdk.threads.experimental_listAncestors !== "function") {
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: unable to verify complete caller thread ancestry (experimental_listAncestors unavailable, Fail-Closed).",
+        boundManagedRunId: null,
+      };
+    }
+    const ancestorsRes = await bb.sdk.threads.experimental_listAncestors({
+      threadIds: [tid],
+    });
+    const entry = ancestorsRes.threads.find((row) => row.threadId === tid);
+    if (!entry) {
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: caller thread ancestry record missing (Fail-Closed).",
+        boundManagedRunId: null,
+      };
+    }
+    for (const ancestorId of entry.ancestorIds) {
+      if (isDirectManagedThread(runtime, ancestorId)) {
+        runtime.store.recordManagedThreadTombstone(tid, null, "descendant");
+        return {
+          restricted: true,
+          reason:
+            "Permission denied: descendants of Spec Harness managed execution threads cannot invoke operator control tools.",
+          boundManagedRunId:
+            runtime.store.findRunByActiveThread(ancestorId)?.id ?? null,
+        };
       }
     }
   } catch {
@@ -159,12 +175,23 @@ async function inspectCallerThreadPrivilege(
   return { restricted: false, reason: null, boundManagedRunId: null };
 }
 
+function isManagedWorktreeCwd(cwd: string | undefined): boolean {
+  if (!cwd) return false;
+  const normalized = cwd.replace(/\\/g, "/");
+  return /(?:^|\/)spec-harness\/worktrees(?:\/|$)/.test(normalized);
+}
+
 async function assertOperatorChatCaller(
   bb: BbPluginApi,
   runtime: SpecHarnessRuntime,
   threadId: string | null | undefined,
-  options?: { readonly allowNoThread?: boolean },
+  options?: { readonly allowNoThread?: boolean; readonly cwd?: string },
 ): Promise<void> {
+  if (isManagedWorktreeCwd(options?.cwd)) {
+    throw new Error(
+      "Permission denied: Spec Harness operator write commands cannot run from inside a managed slice worktree.",
+    );
+  }
   const tid = threadId?.trim();
   if (!tid) {
     if (options?.allowNoThread) return;
@@ -1676,9 +1703,10 @@ export function registerSpecHarnessToolsAndCli(
           };
         }
 
-        // ── Operator Write CLI Subcommands (Zero-Trust Guard when ctx.threadId present) ──
+        // ── Operator Write CLI Subcommands (Zero-Trust Guard when ctx.threadId or managed worktree cwd present) ──
         await assertOperatorChatCaller(bb, runtime, ctx.threadId, {
           allowNoThread: true,
+          cwd: ctx.cwd,
         });
 
         if (sub === "start") {
@@ -2231,6 +2259,11 @@ export function registerSpecHarnessToolsAndCli(
               stderr: "",
             };
           }
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: `Unknown cascade action "${action ?? ""}". Expected list, move, toggle, or reset.`,
+          };
         }
 
         return {

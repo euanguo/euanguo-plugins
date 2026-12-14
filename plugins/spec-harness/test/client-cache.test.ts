@@ -122,18 +122,33 @@ function makeRunDetail(id: string, status: RunRecord["status"] = "waiting_agent"
 }
 
 function makeDashboard(
-  runs: Array<{ id: string; status?: RunRecord["status"] }>,
+  runs: Array<{
+    id: string;
+    status?: RunRecord["status"];
+    pendingAmendments?: number;
+    pendingClarifications?: number;
+  }>,
 ): DashboardData {
   const summaries = runs.map((entry) => ({
     run: makeRun(entry.id, entry.status ?? "waiting_agent"),
     openBlockingFindings: 0,
     openTotalFindings: 0,
-    pendingAmendments: 0,
-    pendingClarifications: 0,
+    pendingAmendments: entry.pendingAmendments ?? 0,
+    pendingClarifications: entry.pendingClarifications ?? 0,
     awaitingPlanApproval: false,
     wavesCompleted: 0,
     wavesTotal: 1,
   }));
+  const totalNeedsAttention = summaries.reduce((acc, s) => {
+    if (
+      s.run.status === "blocked" ||
+      s.run.status === "waiting_approval" ||
+      s.run.status === "failed"
+    ) {
+      return acc + 1;
+    }
+    return acc + s.pendingAmendments + s.pendingClarifications;
+  }, 0);
   return {
     runs: summaries,
     projects: [makeProject()],
@@ -142,7 +157,7 @@ function makeDashboard(
     ],
     settings: DEFAULT_GLOBAL_SETTINGS,
     modelHealth: [],
-    totalNeedsAttention: summaries.filter((s) => s.run.status === "blocked").length,
+    totalNeedsAttention,
   };
 }
 
@@ -321,7 +336,12 @@ describe("Spec Harness client cache store", () => {
           return Promise.resolve(
             makeDashboard([
               { id: "run_del", status: "blocked" },
-              { id: "run_keep", status: "waiting_agent" },
+              {
+                id: "run_keep",
+                status: "waiting_agent",
+                pendingAmendments: 2,
+                pendingClarifications: 1,
+              },
             ]),
           );
         }
@@ -354,7 +374,7 @@ describe("Spec Harness client cache store", () => {
     await store.ensureDashboard(rpc);
     await store.ensureRunDetail(rpc, "run_del");
     await store.ensureThreadSnapshot(rpc, { threadId: "thr_1", projectId: "proj_sample0001" });
-    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 1);
+    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 4);
 
     // Start an in-flight fetch for run_race, then evict it BEFORE response arrives
     const racePromise = store.ensureRunDetail(rpc, "run_race");
@@ -367,9 +387,10 @@ describe("Spec Harness client cache store", () => {
     rpcLog.length = 0;
     store.scheduleRunRealtime(rpc, { runId: "run_del", reason: "run.deleted" });
 
-    // Immediate eviction: runDetails, dashboard runs + recomputed attention, threadSnapshot activeRun, localStorage
+    // Immediate eviction: runDetails, dashboard runs + recomputed attention (matching server formula),
+    // threadSnapshot activeRun, localStorage
     assert.equal(store.getRunDetailSlice("run_del").data, null);
-    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 0);
+    assert.equal(store.getDashboardSlice().data?.totalNeedsAttention, 3);
     assert.deepEqual(
       store.getDashboardSlice().data?.runs.map((r) => r.run.id),
       ["run_keep"],
@@ -377,9 +398,17 @@ describe("Spec Harness client cache store", () => {
     assert.equal(store.getThreadSnapshotSlice("thr_1").data?.activeRun, null);
     assert.equal(storage.getItem("sh:cache:v1:lastRun"), null);
 
+    // Even if run_del is still retained by a mounted view and reconnect fires, tombstone prevents 404 fetch
+    const relDel = store.retainActive("run", "run_del");
+    rpcLog.length = 0;
+    store.handleReconnect(rpc);
     await new Promise((r) => setTimeout(r, 30));
-    // Must NEVER call getRunDetail(run_del) after run.deleted!
+    relDel();
     assert.ok(!rpcLog.some((c) => c.method === "getRunDetail" && c.input.runId === "run_del"));
+
+    // Slow in-flight getThreadSnapshot returning an already-evicted run MUST strip activeRun
+    await store.ensureThreadSnapshot(rpc, { threadId: "thr_slow_tombstone" }, true);
+    assert.equal(store.getThreadSnapshotSlice("thr_slow_tombstone").data?.activeRun, null);
 
     // 404 on getRunDetail clears stale cached run instead of keeping ghost data
     await store.ensureRunDetail(rpc, "run_ghost");

@@ -81,10 +81,12 @@ export function NewRunDialog({
   const [bbProjectId, setBbProjectId] = useState(
     defaultBbProjectId ?? projectChoices[0]?.id ?? "",
   );
-  const { data: changesData, loading: loadingChanges } = useProjectChanges(
-    bbProjectId || null,
-    open,
-  );
+  const {
+    data: changesData,
+    loading: loadingChanges,
+    error: changesError,
+    refresh: refreshChanges,
+  } = useProjectChanges(bbProjectId || null, open);
   const changes = changesData?.changes ?? [];
   const openspecDetected = changesData ? changesData.openspecDetected : null;
   const [changeId, setChangeId] = useState("");
@@ -307,6 +309,10 @@ export function NewRunDialog({
               <Pill variant="outline" size="sm">
                 扫描 OpenSpec...
               </Pill>
+            ) : changesError ? (
+              <Pill variant="secondary" size="sm" className="sh-badge-danger">
+                OpenSpec 扫描失败
+              </Pill>
             ) : openspecDetected ? (
               <Pill variant="secondary" size="sm" className="sh-badge-info">
                 OpenSpec 已就绪 ({changes.length} 活跃变更)
@@ -391,6 +397,24 @@ export function NewRunDialog({
               </Pill>
             ) : null}
           </div>
+          {changesError ? (
+            <Alert variant="destructive">
+              <Icon name="AlertCircle" className="size-4" />
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span className="sh-wrap-safe">
+                  OpenSpec 变更扫描失败：{changesError}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void refreshChanges()}
+                >
+                  重试扫描
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {loadingChanges ? (
             <Skeleton className="h-9 w-full" />
           ) : changes.length > 0 ? (
