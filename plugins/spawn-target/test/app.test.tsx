@@ -74,7 +74,7 @@ describe("spawn-target frontend app", () => {
     cleanup();
   });
 
-  it("registers command, composer popup, action, plusMenu, icon, and settings section", async () => {
+  it("registers command, composer popup, action, icon, and settings section without plusMenu", async () => {
     const app = await loadPluginApp(() => import("../app.tsx"));
     expect(app.composerCommands.map((c) => c.id)).toContain(
       "open-spawn-picker",
@@ -84,9 +84,7 @@ describe("spawn-target frontend app", () => {
     expect(app.composerCustomizations[0]?.experimental_popups?.[0]?.id).toBe(
       "spawn-target-picker",
     );
-    expect(app.composerCustomizations[0]?.plusMenu?.[0]?.id).toBe(
-      "open-spawn-target-picker",
-    );
+    expect(app.composerCustomizations[0]?.plusMenu).toBeUndefined();
     expect(app.settingsSections[0]?.id).toBe("spawn-target-settings");
   });
 

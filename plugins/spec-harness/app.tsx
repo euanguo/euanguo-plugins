@@ -74,39 +74,6 @@ export default definePluginApp((app) => {
     },
   });
 
-  app.composer.customize({
-    id: "spec-harness-composer",
-    scopes: ["thread", "new-thread", "queued-message", "threads"],
-    plusMenu: [
-      {
-        id: "start-spec-harness-flow",
-        label: "引用 Spec Harness 交付流程",
-        description: "插入 @Spec Harness 引用，后续正常对话自动路由到启动、审批、澄清或容灾环节",
-        icon: SPEC_HARNESS_ICON_NAME,
-        run: ({ composer }) => {
-          insertFlowMention(composer);
-        },
-      },
-      {
-        id: "inspect-spec-harness-status",
-        label: "查看 Spec Harness 状态与待审",
-        description: "插入状态引用，在对话里检查进度、待审批 Plan 与澄清项",
-        icon: SPEC_HARNESS_ICON_NAME,
-        run: ({ composer }) => {
-          composer.insert([
-            {
-              provider: "spec-harness",
-              id: "overview",
-              label: "Spec Harness · 状态与待审",
-            },
-            " ",
-          ]);
-          composer.focus();
-        },
-      },
-    ],
-  });
-
   app.slots.navPanel({
     id: "spec-harness",
     title: "Spec Harness",

@@ -4,7 +4,7 @@ Pick a child-thread `providerId`, `model`, `reasoningLevel`, and `serviceTier` d
 
 ## Features
 
-- **Composer Popup (`Mod+Shift+M` / action icon / `+` menu)**:
+- **Composer Popup (`Mod+Shift+M` / action icon)**:
   - Empty query: 3-column cascade (`Provider` -> `Model` -> `Reasoning Level` & `Service Tier`) sorted by pinned presets + recency/frequency, auto-restoring recently used `reasoningLevel` & `serviceTier`, responsive step tabs on compact mobile viewports, and 1-click pinned/recent quick chips.
   - Typing query: instant cross-provider pure dynamic ordered-subsequence search (`codex sol xh`, `agy neon h`, `agyhy`, `codex sol fast`) boosted by pinned presets and 32-slot recency+frequency history, with inline `←`/`→` effort stepping, `Enter` to insert & close, and **连插 (+)** / `Mod+Enter` to insert multiple heterogeneous targets in one prompt.
 - **Quick Mention Trigger (`!`, configurable to `~` or both)**:

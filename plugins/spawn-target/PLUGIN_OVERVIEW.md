@@ -2,7 +2,7 @@ Pick a child-thread provider, model, reasoning level, and service tier directly 
 
 ## What you get
 
-- **Dual-trigger composer picker**: Press `Mod+Shift+M` (rebindable in BB keyboard settings), click the composer action button, or pick **Spawn Target** in the `+` menu to open a three-pane cascade & cross-provider search popup (`Provider` → `Model` → `Reasoning Level` & `Service Tier`).
+- **Dual-trigger composer picker**: Press `Mod+Shift+M` (rebindable in BB keyboard settings) or click the composer action button to open a three-pane cascade & cross-provider search popup (`Provider` → `Model` → `Reasoning Level` & `Service Tier`).
 - **Fast `!` mention search**: Type `!` (configurable to `~` or both) anywhere in the composer to surface pinned presets, recent combinations, and multi-token fuzzy matches across your live model catalog (`!codex sol xh`).
 - **Native Pill & Multi-target dispatch**: Selected targets insert as structured `{ kind: "plugin" }` pills—use **连插 (+)** to attach multiple heterogeneous model targets in a single message.
 - **Verified execution contract**: At send time, each pill resolves into an agent-only instruction block with exact `providerId`, `model`, `reasoningLevel`, `serviceTier`, `bb thread spawn --parent-self` syntax, and an optional `spawn_configured_thread` tool.

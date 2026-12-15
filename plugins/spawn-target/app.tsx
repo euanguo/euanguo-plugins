@@ -96,17 +96,6 @@ export default definePluginApp((app) => {
         component: SpawnTargetComposerButton,
       },
     ],
-    plusMenu: [
-      {
-        id: "open-spawn-target-picker",
-        label: "指定子线程模型 (Spawn Target)",
-        description: "选择供应商、模型与思考强度并插入派发标记",
-        icon: SPAWN_TARGET_ICON_NAME,
-        run: ({ composer }) => {
-          composer.experimental_openPopup(SPAWN_TARGET_POPUP_ID);
-        },
-      },
-    ],
     experimental_popups: [
       {
         id: SPAWN_TARGET_POPUP_ID,
