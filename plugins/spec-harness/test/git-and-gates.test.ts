@@ -33,6 +33,8 @@ import { listOpenSpecChangesLocal } from "../host/openspec-bridge.ts";
 import {
   cleanupSliceWorktree,
   createSliceWorktree,
+  deriveDaemonDataRoot,
+  getWorktreeRootDir,
   inspectSliceWorktree,
   isManagedSliceBranch,
   mergeSliceIntoIntegration,
@@ -462,10 +464,21 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       const pathUnder = resolveSafeWorktreePath(hostDataDir, "run_col", "a_b");
       assert.notEqual(pathSlash, pathUnder);
 
+      // 1b. BB plugin private hostDataDir MUST lift slice worktrees to `<daemonDataDir>/spec-harness-worktrees`
+      // so BB server does not reject threads.spawn with HTTP 409 ("inside bb-managed storage").
+      assert.equal(
+        deriveDaemonDataRoot("/Users/example/.bb/plugins/spec-harness/host-data"),
+        "/Users/example/.bb",
+      );
+      assert.equal(
+        getWorktreeRootDir("/Users/example/.bb/plugins/spec-harness/host-data"),
+        "/Users/example/.bb/spec-harness-worktrees",
+      );
+
       // 2. Symlink planted under managed worktree root pointing outside MUST be rejected
       const outsideDir = mkdtempSync(path.join(os.tmpdir(), "sh-wt-outside-"));
       try {
-        const wtRoot = path.join(hostDataDir, "spec-harness", "worktrees");
+        const wtRoot = getWorktreeRootDir(hostDataDir);
         mkdirSync(wtRoot, { recursive: true });
         const linkPath = path.join(wtRoot, "evil_link");
         symlinkSync(outsideDir, linkPath);

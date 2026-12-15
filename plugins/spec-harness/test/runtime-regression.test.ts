@@ -138,10 +138,20 @@ function createMockEnv(options?: {
             if (method === "localCommit") {
               return { ok: true, commitSha: "deadbeef1234", error: null };
             }
+            if (method === "createCheckpoint") {
+              return {
+                ok: true,
+                headSha: "cp_head_sha_001",
+                stashTreeSha: null,
+                branchName: "main",
+                untrackedFiles: [],
+                error: null,
+              };
+            }
             if (method === "createSliceWorktree") {
               const runId = String(input.runId ?? "run");
               const waveKey = String(input.waveKey ?? "w");
-              const worktreePath = `/work/spec-harness/worktrees/${runId}/${waveKey}`;
+              const worktreePath = `/work/spec-harness-worktrees/${runId}/${waveKey}`;
               return {
                 ok: true,
                 worktreePath,
@@ -1613,6 +1623,34 @@ describe("runtime regression suite", () => {
     } finally {
       catFail.runtime.dispose();
       catFail.db.close();
+    }
+
+    // Serial wave dispatch must preserve checkpointId on sh_waves so resume never takes a duplicate checkpoint
+    const cpEnv = createMockEnv();
+    try {
+      cpEnv.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const r = seedActiveRun(cpEnv.store, {
+        id: "run_cp_preserve",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      const afterDispatch = await cpEnv.runtime.advanceRun(r.id, true);
+      assert.equal(afterDispatch.checkpoints.length, 1);
+      assert.equal(afterDispatch.waves[0]?.checkpointId, afterDispatch.checkpoints[0]?.id);
+      await cpEnv.runtime.pauseRun(r.id, "pause check");
+      const afterResume = await cpEnv.runtime.resumeRun(r.id);
+      assert.equal(afterResume.checkpoints.length, 1);
+      assert.equal(afterResume.waves[0]?.checkpointId, afterDispatch.checkpoints[0]?.id);
+    } finally {
+      cpEnv.runtime.dispose();
+      cpEnv.db.close();
     }
   });
 });

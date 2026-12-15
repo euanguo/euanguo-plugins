@@ -220,7 +220,7 @@ export async function inspectCallerThreadPrivilege(
 export function isManagedWorktreeCwd(cwd: string | undefined): boolean {
   if (!cwd) return false;
   const normalized = cwd.replace(/\\/g, "/");
-  return /(?:^|\/)spec-harness\/worktrees(?:\/|$)/.test(normalized);
+  return /(?:^|\/)(?:spec-harness-worktrees|spec-harness\/worktrees)(?:\/|$)/.test(normalized);
 }
 
 export async function assertOperatorChatCaller(
@@ -1032,7 +1032,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       track: "lite | standard | strict (optional).",
       autoApprovePlan: "boolean? — Skip DAG approval pause when true.",
       title: "string? — Display title.",
-      waves: "PlannedWaveInput[]? — Optional pre-defined initial waves.",
+      waves:
+        'PlannedWaveInput[]? — Optional pre-defined initial waves: [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
       bbProjectId: "string? — Defaults to current thread project.",
       environmentId: "string? — Defaults to current thread environment/worktree.",
     },
@@ -1073,7 +1074,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     paramsDoc: {
       runId: "string? — Run ID (auto-selected if strictly one active run in project).",
       note: "string? — Optional approval note.",
-      waves: "PlannedWaveInput[]? — Optional edited Wave DAG replacing the draft.",
+      waves:
+        'PlannedWaveInput[]? — Optional edited Wave DAG replacing the draft: [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
     },
     example: { runId: "run_abc123", note: "DAG scope looks clean" },
     run: async (input, ctx) => {

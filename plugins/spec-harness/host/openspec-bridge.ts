@@ -630,9 +630,15 @@ export function resolveEffectiveOpenSpecRoot(
       ? assertSafeRootPath(expanded)
       : assertSafeRootPath(path.resolve(cwd, expanded));
     const isExternalSpec = !isInsideDirectory(cwd, candidate);
+    const isManagedRoot =
+      managedRoot !== null && path.resolve(candidate) === path.resolve(managedRoot);
     return {
       openspecRoot: candidate,
-      specLocation: isExternalSpec ? "external_custom" : "in_repo",
+      specLocation: isExternalSpec
+        ? isManagedRoot
+          ? "external_managed"
+          : "external_custom"
+        : "in_repo",
       isExternalSpec,
       exists: isNonSymlinkDir(candidate),
     };

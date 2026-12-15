@@ -928,14 +928,21 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
 
     // CLI write & holdout commands invoked from inside a managed slice worktree WITHOUT threadId are rejected
     const wtCliBlocked = await cli.run(["pause", started.runId], {
-      cwd: "/work/spec-harness/worktrees/run_1/w1",
+      cwd: "/Users/example/.bb/spec-harness-worktrees/run_1/w1",
       projectId: "proj_sample0001",
     });
     assert.equal(wtCliBlocked.exitCode, 1);
     assert.match(wtCliBlocked.stderr ?? "", /Permission denied/i);
 
-    const wtHoldoutBlocked = await cli.run(["holdout", "list"], {
+    const wtLegacyBlocked = await cli.run(["pause", started.runId], {
       cwd: "/work/spec-harness/worktrees/run_1/w1",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(wtLegacyBlocked.exitCode, 1);
+    assert.match(wtLegacyBlocked.stderr ?? "", /Permission denied/i);
+
+    const wtHoldoutBlocked = await cli.run(["holdout", "list"], {
+      cwd: "/Users/example/.bb/spec-harness-worktrees/run_1/w1",
       projectId: "proj_sample0001",
     });
     assert.equal(wtHoldoutBlocked.exitCode, 1);

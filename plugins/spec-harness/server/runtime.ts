@@ -1593,7 +1593,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     const candidate = selection.candidate;
     const waves = store.listWaves(run.id);
-    const activeWave = serialTargetWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    let activeWave = serialTargetWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
     const findings = store.listFindings(run.id);
 
     // Pre-wave Git checkpoint before worker/remediation writes.
@@ -1617,12 +1617,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             restoredAt: null,
           };
           store.insertCheckpoint(checkpoint);
-          store.upsertWave({
+          activeWave = {
             ...activeWave,
             checkpointId: checkpoint.id,
             status: "running",
             updatedAt: Date.now(),
-          });
+          };
+          store.upsertWave(activeWave);
           store.appendEvent({
             runId: run.id,
             kind: "checkpoint.created",

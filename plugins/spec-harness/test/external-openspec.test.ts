@@ -407,6 +407,18 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
       assert.equal(forcedExt.specLocation, "external_managed");
       assert.equal(forcedExt.isExternalSpec, true);
 
+      // Explicit root matching the managed external path (e.g. run.openspecRoot passed to preview)
+      // must remain classified as external_managed rather than external_custom.
+      const snapshottedManaged = resolveEffectiveOpenSpecRoot({
+        cwd: repoDir,
+        hostDataDir,
+        projectKey: "git:example/legacy-app",
+        explicitRoot: forcedExt.openspecRoot,
+        storageMode: "external",
+      });
+      assert.equal(snapshottedManaged.specLocation, "external_managed");
+      assert.equal(snapshottedManaged.isExternalSpec, true);
+
       // P2-1: explicit "external" without hostDataDir/projectKey must throw (never fall back to <cwd>/external)
       assert.throws(
         () =>

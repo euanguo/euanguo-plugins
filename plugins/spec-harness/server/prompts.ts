@@ -245,7 +245,7 @@ export function buildPlanPrompt(params: {
     "",
     "### Wave DAG Design Rules (Enforced by Host Validator)",
     "1. **Shared Foundations First (Serial)**: Put shared schemas, public types, DB migrations, and contracts into an early `serial` wave (`w1`) so downstream slices depend on stable interfaces.",
-    "2. **Bounded Vertical Slices (`parallel_slices`, `maxConcurrency <= 4`)**: Only mark waves `parallel_slices` when their `allowedScope` file globs are strictly non-overlapping and they do not compete for a shared port/DB/GUI.",
+    "2. **Bounded Vertical Slices (`parallel_slices`, 1 wave = 1 worker thread & 1 worktree)**: Each object in `waves[]` spawns ONE worker thread in ONE isolated worktree. To run N independent modules/files concurrently, emit N SEPARATE sibling wave entries (e.g. `w1a` and `w1b` sharing the same `dependsOn`), each marked `parallel_slices` with its OWN disjoint non-empty `allowedScope` (never merge multiple parallel slices into one combined wave object).",
     "3. **Singleton Resources (`exclusive_singleton`)**: Mark E2E browser runs, DB migrations, or fixed-port harnesses as `exclusive_singleton` (`maxConcurrency: 1`).",
     "4. **Acyclic Dependencies**: Every `dependsOn` entry must reference a valid earlier `waveKey` (`w1`, `w2`, ...). No cycles; concurrent `parallel_slices` waves MUST declare disjoint non-empty `allowedScope`.",
     "5. **Verification Commands**: Attach fast targeted `verifyCommands` per wave where helpful.",

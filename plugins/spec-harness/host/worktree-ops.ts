@@ -102,18 +102,51 @@ function hasSymlinkComponentUnderRoot(rootDir: string, candidatePath: string): b
   for (const part of rel.split(path.sep)) {
     if (!part) continue;
     current = path.join(current, part);
-    if (existsSync(current)) {
-      try {
-        if (lstatSync(current).isSymbolicLink()) return true;
-      } catch {
-        return true;
-      }
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") continue;
+      return true;
     }
   }
   return false;
 }
 
+/**
+ * Derives BB's daemon data root (`<daemonDataDir>`) from a plugin's private
+ * hostDataDir (`<daemonDataDir>/plugins/<pluginId>/(host-data|bridge-data)`).
+ *
+ * BB rejects starting agent threads inside `<daemonDataDir>/plugins/<id>/host-data`
+ * (HTTP 409 "Folder path is inside bb-managed storage"), so live slice worktrees
+ * MUST live beside BB's reserved roots at `<daemonDataDir>/spec-harness-worktrees/`.
+ * Plain scratch paths (such as unit test temp dirs) are returned unchanged.
+ */
+export function deriveDaemonDataRoot(hostDataDir: string): string {
+  const resolved = path.resolve(hostDataDir);
+  const normalized = resolved.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const parts = normalized.split("/");
+  if (parts.length >= 4) {
+    const [pluginsSeg, pluginId, dataKind] = parts.slice(-3);
+    if (
+      pluginsSeg === "plugins" &&
+      pluginId &&
+      (dataKind === "host-data" || dataKind === "bridge-data")
+    ) {
+      const pluginsIdx = normalized.lastIndexOf("/plugins/");
+      if (pluginsIdx >= 0) {
+        return path.resolve(normalized.slice(0, pluginsIdx) || path.sep);
+      }
+    }
+  }
+  return resolved;
+}
+
 export function getWorktreeRootDir(hostDataDir: string): string {
+  return path.resolve(deriveDaemonDataRoot(hostDataDir), "spec-harness-worktrees");
+}
+
+function getLegacyWorktreeRootDir(hostDataDir: string): string {
   return path.resolve(hostDataDir, "spec-harness", "worktrees");
 }
 
@@ -124,14 +157,13 @@ export function resolveSafeWorktreePath(
 ): string {
   const root = getWorktreeRootDir(hostDataDir);
   const target = path.resolve(root, sanitizeSegment(runId), sanitizeSegment(waveKey));
-  if (!isInsideManagedWorktreeRoot(hostDataDir, target)) {
+  if (!isInsideWorktreeRoot(root, target)) {
     throw new Error(`Worktree path escapes managed root: ${target}`);
   }
   return target;
 }
 
-function isInsideManagedWorktreeRoot(hostDataDir: string, candidatePath: string): boolean {
-  const root = getWorktreeRootDir(hostDataDir);
+function isInsideWorktreeRoot(root: string, candidatePath: string): boolean {
   const resolved = path.resolve(candidatePath);
   if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) {
     return false;
@@ -142,6 +174,13 @@ function isInsideManagedWorktreeRoot(hostDataDir: string, candidatePath: string)
   const realRoot = resolveRealPathWithAncestor(root);
   const realCandidate = resolveRealPathWithAncestor(resolved);
   return realCandidate !== realRoot && realCandidate.startsWith(`${realRoot}${path.sep}`);
+}
+
+function isInsideManagedWorktreeRoot(hostDataDir: string, candidatePath: string): boolean {
+  return (
+    isInsideWorktreeRoot(getWorktreeRootDir(hostDataDir), candidatePath) ||
+    isInsideWorktreeRoot(getLegacyWorktreeRootDir(hostDataDir), candidatePath)
+  );
 }
 
 interface RegisteredWorktreeEntry {
@@ -706,7 +745,7 @@ export async function rollbackIntegrationMerge(params: {
 
 /**
  * Safely removes a slice worktree and its local branch ONLY after confirming:
- * 1. Path is strictly inside hostDataDir/spec-harness/worktrees/
+ * 1. Path is strictly inside `<daemonDataDir>/spec-harness-worktrees/` (or legacy `<hostDataDir>/spec-harness/worktrees/`)
  * 2. When force=false: zero uncommitted files AND branch is merged into integration HEAD.
  * Preserves failed/unmerged/dirty worktrees intact!
  */
