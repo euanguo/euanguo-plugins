@@ -528,12 +528,17 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(wrappedTamperErr.code, "workspace_tampered");
     assert.equal(wrappedTamperErr.retryable, false);
 
-    // P1-A: Real runtime stage mismatch errors classify as `invalid_stage_state` with recoveryHint
+    // P1-A: Real runtime stage/state mismatch errors classify as `invalid_stage_state` with recoveryHint
     for (const msg of [
       'Cannot approve plan while run run_1 is in stage "waves".',
       'Cannot reject plan while run run_1 is in stage "review".',
       'Action rejected: run run_1 is in stage "waves", expected one of ["plan"].',
       "Cannot pause completed run: run_1",
+      'Stage "fast_gate" runs on Host and does not use a model thread.',
+      'Wave w1 has status "passed" and does not require retry.',
+      "Cannot clean up worktree while wave w1 is still running. Pause safely first.",
+      "Cannot roll back while a slice merge is in progress for run run_1.",
+      'Pending clarification "clr_1" was already resolved.',
     ]) {
       const stageErr = classifyStructuredToolError(new Error(msg), {
         toolName: "spec_harness_call",

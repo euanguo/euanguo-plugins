@@ -1432,6 +1432,60 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     assert.equal(badStageRejectJson.error.code, "invalid_stage_state");
     assert.ok(badStageRejectJson.error.recoveryHint);
 
+    // P1-A end-to-end: `run.switch_model` on a Host-only stage (`fast_gate`) returns `invalid_stage_state`
+    host.db
+      .prepare(
+        "UPDATE sh_runs SET stage = 'fast_gate', active_model_stage = NULL, status = 'running' WHERE id = ?",
+      )
+      .run(planRun.runId);
+    const badHostSwitch = await callTool.execute(
+      { action: "run.switch_model", params: { runId: planRun.runId } },
+      userCtx,
+    );
+    assert.equal(badHostSwitch.isError, true);
+    const badHostSwitchJson = JSON.parse(badHostSwitch.content[0]?.text ?? "{}") as {
+      error: { code: string; recoveryHint?: string };
+    };
+    assert.equal(badHostSwitchJson.error.code, "invalid_stage_state");
+    assert.ok(badHostSwitchJson.error.recoveryHint);
+
+    // P2-A: 64 long-path spec files exceeding budget STILL return bounded structured JSON (never raw preview)
+    const manyLongSpecs: Record<string, string> = {};
+    for (let i = 0; i < 64; i += 1) {
+      const padded = String(i).padStart(2, "0");
+      manyLongSpecs[`specs/domain-${padded}-very-long-capability-segment-for-envelope-budget-verification-${"x".repeat(35)}/spec.md`] =
+        `## Spec ${padded}\n${"Z".repeat(2_000)}`;
+    }
+    await callTool.execute(
+      {
+        action: "spec.create",
+        params: {
+          changeId: "tool-io-many-long-specs",
+          proposal: "# Many Specs",
+          tasks: "- [ ] 1. Verify",
+          specFiles: manyLongSpecs,
+        },
+      },
+      userCtx,
+    );
+    const manyReadRes = await callTool.execute(
+      { action: "spec.read", detail: "detailed", params: { changeId: "tool-io-many-long-specs" } },
+      userCtx,
+    );
+    assert.equal(manyReadRes.isError, undefined);
+    const manyRead = JSON.parse(manyReadRes.content[0]?.text ?? "{}") as {
+      truncated: boolean;
+      preview?: string;
+      truncatedFiles?: string[];
+      truncatedFilesCount?: number;
+      files?: { proposal: string; specs: Record<string, string> };
+    };
+    assert.equal(manyRead.preview, undefined, "64 long-path specs must still return structured files, never raw preview");
+    assert.equal(manyRead.truncated, true);
+    assert.equal(manyRead.files?.proposal, "# Many Specs");
+    assert.ok((manyRead.truncatedFiles?.length ?? 0) <= 20);
+    assert.ok((manyRead.truncatedFilesCount ?? 0) > 20);
+
     // P2-A: Escape-heavy spec.read content (quotes/backslashes/newlines) budgets by JSON-encoded length
     // so spec_harness_call NEVER chops detailed spec.read into a raw `preview` string
     const escapeHeavy = '"\\\n'.repeat(15_000); // 45,000 raw chars -> 90,000 JSON-encoded chars

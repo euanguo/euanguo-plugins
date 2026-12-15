@@ -347,7 +347,11 @@ export function classifyStructuredToolError(
     };
   }
 
-  if (/permission denied|cannot run from inside|may only inspect|forbidden/i.test(rawMessage)) {
+  if (
+    /permission denied|unauthorized caller|cannot run from inside|may only inspect|forbidden/i.test(
+      rawMessage,
+    )
+  ) {
     return {
       code: "permission_denied",
       message: rawMessage,
@@ -396,7 +400,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|not waiting|not active|not the current active|already completed|paused|draft/i.test(
+    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|already completed|already resolved|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
       rawMessage,
     )
   ) {

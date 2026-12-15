@@ -97,8 +97,9 @@ export function registerSpecHarnessToolsAndCli(
             : requestedDetail === "detailed"
               ? 64_000
               : 12_000;
-        // Align outer JSON tool cap with spec.read's requested content budget (+4 KiB JSON envelope headroom)
-        toolMaxChars = Math.max(16_000, Math.min(72_000, specContentBudget + 4_096));
+        // Align outer JSON tool cap with spec.read's JSON-encoded content budget (+8 KiB envelope headroom
+        // covering bounded truncatedFiles[] and metadata keys so structured spec reads never degrade to raw previews).
+        toolMaxChars = Math.max(16_000, Math.min(80_000, specContentBudget + 8_192));
       }
       try {
         const result = await executeOperatorAction({

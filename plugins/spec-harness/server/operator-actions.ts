@@ -1230,6 +1230,14 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         } else if (section === "specs") {
           for (const specPath of Object.keys(full.files.specs).sort()) {
             const specContent = full.files.specs[specPath] ?? null;
+            if (specContent === null) continue;
+            const keyOverhead = jsonContentLen(specPath) + 4;
+            if (remaining <= keyOverhead) {
+              truncated = true;
+              truncatedFiles.push(specPath);
+              continue;
+            }
+            remaining -= keyOverhead;
             const taken = takeText(specPath, specContent);
             if (taken !== null && taken.length > 0) {
               filteredSpecs[specPath] = taken;
@@ -1238,10 +1246,22 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         }
       }
 
+      const boundedTruncatedFiles =
+        truncatedFiles.length > 0
+          ? truncatedFiles.slice(0, 20).map((f) => (f.length > 200 ? `${f.slice(0, 197)}...` : f))
+          : [];
+
       return {
         ...full,
         truncated,
-        ...(truncatedFiles.length > 0 ? { truncatedFiles } : {}),
+        ...(boundedTruncatedFiles.length > 0
+          ? {
+              truncatedFiles: boundedTruncatedFiles,
+              ...(truncatedFiles.length > boundedTruncatedFiles.length
+                ? { truncatedFilesCount: truncatedFiles.length }
+                : {}),
+            }
+          : {}),
         files: {
           proposal,
           design,
