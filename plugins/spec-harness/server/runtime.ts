@@ -370,9 +370,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       if (run.stage === "plan" && run.planStatus === "draft") {
-        const dagSig = waves
-          .map((w) => `${w.waveKey}:${w.executionMode}:${w.dependsOn.join("+")}`)
-          .join("|");
+        const planContentSig = JSON.stringify({
+          summary: run.planSummary ?? "",
+          waves: waves.map((w) => ({
+            waveKey: w.waveKey,
+            title: w.title,
+            executionMode: w.executionMode,
+            dependsOn: w.dependsOn,
+            allowedScope: w.allowedScope,
+            taskItems: w.taskItems,
+            verifyCommands: w.verifyCommands,
+          })),
+        });
+        const planHash = computePremiseHash("plan", planContentSig);
         const waveLines = waves
           .map(
             (w) =>
@@ -387,7 +397,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           "",
           `Present this Wave DAG plan to the user for approval. Once approved (or revised), call \`plan.approve\` (or \`plan.reject\`) via \`bb spec-harness\` or \`spec_harness_call\`. Do NOT implement repository code manually in this parent thread.`,
         ].filter(Boolean);
-        return { noticeKey: `approval:plan:${dagSig}`, kind: "waiting_approval", message: lines.join("\n") };
+        return { noticeKey: `approval:plan:${planHash}`, kind: "waiting_approval", message: lines.join("\n") };
       }
 
       const fallbackHash = computePremiseHash(run.stage, run.blockedReason ?? "waiting_approval");
@@ -452,17 +462,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const run = store.getRun(runId);
     if (!run?.originThreadId) return;
     const settings = store.getSettings();
-    if (!settings.bindOriginParentThread || settings.parentMilestoneNotifications !== "milestones") {
+    const built = buildMilestoneParentNotice(run);
+    // Leaving a milestone state (e.g. back to running/waiting_agent/paused after rejectPlan/resumeRun)
+    // clears the dedup sentinel so a subsequent revised plan or repeat blocker notifies cleanly.
+    if (!built) {
+      if (run.lastParentNoticeKey !== null) {
+        store.setRunLastParentNoticeKey(run.id, null);
+      }
       return;
     }
-    const built = buildMilestoneParentNotice(run);
-    if (!built) return;
+    // Once a run persisted `originThreadId`, respect the run's binding decision even if global
+    // `bindOriginParentThread` was later toggled off; only notification mode is read dynamically.
+    if (settings.parentMilestoneNotifications !== "milestones") {
+      return;
+    }
     if (run.lastParentNoticeKey === built.noticeKey) return;
 
     const flightKey = `${run.id}::${built.noticeKey}`;
     if (inFlightParentNotices.has(flightKey)) return;
     inFlightParentNotices.add(flightKey);
-    store.setRunLastParentNoticeKey(run.id, built.noticeKey);
 
     const originThreadId = run.originThreadId;
     const task = (async () => {
@@ -471,6 +489,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         try {
           const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
           if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
+            store.setRunLastParentNoticeKey(run.id, built.noticeKey);
             store.appendEvent({
               runId: run.id,
               kind: "parent.notify_skipped",
@@ -482,11 +501,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
           parentMode = parentThread.status === "active" ? "queue-if-active" : "auto";
         } catch {
+          // Transient lookup error: do NOT persist lastParentNoticeKey so a subsequent event can retry delivery.
           store.appendEvent({
             runId: run.id,
             kind: "parent.notify_skipped",
             stage: run.stage,
-            message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is unreachable.`,
+            message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is temporarily unreachable.`,
             payload: { originThreadId, noticeKey: built.noticeKey },
           });
           return;
@@ -497,6 +517,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           mode: parentMode,
           input: [{ type: "text", text: built.message, mentions: [] }],
         });
+        store.setRunLastParentNoticeKey(run.id, built.noticeKey);
         store.appendEvent({
           runId: run.id,
           kind: "parent.notified",
@@ -505,6 +526,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           payload: { originThreadId, kind: built.kind, noticeKey: built.noticeKey },
         });
       } catch (err) {
+        // Send failed: do NOT persist lastParentNoticeKey so retry remains possible.
         store.appendEvent({
           runId: run.id,
           kind: "parent.notify_failed",
@@ -1094,20 +1116,54 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   ): Promise<string | null> {
     const tid = candidateThreadId?.trim();
     if (!tid) return null;
-    // Zero-Trust: never bind a Spec Harness managed stage thread as origin parent.
-    if (
-      store.isManagedThread(tid) ||
-      store.findRunByCurrentActiveThread(tid) !== null ||
-      store.findRunningWaveByThread(tid) !== null
-    ) {
-      return null;
-    }
+    const isDirectManaged = (targetTid: string | null | undefined): boolean => {
+      const clean = targetTid?.trim();
+      if (!clean) return false;
+      return (
+        store.isManagedThread(clean) ||
+        store.findRunByCurrentActiveThread(clean) !== null ||
+        store.findRunningWaveByThread(clean) !== null
+      );
+    };
+    const isLegacyManagedMeta = async (targetTid: string): Promise<boolean> => {
+      if (typeof bb.sdk.threads.getPluginMetadata !== "function") return false;
+      const meta = await bb.sdk.threads.getPluginMetadata({ threadId: targetTid });
+      if (meta && meta.managed === true) {
+        const metaRunId = typeof meta.runId === "string" ? meta.runId : null;
+        store.recordManagedThreadTombstone(targetTid, metaRunId, "legacy_managed");
+        return true;
+      }
+      return false;
+    };
+
+    // Zero-Trust: never bind a Spec Harness managed stage thread, legacy managed thread, fork, or descendant.
+    if (isDirectManaged(tid)) return null;
     try {
+      if (await isLegacyManagedMeta(tid)) return null;
       const thread = await bb.sdk.threads.get({ threadId: tid });
       if (thread.originKind === "fork") return null;
       if (thread.deletedAt != null || thread.archivedAt != null) return null;
       if (thread.projectId && thread.projectId !== bbProjectId) return null;
-      if (thread.parentThreadId && store.isManagedThread(thread.parentThreadId)) return null;
+      if (isDirectManaged(thread.parentThreadId) || isDirectManaged(thread.sourceThreadId)) {
+        store.recordManagedThreadTombstone(tid, null, "descendant");
+        return null;
+      }
+      if (thread.parentThreadId || thread.sourceThreadId) {
+        if (typeof bb.sdk.threads.experimental_listAncestors !== "function") {
+          return null;
+        }
+        const ancestorsRes = await bb.sdk.threads.experimental_listAncestors({
+          threadIds: [tid],
+        });
+        const entry = ancestorsRes.threads.find((row) => row.threadId === tid);
+        if (!entry) return null;
+        for (const ancestorId of entry.ancestorIds) {
+          if (isDirectManaged(ancestorId) || (await isLegacyManagedMeta(ancestorId))) {
+            store.recordManagedThreadTombstone(tid, null, "descendant");
+            return null;
+          }
+        }
+      }
       return tid;
     } catch {
       return null;
@@ -1126,10 +1182,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const { run, candidate, permissionMode, prompt, title, worktreePath, waveId } = params;
     const settings = store.getSettings();
     const latestRun = store.getRun(run.id) ?? run;
-    const bindParentId =
-      settings.bindOriginParentThread && latestRun.originThreadId
-        ? latestRun.originThreadId
-        : undefined;
+    // Once a run persisted originThreadId (either via default or explicit per-run bindParentThread=true),
+    // honor the run's persisted binding without letting global bindOriginParentThread override it.
+    const bindParentId = latestRun.originThreadId ?? undefined;
     const parentNotifications = bindParentId
       ? settings.parentMilestoneNotifications === "raw_auto"
         ? ("auto" as const)
@@ -1194,8 +1249,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             parentInfo.deletedAt != null ||
             parentInfo.archivedAt != null ||
             (Boolean(parentInfo.projectId) && parentInfo.projectId !== run.bbProjectId);
-        } catch {
-          parentDead = true;
+        } catch (lookupErr) {
+          // Only treat explicit "not found / deleted" errors as a dead parent; transient host/network
+          // errors must preserve parent binding and rethrow the original spawn error.
+          const errObj = lookupErr as { status?: number; statusCode?: number; code?: string } | null;
+          const msg = lookupErr instanceof Error ? lookupErr.message : String(lookupErr);
+          parentDead =
+            errObj?.status === 404 ||
+            errObj?.statusCode === 404 ||
+            errObj?.code === "not_found" ||
+            /not found|does not exist|no such thread|deleted/i.test(msg);
         }
         if (!parentDead) throw spawnErr;
 
@@ -3010,6 +3073,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       const feedback = input.feedback.trim();
       const now = Date.now();
+      store.setRunLastParentNoticeKey(run.id, null);
       store.updateRun({
         ...run,
         status: "running",
@@ -5755,6 +5819,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             }
           }
         }
+        store.setRunLastParentNoticeKey(run.id, null);
         store.updateRun({
           ...run,
           status: "running",

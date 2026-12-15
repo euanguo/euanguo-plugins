@@ -35,7 +35,12 @@ interface RecordedCalls {
       deletedAt?: number | null;
       archivedAt?: number | null;
       parentThreadId?: string | null;
+      sourceThreadId?: string | null;
+      ancestorIds?: string[];
+      pluginMetadata?: Record<string, unknown> | null;
       failSpawnAsParent?: boolean;
+      failGetError?: string | null;
+      failSendRemaining?: number;
     }
   >;
 }
@@ -300,6 +305,9 @@ function createMockEnv(options?: {
       threads: {
         async get(args: { threadId: string }) {
           const custom = calls.mockThreads[args.threadId];
+          if (custom?.failGetError) {
+            throw new Error(custom.failGetError);
+          }
           if (custom) {
             return {
               id: args.threadId,
@@ -309,6 +317,7 @@ function createMockEnv(options?: {
               deletedAt: custom.deletedAt ?? null,
               archivedAt: custom.archivedAt ?? null,
               parentThreadId: custom.parentThreadId ?? null,
+              sourceThreadId: custom.sourceThreadId ?? null,
             };
           }
           return {
@@ -319,9 +328,27 @@ function createMockEnv(options?: {
             deletedAt: null,
             archivedAt: null,
             parentThreadId: null,
+            sourceThreadId: null,
+          };
+        },
+        async getPluginMetadata(args: { threadId: string }) {
+          return calls.mockThreads[args.threadId]?.pluginMetadata ?? null;
+        },
+        async experimental_listAncestors(args: { threadIds: string[] }) {
+          return {
+            threads: args.threadIds.map((tid) => ({
+              threadId: tid,
+              ancestorIds: calls.mockThreads[tid]?.ancestorIds ?? [],
+            })),
           };
         },
         async send(args: Record<string, unknown>) {
+          const targetId = typeof args.threadId === "string" ? args.threadId : "";
+          const custom = calls.mockThreads[targetId];
+          if (custom && (custom.failSendRemaining ?? 0) > 0) {
+            custom.failSendRemaining = (custom.failSendRemaining ?? 1) - 1;
+            throw new Error("Transient thread send failure");
+          }
           calls.sends.push(args);
           return { id: args.threadId };
         },
@@ -1835,7 +1862,102 @@ describe("runtime regression suite", () => {
       await env.runtime.flushParentNotifications();
       assert.equal(env.calls.sends.length, 1);
 
-      // 3. When origin parent thread is deleted mid-run, spawnStageThread falls back to top-level spawn cleanly
+      // P1-1: Rejecting plan and resubmitting a revised plan with the EXACT SAME topology MUST notify parent again!
+      const rejected = await env.runtime.rejectPlan({
+        runId: run.id,
+        feedback: "Narrow allowedScope to src/a-only.ts",
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(rejected.run.lastParentNoticeKey, null);
+      const revisedPlanThreadId = rejected.run.activeThreadId;
+      assert.ok(revisedPlanThreadId);
+      await env.runtime.submitPlan({
+        runId: run.id,
+        callerThreadId: revisedPlanThreadId,
+        plan: {
+          summary: "Revised single wave plan with narrower scope",
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Implement feature (narrowed)",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["Do narrower work"],
+              allowedScope: ["src/a-only.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: ["npm test"],
+            },
+          ],
+        },
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, 2);
+
+      // P2-3: Transient send failure MUST NOT persist lastParentNoticeKey; subsequent event retries delivery!
+      // And P1-1: resumeRun -> re-blocked on the exact same reason MUST notify parent again!
+      const savedCascades = env.store.getSettings().cascades;
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        cascades: { ...savedCascades, plan: [], worker: [] },
+      });
+      env.calls.mockThreads.thr_retry_parent = {
+        status: "idle",
+        projectId: "proj_sample0001",
+        failSendRemaining: 1,
+      };
+      const retryRun = seedActiveRun(env.store, {
+        id: "run_notify_retry",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_retry_parent",
+        lastParentNoticeKey: null,
+      });
+      const sendsBeforeRetry = env.calls.sends.length;
+      // 1st block hits transient threads.send failure -> lastParentNoticeKey stays null
+      await env.runtime.advanceRun(retryRun.id, true);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.store.getRun(retryRun.id)?.status, "blocked");
+      assert.equal(env.calls.sends.length, sendsBeforeRetry);
+      assert.equal(env.store.getRun(retryRun.id)?.lastParentNoticeKey, null);
+      // Resuming & hitting blocker retries delivery -> succeeds and persists noticeKey
+      await env.runtime.resumeRun(retryRun.id);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, sendsBeforeRetry + 1);
+      assert.ok(env.store.getRun(retryRun.id)?.lastParentNoticeKey);
+      // Resuming again & re-blocking on identical reason resets key and sends a fresh notice
+      await env.runtime.resumeRun(retryRun.id);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, sendsBeforeRetry + 2);
+      // Restore cascades for remaining checks
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        cascades: savedCascades,
+      });
+
+      // P2-2: Transient threads.get failure during spawn error MUST preserve originThreadId (not misclassify as dead!)
+      env.calls.mockThreads.thr_transient_parent = {
+        status: "idle",
+        projectId: "proj_sample0001",
+        failSpawnAsParent: true,
+        failGetError: "ECONNRESET transient host socket error",
+      };
+      const transientRun = seedActiveRun(env.store, {
+        id: "run_transient_get",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_transient_parent",
+        lastParentNoticeKey: null,
+      });
+      await assert.rejects(() => env.runtime.advanceRun(transientRun.id, true), /Parent thread/);
+      assert.equal(env.store.getRun(transientRun.id)?.originThreadId, "thr_transient_parent");
+
+      // 3. When origin parent thread is confirmed deleted mid-run, spawnStageThread falls back to top-level spawn cleanly
       env.calls.mockThreads.thr_origin_main = {
         status: "idle",
         projectId: "proj_sample0001",
@@ -1851,9 +1973,31 @@ describe("runtime regression suite", () => {
       assert.equal(lastSpawn?.parentThreadId, undefined);
       assert.ok(approved.events.some((e) => e.kind === "parent.binding_fallback"));
 
+      // P1-2: Global bindOriginParentThread=false MUST NOT override a run that explicitly bound originThreadId!
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        bindOriginParentThread: false,
+        parentMilestoneNotifications: "milestones",
+      });
+      env.calls.mockThreads.thr_per_run_override = { status: "idle", projectId: "proj_sample0001" };
+      const overrideRun = seedActiveRun(env.store, {
+        id: "run_per_run_override",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_per_run_override",
+        lastParentNoticeKey: null,
+      });
+      await env.runtime.advanceRun(overrideRun.id, true);
+      const overrideSpawn = env.calls.spawns[env.calls.spawns.length - 1];
+      assert.equal(overrideSpawn?.parentThreadId, "thr_per_run_override");
+      assert.equal(overrideSpawn?.parentNotifications, "off");
+
       // 4. raw_auto mode passes parentNotifications='auto' to threads.spawn and suppresses duplicate Host notices
       env.store.saveSettings({
         ...env.store.getSettings(),
+        bindOriginParentThread: true,
         parentMilestoneNotifications: "raw_auto",
       });
       env.calls.mockThreads.thr_raw_parent = { status: "idle", projectId: "proj_sample0001" };

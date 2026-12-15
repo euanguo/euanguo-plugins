@@ -1390,7 +1390,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     summary:
       "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports Express Handoff via skipPlan + pre-validated waves[] on standard track).",
     cliHint:
-      "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] [--skip-plan --waves-stdin] --json",
+      "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
     schema: z.object({
       changeId: z.string().min(1),
       track: trackSchema.optional(),

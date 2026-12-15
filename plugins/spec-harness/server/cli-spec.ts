@@ -637,7 +637,10 @@ export function registerSpecHarnessCli(
                 ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
                 ...(input.options["skip-plan"] ? { skipPlan: true } : {}),
                 ...(input.options["parent-thread"]
-                  ? { originThreadId: input.options["parent-thread"] }
+                  ? {
+                      originThreadId: input.options["parent-thread"],
+                      ...(input.options["no-bind-parent"] ? {} : { bindParentThread: true }),
+                    }
                   : {}),
                 ...(input.options["no-bind-parent"] ? { bindParentThread: false } : {}),
                 ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),

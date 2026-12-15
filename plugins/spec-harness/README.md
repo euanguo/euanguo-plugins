@@ -36,7 +36,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 bb spec-harness --help
 bb spec-harness status [runId] [--project <projectId>] [--json]
 bb spec-harness spec list|create|read|update|validate|archive ... [--json]
-bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--no-bind-parent]
+bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <threadId> | --no-bind-parent]
 bb spec-harness plan approve|reject [runId] [--note <text> | --feedback <text>]
 bb spec-harness clarify answer|dismiss [runId] [--id <clarificationId>] --answer <text>
 bb spec-harness decision add [runId] --topic <topic> --decision <text>

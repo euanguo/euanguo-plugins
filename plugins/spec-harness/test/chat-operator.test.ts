@@ -1826,5 +1826,68 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       (JSON.parse(globalOffRes.content[0]?.text ?? "{}") as { originThreadId?: string }).originThreadId,
       undefined,
     );
+
+    // P1-2 + P2-4: Even when global bindOriginParentThread=false, CLI `--parent-thread` + `--preflight` explicitly binds & grounds
+    const cliExplicitParent = await cli.run(
+      [
+        "start",
+        "add-billing-alerts",
+        "--track",
+        "standard",
+        "--skip-plan",
+        "--waves",
+        JSON.stringify(expressWaves),
+        "--preflight",
+        JSON.stringify({ exemplars: ["src/cli-exemplar.ts"] }),
+        "--parent-thread",
+        userCtx.threadId,
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliExplicitParent.exitCode, 0);
+    const cliExplicitParsed = JSON.parse(cliExplicitParent.stdout) as {
+      runId: string;
+      originThreadId?: string;
+    };
+    assert.equal(cliExplicitParsed.originThreadId, userCtx.threadId);
+
+    // P2-1: Grandchild under a managed ancestor (even through an unrecorded bridge thread) MUST be rejected as originThreadId
+    host.threadMap.set("thr_bridge_unrecorded", {
+      id: "thr_bridge_unrecorded",
+      projectId: "proj_sample0001",
+      environmentId: "env_primary",
+      originKind: null,
+      parentThreadId: planRun.activeThreadId,
+      sourceThreadId: null,
+      ancestorIds: [planRun.activeThreadId],
+    });
+    host.threadMap.set("thr_grandchild_managed", {
+      id: "thr_grandchild_managed",
+      projectId: "proj_sample0001",
+      environmentId: "env_primary",
+      originKind: null,
+      parentThreadId: "thr_bridge_unrecorded",
+      sourceThreadId: null,
+      ancestorIds: ["thr_bridge_unrecorded", planRun.activeThreadId],
+    });
+    const grandchildOriginRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "lite",
+          bindParentThread: true,
+          originThreadId: "thr_grandchild_managed",
+          autoDispatch: false,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(
+      (JSON.parse(grandchildOriginRes.content[0]?.text ?? "{}") as { originThreadId?: string })
+        .originThreadId,
+      undefined,
+    );
   });
 });
