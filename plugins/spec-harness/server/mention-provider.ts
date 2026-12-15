@@ -340,7 +340,7 @@ export function registerSpecHarnessMentionProvider(
             "",
             "Execution instructions (prefer `bb spec-harness ... --json` CLI when shell works, or universal `spec_harness_call` tool otherwise):",
             '1. Inspect current project status via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` (returns active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, effective model cascades, and active cooldowns).',
-            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all ~37 actions).',
+            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all 50 actions).',
           ].join("\n"),
         };
       }

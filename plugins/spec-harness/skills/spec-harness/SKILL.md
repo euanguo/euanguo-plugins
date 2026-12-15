@@ -14,7 +14,7 @@ Spec Harness operates in **two distinct modes** depending on whether you are in 
 Regular user chats use a **CLI-first + single universal tool fallback** architecture so unrelated chats pay near-zero tool-schema overhead while still exposing **100% of Spec Harness backend capabilities**:
 
 - **Preferred (when shell is available)**: `bb spec-harness <command> --json` (built with BB SDK `defineCli` — run `bb spec-harness --help` or `bb spec-harness <group> --help` for full syntax, or `bb spec-harness call help` / `bb spec-harness call <action> --params <json>` to reach every backend action).
-- **Universal Tool Fallback (shell-less / sandboxed / multi-line JSON or Markdown payloads)**: `spec_harness_call({ action, params })` — call `action: "help"` to list all ~37 actions or `action: "schema"` with `{ action: "<name>" }` for exact parameters and examples.
+- **Universal Tool Fallback (shell-less / sandboxed / multi-line JSON or Markdown payloads)**: `spec_harness_call({ action, params })` — call `action: "help"` to list all 50 actions or `action: "schema"` with `{ action: "<name>" }` for exact parameters and examples.
 
 ### External-First OpenSpec Storage (Zero Target-Repo Intrusion)
 

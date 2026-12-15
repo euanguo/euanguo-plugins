@@ -41,8 +41,10 @@ bb spec-harness plan approve|reject [runId] [--note <text> | --feedback <text>]
 bb spec-harness clarify answer|dismiss [runId] [--id <clarificationId>] --answer <text>
 bb spec-harness decision add [runId] --topic <topic> --decision <text>
 bb spec-harness amendment approve|reject [runId] [--id <amendmentId>] [--note <text>]
-bb spec-harness finding waive|reopen [runId] --id <findingId> [--reason <text>]
-bb spec-harness wave retry|cleanup [runId] [--wave <waveId>] [--force]
+bb spec-harness finding waive [runId] --id <findingId> --reason <text>
+bb spec-harness finding reopen [runId] --id <findingId> [--note <text>]
+bb spec-harness wave retry [runId] [--wave <waveId>]
+bb spec-harness wave cleanup [runId] --wave <waveId> [--force]
 bb spec-harness switch|advance|pause|resume|gates|probe|rollback [runId] ...
 bb spec-harness run preview|delete <runId>
 bb spec-harness cascade list|seed|upsert|move|toggle|remove|copy|reset-override|reset-cooldown ...
@@ -50,7 +52,7 @@ bb spec-harness settings get|set [--spec-storage-mode external|repo] [--external
 bb spec-harness project info|update|detect-gates [--project <projectId>]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]
-bb spec-harness call <action> [--params <json> | --params-stdin]   # universal escape hatch (`call help` / `call schema`)
+bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 50 actions & nested JSON params (`call help` / `call schema`)
 bb spec-harness doctor
 ```
 

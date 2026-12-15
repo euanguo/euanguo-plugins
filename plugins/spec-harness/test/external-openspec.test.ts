@@ -126,7 +126,7 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
             relativePath: "design.md",
             content: "overwrite",
           }),
-        /Refusing to write outside OpenSpec change directory/i,
+        /Refusing symlink path component inside OpenSpec directory/i,
       );
       assert.equal(readFileSync(outsideFile, "utf8"), "top secret");
 
@@ -192,13 +192,200 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
     }
   });
 
-  it("stays backward-compatible with existing in-repo openspec/, respects explicit overrides, and prevents project slug collisions", () => {
+  it("blocks every symlink and dangling-symlink bypass across create, read, update, and archive (P1-1)", async () => {
+    const repoDir = initTempGitRepo();
+    const hostDataDir = mkdtempSync(path.join(os.tmpdir(), "sh-sym-host-"));
+    const outsideDir = mkdtempSync(path.join(os.tmpdir(), "sh-sym-outside-"));
+    try {
+      const outsideSecret = path.join(outsideDir, "secret.txt");
+      const outsideVictim = path.join(outsideDir, "victim.md");
+      const outsideNewFile = path.join(outsideDir, "never-created.md");
+      writeFileSync(outsideSecret, "TOP_SECRET_DATA", "utf8");
+      writeFileSync(outsideVictim, "ORIGINAL_VICTIM", "utf8");
+
+      // 1. Dangling symlink at config.yaml -> createOpenSpecChange must refuse & not create outsideNewFile
+      const root1 = path.join(outsideDir, "root-config-dangling");
+      mkdirSync(root1, { recursive: true });
+      symlinkSync(outsideNewFile, path.join(root1, "config.yaml"));
+      assert.throws(
+        () =>
+          createOpenSpecChange({
+            cwd: repoDir,
+            hostDataDir,
+            projectKey: "git:example/sym-1",
+            explicitRoot: root1,
+            changeId: "chg-1",
+          }),
+        /symlink/i,
+      );
+      assert.equal(existsSync(outsideNewFile), false);
+
+      // 2. Symlinked changes/ directory -> createOpenSpecChange must refuse
+      const root2 = path.join(outsideDir, "root-changes-sym");
+      mkdirSync(root2, { recursive: true });
+      symlinkSync(outsideDir, path.join(root2, "changes"));
+      assert.throws(
+        () =>
+          createOpenSpecChange({
+            cwd: repoDir,
+            hostDataDir,
+            projectKey: "git:example/sym-2",
+            explicitRoot: root2,
+            changeId: "chg-2",
+          }),
+        /symlink/i,
+      );
+      assert.equal(existsSync(path.join(outsideDir, "chg-2")), false);
+
+      // 3. Symlinked changes/<id> directory -> updateOpenSpecFile & readOpenSpecChange must refuse
+      const root3 = path.join(outsideDir, "root-chg-sym");
+      mkdirSync(path.join(root3, "changes"), { recursive: true });
+      symlinkSync(outsideDir, path.join(root3, "changes", "chg-3"));
+      assert.throws(
+        () =>
+          updateOpenSpecFile({
+            cwd: repoDir,
+            hostDataDir,
+            projectKey: "git:example/sym-3",
+            explicitRoot: root3,
+            changeId: "chg-3",
+            relativePath: "tasks.md",
+            content: "PWNED",
+          }),
+        /symlink/i,
+      );
+      assert.equal(existsSync(path.join(outsideDir, "tasks.md")), false);
+      assert.throws(
+        () =>
+          readOpenSpecChange({
+            cwd: repoDir,
+            hostDataDir,
+            projectKey: "git:example/sym-3",
+            explicitRoot: root3,
+            changeId: "chg-3",
+          }),
+        /symlink/i,
+      );
+
+      // 4. Dangling symlink at design.md & live symlink at proposal.md inside valid change
+      const root4 = path.join(outsideDir, "root-file-sym");
+      const opts4 = {
+        cwd: repoDir,
+        hostDataDir,
+        projectKey: "git:example/sym-4",
+        explicitRoot: root4,
+      };
+      const ch4 = createOpenSpecChange({ ...opts4, changeId: "chg-4" });
+      symlinkSync(outsideNewFile, path.join(ch4.changePath, "design.md"));
+      assert.throws(
+        () =>
+          updateOpenSpecFile({
+            ...opts4,
+            changeId: "chg-4",
+            relativePath: "design.md",
+            content: "SHOULD_NOT_CREATE",
+          }),
+        /symlink/i,
+      );
+      assert.equal(existsSync(outsideNewFile), false);
+
+      rmSync(path.join(ch4.changePath, "proposal.md"), { force: true });
+      symlinkSync(outsideSecret, path.join(ch4.changePath, "proposal.md"));
+      assert.throws(
+        () => readOpenSpecChange({ ...opts4, changeId: "chg-4" }),
+        /symlink/i,
+      );
+
+      // 5. Symlinked canonical specs target & symlinked changes/archive during native archive
+      const root5 = path.join(outsideDir, "root-arch-sym");
+      const opts5 = {
+        cwd: repoDir,
+        hostDataDir,
+        projectKey: "git:example/sym-5",
+        explicitRoot: root5,
+      };
+      createOpenSpecChange({
+        ...opts5,
+        changeId: "chg-5",
+        specFiles: { "cap/spec.md": "## ADDED\n- Delta\n" },
+      });
+      mkdirSync(path.join(root5, "specs", "cap"), { recursive: true });
+      symlinkSync(outsideVictim, path.join(root5, "specs", "cap", "spec.md"));
+      await assert.rejects(
+        () => runOpenSpecArchive(opts5, "chg-5"),
+        /symlink/i,
+      );
+      assert.equal(readFileSync(outsideVictim, "utf8"), "ORIGINAL_VICTIM");
+
+      // Clean victim symlink, then test symlinked changes/archive
+      rmSync(path.join(root5, "specs", "cap", "spec.md"), { force: true });
+      symlinkSync(outsideDir, path.join(root5, "changes", "archive"));
+      await assert.rejects(
+        () => runOpenSpecArchive(opts5, "chg-5"),
+        /symlink/i,
+      );
+      assert.equal(existsSync(path.join(root5, "changes", "chg-5")), true);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(hostDataDir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("default managed external change passes real openspec validate --strict and archive --yes (P1-3) and enforces read budgets (P2-4)", async () => {
+    const repoDir = initTempGitRepo();
+    const hostDataDir = mkdtempSync(path.join(os.tmpdir(), "sh-cli-int-host-"));
+    try {
+      const baseOpts = {
+        cwd: repoDir,
+        hostDataDir,
+        projectKey: "git:example/cli-e2e",
+        storageMode: "external" as const,
+      };
+      // Default creation WITHOUT specFiles -> writes `.openspec.yaml` (`skip_specs: true`)
+      const created = createOpenSpecChange({
+        ...baseOpts,
+        changeId: "refactor-cache-layer",
+        title: "Refactor Cache Layer",
+        tasks: "- [x] 1. Simplify cache eviction\n",
+      });
+      assert.ok(existsSync(path.join(created.changePath, ".openspec.yaml")));
+
+      const val = await runOpenSpecValidate(baseOpts, "refactor-cache-layer");
+      assert.equal(val.passed, true, `Expected validate to pass, got: ${val.output}`);
+      assert.equal(val.exitCode, 0);
+
+      const arch = await runOpenSpecArchive(baseOpts, "refactor-cache-layer");
+      assert.equal(arch.passed, true, `Expected archive to pass, got: ${arch.output}`);
+      assert.equal(arch.exitCode, 0);
+      assert.equal(existsSync(path.join(repoDir, "openspec")), false);
+
+      // P2-4: Bounded UTF-8 byte & file-count read limits
+      const manySpecs: Record<string, string> = {};
+      for (let i = 0; i < 70; i += 1) {
+        manySpecs[`cap-${i}/spec.md`] = `中文规格内容 ${i} `.repeat(200);
+      }
+      createOpenSpecChange({
+        ...baseOpts,
+        changeId: "large-spec-change",
+        title: "Large Spec Change",
+        specFiles: manySpecs,
+      });
+      const readRes = readOpenSpecChange({ ...baseOpts, changeId: "large-spec-change" });
+      assert.equal(readRes.truncated, true);
+      assert.ok(Object.keys(readRes.files.specs).length <= 64);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(hostDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stays backward-compatible with existing in-repo openspec/, respects explicit overrides, blocks unsafe sentinel fallback (P2-1), and prevents slug collisions", () => {
     const repoDir = initTempGitRepo();
     const hostDataDir = mkdtempSync(path.join(os.tmpdir(), "sh-ext-compat-data-"));
     try {
       mkdirSync(path.join(repoDir, "openspec", "changes"), { recursive: true });
 
-      // Existing `<repo>/openspec/` is automatically discovered when no managed external dir exists yet
       const compat = resolveEffectiveOpenSpecRoot({
         cwd: repoDir,
         hostDataDir,
@@ -209,7 +396,6 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
       assert.equal(compat.isExternalSpec, false);
       assert.equal(compat.exists, true);
 
-      // Explicit `"external"` sentinel forces managed external storage even when `<repo>/openspec/` exists
       const forcedExt = resolveEffectiveOpenSpecRoot({
         cwd: repoDir,
         hostDataDir,
@@ -220,7 +406,17 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
       assert.equal(forcedExt.specLocation, "external_managed");
       assert.equal(forcedExt.isExternalSpec, true);
 
-      // Distinct project keys with similar characters never collide
+      // P2-1: explicit "external" without hostDataDir/projectKey must throw (never fall back to <cwd>/external)
+      assert.throws(
+        () =>
+          resolveEffectiveOpenSpecRoot({
+            cwd: repoDir,
+            explicitRoot: "external",
+            storageMode: "external",
+          }),
+        /requires hostDataDir/i,
+      );
+
       assert.notEqual(
         sanitizeProjectSpecSlug("org/acme-app"),
         sanitizeProjectSpecSlug("org_acme-app"),

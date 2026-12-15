@@ -59,6 +59,10 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
   let cliHandler: RegisteredCli | null = null;
   let spawnSeq = 0;
 
+  const threadMetadataMap = new Map<string, Record<string, unknown>>([
+    ["thr_pre_upgrade_direct", { managed: true, runId: "run_legacy_gone" }],
+  ]);
+
   const threadMap = new Map<string, MockThreadMeta>([
     [
       "thr_user_chat_1",
@@ -395,6 +399,9 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
         },
       },
       threads: {
+        async getPluginMetadata(args: { threadId: string }) {
+          return { ...(threadMetadataMap.get(args.threadId) ?? {}) };
+        },
         async get(args: { threadId?: string } | string) {
           const id = typeof args === "string" ? args : (args?.threadId ?? "thr_sample0001");
           const found = threadMap.get(id);
@@ -681,6 +688,33 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       assert.equal(b3.isError, true);
       assert.match(b3.content[0]?.text ?? "", /Permission denied/i);
     }
+
+    // P2-2: Pre-upgrade legacy managed thread (pluginMetadata.managed=true) is blocked & tombstoned
+    // directly inside tool/CLI execution EVEN BEFORE bb.agents.configure has ever run!
+    const preUpgradeCtx = {
+      threadId: "thr_pre_upgrade_direct",
+      projectId: "proj_sample0001",
+      signal: ac.signal,
+    };
+    const preUpgradePause = await callTool.execute(
+      { action: "run.pause", params: { runId } },
+      preUpgradeCtx,
+    );
+    assert.equal(preUpgradePause.isError, true);
+    assert.match(preUpgradePause.content[0]?.text ?? "", /Permission denied/i);
+
+    const preUpgradeHoldout = await callTool.execute(
+      { action: "holdout.list" },
+      preUpgradeCtx,
+    );
+    assert.equal(preUpgradeHoldout.isError, true);
+    assert.match(preUpgradeHoldout.content[0]?.text ?? "", /Permission denied/i);
+
+    const tombstoneRow = host.db
+      .prepare("SELECT thread_id, stage FROM sh_managed_threads WHERE thread_id = ?")
+      .get("thr_pre_upgrade_direct") as { thread_id: string; stage: string } | undefined;
+    assert.equal(tombstoneRow?.thread_id, "thr_pre_upgrade_direct");
+    assert.equal(tombstoneRow?.stage, "legacy_managed");
 
     // CLI write & holdout commands ALSO physically reject managed thread, grandchild, and worktree cwd
     const cli = host.getCli();
@@ -1046,5 +1080,83 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
 
     assert.equal(DEFAULT_GLOBAL_SETTINGS.autoApprovePlan, false);
     assert.equal(DEFAULT_GLOBAL_SETTINGS.specStorageMode, "external");
+
+    // P1-2: Partial nested `settings.update` MUST NOT overwrite omitted sibling keys with defaults!
+    const initSettingsRes = await callTool.execute(
+      {
+        action: "settings.update",
+        params: {
+          budget: { maxReviewRounds: 9, maxPremiseStrikes: 4 },
+          failover: {
+            defaultMaxRetries: 3,
+            compactOnSameProviderSwitch: true,
+            enableParallelWorktrees: false,
+            parallelReviewers: 2,
+          },
+          antiGoodhart: {
+            enabled: true,
+            protectedGlobs: [".github/workflows/**"],
+            maxDisableCommentDelta: 4,
+          },
+          stageSkills: {
+            worker: ["ce-code-review"],
+            diff_review: ["oil-frontend"],
+          },
+        },
+      },
+      userCtx,
+    );
+    assert.equal(initSettingsRes.isError, undefined);
+
+    // Update ONLY failover.parallelReviewers via CLI -> sibling failover & antiGoodhart & stageSkills stay intact
+    const cliSettingsPatch = await cli.run(["settings", "set", "--parallel-reviewers", "3", "--json"], {
+      cwd: "/work/acme-app",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(cliSettingsPatch.exitCode, 0);
+
+    // Update ONLY antiGoodhart.enabled + budget.maxTokens + stageSkills.plan via tool
+    const partialRes = await callTool.execute(
+      {
+        action: "settings.update",
+        params: {
+          budget: { maxTokens: 2_000_000 },
+          antiGoodhart: { enabled: false },
+          stageSkills: { plan: ["custom-plan-skill"] },
+        },
+      },
+      userCtx,
+    );
+    assert.equal(partialRes.isError, undefined);
+    const afterSettings = JSON.parse(partialRes.content[0]?.text ?? "{}") as {
+      settings: {
+        budget: { maxTokens: number; maxReviewRounds: number; maxPremiseStrikes: number };
+        failover: {
+          defaultMaxRetries: number;
+          compactOnSameProviderSwitch: boolean;
+          enableParallelWorktrees: boolean;
+          parallelReviewers: number;
+        };
+        antiGoodhart: {
+          enabled: boolean;
+          protectedGlobs: string[];
+          maxDisableCommentDelta: number;
+        };
+        stageSkills: { worker: string[]; diff_review: string[]; plan: string[] };
+      };
+    };
+    assert.equal(afterSettings.settings.budget.maxTokens, 2_000_000);
+    assert.equal(afterSettings.settings.budget.maxReviewRounds, 9);
+    assert.equal(afterSettings.settings.budget.maxPremiseStrikes, 4);
+    assert.equal(afterSettings.settings.failover.parallelReviewers, 3);
+    assert.equal(afterSettings.settings.failover.defaultMaxRetries, 3);
+    assert.equal(afterSettings.settings.failover.compactOnSameProviderSwitch, true);
+    assert.equal(afterSettings.settings.failover.enableParallelWorktrees, false);
+    assert.equal(afterSettings.settings.antiGoodhart.enabled, false);
+    assert.deepEqual(afterSettings.settings.antiGoodhart.protectedGlobs, [".github/workflows/**"]);
+    assert.equal(afterSettings.settings.antiGoodhart.maxDisableCommentDelta, 4);
+    assert.deepEqual(afterSettings.settings.stageSkills.worker, ["ce-code-review"]);
+    assert.deepEqual(afterSettings.settings.stageSkills.diff_review, ["oil-frontend"]);
+    assert.deepEqual(afterSettings.settings.stageSkills.plan, ["custom-plan-skill"]);
   });
 });

@@ -1,17 +1,18 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-  copyFileSync,
-  existsSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,8 @@ const SAFE_CHANGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_SINGLE_SPEC_READ_BYTES = 64 * 1024;
 const MAX_TOTAL_SPEC_READ_BYTES = 256 * 1024;
+const MAX_SPEC_READ_FILES = 64;
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
 export interface OpenSpecRootOptions {
   readonly cwd: string;
@@ -45,12 +48,24 @@ export interface ResolvedOpenSpecRoot {
   readonly exists: boolean;
 }
 
-function isExistingDir(targetPath: string): boolean {
+function safeLstat(targetPath: string) {
   try {
-    return existsSync(targetPath) && statSync(targetPath).isDirectory();
-  } catch {
-    return false;
+    return lstatSync(targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
   }
+}
+
+function isNonSymlinkDir(targetPath: string): boolean {
+  const st = safeLstat(targetPath);
+  return st !== null && !st.isSymbolicLink() && st.isDirectory();
+}
+
+function isNonSymlinkFile(targetPath: string): boolean {
+  const st = safeLstat(targetPath);
+  return st !== null && !st.isSymbolicLink() && st.isFile();
 }
 
 function expandHomePath(raw: string): string {
@@ -77,13 +92,21 @@ function resolveRealPathWithAncestor(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   const trailing: string[] = [];
   let cursor = resolved;
-  while (!existsSync(cursor)) {
+  while (safeLstat(cursor) === null) {
     const parent = path.dirname(cursor);
     if (parent === cursor) break;
     trailing.unshift(path.basename(cursor));
     cursor = parent;
   }
-  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
+  // If cursor itself is a dangling symlink, realpathSync throws ENOENT — handle by resolving parent + basename
+  let realBase: string;
+  try {
+    realBase = realpathSync(cursor);
+  } catch {
+    const parent = path.dirname(cursor);
+    const parentReal = parent !== cursor && safeLstat(parent) !== null ? realpathSync(parent) : parent;
+    realBase = path.join(parentReal, path.basename(cursor));
+  }
   return trailing.length > 0 ? path.join(realBase, ...trailing) : realBase;
 }
 
@@ -94,21 +117,220 @@ function isInsideDirectory(parentDir: string, childPath: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function hasSymlinkComponentUnderRoot(rootDir: string, targetPath: string): boolean {
+/**
+ * Verifies with `lstatSync` (catching BOTH live AND dangling symlinks) that:
+ * 1. `rootDir` itself is not a symlink (if it exists);
+ * 2. `targetPath` lies inside `rootDir` lexically AND after realpath resolution;
+ * 3. No existing path component from `rootDir` down to `targetPath` is a symlink.
+ */
+function assertNoSymlinkChainFrom(rootDir: string, targetPath: string, label: string): void {
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(targetPath);
+
+  const rootStat = safeLstat(resolvedRoot);
+  if (rootStat?.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked OpenSpec root directory (${label}).`);
+  }
+
   const rel = path.relative(resolvedRoot, resolvedTarget);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) return true;
-  if (!rel) return false;
-  const realRoot = resolveRealPathWithAncestor(resolvedRoot);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Refusing to access path outside OpenSpec root (${label}).`);
+  }
+
+  if (rel) {
+    const parts = rel.split(path.sep).filter(Boolean);
+    let cursor = resolvedRoot;
+    for (const part of parts) {
+      cursor = path.join(cursor, part);
+      const st = safeLstat(cursor);
+      if (st === null) break;
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing symlink path component inside OpenSpec directory (${label}).`);
+      }
+    }
+  }
+
+  if (!isInsideDirectory(resolvedRoot, resolvedTarget)) {
+    throw new Error(`Resolved path escapes OpenSpec root directory (${label}).`);
+  }
+}
+
+/**
+ * Creates directories step-by-step from `rootDir` to `targetDir`, rejecting any symlink
+ * component (including dangling symlinks) before touching the filesystem.
+ */
+function ensureNonSymlinkDirChain(rootDir: string, targetDir: string, label: string): void {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetDir);
+  assertNoSymlinkChainFrom(resolvedRoot, resolvedTarget, label);
+
+  const rootStat = safeLstat(resolvedRoot);
+  if (rootStat === null) {
+    mkdirSync(resolvedRoot, { recursive: true });
+  } else if (!rootStat.isDirectory()) {
+    throw new Error(`Expected directory at OpenSpec root (${label}).`);
+  }
+
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (!rel) return;
   const parts = rel.split(path.sep).filter(Boolean);
-  let cursor = realRoot;
+  let cursor = resolvedRoot;
   for (const part of parts) {
     cursor = path.join(cursor, part);
-    if (!existsSync(cursor)) break;
-    if (lstatSync(cursor).isSymbolicLink()) return true;
+    const st = safeLstat(cursor);
+    if (st === null) {
+      mkdirSync(cursor);
+    } else if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`Refusing non-directory or symlink component inside OpenSpec root (${label}).`);
+    }
   }
-  return false;
+}
+
+/**
+ * Atomically writes a UTF-8 file under `rootDir` without ever following a symlink
+ * (including dangling symlinks): writes to a sibling `O_CREAT|O_EXCL|O_NOFOLLOW` temp file
+ * and renames into place after confirming target is not a symlink.
+ */
+function writeFileNoFollowAtomic(
+  rootDir: string,
+  targetPath: string,
+  content: string,
+  label: string,
+): number {
+  const resolvedTarget = path.resolve(targetPath);
+  const parentDir = path.dirname(resolvedTarget);
+  ensureNonSymlinkDirChain(rootDir, parentDir, label);
+  assertNoSymlinkChainFrom(rootDir, resolvedTarget, label);
+
+  const existing = safeLstat(resolvedTarget);
+  if (existing !== null) {
+    if (existing.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink (${label}).`);
+    }
+    if (!existing.isFile()) {
+      throw new Error(`Refusing to overwrite non-file (${label}).`);
+    }
+  }
+
+  const tmpName = `.sh-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const tmpPath = path.join(parentDir, tmpName);
+  const bytes = Buffer.from(content, "utf8");
+  let fd: number | null = null;
+  try {
+    fd = openSync(
+      tmpPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+      0o644,
+    );
+    let offset = 0;
+    while (offset < bytes.length) {
+      offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    }
+    closeSync(fd);
+    fd = null;
+
+    // Re-verify target is still not a symlink immediately before atomic rename
+    const targetBeforeRename = safeLstat(resolvedTarget);
+    if (targetBeforeRename?.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink (${label}).`);
+    }
+    renameSync(tmpPath, resolvedTarget);
+    return bytes.length;
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+interface ReadByteBudget {
+  remainingBytes: number;
+  remainingFiles: number;
+  truncated: boolean;
+}
+
+/**
+ * Reads a regular file under `rootDir` with kernel-level `O_NOFOLLOW`, rejecting symlinks,
+ * special devices, and oversized reads while tracking exact UTF-8 byte & file-count budgets.
+ */
+function readFileBoundedNoFollow(
+  rootDir: string,
+  filePath: string,
+  budget: ReadByteBudget,
+  label: string,
+): string | null {
+  const resolvedTarget = path.resolve(filePath);
+  assertNoSymlinkChainFrom(rootDir, resolvedTarget, label);
+
+  const st = safeLstat(resolvedTarget);
+  if (st === null) return null;
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing to read symlink file (${label}).`);
+  }
+  if (!st.isFile()) return null;
+
+  if (budget.remainingBytes <= 0 || budget.remainingFiles <= 0) {
+    budget.truncated = true;
+    return null;
+  }
+
+  const maxToRead = Math.min(MAX_SINGLE_SPEC_READ_BYTES, budget.remainingBytes);
+  let fd: number | null = null;
+  try {
+    fd = openSync(resolvedTarget, fsConstants.O_RDONLY | O_NOFOLLOW);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      throw new Error(`Refusing to read non-regular file (${label}).`);
+    }
+
+    // Read up to maxToRead + 1 byte to detect truncation accurately without loading entire file
+    const buf = Buffer.alloc(maxToRead + 1);
+    let totalRead = 0;
+    while (totalRead < buf.length) {
+      const n = readSync(fd, buf, totalRead, buf.length - totalRead, null);
+      if (n <= 0) break;
+      totalRead += n;
+    }
+
+    budget.remainingFiles -= 1;
+    const hitCap = totalRead > maxToRead;
+    const sliceLen = hitCap ? maxToRead : totalRead;
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - sliceLen);
+
+    let text = buf.subarray(0, sliceLen).toString("utf8");
+    if (hitCap) {
+      // Strip any trailing replacement character caused by slicing mid UTF-8 sequence
+      text = text.replace(/\uFFFD+$/, "");
+      budget.truncated = true;
+      return `${text}\n\n... [truncated]`;
+    }
+    return text;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return null;
+    if (code === "ELOOP") {
+      throw new Error(`Refusing to follow symlink (${label}).`);
+    }
+    throw err;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+  }
 }
 
 export function sanitizeProjectSpecSlug(projectKey: string): string {
@@ -169,8 +391,10 @@ function normalizeSafeChangeRelativePath(raw: string): string {
  * and seamless backward compatibility for repositories that already have `<cwd>/openspec/`.
  *
  * Resolution order:
- * 1. Explicit `explicitRoot` override (special value `"repo"` forces `<cwd>/openspec`;
- *    absolute paths live outside the repo; relative paths resolve against `cwd`).
+ * 1. Explicit `explicitRoot` override:
+ *    - `"repo"` / `"./openspec"` -> `<cwd>/openspec` (`in_repo`)
+ *    - `"external"` -> managed external root (throws if hostDataDir/projectKey unavailable; NEVER falls back to `<cwd>/external`)
+ *    - absolute or relative path -> resolved safely (`external_custom` or `in_repo`)
  * 2. When `storageMode === "repo"`, use `<cwd>/openspec`.
  * 3. Default (`storageMode === "external"`):
  *    a. If the managed external root already exists on disk, use it (`external_managed`).
@@ -209,15 +433,20 @@ export function resolveEffectiveOpenSpecRoot(
         openspecRoot: localRepoRoot,
         specLocation: "in_repo",
         isExternalSpec: false,
-        exists: isExistingDir(localRepoRoot),
+        exists: isNonSymlinkDir(localRepoRoot),
       };
     }
-    if (trimmedExplicit === "external" && managedRoot) {
+    if (trimmedExplicit === "external") {
+      if (!managedRoot) {
+        throw new Error(
+          'Explicit openspecRoot "external" requires hostDataDir (or externalSpecsBaseDir) and projectKey so specs never leak into the target repository.',
+        );
+      }
       return {
         openspecRoot: managedRoot,
         specLocation: "external_managed",
         isExternalSpec: true,
-        exists: isExistingDir(managedRoot),
+        exists: isNonSymlinkDir(managedRoot),
       };
     }
     const expanded = expandHomePath(trimmedExplicit);
@@ -229,7 +458,7 @@ export function resolveEffectiveOpenSpecRoot(
       openspecRoot: candidate,
       specLocation: isExternalSpec ? "external_custom" : "in_repo",
       isExternalSpec,
-      exists: isExistingDir(candidate),
+      exists: isNonSymlinkDir(candidate),
     };
   }
 
@@ -238,11 +467,11 @@ export function resolveEffectiveOpenSpecRoot(
       openspecRoot: localRepoRoot,
       specLocation: "in_repo",
       isExternalSpec: false,
-      exists: isExistingDir(localRepoRoot),
+      exists: isNonSymlinkDir(localRepoRoot),
     };
   }
 
-  if (managedRoot && isExistingDir(managedRoot)) {
+  if (managedRoot && isNonSymlinkDir(managedRoot)) {
     return {
       openspecRoot: managedRoot,
       specLocation: "external_managed",
@@ -251,7 +480,7 @@ export function resolveEffectiveOpenSpecRoot(
     };
   }
 
-  if (isExistingDir(localRepoRoot)) {
+  if (isNonSymlinkDir(localRepoRoot)) {
     return {
       openspecRoot: localRepoRoot,
       specLocation: "in_repo",
@@ -273,7 +502,7 @@ export function resolveEffectiveOpenSpecRoot(
     openspecRoot: localRepoRoot,
     specLocation: "in_repo",
     isExternalSpec: false,
-    exists: isExistingDir(localRepoRoot),
+    exists: isNonSymlinkDir(localRepoRoot),
   };
 }
 
@@ -286,17 +515,17 @@ export function resolveOpenSpecRoot(
     const candidate = path.isAbsolute(expanded)
       ? path.resolve(expanded)
       : path.resolve(cwd, expanded);
-    if (isExistingDir(candidate)) return candidate;
+    if (isNonSymlinkDir(candidate)) return candidate;
   }
   const local = path.join(cwd, "openspec");
-  if (isExistingDir(local)) {
+  if (isNonSymlinkDir(local)) {
     return local;
   }
   return null;
 }
 
 export async function probeOpenSpecCli(cwd: string): Promise<boolean> {
-  const probeCwd = isExistingDir(cwd) ? cwd : os.tmpdir();
+  const probeCwd = isNonSymlinkDir(cwd) ? cwd : os.tmpdir();
   try {
     await execFileAsync("openspec", ["--version"], {
       cwd: probeCwd,
@@ -308,30 +537,45 @@ export async function probeOpenSpecCli(cwd: string): Promise<boolean> {
   }
 }
 
-function parseProposalTitle(proposalPath: string, fallback: string): string {
-  if (!existsSync(proposalPath)) return fallback;
+function parseProposalTitle(
+  openspecRoot: string,
+  proposalPath: string,
+  fallback: string,
+): string {
   try {
-    const content = readFileSync(proposalPath, "utf8");
+    const content = readFileBoundedNoFollow(
+      openspecRoot,
+      proposalPath,
+      { remainingBytes: 16 * 1024, remainingFiles: 1, truncated: false },
+      "proposal.md",
+    );
+    if (!content) return fallback;
     for (const line of content.split(/\r?\n/)) {
       const m = /^#\s+(.+)$/.exec(line.trim());
       if (m?.[1]?.trim()) return m[1].trim();
     }
   } catch {
-    // Ignore read error
+    // Ignore unreadable or symlinked proposal
   }
   return fallback;
 }
 
-function parseTasksMarkdown(tasksPath: string): {
+function parseTasksMarkdown(
+  openspecRoot: string,
+  tasksPath: string,
+): {
   readonly total: number;
   readonly completed: number;
   readonly items: string[];
 } {
-  if (!existsSync(tasksPath)) {
-    return { total: 0, completed: 0, items: [] };
-  }
   try {
-    const content = readFileSync(tasksPath, "utf8");
+    const content = readFileBoundedNoFollow(
+      openspecRoot,
+      tasksPath,
+      { remainingBytes: 32 * 1024, remainingFiles: 1, truncated: false },
+      "tasks.md",
+    );
+    if (!content) return { total: 0, completed: 0, items: [] };
     const items: string[] = [];
     let total = 0;
     let completed = 0;
@@ -351,8 +595,9 @@ function parseTasksMarkdown(tasksPath: string): {
 }
 
 function scanLocalChangesAtRoot(openspecRoot: string): OpenSpecChangeInfo[] {
+  if (!isNonSymlinkDir(openspecRoot)) return [];
   const changesDir = path.join(openspecRoot, "changes");
-  if (!isExistingDir(changesDir)) {
+  if (!isNonSymlinkDir(changesDir)) {
     return [];
   }
 
@@ -360,24 +605,25 @@ function scanLocalChangesAtRoot(openspecRoot: string): OpenSpecChangeInfo[] {
   const changes: OpenSpecChangeInfo[] = [];
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     if (entry.name === "archive" || entry.name.startsWith(".")) continue;
     const changePath = path.join(changesDir, entry.name);
+    if (!isNonSymlinkDir(changePath)) continue;
     const proposalPath = path.join(changePath, "proposal.md");
     const designPath = path.join(changePath, "design.md");
     const specsPath = path.join(changePath, "specs");
     const tasksPath = path.join(changePath, "tasks.md");
 
-    const tasks = parseTasksMarkdown(tasksPath);
+    const tasks = parseTasksMarkdown(openspecRoot, tasksPath);
     changes.push({
       id: entry.name,
-      title: parseProposalTitle(proposalPath, entry.name),
+      title: parseProposalTitle(openspecRoot, proposalPath, entry.name),
       path: changePath,
       source: "local",
-      hasProposal: existsSync(proposalPath),
-      hasDesign: existsSync(designPath),
-      hasSpecs: existsSync(specsPath),
-      hasTasks: existsSync(tasksPath),
+      hasProposal: isNonSymlinkFile(proposalPath),
+      hasDesign: isNonSymlinkFile(designPath),
+      hasSpecs: isNonSymlinkDir(specsPath),
+      hasTasks: isNonSymlinkFile(tasksPath),
       tasksTotal: tasks.total,
       tasksCompleted: tasks.completed,
       taskItems: tasks.items,
@@ -408,7 +654,7 @@ export function listOpenSpecChangesLocal(
 function resolveCliWorkingDirForRoot(openspecRoot: string): string | null {
   if (path.basename(openspecRoot) !== "openspec") return null;
   const parent = path.dirname(openspecRoot);
-  return isExistingDir(parent) ? parent : null;
+  return isNonSymlinkDir(parent) ? parent : null;
 }
 
 /**
@@ -489,12 +735,25 @@ export async function listOpenSpecChangesUnified(
 }
 
 function ensureOpenSpecSkeleton(openspecRoot: string): void {
-  mkdirSync(path.join(openspecRoot, "changes"), { recursive: true });
-  mkdirSync(path.join(openspecRoot, "specs"), { recursive: true });
+  ensureNonSymlinkDirChain(openspecRoot, path.join(openspecRoot, "changes"), "changes");
+  ensureNonSymlinkDirChain(openspecRoot, path.join(openspecRoot, "specs"), "specs");
   const configPath = path.join(openspecRoot, "config.yaml");
-  if (!existsSync(configPath)) {
-    writeFileSync(configPath, "schema: spec-driven\n", "utf8");
+  assertNoSymlinkChainFrom(openspecRoot, configPath, "config.yaml");
+  if (safeLstat(configPath) === null) {
+    writeFileNoFollowAtomic(openspecRoot, configPath, "schema: spec-driven\n", "config.yaml");
   }
+}
+
+function writeChangeMetadataYaml(
+  openspecRoot: string,
+  changePath: string,
+  skipSpecs: boolean,
+): void {
+  const metaPath = path.join(changePath, ".openspec.yaml");
+  const content = skipSpecs
+    ? "schema: spec-driven\nskip_specs: true\n"
+    : "schema: spec-driven\n";
+  writeFileNoFollowAtomic(openspecRoot, metaPath, content, ".openspec.yaml");
 }
 
 export function createOpenSpecChange(
@@ -520,15 +779,20 @@ export function createOpenSpecChange(
 
   const changesRoot = path.join(resolved.openspecRoot, "changes");
   const changePath = path.join(changesRoot, changeId);
-  if (!isInsideDirectory(changesRoot, changePath) || hasSymlinkComponentUnderRoot(changesRoot, changePath)) {
-    throw new Error(`Unsafe OpenSpec change path for "${changeId}".`);
+  assertNoSymlinkChainFrom(resolved.openspecRoot, changePath, `changes/${changeId}`);
+
+  const existingStat = safeLstat(changePath);
+  if (existingStat !== null) {
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      throw new Error(`Unsafe OpenSpec change path for "${changeId}".`);
+    }
+    if (!options.overwrite) {
+      throw new Error(
+        `OpenSpec change "${changeId}" already exists at ${changePath}. Pass overwrite=true or use spec.update to edit existing files.`,
+      );
+    }
   }
-  if (existsSync(changePath) && !options.overwrite) {
-    throw new Error(
-      `OpenSpec change "${changeId}" already exists at ${changePath}. Pass overwrite=true or use spec.update to edit existing files.`,
-    );
-  }
-  mkdirSync(changePath, { recursive: true });
+  ensureNonSymlinkDirChain(resolved.openspecRoot, changePath, `changes/${changeId}`);
 
   const displayTitle = options.title?.trim() || changeId;
   const proposalContent =
@@ -537,10 +801,10 @@ export function createOpenSpecChange(
       `# ${displayTitle}`,
       "",
       "## Why",
-      "Describe the problem, user impact, and why this change is needed.",
+      `Deliver ${displayTitle} with clear acceptance criteria, bounded blast radius, and automated verification gates.`,
       "",
       "## What Changes",
-      "- Outline concrete deliverables and boundaries.",
+      "- Outline concrete deliverables, touched modules, and contract boundaries.",
       "",
       "## Out of Scope",
       "- List explicit non-goals to prevent scope creep.",
@@ -562,28 +826,27 @@ export function createOpenSpecChange(
   const writeRel = (relPath: string, content: string) => {
     const safeRel = normalizeSafeChangeRelativePath(relPath);
     const fullPath = path.join(changePath, safeRel);
-    if (!isInsideDirectory(changePath, fullPath) || hasSymlinkComponentUnderRoot(changePath, fullPath)) {
-      throw new Error(`Refusing to write outside change directory: ${safeRel}`);
-    }
-    mkdirSync(path.dirname(fullPath), { recursive: true });
-    writeFileSync(fullPath, content, "utf8");
+    writeFileNoFollowAtomic(resolved.openspecRoot, fullPath, content, safeRel);
     createdFiles.push(safeRel);
   };
+
+  const specEntries = options.specFiles ? Object.entries(options.specFiles) : [];
+  // Emit .openspec.yaml with `skip_specs: true` when no delta specs are declared so
+  // real `openspec validate --strict` and `openspec archive --yes` pass cleanly out of the box.
+  writeChangeMetadataYaml(resolved.openspecRoot, changePath, specEntries.length === 0);
 
   writeRel("proposal.md", proposalContent);
   writeRel("tasks.md", tasksContent);
   if (options.design?.trim()) {
     writeRel("design.md", options.design);
   }
-  if (options.specFiles) {
-    for (const [key, content] of Object.entries(options.specFiles)) {
-      const normalizedKey = key.startsWith("specs/")
-        ? key
-        : key.endsWith(".md")
-          ? `specs/${key}`
-          : `specs/${key}/spec.md`;
-      writeRel(normalizedKey, content);
-    }
+  for (const [key, content] of specEntries) {
+    const normalizedKey = key.startsWith("specs/")
+      ? key
+      : key.endsWith(".md")
+        ? `specs/${key}`
+        : `specs/${key}/spec.md`;
+    writeRel(normalizedKey, content);
   }
 
   return {
@@ -595,43 +858,36 @@ export function createOpenSpecChange(
   };
 }
 
-function readBoundedFile(
-  filePath: string,
-  budget: { remaining: number; truncated: boolean },
-): string | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const raw = readFileSync(filePath, "utf8");
-    const cap = Math.min(MAX_SINGLE_SPEC_READ_BYTES, Math.max(0, budget.remaining));
-    if (raw.length > cap) {
-      budget.truncated = true;
-      budget.remaining = 0;
-      return `${raw.slice(0, cap)}\n\n... [truncated]`;
-    }
-    budget.remaining = Math.max(0, budget.remaining - raw.length);
-    return raw;
-  } catch {
-    return null;
-  }
-}
-
 function collectSpecMarkdownFiles(
+  openspecRoot: string,
   baseDir: string,
   currentDir: string,
   out: Record<string, string>,
-  budget: { remaining: number; truncated: boolean },
+  budget: ReadByteBudget,
   depth = 0,
 ): void {
-  if (depth > 4 || !isExistingDir(currentDir)) return;
+  if (depth > 4) return;
+  if (budget.remainingBytes <= 0 || budget.remainingFiles <= 0) {
+    budget.truncated = true;
+    return;
+  }
+  if (!isNonSymlinkDir(currentDir)) return;
+  assertNoSymlinkChainFrom(openspecRoot, currentDir, "specs");
+
   for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     const full = path.join(currentDir, entry.name);
-    if (lstatSync(full).isSymbolicLink()) continue;
-    if (entry.isDirectory()) {
-      collectSpecMarkdownFiles(baseDir, full, out, budget, depth + 1);
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+    const st = safeLstat(full);
+    if (st === null || st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      collectSpecMarkdownFiles(openspecRoot, baseDir, full, out, budget, depth + 1);
+    } else if (st.isFile() && entry.name.endsWith(".md")) {
+      if (budget.remainingBytes <= 0 || budget.remainingFiles <= 0) {
+        budget.truncated = true;
+        return;
+      }
       const rel = path.relative(baseDir, full).replace(/\\/g, "/");
-      const content = readBoundedFile(full, budget);
+      const content = readFileBoundedNoFollow(openspecRoot, full, budget, `specs/${rel}`);
       if (content !== null) {
         out[rel] = content;
       }
@@ -658,7 +914,8 @@ export function readOpenSpecChange(
   const changeId = assertValidChangeId(options.changeId);
   const resolved = resolveEffectiveOpenSpecRoot(options);
   const changePath = path.join(resolved.openspecRoot, "changes", changeId);
-  if (!isExistingDir(changePath) || hasSymlinkComponentUnderRoot(resolved.openspecRoot, changePath)) {
+
+  if (safeLstat(resolved.openspecRoot) === null || safeLstat(changePath) === null) {
     return {
       openspecRoot: resolved.openspecRoot,
       changePath,
@@ -670,17 +927,49 @@ export function readOpenSpecChange(
     };
   }
 
-  const budget = { remaining: MAX_TOTAL_SPEC_READ_BYTES, truncated: false };
-  const proposal = readBoundedFile(path.join(changePath, "proposal.md"), budget);
-  const design = readBoundedFile(path.join(changePath, "design.md"), budget);
-  const tasks = readBoundedFile(path.join(changePath, "tasks.md"), budget);
-  const specs: Record<string, string> = {};
-  collectSpecMarkdownFiles(
-    path.join(changePath, "specs"),
-    path.join(changePath, "specs"),
-    specs,
+  // Strictly reject any symlink anywhere along openspecRoot -> changes -> changeId
+  assertNoSymlinkChainFrom(resolved.openspecRoot, changePath, `changes/${changeId}`);
+  if (!isNonSymlinkDir(changePath)) {
+    return {
+      openspecRoot: resolved.openspecRoot,
+      changePath,
+      specLocation: resolved.specLocation,
+      isExternalSpec: resolved.isExternalSpec,
+      exists: false,
+      files: { proposal: null, design: null, tasks: null, specs: {} },
+      truncated: false,
+    };
+  }
+
+  const budget: ReadByteBudget = {
+    remainingBytes: MAX_TOTAL_SPEC_READ_BYTES,
+    remainingFiles: MAX_SPEC_READ_FILES,
+    truncated: false,
+  };
+  const proposal = readFileBoundedNoFollow(
+    resolved.openspecRoot,
+    path.join(changePath, "proposal.md"),
     budget,
+    "proposal.md",
   );
+  const design = readFileBoundedNoFollow(
+    resolved.openspecRoot,
+    path.join(changePath, "design.md"),
+    budget,
+    "design.md",
+  );
+  const tasks = readFileBoundedNoFollow(
+    resolved.openspecRoot,
+    path.join(changePath, "tasks.md"),
+    budget,
+    "tasks.md",
+  );
+  const specs: Record<string, string> = {};
+  const specsDir = path.join(changePath, "specs");
+  if (safeLstat(specsDir) !== null) {
+    assertNoSymlinkChainFrom(resolved.openspecRoot, specsDir, "specs");
+    collectSpecMarkdownFiles(resolved.openspecRoot, specsDir, specsDir, specs, budget);
+  }
 
   return {
     openspecRoot: resolved.openspecRoot,
@@ -710,23 +999,46 @@ export function updateOpenSpecFile(
   const safeRel = normalizeSafeChangeRelativePath(options.relativePath);
   const resolved = resolveEffectiveOpenSpecRoot(options);
   const changePath = path.join(resolved.openspecRoot, "changes", changeId);
-  if (!isExistingDir(changePath)) {
+
+  // Verify the entire chain from openspecRoot down to changePath BEFORE checking directory existence
+  assertNoSymlinkChainFrom(resolved.openspecRoot, changePath, `changes/${changeId}`);
+  if (!isNonSymlinkDir(changePath)) {
     throw new Error(
       `OpenSpec change "${changeId}" does not exist at ${changePath}. Create it first with spec.create.`,
     );
   }
+
   const filePath = path.join(changePath, safeRel);
-  if (!isInsideDirectory(changePath, filePath) || hasSymlinkComponentUnderRoot(changePath, filePath)) {
-    throw new Error(`Refusing to write outside OpenSpec change directory: ${safeRel}`);
+  const bytesWritten = writeFileNoFollowAtomic(
+    resolved.openspecRoot,
+    filePath,
+    options.content,
+    safeRel,
+  );
+
+  // If a delta spec file was added/updated, clear `skip_specs: true` in .openspec.yaml so
+  // `openspec validate --strict` validates the newly declared delta specs.
+  if (safeRel.startsWith("specs/")) {
+    const metaPath = path.join(changePath, ".openspec.yaml");
+    if (isNonSymlinkFile(metaPath)) {
+      const existingMeta = readFileBoundedNoFollow(
+        resolved.openspecRoot,
+        metaPath,
+        { remainingBytes: 4096, remainingFiles: 1, truncated: false },
+        ".openspec.yaml",
+      );
+      if (existingMeta && /^\s*skip_specs\s*:\s*true\s*$/m.test(existingMeta)) {
+        writeChangeMetadataYaml(resolved.openspecRoot, changePath, false);
+      }
+    }
   }
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, options.content, "utf8");
+
   return {
     openspecRoot: resolved.openspecRoot,
     filePath,
     specLocation: resolved.specLocation,
     isExternalSpec: resolved.isExternalSpec,
-    bytesWritten: Buffer.byteLength(options.content, "utf8"),
+    bytesWritten,
   };
 }
 
@@ -764,8 +1076,22 @@ function validateOpenSpecStructural(
       isExternalSpec,
     };
   }
-  const proposalText = readFileSync(path.join(found.path, "proposal.md"), "utf8").trim();
-  const tasksText = readFileSync(path.join(found.path, "tasks.md"), "utf8").trim();
+  const proposalText = (
+    readFileBoundedNoFollow(
+      openspecRoot,
+      path.join(found.path, "proposal.md"),
+      { remainingBytes: 64 * 1024, remainingFiles: 1, truncated: false },
+      "proposal.md",
+    ) ?? ""
+  ).trim();
+  const tasksText = (
+    readFileBoundedNoFollow(
+      openspecRoot,
+      path.join(found.path, "tasks.md"),
+      { remainingBytes: 64 * 1024, remainingFiles: 1, truncated: false },
+      "tasks.md",
+    ) ?? ""
+  ).trim();
   if (!proposalText || !tasksText) {
     return {
       passed: false,
@@ -800,6 +1126,10 @@ export async function runOpenSpecValidate(
       ? { cwd: cwdOrOptions, storageMode: "repo" }
       : cwdOrOptions;
   const resolved = resolveEffectiveOpenSpecRoot(opts);
+  const changePath = path.join(resolved.openspecRoot, "changes", changeId);
+  if (safeLstat(resolved.openspecRoot) !== null) {
+    assertNoSymlinkChainFrom(resolved.openspecRoot, changePath, `changes/${changeId}`);
+  }
   const cliCwd = resolved.exists ? resolveCliWorkingDirForRoot(resolved.openspecRoot) : null;
   const cliOk = cliCwd ? await probeOpenSpecCli(cliCwd) : false;
 
@@ -845,54 +1175,146 @@ export async function runOpenSpecValidate(
   }
 }
 
-function copyTreeSafe(srcRoot: string, srcDir: string, dstDir: string, depth = 0): void {
-  if (depth > 6 || !isExistingDir(srcDir)) return;
-  mkdirSync(dstDir, { recursive: true });
+function assertSubtreeFreeOfSymlinks(
+  openspecRoot: string,
+  dir: string,
+  depth = 0,
+): void {
+  if (depth > 8) {
+    throw new Error(`OpenSpec directory nesting exceeds safe depth limit at ${dir}.`);
+  }
+  assertNoSymlinkChainFrom(openspecRoot, dir, "subtree");
+  const st = safeLstat(dir);
+  if (st === null || !st.isDirectory()) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const child = path.join(dir, entry.name);
+    const childStat = safeLstat(child);
+    if (childStat === null) continue;
+    if (childStat.isSymbolicLink()) {
+      throw new Error(`Refusing symlink entry inside OpenSpec change: ${entry.name}`);
+    }
+    if (childStat.isDirectory()) {
+      assertSubtreeFreeOfSymlinks(openspecRoot, child, depth + 1);
+    } else if (!childStat.isFile()) {
+      throw new Error(`Refusing non-regular file inside OpenSpec change: ${entry.name}`);
+    }
+  }
+}
+
+function copyTreeStrictPreservingHidden(
+  openspecRoot: string,
+  srcDir: string,
+  dstDir: string,
+  depth = 0,
+): void {
+  if (depth > 8) {
+    throw new Error(`OpenSpec copy nesting exceeds safe depth limit at ${srcDir}.`);
+  }
+  ensureNonSymlinkDirChain(openspecRoot, dstDir, "archive-copy");
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const st = safeLstat(srcPath);
+    if (st === null) continue;
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing symlink during archive copy: ${entry.name}`);
+    }
+    const dstPath = path.join(dstDir, entry.name);
+    if (st.isDirectory()) {
+      copyTreeStrictPreservingHidden(openspecRoot, srcPath, dstPath, depth + 1);
+    } else if (st.isFile()) {
+      const content = readFileBoundedNoFollow(
+        openspecRoot,
+        srcPath,
+        { remainingBytes: 4 * 1024 * 1024, remainingFiles: 1, truncated: false },
+        entry.name,
+      );
+      if (content !== null) {
+        writeFileNoFollowAtomic(openspecRoot, dstPath, content, entry.name);
+      }
+    } else {
+      throw new Error(`Refusing non-regular file during archive copy: ${entry.name}`);
+    }
+  }
+}
+
+function validateDeltaMergeTargets(
+  openspecRoot: string,
+  srcDir: string,
+  dstDir: string,
+  depth = 0,
+): void {
+  if (depth > 6) return;
+  assertNoSymlinkChainFrom(openspecRoot, dstDir, "specs-target-dir");
+  const st = safeLstat(srcDir);
+  if (st === null || !st.isDirectory()) return;
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     const srcPath = path.join(srcDir, entry.name);
-    if (lstatSync(srcPath).isSymbolicLink()) continue;
-    if (!isInsideDirectory(srcRoot, srcPath)) continue;
+    const childStat = safeLstat(srcPath);
+    if (childStat === null) continue;
+    if (childStat.isSymbolicLink()) {
+      throw new Error(`Refusing symlink in delta specs: ${entry.name}`);
+    }
     const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyTreeSafe(srcRoot, srcPath, dstPath, depth + 1);
-    } else if (entry.isFile()) {
-      mkdirSync(path.dirname(dstPath), { recursive: true });
-      copyFileSync(srcPath, dstPath);
+    assertNoSymlinkChainFrom(openspecRoot, dstPath, `specs/${entry.name}`);
+    if (childStat.isDirectory()) {
+      validateDeltaMergeTargets(openspecRoot, srcPath, dstPath, depth + 1);
     }
   }
 }
 
 function mergeDeltaSpecsSafe(
-  srcRoot: string,
+  openspecRoot: string,
   srcDir: string,
   dstDir: string,
   changeId: string,
   datePrefix: string,
   depth = 0,
 ): void {
-  if (depth > 6 || !isExistingDir(srcDir)) return;
-  mkdirSync(dstDir, { recursive: true });
+  if (depth > 6 || !isNonSymlinkDir(srcDir)) return;
+  ensureNonSymlinkDirChain(openspecRoot, dstDir, "specs");
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     const srcPath = path.join(srcDir, entry.name);
-    if (lstatSync(srcPath).isSymbolicLink()) continue;
-    if (!isInsideDirectory(srcRoot, srcPath)) continue;
+    const st = safeLstat(srcPath);
+    if (st === null) continue;
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing symlink in delta specs: ${entry.name}`);
+    }
     const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      mergeDeltaSpecsSafe(srcRoot, srcPath, dstPath, changeId, datePrefix, depth + 1);
-    } else if (entry.isFile()) {
-      mkdirSync(path.dirname(dstPath), { recursive: true });
-      if (!existsSync(dstPath)) {
-        copyFileSync(srcPath, dstPath);
-      } else if (entry.name.endsWith(".md")) {
-        const existing = readFileSync(dstPath, "utf8").trimEnd();
-        const delta = readFileSync(srcPath, "utf8").trim();
+    assertNoSymlinkChainFrom(openspecRoot, dstPath, `specs/${entry.name}`);
+    if (st.isDirectory()) {
+      mergeDeltaSpecsSafe(openspecRoot, srcPath, dstPath, changeId, datePrefix, depth + 1);
+    } else if (st.isFile() && entry.name.endsWith(".md")) {
+      const deltaText = readFileBoundedNoFollow(
+        openspecRoot,
+        srcPath,
+        { remainingBytes: 2 * 1024 * 1024, remainingFiles: 1, truncated: false },
+        `delta:${entry.name}`,
+      );
+      if (deltaText === null) continue;
+      const existingStat = safeLstat(dstPath);
+      if (existingStat === null) {
+        writeFileNoFollowAtomic(openspecRoot, dstPath, deltaText, `specs/${entry.name}`);
+      } else {
+        if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+          throw new Error(`Refusing to merge delta into symlink or non-file: ${dstPath}`);
+        }
+        const existing = (
+          readFileBoundedNoFollow(
+            openspecRoot,
+            dstPath,
+            { remainingBytes: 4 * 1024 * 1024, remainingFiles: 1, truncated: false },
+            `specs/${entry.name}`,
+          ) ?? ""
+        ).trimEnd();
+        const delta = deltaText.trim();
         if (delta && !existing.includes(delta)) {
-          writeFileSync(
+          writeFileNoFollowAtomic(
+            openspecRoot,
             dstPath,
             `${existing}\n\n<!-- Archived delta from ${changeId} (${datePrefix}) -->\n\n${delta}\n`,
-            "utf8",
+            `specs/${entry.name}`,
           );
         }
       }
@@ -914,7 +1336,12 @@ function archiveOpenSpecNative(
 } {
   const changesDir = path.join(openspecRoot, "changes");
   const sourceDir = path.join(changesDir, changeId);
-  if (!isExistingDir(sourceDir) || hasSymlinkComponentUnderRoot(openspecRoot, sourceDir)) {
+  const archiveRoot = path.join(changesDir, "archive");
+  const canonicalSpecsRoot = path.join(openspecRoot, "specs");
+
+  // Validate ALL roots and subtrees up front before mutating anything on disk.
+  assertNoSymlinkChainFrom(openspecRoot, sourceDir, `changes/${changeId}`);
+  if (!isNonSymlinkDir(sourceDir)) {
     return {
       passed: false,
       exitCode: 1,
@@ -924,36 +1351,60 @@ function archiveOpenSpecNative(
       isExternalSpec,
     };
   }
+  assertSubtreeFreeOfSymlinks(openspecRoot, sourceDir);
+  assertNoSymlinkChainFrom(openspecRoot, archiveRoot, "changes/archive");
+  assertNoSymlinkChainFrom(openspecRoot, canonicalSpecsRoot, "specs");
 
-  const datePrefix = new Date().toISOString().slice(0, 10);
-
-  // Merge delta specs into `<openspecRoot>/specs/` non-destructively before moving the change folder.
   const deltaSpecsDir = path.join(sourceDir, "specs");
-  if (isExistingDir(deltaSpecsDir)) {
-    mergeDeltaSpecsSafe(
-      deltaSpecsDir,
-      deltaSpecsDir,
-      path.join(openspecRoot, "specs"),
-      changeId,
-      datePrefix,
-    );
+  if (safeLstat(deltaSpecsDir) !== null) {
+    assertNoSymlinkChainFrom(openspecRoot, deltaSpecsDir, `changes/${changeId}/specs`);
+    validateDeltaMergeTargets(openspecRoot, deltaSpecsDir, canonicalSpecsRoot);
   }
 
-  const archiveRoot = path.join(changesDir, "archive");
-  mkdirSync(archiveRoot, { recursive: true });
+  ensureNonSymlinkDirChain(openspecRoot, archiveRoot, "changes/archive");
+  const datePrefix = new Date().toISOString().slice(0, 10);
   let targetDir = path.join(archiveRoot, `${datePrefix}-${changeId}`);
   let suffix = 2;
-  while (existsSync(targetDir)) {
+  while (safeLstat(targetDir) !== null) {
     targetDir = path.join(archiveRoot, `${datePrefix}-${changeId}-${suffix}`);
     suffix += 1;
   }
+  assertNoSymlinkChainFrom(openspecRoot, targetDir, "archive-target");
 
+  // Stage/move the change folder first (atomic rename, or staged temp copy preserving hidden files).
   try {
     renameSync(sourceDir, targetDir);
-  } catch {
-    // Cross-device fallback: copy then remove source
-    copyTreeSafe(sourceDir, sourceDir, targetDir);
-    rmSync(sourceDir, { recursive: true, force: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "EXDEV") throw err;
+    const stagingDir = path.join(
+      archiveRoot,
+      `.tmp-archive-${changeId}-${randomBytes(4).toString("hex")}`,
+    );
+    try {
+      copyTreeStrictPreservingHidden(openspecRoot, sourceDir, stagingDir);
+      renameSync(stagingDir, targetDir);
+      rmSync(sourceDir, { recursive: true, force: true });
+    } catch (copyErr) {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw copyErr;
+    }
+  }
+
+  // Now merge delta specs from the archived change into `<openspecRoot>/specs/`.
+  const archivedDeltaSpecsDir = path.join(targetDir, "specs");
+  if (isNonSymlinkDir(archivedDeltaSpecsDir)) {
+    mergeDeltaSpecsSafe(
+      openspecRoot,
+      archivedDeltaSpecsDir,
+      canonicalSpecsRoot,
+      changeId,
+      datePrefix,
+    );
   }
 
   return {
@@ -983,6 +1434,24 @@ export async function runOpenSpecArchive(
       ? { cwd: cwdOrOptions, storageMode: "repo" }
       : cwdOrOptions;
   const resolved = resolveEffectiveOpenSpecRoot(opts);
+  const sourceDir = path.join(resolved.openspecRoot, "changes", changeId);
+  if (safeLstat(resolved.openspecRoot) !== null) {
+    assertNoSymlinkChainFrom(resolved.openspecRoot, sourceDir, `changes/${changeId}`);
+    if (isNonSymlinkDir(sourceDir)) {
+      assertSubtreeFreeOfSymlinks(resolved.openspecRoot, sourceDir);
+    }
+    assertNoSymlinkChainFrom(
+      resolved.openspecRoot,
+      path.join(resolved.openspecRoot, "changes", "archive"),
+      "changes/archive",
+    );
+    assertNoSymlinkChainFrom(
+      resolved.openspecRoot,
+      path.join(resolved.openspecRoot, "specs"),
+      "specs",
+    );
+  }
+
   const cliCwd = resolved.exists ? resolveCliWorkingDirForRoot(resolved.openspecRoot) : null;
   const cliOk = cliCwd ? await probeOpenSpecCli(cliCwd) : false;
 

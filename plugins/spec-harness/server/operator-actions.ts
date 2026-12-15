@@ -4,16 +4,65 @@ import {
   MODEL_STAGES,
   type ProjectConfig,
   antiGoodhartConfigSchema,
-  budgetConfigSchema,
-  failoverPolicySchema,
+  antiGoodhartCustomRuleSchema,
+  antiGoodhartRuleIdSchema,
   gateCommandSchema,
   holdoutSlotSchema,
   modelCandidateSchema,
   modelStageSchema,
   specStorageModeSchema,
-  stageSkillsSchema,
   trackSchema,
 } from "../lib/schemas.ts";
+
+// Default-free partial patch schemas for `settings.update` so omitted nested keys
+// are NEVER silently overwritten with Zod `.default(...)` values.
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      (out as Record<string, unknown>)[k] = v;
+    }
+  }
+  return out;
+}
+
+const budgetPatchSchema = z.object({
+  maxTokens: z.number().int().min(10_000).max(100_000_000).optional(),
+  maxDurationMin: z.number().int().min(5).max(1_440).optional(),
+  maxReviewRounds: z.number().int().min(1).max(20).optional(),
+  maxPremiseStrikes: z.number().int().min(1).max(10).optional(),
+});
+
+const failoverPatchSchema = z.object({
+  defaultMaxRetries: z.number().int().min(0).max(5).optional(),
+  defaultCooldownMs: z.number().int().min(5_000).max(86_400_000).optional(),
+  compactOnSameProviderSwitch: z.boolean().optional(),
+  pauseOnMidTurnDirtyFailover: z.boolean().optional(),
+  heterogeneousReview: z.boolean().optional(),
+  parallelReviewers: z.number().int().min(1).max(3).optional(),
+  enableParallelWorktrees: z.boolean().optional(),
+  maxWaveConcurrency: z.number().int().min(1).max(4).optional(),
+  waveStuckTimeoutSec: z.number().int().min(60).max(3600).optional(),
+  handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).optional(),
+});
+
+const antiGoodhartPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  disabledBuiltins: z.array(antiGoodhartRuleIdSchema).optional(),
+  protectedGlobs: z.array(z.string()).optional(),
+  maxDisableCommentDelta: z.number().int().min(0).max(50).optional(),
+  customRules: z.array(antiGoodhartCustomRuleSchema).optional(),
+});
+
+const stageSkillsPatchSchema = z.object({
+  plan: z.array(z.string().min(1)).optional(),
+  spec_review: z.array(z.string().min(1)).optional(),
+  preflight: z.array(z.string().min(1)).optional(),
+  worker: z.array(z.string().min(1)).optional(),
+  diff_review: z.array(z.string().min(1)).optional(),
+  simplify: z.array(z.string().min(1)).optional(),
+  remediation: z.array(z.string().min(1)).optional(),
+});
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
@@ -71,6 +120,29 @@ export async function inspectCallerThreadPrivilege(
   }
 
   try {
+    // Direct plugin metadata check catches pre-upgrade managed threads even before `configure` runs.
+    const checkLegacyManagedMeta = async (targetTid: string): Promise<string | null> => {
+      if (typeof bb.sdk.threads.getPluginMetadata !== "function") return null;
+      const meta = await bb.sdk.threads.getPluginMetadata({ threadId: targetTid });
+      if (meta && meta.managed === true) {
+        const metaRunId = typeof meta.runId === "string" ? meta.runId : null;
+        runtime.store.recordManagedThreadTombstone(targetTid, metaRunId, "legacy_managed");
+        return metaRunId;
+      }
+      return null;
+    };
+
+    const selfLegacyRunId = await checkLegacyManagedMeta(tid);
+    if (selfLegacyRunId !== null || runtime.store.isManagedThread(tid)) {
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: Spec Harness managed execution threads cannot invoke operator control operations.",
+        boundManagedRunId:
+          selfLegacyRunId ?? runtime.store.findRunByActiveThread(tid)?.id ?? null,
+      };
+    }
+
     const thread = await bb.sdk.threads.get({ threadId: tid });
     if (thread.originKind === "fork") {
       return {
@@ -121,14 +193,15 @@ export async function inspectCallerThreadPrivilege(
       };
     }
     for (const ancestorId of entry.ancestorIds) {
-      if (isDirectManagedThread(runtime, ancestorId)) {
+      const ancestorLegacyRun = await checkLegacyManagedMeta(ancestorId);
+      if (isDirectManagedThread(runtime, ancestorId) || ancestorLegacyRun !== null) {
         runtime.store.recordManagedThreadTombstone(tid, null, "descendant");
         return {
           restricted: true,
           reason:
             "Permission denied: descendants of Spec Harness managed execution threads cannot invoke operator control operations.",
           boundManagedRunId:
-            runtime.store.findRunByActiveThread(ancestorId)?.id ?? null,
+            ancestorLegacyRun ?? runtime.store.findRunByActiveThread(ancestorId)?.id ?? null,
         };
       }
     }
@@ -1914,10 +1987,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoApprovePlan: z.boolean().optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
-      budget: budgetConfigSchema.partial().optional(),
-      failover: failoverPolicySchema.partial().optional(),
-      antiGoodhart: antiGoodhartConfigSchema.partial().optional(),
-      stageSkills: stageSkillsSchema.partial().optional(),
+      budget: budgetPatchSchema.optional(),
+      failover: failoverPatchSchema.optional(),
+      antiGoodhart: antiGoodhartPatchSchema.optional(),
+      stageSkills: stageSkillsPatchSchema.optional(),
     }),
     paramsDoc: {
       defaultTrack: "lite | standard | strict?",
@@ -1958,13 +2031,15 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.externalSpecsBaseDir !== undefined
           ? { externalSpecsBaseDir: input.externalSpecsBaseDir }
           : {}),
-        ...(input.budget ? { budget: { ...current.budget, ...input.budget } } : {}),
-        ...(input.failover ? { failover: { ...current.failover, ...input.failover } } : {}),
+        ...(input.budget ? { budget: { ...current.budget, ...stripUndefined(input.budget) } } : {}),
+        ...(input.failover
+          ? { failover: { ...current.failover, ...stripUndefined(input.failover) } }
+          : {}),
         ...(input.antiGoodhart
-          ? { antiGoodhart: { ...current.antiGoodhart, ...input.antiGoodhart } }
+          ? { antiGoodhart: { ...current.antiGoodhart, ...stripUndefined(input.antiGoodhart) } }
           : {}),
         ...(input.stageSkills
-          ? { stageSkills: { ...current.stageSkills, ...input.stageSkills } }
+          ? { stageSkills: { ...current.stageSkills, ...stripUndefined(input.stageSkills) } }
           : {}),
       });
       return { ok: true, settings: saved };
