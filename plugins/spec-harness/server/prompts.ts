@@ -144,7 +144,7 @@ export function buildSpecReviewPrompt(params: {
     "",
     builtInPlaybookEnabled
       ? "Submit your audit via `spec_harness_submit_review` (pass only if zero blocking P0/P1 spec gaps remain; cite `findingId` + `proof` in `closures` to close resolved findings)."
-      : "Submit your audit via `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (pass ONLY if zero blocking P0/P1 spec gaps remain; silence never closes an open finding).",
+      : "Submit your audit via `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (pass ONLY if zero blocking P0/P1 spec gaps remain; silence never closes an open finding).",
   );
   return lines.join("\n");
 }
@@ -262,7 +262,7 @@ export function buildPlanPrompt(params: {
           "### Wave DAG Design Rules",
           "1. **1 Wave Object = 1 Fresh Worker Thread**: Emit separate sibling `parallel_slices` waves with identical `dependsOn` and strictly disjoint, non-empty `allowedScope` (including BOTH source and test files) to execute concurrently in isolated Git worktrees (cap <=4 concurrent slices). Do NOT place multiple independent modules into a single wave expecting `maxConcurrency` to split it.",
           "2. **Shared Foundations & Convergence (`serial`)**: Quarantine shared schemas/types, barrel files (`index.ts`), route/registry files, and cross-slice integration wiring in `serial` waves running on the integration checkout.",
-          "3. **Exclusive Singleton (`exclusive_singleton`)**: Use `exclusive_singleton` for DB migrations, lockfile updates, fixed-port dev servers, or browser/E2E suites.",
+          "3. **Exclusive Singleton (`exclusive_singleton`)**: Use `exclusive_singleton` for DB schema migrations, lockfile updates, fixed-port dev servers, or browser/E2E suites.",
           "4. **Acyclic & Verifiable**: Keep `dependsOn` strictly acyclic, map 100% of OpenSpec tasks to waves, and provide fast worktree-safe `verifyCommands`, `exemplars`, and `negativeCases` per wave.",
           "5. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
         ]),
@@ -456,7 +456,7 @@ export function buildDiffReviewPrompt(params: {
     "### Submission Protocol",
     builtInPlaybookEnabled
       ? "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; re-raise unresolved prior findings with their `findingId` & `chainKey`, and close fixed ones via `closures` with concrete `proof`)."
-      : "Call `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; silence never closes an open finding).",
+      : "Call `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; silence never closes an open finding).",
   );
 
   return lines.join("\n");
@@ -487,10 +487,15 @@ export function buildRemediationPrompt(params: {
     ``,
     ...(run.premiseStrikes > 0
       ? [
-          `WARNING (${run.premiseStrikes} prior remediation strike(s)): Do NOT tweak the previous failed hypothesis. Falsify the premise first, inspect all callers/writers of the affected state, rank 3–5 falsifiable hypotheses, and reproduce through a tight red-capable loop before patching.`,
+          `WARNING (${run.premiseStrikes} prior Host gate/guard strike(s) on this premise): Do NOT tweak the previous failed hypothesis. Falsify the premise first, inspect all callers/writers of the affected state, rank 3–5 falsifiable hypotheses, and reproduce through a tight red-capable loop before patching.`,
           ``,
         ]
-      : []),
+      : run.reviewRound >= 2
+        ? [
+            `WARNING (Review Round #${run.reviewRound} repeat remediation): Do NOT patch symptoms from the previous round. Step back, verify every caller/writer of the affected state, falsify your earlier assumption, and add a real-seam regression test before submitting.`,
+            ``,
+          ]
+        : []),
     `Fix the root causes of every blocking issue below without introducing hacks, disabled checks, or test skips.`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),

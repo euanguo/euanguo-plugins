@@ -1407,5 +1407,80 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       projectId: "proj_sample0001",
     });
     assert.notEqual(catalogErr.exitCode, 0);
+
+    // P1-A end-to-end: `plan.approve` / `plan.reject` stage mismatch returns `invalid_stage_state` + recoveryHint
+    host.db.prepare("UPDATE sh_runs SET stage = 'waves', status = 'waiting_agent' WHERE id = ?").run(planRun.runId);
+    const badStageApprove = await callTool.execute(
+      { action: "plan.approve", params: { runId: planRun.runId } },
+      userCtx,
+    );
+    assert.equal(badStageApprove.isError, true);
+    const badStageApproveJson = JSON.parse(badStageApprove.content[0]?.text ?? "{}") as {
+      error: { code: string; recoveryHint?: string };
+    };
+    assert.equal(badStageApproveJson.error.code, "invalid_stage_state");
+    assert.match(badStageApproveJson.error.recoveryHint ?? "", /spec_harness_status/i);
+
+    const badStageReject = await callTool.execute(
+      { action: "plan.reject", params: { runId: planRun.runId, feedback: "re-split" } },
+      userCtx,
+    );
+    assert.equal(badStageReject.isError, true);
+    const badStageRejectJson = JSON.parse(badStageReject.content[0]?.text ?? "{}") as {
+      error: { code: string; recoveryHint?: string };
+    };
+    assert.equal(badStageRejectJson.error.code, "invalid_stage_state");
+    assert.ok(badStageRejectJson.error.recoveryHint);
+
+    // P2-A: Escape-heavy spec.read content (quotes/backslashes/newlines) budgets by JSON-encoded length
+    // so spec_harness_call NEVER chops detailed spec.read into a raw `preview` string
+    const escapeHeavy = '"\\\n'.repeat(15_000); // 45,000 raw chars -> 90,000 JSON-encoded chars
+    await callTool.execute(
+      {
+        action: "spec.create",
+        params: {
+          changeId: "tool-io-escape-heavy",
+          proposal: "# Escape Test",
+          tasks: "- [ ] 1. Verify",
+          specFiles: { "specs/escape/spec.md": escapeHeavy },
+        },
+      },
+      userCtx,
+    );
+    const escapeReadRes = await callTool.execute(
+      { action: "spec.read", detail: "detailed", params: { changeId: "tool-io-escape-heavy" } },
+      userCtx,
+    );
+    assert.equal(escapeReadRes.isError, undefined);
+    const escapeRead = JSON.parse(escapeReadRes.content[0]?.text ?? "{}") as {
+      truncated: boolean;
+      preview?: string;
+      truncatedFiles?: string[];
+      files?: { proposal: string; tasks: string; specs: Record<string, string> };
+    };
+    assert.equal(escapeRead.preview, undefined, "spec.read must return structured files, never raw preview");
+    assert.equal(escapeRead.truncated, true);
+    assert.equal(escapeRead.files?.proposal, "# Escape Test");
+    assert.equal(escapeRead.files?.tasks, "- [ ] 1. Verify");
+    assert.ok(escapeRead.truncatedFiles?.includes("specs/escape/spec.md"));
+    assert.ok((escapeRead.files?.specs["specs/escape/spec.md"]?.length ?? 0) > 10_000);
+
+    // P2-B: `settings.get` concise preserves Anti-Goodhart security/config empty arrays (`protectedGlobs`, `disabledBuiltins`, `customRules`)
+    await callTool.execute(
+      { action: "settings.update", params: { antiGoodhart: { protectedGlobs: [] } } },
+      userCtx,
+    );
+    const settingsGetRes = await callTool.execute({ action: "settings.get" }, userCtx);
+    assert.equal(settingsGetRes.isError, undefined);
+    const settingsGet = JSON.parse(settingsGetRes.content[0]?.text ?? "{}") as {
+      antiGoodhart: {
+        protectedGlobs?: unknown[];
+        disabledBuiltins?: unknown[];
+        customRules?: unknown[];
+      };
+    };
+    assert.deepEqual(settingsGet.antiGoodhart.protectedGlobs, []);
+    assert.deepEqual(settingsGet.antiGoodhart.disabledBuiltins, []);
+    assert.deepEqual(settingsGet.antiGoodhart.customRules, []);
   });
 });

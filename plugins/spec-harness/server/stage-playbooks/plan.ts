@@ -33,7 +33,7 @@ You own the execution architecture for this OpenSpec change. The quality of your
 Inspect \`PreflightReport\` (\`exemplars\`, \`callers\`, \`risks\`, \`negativeCases\`), external/in-repo OpenSpec (\`proposal.md\`, \`design.md\`, \`tasks.md\`, \`specs/**\`), and \`Settled Decisions\`, then pick the topology that keeps EVERY intermediate merge green:
 
 1. **Topology A — Foundation → Parallel Vertical Slices → Convergence (Default for Features & Medium Refactors)**
-   - **Foundation (\`w1\`, \`serial\`, \`dependsOn: []\`)**: Prefactoring ("make the change easy, then make the easy change"), shared schemas/contracts/types, DB migrations, shared pure utilities, or registry scaffolding that downstream slices import. Omit \`w1\` if slices are already completely independent.
+   - **Foundation (\`w1\`, \`serial\`, \`dependsOn: []\`)**: Prefactoring ("make the change easy, then make the easy change"), shared schemas/contracts/types, shared pure utilities, or registry/barrel scaffolding that downstream slices import. Omit \`w1\` if slices are already completely independent. (If the foundation includes an executable DB schema migration or lockfile mutation, mark it \`exclusive_singleton\` instead of \`serial\`.)
    - **Parallel Vertical Slices (\`w2a\`, \`w2b\`, ..., \`parallel_slices\`, \`<= 4\` siblings, \`dependsOn: ["w1"]\`)**:
      - Each slice cuts a narrow, verifiable **vertical** outcome (implementation + behavior-first real-seam tests in the same slice) rather than an untestable horizontal layer.
      - Sized to fit comfortably inside **one fresh context window** (~2–6 files, ~400–600 LOC soft ceiling).

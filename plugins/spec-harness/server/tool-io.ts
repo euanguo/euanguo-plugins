@@ -32,10 +32,6 @@ const NOISE_EMPTY_ARRAY_KEYS = new Set([
   "additionalPaths",
   "attemptedCandidateIds",
   "compactedThreadIds",
-  "customRules",
-  "disabledBuiltins",
-  "protectedGlobs",
-  "serviceTiers",
 ]);
 
 /**
@@ -400,7 +396,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /expected stage|not waiting|not active|not the current active|already completed|paused|draft/i.test(
+    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|not waiting|not active|not the current active|already completed|paused|draft/i.test(
       rawMessage,
     )
   ) {

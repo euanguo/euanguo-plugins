@@ -1174,22 +1174,39 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       const truncatedFiles: string[] = [];
       const TRUNC_MARKER = "\n... [truncated]";
       const SHORT_MARKER = "... [truncated]";
+      const jsonContentLen = (s: string): number => JSON.stringify(s).length - 2;
+      const truncMarkerJsonLen = jsonContentLen(TRUNC_MARKER);
+      const shortMarkerJsonLen = jsonContentLen(SHORT_MARKER);
       const takeText = (label: string, text: string | null): string | null => {
         if (text === null) return null;
-        if (text.length <= remaining) {
-          remaining -= text.length;
+        const encodedLen = jsonContentLen(text);
+        if (encodedLen <= remaining) {
+          remaining -= encodedLen;
           return text;
         }
         truncated = true;
         truncatedFiles.push(label);
-        if (remaining >= TRUNC_MARKER.length + 1) {
-          const cut = sliceUtf16Safe(text, remaining - TRUNC_MARKER.length);
-          const result = `${cut}${TRUNC_MARKER}`;
-          remaining = Math.max(0, remaining - result.length);
+        if (remaining >= truncMarkerJsonLen + 1) {
+          const maxSliceJsonLen = remaining - truncMarkerJsonLen;
+          let lo = 0;
+          let hi = Math.min(text.length, maxSliceJsonLen);
+          let bestCut = "";
+          while (lo <= hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            const candidate = sliceUtf16Safe(text, mid);
+            if (jsonContentLen(candidate) <= maxSliceJsonLen) {
+              bestCut = candidate;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          const result = `${bestCut}${TRUNC_MARKER}`;
+          remaining = Math.max(0, remaining - jsonContentLen(result));
           return result;
         }
-        if (remaining >= SHORT_MARKER.length) {
-          remaining -= SHORT_MARKER.length;
+        if (remaining >= shortMarkerJsonLen) {
+          remaining -= shortMarkerJsonLen;
           return SHORT_MARKER;
         }
         remaining = 0;

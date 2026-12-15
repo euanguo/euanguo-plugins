@@ -244,6 +244,7 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       builtInPlaybookEnabled: false,
     });
     assert.match(specReviewNoPlaybook, /closures: \[\{ findingId, proof \}\]/);
+    assert.match(specReviewNoPlaybook, /'spec'\|'code'\|'convergence'\|'security'\|'goodhart'/);
 
     const diffReviewNoPlaybook = buildDiffReviewPrompt({
       run: makeSampleRun({ stage: "review" }),
@@ -254,6 +255,7 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       builtInPlaybookEnabled: false,
     });
     assert.match(diffReviewNoPlaybook, /closures: \[\{ findingId, proof \}\]/);
+    assert.match(diffReviewNoPlaybook, /'spec'\|'code'\|'convergence'\|'security'\|'goodhart'/);
 
     const remPrompt = buildRemediationPrompt({
       run: makeSampleRun({ stage: "remediation", premiseStrikes: 1 }),
@@ -264,6 +266,16 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     });
     assert.match(remPrompt, /Premise Strikes: 1/);
     assert.match(remPrompt, /Falsify the premise first/i);
+
+    // P2-F: Repeat blind-review remediation (reviewRound >= 2 even when premiseStrikes === 0) also warns to falsify prior assumptions
+    const repeatReviewRemPrompt = buildRemediationPrompt({
+      run: makeSampleRun({ stage: "remediation", premiseStrikes: 0, reviewRound: 2 }),
+      wave: null,
+      findings: [],
+      lastGateFailure: null,
+      lastDiffGuard: null,
+    });
+    assert.match(repeatReviewRemPrompt, /Review Round #2 repeat remediation/i);
 
     // Toggle off omits built-in playbook cleanly
     const withoutPlaybook = buildManagedThreadInstructions({
@@ -293,6 +305,12 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       attemptedCandidateIds: [],
       cascades: { plan: [], worker: [] },
       stageSkills: {},
+      antiGoodhart: {
+        enabled: true,
+        protectedGlobs: [],
+        disabledBuiltins: [],
+        customRules: [],
+      },
       nested: {
         worktreePath: null,
         dependsOn: [],
@@ -308,7 +326,7 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(compacted.passed, false);
     assert.equal(compacted.count, 0);
     assert.equal("blockedReason" in compacted, false);
-    // P2-6: Semantically meaningful empty collections & config maps MUST be preserved;
+    // P2-6 & P2-B: Semantically meaningful empty collections & config/security fields MUST be preserved;
     // only null fields & explicit telemetry noise arrays are stripped.
     assert.deepEqual(compacted.changes, []);
     assert.deepEqual(compacted.openBlockingFindings, []);
@@ -316,12 +334,19 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.deepEqual(compacted.slots, []);
     assert.deepEqual(compacted.cascades, { plan: [], worker: [] });
     assert.deepEqual(compacted.stageSkills, {});
+    assert.deepEqual(compacted.antiGoodhart, {
+      enabled: true,
+      protectedGlobs: [],
+      disabledBuiltins: [],
+      customRules: [],
+    });
     assert.equal("compactedThreadIds" in compacted, false);
     assert.equal("attemptedCandidateIds" in compacted, false);
     assert.deepEqual(compacted.nested, {
       dependsOn: [],
       allowedScope: [],
       verifyCommands: [],
+      serviceTiers: [],
       results: [],
       title: "Wave 1",
     });
@@ -502,6 +527,21 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     );
     assert.equal(wrappedTamperErr.code, "workspace_tampered");
     assert.equal(wrappedTamperErr.retryable, false);
+
+    // P1-A: Real runtime stage mismatch errors classify as `invalid_stage_state` with recoveryHint
+    for (const msg of [
+      'Cannot approve plan while run run_1 is in stage "waves".',
+      'Cannot reject plan while run run_1 is in stage "review".',
+      'Action rejected: run run_1 is in stage "waves", expected one of ["plan"].',
+      "Cannot pause completed run: run_1",
+    ]) {
+      const stageErr = classifyStructuredToolError(new Error(msg), {
+        toolName: "spec_harness_call",
+        code: "command_failed",
+      });
+      assert.equal(stageErr.code, "invalid_stage_state", `Expected invalid_stage_state for: ${msg}`);
+      assert.ok(stageErr.recoveryHint);
+    }
 
     const permErr = classifyStructuredToolError(
       new Error("Permission denied: restricted thread"),

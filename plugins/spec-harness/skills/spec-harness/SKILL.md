@@ -14,7 +14,7 @@ Spec Harness operates in **two distinct modes** depending on whether you are in 
 Regular user chats use a **CLI-first + single universal tool fallback** architecture so unrelated chats pay near-zero tool-schema overhead while still exposing **100% of Spec Harness backend capabilities**:
 
 - **Preferred (when shell is available)**: `bb spec-harness <command> --json` (built with BB SDK `defineCli` — run `bb spec-harness --help` or `bb spec-harness <group> --help` for full syntax, or `bb spec-harness call help` / `bb spec-harness call <action> --params <json>` to reach every backend action).
-- **Universal Tool Fallback (shell-less / sandboxed / multi-line JSON or Markdown payloads)**: `spec_harness_call({ action, params, detail? })` — strict enum over all 50 actions plus `help` / `schema`. Defaults to `detail: "concise"` (compact JSON stripping null/empty noise and 16 KiB cap); pass `detail: "detailed"` or filters (`providerId`, `query`, `files`, `activeOnly`, `limit`) when deeper inspection is needed.
+- **Universal Tool Fallback (shell-less / sandboxed / multi-line JSON or Markdown payloads)**: `spec_harness_call({ action, params, detail? })` — strict enum over all 50 actions plus `help` / `schema`. Defaults to `detail: "concise"` (compact JSON stripping null/telemetry noise, 16 KiB default cap, with `spec.read` aligned to its `maxChars` content budget up to 64 KiB); pass `detail: "detailed"` or filters (`providerId`, `query`, `files`, `activeOnly`, `limit`) when deeper inspection is needed.
 
 ### External-First OpenSpec Storage (Zero Target-Repo Intrusion)
 
