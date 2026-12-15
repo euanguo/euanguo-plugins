@@ -30,6 +30,8 @@ const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_SINGLE_SPEC_READ_BYTES = 64 * 1024;
 const MAX_TOTAL_SPEC_READ_BYTES = 256 * 1024;
 const MAX_SPEC_READ_FILES = 64;
+const MAX_DELTA_MERGE_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_ARCHIVE_COPY_FILE_BYTES = 64 * 1024 * 1024;
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
 export interface OpenSpecRootOptions {
@@ -187,15 +189,16 @@ function ensureNonSymlinkDirChain(rootDir: string, targetDir: string, label: str
 }
 
 /**
- * Atomically writes a UTF-8 file under `rootDir` without ever following a symlink
+ * Atomically writes exact bytes under `rootDir` without ever following a symlink
  * (including dangling symlinks): writes to a sibling `O_CREAT|O_EXCL|O_NOFOLLOW` temp file
  * and renames into place after confirming target is not a symlink.
  */
-function writeFileNoFollowAtomic(
+function writeBytesNoFollowAtomic(
   rootDir: string,
   targetPath: string,
-  content: string,
+  bytes: Buffer,
   label: string,
+  mode = 0o644,
 ): number {
   const resolvedTarget = path.resolve(targetPath);
   const parentDir = path.dirname(resolvedTarget);
@@ -214,13 +217,12 @@ function writeFileNoFollowAtomic(
 
   const tmpName = `.sh-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   const tmpPath = path.join(parentDir, tmpName);
-  const bytes = Buffer.from(content, "utf8");
   let fd: number | null = null;
   try {
     fd = openSync(
       tmpPath,
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
-      0o644,
+      mode,
     );
     let offset = 0;
     while (offset < bytes.length) {
@@ -229,10 +231,15 @@ function writeFileNoFollowAtomic(
     closeSync(fd);
     fd = null;
 
-    // Re-verify target is still not a symlink immediately before atomic rename
+    // Re-verify target is still not a symlink or non-file immediately before atomic rename
     const targetBeforeRename = safeLstat(resolvedTarget);
-    if (targetBeforeRename?.isSymbolicLink()) {
-      throw new Error(`Refusing to overwrite symlink (${label}).`);
+    if (targetBeforeRename !== null) {
+      if (targetBeforeRename.isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink (${label}).`);
+      }
+      if (!targetBeforeRename.isFile()) {
+        throw new Error(`Refusing to overwrite non-file (${label}).`);
+      }
     }
     renameSync(tmpPath, resolvedTarget);
     return bytes.length;
@@ -240,6 +247,175 @@ function writeFileNoFollowAtomic(
     if (fd !== null) {
       try {
         closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+function writeFileNoFollowAtomic(
+  rootDir: string,
+  targetPath: string,
+  content: string,
+  label: string,
+): number {
+  return writeBytesNoFollowAtomic(rootDir, targetPath, Buffer.from(content, "utf8"), label);
+}
+
+/**
+ * Reads an entire regular file under `rootDir` with kernel-level `O_NOFOLLOW` and a strict
+ * Fail-Closed size guard. Never truncates silently — throws if the file exceeds `maxBytes`.
+ */
+function readExactBytesNoFollow(
+  rootDir: string,
+  filePath: string,
+  maxBytes: number,
+  label: string,
+): Buffer {
+  const resolvedTarget = path.resolve(filePath);
+  assertNoSymlinkChainFrom(rootDir, resolvedTarget, label);
+  const st = safeLstat(resolvedTarget);
+  if (st === null) {
+    throw new Error(`Expected regular file not found (${label}).`);
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing to read symlink file (${label}).`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`Refusing to read non-regular file (${label}).`);
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = openSync(resolvedTarget, fsConstants.O_RDONLY | O_NOFOLLOW);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      throw new Error(`Refusing to read non-regular file (${label}).`);
+    }
+    if (fdStat.size > maxBytes) {
+      throw new Error(
+        `File (${label}) exceeds maximum allowed size (${maxBytes} bytes); refusing silent truncation.`,
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const n = readSync(fd, chunkBuf, 0, chunkBuf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) {
+        throw new Error(
+          `File (${label}) exceeded maximum allowed size (${maxBytes} bytes) during read; refusing silent truncation.`,
+        );
+      }
+      chunks.push(Buffer.from(chunkBuf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+  }
+}
+
+/**
+ * Copies a file byte-for-byte without UTF-8 transcoding and without following symlinks,
+ * preserving POSIX mode bits and failing closed above `maxBytes` (never silently truncating).
+ */
+function copyFileRawNoFollow(
+  rootDir: string,
+  srcPath: string,
+  dstPath: string,
+  label: string,
+  maxBytes = MAX_ARCHIVE_COPY_FILE_BYTES,
+): void {
+  const resolvedSrc = path.resolve(srcPath);
+  const resolvedDst = path.resolve(dstPath);
+  assertNoSymlinkChainFrom(rootDir, resolvedSrc, label);
+  const parentDir = path.dirname(resolvedDst);
+  ensureNonSymlinkDirChain(rootDir, parentDir, label);
+  assertNoSymlinkChainFrom(rootDir, resolvedDst, label);
+
+  const existingDst = safeLstat(resolvedDst);
+  if (existingDst !== null) {
+    if (existingDst.isSymbolicLink() || !existingDst.isFile()) {
+      throw new Error(`Refusing to overwrite symlink or non-file (${label}).`);
+    }
+  }
+
+  const tmpName = `.sh-cp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const tmpPath = path.join(parentDir, tmpName);
+  let srcFd: number | null = null;
+  let dstFd: number | null = null;
+  try {
+    srcFd = openSync(resolvedSrc, fsConstants.O_RDONLY | O_NOFOLLOW);
+    const srcStat = fstatSync(srcFd);
+    if (!srcStat.isFile()) {
+      throw new Error(`Refusing to copy non-regular file (${label}).`);
+    }
+    if (srcStat.size > maxBytes) {
+      throw new Error(
+        `File (${label}) exceeds archive copy limit (${maxBytes} bytes); refusing silent truncation.`,
+      );
+    }
+    const mode = srcStat.mode & 0o777 ? srcStat.mode & 0o777 : 0o644;
+    dstFd = openSync(
+      tmpPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+      mode,
+    );
+
+    const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+    let copied = 0;
+    while (true) {
+      const n = readSync(srcFd, chunkBuf, 0, chunkBuf.length, null);
+      if (n <= 0) break;
+      copied += n;
+      if (copied > maxBytes) {
+        throw new Error(
+          `File (${label}) exceeded archive copy limit (${maxBytes} bytes) during copy; refusing silent truncation.`,
+        );
+      }
+      let off = 0;
+      while (off < n) {
+        off += writeSync(dstFd, chunkBuf, off, n - off);
+      }
+    }
+
+    closeSync(srcFd);
+    srcFd = null;
+    closeSync(dstFd);
+    dstFd = null;
+
+    const dstBeforeRename = safeLstat(resolvedDst);
+    if (dstBeforeRename !== null && (dstBeforeRename.isSymbolicLink() || !dstBeforeRename.isFile())) {
+      throw new Error(`Refusing to overwrite symlink or non-file (${label}).`);
+    }
+    renameSync(tmpPath, resolvedDst);
+  } catch (err) {
+    if (srcFd !== null) {
+      try {
+        closeSync(srcFd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+    if (dstFd !== null) {
+      try {
+        closeSync(dstFd);
       } catch {
         // Ignore close failure
       }
@@ -1201,11 +1377,12 @@ function assertSubtreeFreeOfSymlinks(
   }
 }
 
-function copyTreeStrictPreservingHidden(
+export function copyTreeStrictPreservingHidden(
   openspecRoot: string,
   srcDir: string,
   dstDir: string,
   depth = 0,
+  maxFileBytes = MAX_ARCHIVE_COPY_FILE_BYTES,
 ): void {
   if (depth > 8) {
     throw new Error(`OpenSpec copy nesting exceeds safe depth limit at ${srcDir}.`);
@@ -1220,33 +1397,44 @@ function copyTreeStrictPreservingHidden(
     }
     const dstPath = path.join(dstDir, entry.name);
     if (st.isDirectory()) {
-      copyTreeStrictPreservingHidden(openspecRoot, srcPath, dstPath, depth + 1);
+      copyTreeStrictPreservingHidden(openspecRoot, srcPath, dstPath, depth + 1, maxFileBytes);
     } else if (st.isFile()) {
-      const content = readFileBoundedNoFollow(
-        openspecRoot,
-        srcPath,
-        { remainingBytes: 4 * 1024 * 1024, remainingFiles: 1, truncated: false },
-        entry.name,
-      );
-      if (content !== null) {
-        writeFileNoFollowAtomic(openspecRoot, dstPath, content, entry.name);
-      }
+      copyFileRawNoFollow(openspecRoot, srcPath, dstPath, entry.name, maxFileBytes);
     } else {
       throw new Error(`Refusing non-regular file during archive copy: ${entry.name}`);
     }
   }
 }
 
-function validateDeltaMergeTargets(
+interface PlannedDeltaMerge {
+  readonly dstPath: string;
+  readonly label: string;
+  readonly nextBytes: Buffer;
+  readonly backupExisted: boolean;
+  readonly backupBytes: Buffer | null;
+}
+
+function collectDeltaMergePlan(
   openspecRoot: string,
   srcDir: string,
   dstDir: string,
+  changeId: string,
+  datePrefix: string,
+  plan: PlannedDeltaMerge[],
   depth = 0,
+  maxFileBytes = MAX_DELTA_MERGE_FILE_BYTES,
 ): void {
-  if (depth > 6) return;
+  if (depth > 6) {
+    throw new Error(`Delta specs directory nesting exceeds safe depth limit at ${srcDir}.`);
+  }
   assertNoSymlinkChainFrom(openspecRoot, dstDir, "specs-target-dir");
+  const dstDirStat = safeLstat(dstDir);
+  if (dstDirStat !== null && (dstDirStat.isSymbolicLink() || !dstDirStat.isDirectory())) {
+    throw new Error(`Refusing to merge delta specs into non-directory target: ${dstDir}`);
+  }
   const st = safeLstat(srcDir);
   if (st === null || !st.isDirectory()) return;
+
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     const srcPath = path.join(srcDir, entry.name);
@@ -1257,67 +1445,77 @@ function validateDeltaMergeTargets(
     }
     const dstPath = path.join(dstDir, entry.name);
     assertNoSymlinkChainFrom(openspecRoot, dstPath, `specs/${entry.name}`);
-    if (childStat.isDirectory()) {
-      validateDeltaMergeTargets(openspecRoot, srcPath, dstPath, depth + 1);
-    }
-  }
-}
 
-function mergeDeltaSpecsSafe(
-  openspecRoot: string,
-  srcDir: string,
-  dstDir: string,
-  changeId: string,
-  datePrefix: string,
-  depth = 0,
-): void {
-  if (depth > 6 || !isNonSymlinkDir(srcDir)) return;
-  ensureNonSymlinkDirChain(openspecRoot, dstDir, "specs");
-  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-    if (entry.name.startsWith(".")) continue;
-    const srcPath = path.join(srcDir, entry.name);
-    const st = safeLstat(srcPath);
-    if (st === null) continue;
-    if (st.isSymbolicLink()) {
-      throw new Error(`Refusing symlink in delta specs: ${entry.name}`);
-    }
-    const dstPath = path.join(dstDir, entry.name);
-    assertNoSymlinkChainFrom(openspecRoot, dstPath, `specs/${entry.name}`);
-    if (st.isDirectory()) {
-      mergeDeltaSpecsSafe(openspecRoot, srcPath, dstPath, changeId, datePrefix, depth + 1);
-    } else if (st.isFile() && entry.name.endsWith(".md")) {
-      const deltaText = readFileBoundedNoFollow(
+    if (childStat.isDirectory()) {
+      collectDeltaMergePlan(
         openspecRoot,
         srcPath,
-        { remainingBytes: 2 * 1024 * 1024, remainingFiles: 1, truncated: false },
+        dstPath,
+        changeId,
+        datePrefix,
+        plan,
+        depth + 1,
+        maxFileBytes,
+      );
+    } else if (childStat.isFile() && entry.name.endsWith(".md")) {
+      const deltaBytes = readExactBytesNoFollow(
+        openspecRoot,
+        srcPath,
+        maxFileBytes,
         `delta:${entry.name}`,
       );
-      if (deltaText === null) continue;
+      const deltaText = deltaBytes.toString("utf8");
       const existingStat = safeLstat(dstPath);
       if (existingStat === null) {
-        writeFileNoFollowAtomic(openspecRoot, dstPath, deltaText, `specs/${entry.name}`);
+        plan.push({
+          dstPath,
+          label: `specs/${entry.name}`,
+          nextBytes: deltaBytes,
+          backupExisted: false,
+          backupBytes: null,
+        });
       } else {
         if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
           throw new Error(`Refusing to merge delta into symlink or non-file: ${dstPath}`);
         }
-        const existing = (
-          readFileBoundedNoFollow(
-            openspecRoot,
-            dstPath,
-            { remainingBytes: 4 * 1024 * 1024, remainingFiles: 1, truncated: false },
-            `specs/${entry.name}`,
-          ) ?? ""
-        ).trimEnd();
+        const existingBytes = readExactBytesNoFollow(
+          openspecRoot,
+          dstPath,
+          maxFileBytes,
+          `specs/${entry.name}`,
+        );
+        const existing = existingBytes.toString("utf8").trimEnd();
         const delta = deltaText.trim();
         if (delta && !existing.includes(delta)) {
-          writeFileNoFollowAtomic(
-            openspecRoot,
+          const mergedText = `${existing}\n\n<!-- Archived delta from ${changeId} (${datePrefix}) -->\n\n${delta}\n`;
+          plan.push({
             dstPath,
-            `${existing}\n\n<!-- Archived delta from ${changeId} (${datePrefix}) -->\n\n${delta}\n`,
-            `specs/${entry.name}`,
-          );
+            label: `specs/${entry.name}`,
+            nextBytes: Buffer.from(mergedText, "utf8"),
+            backupExisted: true,
+            backupBytes: existingBytes,
+          });
         }
       }
+    }
+  }
+}
+
+function rollbackAppliedDeltaMerges(
+  openspecRoot: string,
+  applied: readonly PlannedDeltaMerge[],
+): void {
+  for (let i = applied.length - 1; i >= 0; i -= 1) {
+    const item = applied[i];
+    if (!item) continue;
+    try {
+      if (item.backupExisted && item.backupBytes !== null) {
+        writeBytesNoFollowAtomic(openspecRoot, item.dstPath, item.backupBytes, item.label);
+      } else {
+        rmSync(item.dstPath, { force: true });
+      }
+    } catch {
+      // Best-effort rollback of prior canonical state
     }
   }
 }
@@ -1326,6 +1524,7 @@ function archiveOpenSpecNative(
   openspecRoot: string,
   changeId: string,
   isExternalSpec: boolean,
+  options?: { readonly maxMergeFileBytes?: number },
 ): {
   readonly passed: boolean;
   readonly exitCode: number;
@@ -1339,7 +1538,7 @@ function archiveOpenSpecNative(
   const archiveRoot = path.join(changesDir, "archive");
   const canonicalSpecsRoot = path.join(openspecRoot, "specs");
 
-  // Validate ALL roots and subtrees up front before mutating anything on disk.
+  // 1. Validate ALL roots, subtrees, and canonical merge targets BEFORE mutating disk.
   assertNoSymlinkChainFrom(openspecRoot, sourceDir, `changes/${changeId}`);
   if (!isNonSymlinkDir(sourceDir)) {
     return {
@@ -1355,14 +1554,24 @@ function archiveOpenSpecNative(
   assertNoSymlinkChainFrom(openspecRoot, archiveRoot, "changes/archive");
   assertNoSymlinkChainFrom(openspecRoot, canonicalSpecsRoot, "specs");
 
+  const datePrefix = new Date().toISOString().slice(0, 10);
   const deltaSpecsDir = path.join(sourceDir, "specs");
+  const mergePlan: PlannedDeltaMerge[] = [];
   if (safeLstat(deltaSpecsDir) !== null) {
     assertNoSymlinkChainFrom(openspecRoot, deltaSpecsDir, `changes/${changeId}/specs`);
-    validateDeltaMergeTargets(openspecRoot, deltaSpecsDir, canonicalSpecsRoot);
+    collectDeltaMergePlan(
+      openspecRoot,
+      deltaSpecsDir,
+      canonicalSpecsRoot,
+      changeId,
+      datePrefix,
+      mergePlan,
+      0,
+      options?.maxMergeFileBytes ?? MAX_DELTA_MERGE_FILE_BYTES,
+    );
   }
 
   ensureNonSymlinkDirChain(openspecRoot, archiveRoot, "changes/archive");
-  const datePrefix = new Date().toISOString().slice(0, 10);
   let targetDir = path.join(archiveRoot, `${datePrefix}-${changeId}`);
   let suffix = 2;
   while (safeLstat(targetDir) !== null) {
@@ -1371,40 +1580,47 @@ function archiveOpenSpecNative(
   }
   assertNoSymlinkChainFrom(openspecRoot, targetDir, "archive-target");
 
-  // Stage/move the change folder first (atomic rename, or staged temp copy preserving hidden files).
+  // 2. Apply canonical delta merges first with full backup tracking; any failure rolls back
+  //    every modified canonical file while leaving `sourceDir` completely untouched!
+  const appliedMerges: PlannedDeltaMerge[] = [];
   try {
-    renameSync(sourceDir, targetDir);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== "EXDEV") throw err;
-    const stagingDir = path.join(
-      archiveRoot,
-      `.tmp-archive-${changeId}-${randomBytes(4).toString("hex")}`,
-    );
-    try {
-      copyTreeStrictPreservingHidden(openspecRoot, sourceDir, stagingDir);
-      renameSync(stagingDir, targetDir);
-      rmSync(sourceDir, { recursive: true, force: true });
-    } catch (copyErr) {
-      try {
-        rmSync(stagingDir, { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup failure
-      }
-      throw copyErr;
+    for (const item of mergePlan) {
+      writeBytesNoFollowAtomic(openspecRoot, item.dstPath, item.nextBytes, item.label);
+      appliedMerges.push(item);
     }
+  } catch (mergeErr) {
+    rollbackAppliedDeltaMerges(openspecRoot, appliedMerges);
+    throw mergeErr;
   }
 
-  // Now merge delta specs from the archived change into `<openspecRoot>/specs/`.
-  const archivedDeltaSpecsDir = path.join(targetDir, "specs");
-  if (isNonSymlinkDir(archivedDeltaSpecsDir)) {
-    mergeDeltaSpecsSafe(
-      openspecRoot,
-      archivedDeltaSpecsDir,
-      canonicalSpecsRoot,
-      changeId,
-      datePrefix,
-    );
+  // 3. Move change folder into archive (atomic rename, or lossless binary EXDEV staged copy).
+  //    If moving fails, roll back all canonical spec merges so the operation is all-or-nothing.
+  try {
+    try {
+      renameSync(sourceDir, targetDir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EXDEV") throw err;
+      const stagingDir = path.join(
+        archiveRoot,
+        `.tmp-archive-${changeId}-${randomBytes(4).toString("hex")}`,
+      );
+      try {
+        copyTreeStrictPreservingHidden(openspecRoot, sourceDir, stagingDir);
+        renameSync(stagingDir, targetDir);
+        rmSync(sourceDir, { recursive: true, force: true });
+      } catch (copyErr) {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
+        throw copyErr;
+      }
+    }
+  } catch (moveErr) {
+    rollbackAppliedDeltaMerges(openspecRoot, appliedMerges);
+    throw moveErr;
   }
 
   return {

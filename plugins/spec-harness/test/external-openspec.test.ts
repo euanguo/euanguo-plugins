@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  copyTreeStrictPreservingHidden,
   createOpenSpecChange,
   listOpenSpecChangesUnified,
   readOpenSpecChange,
@@ -424,6 +425,54 @@ describe("External-First OpenSpec Storage Engine (Zero Target-Repo Intrusion)", 
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
       rmSync(hostDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps source change intact on canonical merge failure (P2-6) and preserves raw binary + hidden files without truncation (P2-7)", async () => {
+    const repoDir = initTempGitRepo();
+    const customExt = mkdtempSync(path.join(os.tmpdir(), "sh-tx-arch-"));
+    try {
+      const opts = {
+        cwd: repoDir,
+        projectKey: "git:example/tx-arch",
+        explicitRoot: customExt,
+        storageMode: "external" as const,
+      };
+      const ch = createOpenSpecChange({
+        ...opts,
+        changeId: "tx-change",
+        title: "Transactional Archive",
+        specFiles: {
+          "cap/spec.md": "## ADDED Requirements\n- Must remain atomic.\n",
+        },
+      });
+
+      // P2-6: Pre-create a directory at canonical `specs/cap/spec.md` -> archive MUST reject
+      // AND preserve `changes/tx-change` intact with zero archive folder created!
+      mkdirSync(path.join(customExt, "specs", "cap", "spec.md"), { recursive: true });
+      await assert.rejects(() => runOpenSpecArchive(opts, "tx-change"), /non-file/i);
+      assert.equal(existsSync(ch.changePath), true);
+      assert.equal(existsSync(path.join(customExt, "changes", "archive")), false);
+
+      // P2-7: Raw binary copy preserves non-UTF-8 bytes & hidden files (`.openspec.yaml`) bit-for-bit,
+      // and fails closed instead of silently truncating files above maxFileBytes.
+      const binaryBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80]);
+      writeFileSync(path.join(ch.changePath, "fixture.bin"), binaryBytes);
+      const copyDst = path.join(customExt, "changes", "archive", "copied-bin");
+      copyTreeStrictPreservingHidden(customExt, ch.changePath, copyDst);
+      const copiedBin = readFileSync(path.join(copyDst, "fixture.bin"));
+      assert.equal(Buffer.compare(copiedBin, binaryBytes), 0);
+      assert.equal(existsSync(path.join(copyDst, ".openspec.yaml")), true);
+
+      // Oversized file during copy must throw Fail-Closed instead of truncating
+      const tinyDst = path.join(customExt, "changes", "archive", "copied-oversize");
+      assert.throws(
+        () => copyTreeStrictPreservingHidden(customExt, ch.changePath, tinyDst, 0, 8),
+        /exceeds archive copy limit|refusing silent truncation/i,
+      );
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(customExt, { recursive: true, force: true });
     }
   });
 });
