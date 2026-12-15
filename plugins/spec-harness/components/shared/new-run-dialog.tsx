@@ -38,6 +38,7 @@ export interface NewRunDialogProps {
   readonly defaultBbProjectId?: string | null;
   readonly defaultTrack?: Track;
   readonly defaultAutoApprovePlan?: boolean;
+  readonly defaultOriginThreadId?: string | null;
   readonly onCreated?: (runId: string) => void;
   readonly onSettingsChanged?: () => void;
   readonly onOpenProjectConfig?: (bbProjectId: string) => void;
@@ -60,6 +61,7 @@ export function NewRunDialog({
   defaultBbProjectId = null,
   defaultTrack = "standard",
   defaultAutoApprovePlan = false,
+  defaultOriginThreadId = null,
   onCreated,
   onSettingsChanged,
   onOpenProjectConfig,
@@ -225,6 +227,7 @@ export function NewRunDialog({
         title: title.trim() || selectedChange?.title || changeId.trim(),
         track,
         autoApprovePlan,
+        ...(defaultOriginThreadId ? { originThreadId: defaultOriginThreadId } : {}),
         ...(allowedScope.length > 0
           ? {
               waves: [

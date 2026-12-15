@@ -6,7 +6,13 @@ import {
   cliCommand,
   defineCli,
 } from "@get-bb/plugin-sdk";
-import { MODEL_STAGES, PERMISSION_MODES, SPEC_STORAGE_MODES, TRACKS } from "../lib/schemas.ts";
+import {
+  MODEL_STAGES,
+  PARENT_NOTIFICATION_MODES,
+  PERMISSION_MODES,
+  SPEC_STORAGE_MODES,
+  TRACKS,
+} from "../lib/schemas.ts";
 import {
   OperatorActionError,
   type OperatorCallContext,
@@ -570,10 +576,23 @@ export function registerSpecHarnessCli(
               type: "boolean",
               description: "Express Handoff: skip plan stage and jump straight to waves (standard track with --waves)",
             },
+            "parent-thread": {
+              type: "string",
+              description: "Explicit origin parent thread ID (defaults to current caller thread when bindOriginParentThread is enabled)",
+            },
+            "no-bind-parent": {
+              type: "boolean",
+              description: "Detach this run from the caller discussion thread (spawn top-level stage threads)",
+            },
             waves: {
               type: "string",
               stdin: true,
               description: "JSON array of pre-planned waves (supports --waves-stdin)",
+            },
+            preflight: {
+              type: "string",
+              stdin: true,
+              description: "Optional JSON preflight grounding object { summary?, exemplars?, callers?, risks?, negativeCases? } (supports --preflight-stdin)",
             },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
@@ -603,6 +622,10 @@ export function registerSpecHarnessCli(
                 );
               }
             }
+            const parsedPreflight =
+              input.options.preflight !== undefined
+                ? parseJsonObjectOption(input.options.preflight, "preflight")
+                : undefined;
             return runCliAction({
               action: "run.start",
               params: {
@@ -613,7 +636,12 @@ export function registerSpecHarnessCli(
                 ...(input.options.title ? { title: input.options.title } : {}),
                 ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
                 ...(input.options["skip-plan"] ? { skipPlan: true } : {}),
+                ...(input.options["parent-thread"]
+                  ? { originThreadId: input.options["parent-thread"] }
+                  : {}),
+                ...(input.options["no-bind-parent"] ? { bindParentThread: false } : {}),
                 ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),
+                ...(parsedPreflight !== undefined ? { preflight: parsedPreflight } : {}),
               },
               ctx,
               asJson: input.options.json,
@@ -1425,6 +1453,16 @@ export function registerSpecHarnessCli(
               values: ["true", "false"],
               description: "Inject built-in stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads",
             },
+            "bind-parent-thread": {
+              type: "enum",
+              values: ["true", "false"],
+              description: "Bind spawned stage threads under the originating main discussion thread (default true)",
+            },
+            "parent-notifications": {
+              type: "enum",
+              values: PARENT_NOTIFICATION_MODES,
+              description: "Parent thread notification mode: milestones (default curated) | off | raw_auto",
+            },
             "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
             "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },
             "parallel-reviewers": { type: "integer", min: 1, max: 3, description: "Parallel blind reviewers (1-3)" },
@@ -1466,6 +1504,12 @@ export function registerSpecHarnessCli(
                 : {}),
               ...(input.options["built-in-playbooks"] !== undefined
                 ? { enableBuiltInStagePlaybooks: parseBoolEnum(input.options["built-in-playbooks"]) }
+                : {}),
+              ...(input.options["bind-parent-thread"] !== undefined
+                ? { bindOriginParentThread: parseBoolEnum(input.options["bind-parent-thread"]) }
+                : {}),
+              ...(input.options["parent-notifications"]
+                ? { parentMilestoneNotifications: input.options["parent-notifications"] }
                 : {}),
               ...(input.options["auto-dispatch"] !== undefined
                 ? { autoDispatch: parseBoolEnum(input.options["auto-dispatch"]) }

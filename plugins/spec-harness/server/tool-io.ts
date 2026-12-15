@@ -362,17 +362,6 @@ export function classifyStructuredToolError(
     };
   }
 
-  if (/skipPlan/i.test(rawMessage)) {
-    return {
-      code: "invalid_value",
-      message: rawMessage,
-      recoveryHint:
-        explicitHint ??
-        'Use skipPlan=true only on "standard" track with >=1 valid wave in waves[], or choose track="lite" for fast single-wave execution.',
-      retryable: true,
-    };
-  }
-
   if (
     /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid wave dag/i.test(
       rawMessage,
@@ -384,6 +373,17 @@ export function classifyStructuredToolError(
       recoveryHint:
         explicitHint ??
         "Ensure waveKeys are unique alphanumeric/dash/underscore IDs, dependsOn only references earlier waves with no cycles, and every concurrent parallel_slices sibling declares a non-empty disjoint allowedScope (move shared files to an earlier serial wave). Then retry spec_harness_submit_plan.",
+      retryable: true,
+    };
+  }
+
+  if (/skipPlan (?:is not allowed|is only supported|on .* requires)/i.test(rawMessage)) {
+    return {
+      code: "invalid_value",
+      message: rawMessage,
+      recoveryHint:
+        explicitHint ??
+        'Use skipPlan=true only on "standard" track with >=1 valid wave in waves[], or omit skipPlan on "lite" (which already skips planning).',
       retryable: true,
     };
   }

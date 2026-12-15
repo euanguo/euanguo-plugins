@@ -1612,6 +1612,12 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       ? (JSON.parse(expressRow.preflight_json) as { exemplars: string[] })
       : null;
     assert.deepEqual(savedPreflight?.exemplars, ["src/exemplar.ts"]);
+    // P2-2: Express Handoff preflight grounding backfills wave exemplars in SQLite too
+    const expressWaveRow = host.db
+      .prepare("SELECT exemplars_json, negative_cases_json FROM sh_waves WHERE run_id = ? ORDER BY seq ASC LIMIT 1")
+      .get(expressJson.runId) as { exemplars_json: string; negative_cases_json: string } | undefined;
+    assert.deepEqual(JSON.parse(expressWaveRow?.exemplars_json ?? "[]"), ["src/exemplar.ts"]);
+    assert.deepEqual(JSON.parse(expressWaveRow?.negative_cases_json ?? "[]"), ["handles empty input"]);
 
     // 3. CLI `bb spec-harness start --skip-plan --waves <json>` works end-to-end
     const cliExpress = await cli.run(
@@ -1665,5 +1671,160 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     };
     assert.equal(skipOnStrictJson.error.code, "invalid_value");
     assert.equal(skipOnStrictJson.error.retryable, true);
+
+    // P2-1: lite + skipPlan=true is explicitly rejected (standard track only)
+    const skipOnLite = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "add-billing-alerts", track: "lite", skipPlan: true },
+      },
+      userCtx,
+    );
+    assert.equal(skipOnLite.isError, true);
+    const skipOnLiteJson = JSON.parse(skipOnLite.content[0]?.text ?? "{}") as {
+      error: { code: string; retryable: boolean };
+    };
+    assert.equal(skipOnLiteJson.error.code, "invalid_value");
+    assert.equal(skipOnLiteJson.error.retryable, true);
+
+    // P2-3: Duplicate waveKey containing substring "skipPlan" STILL classifies as invalid_wave_dag
+    const badSkipNamedDag = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "standard",
+          skipPlan: true,
+          waves: [
+            { waveKey: "skipPlanA", title: "Wave A", executionMode: "serial", dependsOn: [], allowedScope: ["src/a.ts"] },
+            { waveKey: "skipPlanA", title: "Wave B", executionMode: "serial", dependsOn: [], allowedScope: ["src/b.ts"] },
+          ],
+        },
+      },
+      userCtx,
+    );
+    assert.equal(badSkipNamedDag.isError, true);
+    assert.equal(
+      (JSON.parse(badSkipNamedDag.content[0]?.text ?? "{}") as { error: { code: string } }).error.code,
+      "invalid_wave_dag",
+    );
+
+    // 5. Origin Parent Thread binding: run.start from chat auto-binds caller thread (default on),
+    // supports per-run opt-out (`bindParentThread: false` / `--no-bind-parent`), rejects cross-project/fork threads,
+    // and respects global CLI `--bind-parent-thread` & `--parent-notifications` settings.
+    const boundRunRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "add-billing-alerts", track: "lite", autoDispatch: false },
+      },
+      userCtx,
+    );
+    assert.equal(boundRunRes.isError, undefined);
+    const boundRun = JSON.parse(boundRunRes.content[0]?.text ?? "{}") as {
+      originThreadId?: string;
+    };
+    assert.equal(boundRun.originThreadId, userCtx.threadId);
+
+    const optOutRunRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "lite",
+          bindParentThread: false,
+          autoDispatch: false,
+        },
+      },
+      userCtx,
+    );
+    const optOutRun = JSON.parse(optOutRunRes.content[0]?.text ?? "{}") as {
+      originThreadId?: string;
+    };
+    assert.equal(optOutRun.originThreadId, undefined);
+
+    // Cross-project or fork thread passed explicitly as originThreadId MUST be rejected silently to null (never cross-bind)
+    host.threadMap.set("thr_other_proj_x", {
+      id: "thr_other_proj_x",
+      projectId: "proj_other",
+      environmentId: "env_other",
+      originKind: null,
+      parentThreadId: null,
+      sourceThreadId: null,
+      ancestorIds: [],
+    });
+    host.threadMap.set("thr_fork_x", {
+      id: "thr_fork_x",
+      projectId: "proj_sample0001",
+      environmentId: "env_primary",
+      originKind: "fork",
+      parentThreadId: userCtx.threadId,
+      sourceThreadId: userCtx.threadId,
+      ancestorIds: [userCtx.threadId],
+    });
+    const crossProjRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "lite",
+          originThreadId: "thr_other_proj_x",
+          autoDispatch: false,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(
+      (JSON.parse(crossProjRes.content[0]?.text ?? "{}") as { originThreadId?: string }).originThreadId,
+      undefined,
+    );
+    const forkOriginRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "lite",
+          originThreadId: "thr_fork_x",
+          autoDispatch: false,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(
+      (JSON.parse(forkOriginRes.content[0]?.text ?? "{}") as { originThreadId?: string }).originThreadId,
+      undefined,
+    );
+
+    // CLI toggle `--bind-parent-thread false` & `--parent-notifications off`
+    const cliParentToggle = await cli.run(
+      [
+        "settings",
+        "set",
+        "--bind-parent-thread",
+        "false",
+        "--parent-notifications",
+        "off",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliParentToggle.exitCode, 0);
+    const toggledSettings = JSON.parse(cliParentToggle.stdout) as {
+      settings: { bindOriginParentThread: boolean; parentMilestoneNotifications: string };
+    };
+    assert.equal(toggledSettings.settings.bindOriginParentThread, false);
+    assert.equal(toggledSettings.settings.parentMilestoneNotifications, "off");
+
+    // When globally disabled, run.start does NOT bind caller thread unless explicitly enabled
+    const globalOffRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "add-billing-alerts", track: "lite", autoDispatch: false },
+      },
+      userCtx,
+    );
+    assert.equal(
+      (JSON.parse(globalOffRes.content[0]?.text ?? "{}") as { originThreadId?: string }).originThreadId,
+      undefined,
+    );
   });
 });

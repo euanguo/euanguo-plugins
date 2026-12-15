@@ -27,6 +27,8 @@ import {
   ANTI_GOODHART_RULE_IDS,
   type AntiGoodhartRuleId,
   type GlobalSettings,
+  PARENT_NOTIFICATION_MODES,
+  type ParentNotificationMode,
   SPEC_STORAGE_MODES,
   type SpecStorageMode,
   TRACKS,
@@ -371,6 +373,54 @@ export function HarnessSettingsSection() {
               />
             </SettingsWithControl>
           </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="派发子线程自动绑定发起主对话为父线程（默认开启）"
+              description="从对话或线程页启动交付时，将 Plan / 并行波次 / 盲审等所有阶段子线程挂在该主对话之下，保留侧边栏树形层级归属"
+            >
+              <Switch
+                checked={draft.bindOriginParentThread}
+                onCheckedChange={(checked) =>
+                  patchDraft({ ...draft, bindOriginParentThread: checked })
+                }
+              />
+            </SettingsWithControl>
+          </SettingsRow>
+
+          {draft.bindOriginParentThread ? (
+            <SettingsRow>
+              <SettingsWithControl
+                label="父线程回流通知策略"
+                description="推荐使用精准里程碑模式：中间波次静默流转不打扰主线程强模型，仅在待审批、异常阻塞与最终交付完成时回推摘要"
+              >
+                <Select
+                  value={draft.parentMilestoneNotifications}
+                  onValueChange={(value) =>
+                    patchDraft({
+                      ...draft,
+                      parentMilestoneNotifications: value as ParentNotificationMode,
+                    })
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PARENT_NOTIFICATION_MODES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {mode === "milestones"
+                          ? "精准里程碑回推（推荐）"
+                          : mode === "off"
+                            ? "仅挂父子层级，不唤醒主线程"
+                            : "透传全部子线程原生通知 (raw_auto)"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </SettingsWithControl>
+            </SettingsRow>
+          ) : null}
         </SettingsRowList>
       </SettingsSection>
 

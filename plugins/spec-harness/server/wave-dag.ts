@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
+  type PlanPreflightInput,
   type WaveExecutionMode,
   type WaveRecord,
+  planPreflightInputSchema,
   waveExecutionModeSchema,
 } from "../lib/schemas.ts";
+export { planPreflightInputSchema, type PlanPreflightInput };
 
 export const MAX_WAVE_CONCURRENCY = 4;
 export const MAX_WAVES_PER_PLAN = 12;
@@ -68,30 +71,6 @@ export const plannedWaveInputSchema = z.object({
     .describe("Fast, worktree-safe shell commands to verify this wave locally."),
 });
 export type PlannedWaveInput = z.infer<typeof plannedWaveInputSchema>;
-
-export const planPreflightInputSchema = z
-  .object({
-    exemplars: z
-      .array(z.string().trim().min(1))
-      .default([])
-      .describe("2-4 repo exemplar paths/patterns that workers should follow."),
-    callers: z
-      .array(z.string().trim().min(1))
-      .default([])
-      .describe("Upstream callers, shared schemas/barrels, and writers of shared lifecycle state."),
-    risks: z
-      .array(z.string().trim().min(1))
-      .default([])
-      .describe("Merge hotspots, trust boundaries, persisted-data compatibility, and worktree tooling constraints."),
-    negativeCases: z
-      .array(z.string().trim().min(1))
-      .default([])
-      .describe("Concrete boundary, error, and security negative scenarios workers must verify."),
-  })
-  .describe(
-    "Optional grounded codebase discovery recorded during single-pass planning (recommended when preflight stage was merged into plan, e.g. on standard track).",
-  );
-export type PlanPreflightInput = z.infer<typeof planPreflightInputSchema>;
 
 export const structuredPlanSubmissionSchema = z.object({
   summary: z.string().trim().min(5).max(2000),

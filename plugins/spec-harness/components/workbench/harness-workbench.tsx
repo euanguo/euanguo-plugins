@@ -388,7 +388,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   };
 
   const run = detail?.run ?? null;
-  const stages = run ? TRACK_STAGES[run.track] : [];
+  const stages = run
+    ? run.track === "standard" && run.stage === "preflight"
+      ? (["preflight", ...TRACK_STAGES.standard] as const)
+      : TRACK_STAGES[run.track]
+    : [];
   const currentStageIndex = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1

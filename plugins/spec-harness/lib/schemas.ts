@@ -8,6 +8,10 @@ export const SPEC_STORAGE_MODES = ["external", "repo"] as const;
 export const specStorageModeSchema = z.enum(SPEC_STORAGE_MODES);
 export type SpecStorageMode = z.infer<typeof specStorageModeSchema>;
 
+export const PARENT_NOTIFICATION_MODES = ["milestones", "off", "raw_auto"] as const;
+export const parentNotificationModeSchema = z.enum(PARENT_NOTIFICATION_MODES);
+export type ParentNotificationMode = z.infer<typeof parentNotificationModeSchema>;
+
 export const SPEC_LOCATIONS = [
   "external_managed",
   "external_custom",
@@ -319,6 +323,8 @@ export const globalSettingsSchema = z.object({
   autoCommitOnArchive: z.boolean().default(true),
   autoApprovePlan: z.boolean().default(false),
   enableBuiltInStagePlaybooks: z.boolean().default(true),
+  bindOriginParentThread: z.boolean().default(true),
+  parentMilestoneNotifications: parentNotificationModeSchema.default("milestones"),
   specStorageMode: specStorageModeSchema.default("external"),
   externalSpecsBaseDir: z.string().nullable().default(null),
   cascades: stageModelCascadesSchema.default({
@@ -642,6 +648,35 @@ export const preflightReportSchema = z.object({
 });
 export type PreflightReport = z.infer<typeof preflightReportSchema>;
 
+export const planPreflightInputSchema = z
+  .object({
+    summary: z
+      .string()
+      .trim()
+      .optional()
+      .describe("Optional concise grounding summary covering blast radius and worktree verify commands."),
+    exemplars: z
+      .array(z.string().trim().min(1))
+      .default([])
+      .describe("2-4 repo exemplar paths/patterns that workers should follow."),
+    callers: z
+      .array(z.string().trim().min(1))
+      .default([])
+      .describe("Upstream callers, shared schemas/barrels, and writers of shared lifecycle state."),
+    risks: z
+      .array(z.string().trim().min(1))
+      .default([])
+      .describe("Merge hotspots, trust boundaries, persisted-data compatibility, and worktree tooling constraints."),
+    negativeCases: z
+      .array(z.string().trim().min(1))
+      .default([])
+      .describe("Concrete boundary, error, and security negative scenarios workers must verify."),
+  })
+  .describe(
+    "Optional grounded codebase discovery recorded during single-pass planning or Express Handoff (recommended when preflight stage was merged into plan, e.g. on standard track).",
+  );
+export type PlanPreflightInput = z.infer<typeof planPreflightInputSchema>;
+
 export const runRecordSchema = z.object({
   id: z.string(),
   projectKey: z.string(),
@@ -660,6 +695,8 @@ export const runRecordSchema = z.object({
   baseSha: z.string().nullable(),
   currentWaveIndex: z.number().int().nonnegative(),
   activeThreadId: z.string().nullable(),
+  originThreadId: z.string().nullable().default(null),
+  lastParentNoticeKey: z.string().nullable().default(null),
   activeModelStage: modelStageSchema.nullable(),
   activeCandidateId: z.string().nullable(),
   activeProviderId: z.string().nullable(),
@@ -874,6 +911,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   autoCommitOnArchive: true,
   autoApprovePlan: false,
   enableBuiltInStagePlaybooks: true,
+  bindOriginParentThread: true,
+  parentMilestoneNotifications: "milestones",
   specStorageMode: "external",
   externalSpecsBaseDir: null,
   cascades: DEFAULT_STAGE_MODEL_CASCADES,

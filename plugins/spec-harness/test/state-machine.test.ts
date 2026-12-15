@@ -38,6 +38,8 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     baseSha: "abc1234",
     currentWaveIndex: 0,
     activeThreadId: null,
+    originThreadId: null,
+    lastParentNoticeKey: null,
     activeModelStage: null,
     activeCandidateId: null,
     activeProviderId: null,

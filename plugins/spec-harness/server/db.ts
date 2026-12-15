@@ -291,6 +291,8 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
      SELECT thread_id, run_id, stage, created_at FROM sh_run_threads`,
   `ALTER TABLE sh_runs ADD COLUMN openspec_root TEXT`,
   `ALTER TABLE sh_runs ADD COLUMN spec_location TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN origin_thread_id TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN last_parent_notice_key TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -320,6 +322,8 @@ interface RawRunRow {
   base_sha: string | null;
   current_wave_index: number;
   active_thread_id: string | null;
+  origin_thread_id?: string | null;
+  last_parent_notice_key?: string | null;
   active_model_stage: ModelStage | null;
   active_candidate_id: string | null;
   active_provider_id: string | null;
@@ -367,6 +371,8 @@ function mapRunRow(row: RawRunRow): RunRecord {
     baseSha: row.base_sha,
     currentWaveIndex: row.current_wave_index,
     activeThreadId: row.active_thread_id,
+    originThreadId: row.origin_thread_id ?? null,
+    lastParentNoticeKey: row.last_parent_notice_key ?? null,
     activeModelStage: row.active_model_stage,
     activeCandidateId: row.active_candidate_id,
     activeProviderId: row.active_provider_id,
@@ -809,7 +815,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         `INSERT INTO sh_runs (
            id, project_key, project_name, bb_project_id, environment_id, environment_path,
            host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, current_wave_index,
-           active_thread_id, active_model_stage, active_candidate_id, active_provider_id,
+           active_thread_id, origin_thread_id, last_parent_notice_key, active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
            review_round, premise_strikes, last_premise_hash, tokens_used,
            attempted_candidates_json, compacted_threads_json,
@@ -819,7 +825,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -839,6 +845,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.baseSha,
         run.currentWaveIndex,
         run.activeThreadId,
+        run.originThreadId ?? null,
+        run.lastParentNoticeKey ?? null,
         run.activeModelStage,
         run.activeCandidateId,
         run.activeProviderId,
@@ -991,6 +999,36 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         )
         .all(projectKey, limit) as RawRunRow[];
       return rows.map(mapRunRow);
+    },
+
+    setRunLastParentNoticeKey(runId: string, noticeKey: string | null): void {
+      db.prepare("UPDATE sh_runs SET last_parent_notice_key = ? WHERE id = ?").run(
+        noticeKey,
+        runId,
+      );
+    },
+
+    clearRunOriginThread(runId: string): void {
+      db.prepare("UPDATE sh_runs SET origin_thread_id = NULL WHERE id = ?").run(runId);
+    },
+
+    findRunByOriginThread(threadId: string): RunRecord | null {
+      const active = db
+        .prepare(
+          `SELECT * FROM sh_runs
+           WHERE origin_thread_id = ? AND status != 'completed'
+           ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .get(threadId) as RawRunRow | undefined;
+      if (active) return mapRunRow(active);
+      const latest = db
+        .prepare(
+          `SELECT * FROM sh_runs
+           WHERE origin_thread_id = ?
+           ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .get(threadId) as RawRunRow | undefined;
+      return latest ? mapRunRow(latest) : null;
     },
 
     findRunByCurrentActiveThread(threadId: string): RunRecord | null {

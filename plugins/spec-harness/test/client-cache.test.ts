@@ -73,6 +73,8 @@ function makeRun(id: string, status: RunRecord["status"] = "waiting_agent"): Run
     baseSha: "abc1234",
     currentWaveIndex: 0,
     activeThreadId: "thr_sample0001",
+    originThreadId: null,
+    lastParentNoticeKey: null,
     activeModelStage: "worker",
     activeCandidateId: "mc_1",
     activeProviderId: "pi",

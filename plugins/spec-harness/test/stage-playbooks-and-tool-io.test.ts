@@ -37,7 +37,7 @@ import {
   formatGateSummaryForAgent,
   serializeToolText,
 } from "../server/tool-io.ts";
-import { plannedWaveInputSchema } from "../server/wave-dag.ts";
+import { planPreflightInputSchema, plannedWaveInputSchema } from "../server/wave-dag.ts";
 
 function makeSampleRun(overrides: Partial<RunRecord> = {}): RunRecord {
   const now = Date.now();
@@ -64,6 +64,8 @@ function makeSampleRun(overrides: Partial<RunRecord> = {}): RunRecord {
     premiseStrikes: 0,
     lastPremiseHash: null,
     activeThreadId: null,
+    originThreadId: null,
+    lastParentNoticeKey: null,
     activeModelStage: "plan",
     activeCandidateId: "mc_1",
     activeProviderId: "pi",
@@ -509,6 +511,10 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     }
     for (const [key, field] of Object.entries(clarificationOptionSchema.shape)) {
       assert.ok(field.description && field.description.length > 10, `clarificationOptionSchema.${key} missing description`);
+    }
+    assert.ok(planPreflightInputSchema.description && planPreflightInputSchema.description.length > 10);
+    for (const [key, field] of Object.entries(planPreflightInputSchema.shape)) {
+      assert.ok(field.description && field.description.length > 10, `planPreflightInputSchema.${key} missing description`);
     }
 
     // Structured recoverable errors classify DAG failures, Zod errors, and permission blocks cleanly

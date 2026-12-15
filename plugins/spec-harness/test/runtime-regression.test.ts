@@ -26,6 +26,18 @@ interface RecordedCalls {
   nextFastGatePassed: boolean;
   nextRollbackCheckpointOk: boolean;
   sideEffectHashByWorktree: Record<string, string>;
+  mockThreads: Record<
+    string,
+    {
+      status?: string;
+      projectId?: string;
+      originKind?: string | null;
+      deletedAt?: number | null;
+      archivedAt?: number | null;
+      parentThreadId?: string | null;
+      failSpawnAsParent?: boolean;
+    }
+  >;
 }
 
 function createMockEnv(options?: {
@@ -56,6 +68,7 @@ function createMockEnv(options?: {
     nextFastGatePassed: true,
     nextRollbackCheckpointOk: true,
     sideEffectHashByWorktree: {},
+    mockThreads: {},
   };
 
   let spawnCounter = 0;
@@ -286,13 +299,37 @@ function createMockEnv(options?: {
       },
       threads: {
         async get(args: { threadId: string }) {
-          return { id: args.threadId, status: calls.mockThreadStatus };
+          const custom = calls.mockThreads[args.threadId];
+          if (custom) {
+            return {
+              id: args.threadId,
+              status: custom.status ?? calls.mockThreadStatus,
+              projectId: custom.projectId ?? "proj_sample0001",
+              originKind: custom.originKind ?? null,
+              deletedAt: custom.deletedAt ?? null,
+              archivedAt: custom.archivedAt ?? null,
+              parentThreadId: custom.parentThreadId ?? null,
+            };
+          }
+          return {
+            id: args.threadId,
+            status: calls.mockThreadStatus,
+            projectId: "proj_sample0001",
+            originKind: null,
+            deletedAt: null,
+            archivedAt: null,
+            parentThreadId: null,
+          };
         },
         async send(args: Record<string, unknown>) {
           calls.sends.push(args);
           return { id: args.threadId };
         },
         async spawn(args: Record<string, unknown>) {
+          const parentId = typeof args.parentThreadId === "string" ? args.parentThreadId : null;
+          if (parentId && calls.mockThreads[parentId]?.failSpawnAsParent) {
+            throw new Error(`Parent thread ${parentId} not found or deleted`);
+          }
           spawnCounter += 1;
           calls.spawns.push(args);
           // Simulate bb.agents.configure firing synchronously INSIDE threads.spawn!
@@ -373,6 +410,8 @@ function seedActiveRun(
     baseSha: "abc1234",
     currentWaveIndex: 0,
     activeThreadId: "thr_sample0001",
+    originThreadId: null,
+    lastParentNoticeKey: null,
     activeModelStage: "worker",
     activeCandidateId: "m1",
     activeProviderId: "pi",
@@ -1706,9 +1745,134 @@ describe("runtime regression suite", () => {
       assert.deepEqual(submitted.run.preflight?.callers, ["src/router.ts"]);
       assert.deepEqual(submitted.run.preflight?.risks, ["index.ts hotspot"]);
       assert.deepEqual(submitted.run.preflight?.negativeCases, ["rejects empty id"]);
+      // P2-2: inline preflight grounding must also backfill newly built wave exemplars & negativeCases
+      assert.deepEqual(submitted.waves[0]?.exemplars, ["src/existing.ts"]);
+      assert.deepEqual(submitted.waves[0]?.negativeCases, ["rejects empty id"]);
     } finally {
       spEnv.runtime.dispose();
       spEnv.db.close();
+    }
+  });
+
+  it("binds origin parent thread with parentNotifications='off', sends deduplicated curated milestone notices, and falls back safely if parent dies", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        bindOriginParentThread: true,
+        parentMilestoneNotifications: "milestones",
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          plan: [{ id: "p_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "r_codex", providerId: "codex", model: "gpt-5.4", enabled: true }],
+        },
+      });
+      env.calls.mockThreads.thr_origin_main = {
+        status: "idle",
+        projectId: "proj_sample0001",
+      };
+
+      // 1. Seed a standard run bound to thr_origin_main -> stage thread spawns under parent with parentNotifications='off'
+      const run = seedActiveRun(env.store, {
+        id: "run_parent_bind",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_origin_main",
+        lastParentNoticeKey: null,
+        autoApprovePlan: false,
+      });
+
+      const afterDispatch = await env.runtime.advanceRun(run.id, true);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.spawns.length, 1);
+      assert.equal(env.calls.spawns[0]?.parentThreadId, "thr_origin_main");
+      assert.equal(env.calls.spawns[0]?.parentNotifications, "off");
+      // Intermediate waiting_agent dispatch sends ZERO noise messages to parent
+      assert.equal(env.calls.sends.length, 0);
+
+      // Thread snapshot for origin parent thread automatically resolves the bound Run
+      const snap = await env.runtime.getThreadSnapshot({
+        threadId: "thr_origin_main",
+        projectId: "proj_sample0001",
+      });
+      assert.equal(snap.activeRun?.run.id, run.id);
+
+      // 2. Submitting draft plan enters waiting_approval -> sends exactly ONE curated notice to thr_origin_main
+      const planThreadId = afterDispatch.run.activeThreadId;
+      assert.ok(planThreadId);
+      await env.runtime.submitPlan({
+        runId: run.id,
+        callerThreadId: planThreadId,
+        plan: {
+          summary: "Clean single wave plan",
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Implement feature",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["Do work"],
+              allowedScope: ["src/a.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: ["npm test"],
+            },
+          ],
+        },
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, 1);
+      assert.equal(env.calls.sends[0]?.threadId, "thr_origin_main");
+      const firstSentInput = env.calls.sends[0]?.input as Array<{ text?: string }> | undefined;
+      assert.match(String(firstSentInput?.[0]?.text ?? ""), /Wave DAG Plan Ready for Approval/);
+
+      // Re-publishing same waiting_approval state must NOT duplicate parent notification
+      await env.runtime.advanceRun(run.id, false);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, 1);
+
+      // 3. When origin parent thread is deleted mid-run, spawnStageThread falls back to top-level spawn cleanly
+      env.calls.mockThreads.thr_origin_main = {
+        status: "idle",
+        projectId: "proj_sample0001",
+        deletedAt: Date.now(),
+        failSpawnAsParent: true,
+      };
+      const approved = await env.runtime.approvePlan({ runId: run.id });
+      await env.runtime.flushParentNotifications();
+      assert.equal(approved.run.stage, "waves");
+      assert.equal(approved.run.status, "waiting_agent");
+      assert.equal(approved.run.originThreadId, null);
+      const lastSpawn = env.calls.spawns[env.calls.spawns.length - 1];
+      assert.equal(lastSpawn?.parentThreadId, undefined);
+      assert.ok(approved.events.some((e) => e.kind === "parent.binding_fallback"));
+
+      // 4. raw_auto mode passes parentNotifications='auto' to threads.spawn and suppresses duplicate Host notices
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        parentMilestoneNotifications: "raw_auto",
+      });
+      env.calls.mockThreads.thr_raw_parent = { status: "idle", projectId: "proj_sample0001" };
+      const rawRun = seedActiveRun(env.store, {
+        id: "run_raw_auto",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_raw_parent",
+        lastParentNoticeKey: null,
+      });
+      await env.runtime.advanceRun(rawRun.id, true);
+      const rawSpawn = env.calls.spawns[env.calls.spawns.length - 1];
+      assert.equal(rawSpawn?.parentThreadId, "thr_raw_parent");
+      assert.equal(rawSpawn?.parentNotifications, "auto");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
     }
   });
 });

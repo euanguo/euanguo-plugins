@@ -89,12 +89,14 @@ import {
 } from "./review-panel.ts";
 import {
   type TransitionEvent,
+  computePremiseHash,
   evaluateTransition,
   getInitialStage,
   isHostStage,
   stageToModelStage,
   trackHasStage,
 } from "./state-machine.ts";
+import { deriveRunNextHint } from "./tool-io.ts";
 import {
   type PlannedWaveInput,
   type StructuredPlanSubmission,
@@ -174,6 +176,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     string,
     { readonly runId: string; readonly stage: string; readonly waveId: string | null }
   >();
+  // In-flight deduplication and tracking for curated milestone notifications sent to origin parent threads.
+  const inFlightParentNotices = new Set<string>();
+  const pendingParentNotifications = new Set<Promise<void>>();
 
   function verifyPendingSpawnNonce(
     nonce: string,
@@ -290,6 +295,234 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
   }
 
+  function buildMilestoneParentNotice(run: RunRecord): {
+    readonly noticeKey: string;
+    readonly kind: "completed" | "waiting_approval" | "blocked";
+    readonly message: string;
+  } | null {
+    const waves = store.listWaves(run.id);
+    const findings = store.listFindings(run.id);
+    const openBlockingCount = listBlockingFindings(findings).length;
+    const pendingClarifications = store
+      .listClarifications(run.id)
+      .filter((c) => c.status === "pending");
+    const pendingAmendments = store
+      .listAmendments(run.id)
+      .filter((a) => a.status === "pending");
+
+    if (run.status === "completed") {
+      const noticeKey = `completed:${run.commitSha ?? run.completedAt ?? "done"}`;
+      const lines = [
+        `[Spec Harness Notification — Delivery Completed]`,
+        `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\``,
+        `- Passed Waves: ${waves.filter((w) => w.status === "passed").length}/${waves.length} | Review Rounds: ${run.reviewRound} | Open P0/P1: ${openBlockingCount}`,
+        run.commitSha
+          ? `- Local Commit: \`${run.commitSha.slice(0, 12)}\` (archived cleanly; never pushed remotely)`
+          : "- Archive completed (local commit skipped or clean tree).",
+        "",
+        "Summarize this completed delivery concisely for the user (and ask if they want to inspect diffs or push). No further automated action is running.",
+      ];
+      return { noticeKey, kind: "completed", message: lines.join("\n") };
+    }
+
+    if (run.status === "waiting_approval") {
+      if (pendingClarifications.length > 0) {
+        const ids = pendingClarifications
+          .map((c) => c.id)
+          .sort()
+          .join(",");
+        const primary = pendingClarifications[0];
+        const opts = primary
+          ? primary.options
+              .map(
+                (o) =>
+                  `  - ${o.label}${o.recommended ? " (Recommended)" : ""}${o.description ? `: ${o.description}` : ""}`,
+              )
+              .join("\n")
+          : "";
+        const lines = [
+          `[Spec Harness Notification — Clarification Needed (${pendingClarifications.length})]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+          primary ? `- Clarification \`${primary.id}\`: ${primary.question}` : "",
+          primary?.context ? `- Context: ${primary.context}` : "",
+          opts ? `- Options:\n${opts}` : "",
+          "",
+          `Present this decision clearly to the user. Once they choose, submit via \`bb spec-harness clarify answer ${run.id} ${primary?.id ?? "<clarificationId>"} --answer "<choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", ... })\`. Do NOT implement repository code manually in this parent thread.`,
+        ].filter(Boolean);
+        return { noticeKey: `approval:clarify:${ids}`, kind: "waiting_approval", message: lines.join("\n") };
+      }
+
+      if (pendingAmendments.length > 0) {
+        const ids = pendingAmendments
+          .map((a) => a.id)
+          .sort()
+          .join(",");
+        const primary = pendingAmendments[0];
+        const lines = [
+          `[Spec Harness Notification — Spec Amendment Approval Needed (${pendingAmendments.length})]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+          primary ? `- Amendment \`${primary.id}\` on \`${primary.targetFile}\`: ${primary.reason}` : "",
+          primary?.proposedChange ? `- Proposed Change: ${primary.proposedChange}` : "",
+          "",
+          `Summarize the proposed spec amendment for the user and await their approve/reject decision, then call \`amendment.approve\` or \`amendment.reject\`. Do NOT edit repository code manually in this parent thread.`,
+        ].filter(Boolean);
+        return { noticeKey: `approval:amendment:${ids}`, kind: "waiting_approval", message: lines.join("\n") };
+      }
+
+      if (run.stage === "plan" && run.planStatus === "draft") {
+        const dagSig = waves
+          .map((w) => `${w.waveKey}:${w.executionMode}:${w.dependsOn.join("+")}`)
+          .join("|");
+        const waveLines = waves
+          .map(
+            (w) =>
+              `  - \`${w.waveKey || `w${w.seq}`}\` [${w.executionMode}${w.dependsOn.length ? ` after ${w.dependsOn.join(",")}` : ""}]: ${w.title}${w.allowedScope.length ? ` (scope: ${w.allowedScope.join(", ")})` : ""}`,
+          )
+          .join("\n");
+        const lines = [
+          `[Spec Harness Notification — Wave DAG Plan Ready for Approval]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\` | Waves: ${waves.length}`,
+          run.planSummary ? `- Summary: ${run.planSummary}` : "",
+          waveLines ? `- Planned DAG:\n${waveLines}` : "",
+          "",
+          `Present this Wave DAG plan to the user for approval. Once approved (or revised), call \`plan.approve\` (or \`plan.reject\`) via \`bb spec-harness\` or \`spec_harness_call\`. Do NOT implement repository code manually in this parent thread.`,
+        ].filter(Boolean);
+        return { noticeKey: `approval:plan:${dagSig}`, kind: "waiting_approval", message: lines.join("\n") };
+      }
+
+      const fallbackHash = computePremiseHash(run.stage, run.blockedReason ?? "waiting_approval");
+      return {
+        noticeKey: `approval:${run.stage}:${fallbackHash}`,
+        kind: "waiting_approval",
+        message: [
+          `[Spec Harness Notification — Approval Required]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+          run.blockedReason ? `- Reason: ${run.blockedReason}` : "",
+          "",
+          "Inspect via `bb spec-harness status` / `spec_harness_call({ action: \"status\" })` and ask the user how to proceed. Do NOT implement repository code manually in this parent thread.",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      };
+    }
+
+    if (run.status === "blocked" || run.status === "failed") {
+      const failedWaves = waves.filter((w) => w.status === "failed");
+      const failedKeys = failedWaves.map((w) => w.waveKey || `w${w.seq}`).join(",");
+      const reasonHash = computePremiseHash(
+        run.stage,
+        `${run.blockedReason ?? run.status}:${failedKeys}`,
+      );
+      const nextHint = deriveRunNextHint({
+        run,
+        waves,
+        openBlockingCount,
+        pendingAmendmentsCount: pendingAmendments.length,
+        pendingClarificationsCount: pendingClarifications.length,
+      });
+      const lines = [
+        `[Spec Harness Notification — Attention Required (${run.status})]`,
+        `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+        run.blockedReason ? `- Reason: ${run.blockedReason}` : "",
+        failedKeys ? `- Failed Wave(s): ${failedKeys}` : "",
+        run.activeThreadId ? `- Active Stage Thread: @thread:${run.activeThreadId}` : "",
+        `- Suggested Next Action: ${nextHint}`,
+        "",
+        "Summarize this blocker clearly for the user and propose the concrete recovery action (`wave.retry`, `run.switch_model`, `run.rollback`, or `run.resume`). Do NOT bypass Spec Harness gates manually.",
+      ].filter(Boolean);
+      return {
+        noticeKey: `${run.status}:${run.stage}:${reasonHash}`,
+        kind: "blocked",
+        message: lines.join("\n"),
+      };
+    }
+
+    return null;
+  }
+
+  function maybeNotifyOriginParent(runId: string, reason: string): void {
+    if (
+      reason === "run.deleted" ||
+      reason === "parent.notified" ||
+      reason === "parent.notify_failed" ||
+      reason === "parent.notify_skipped"
+    ) {
+      return;
+    }
+    const run = store.getRun(runId);
+    if (!run?.originThreadId) return;
+    const settings = store.getSettings();
+    if (!settings.bindOriginParentThread || settings.parentMilestoneNotifications !== "milestones") {
+      return;
+    }
+    const built = buildMilestoneParentNotice(run);
+    if (!built) return;
+    if (run.lastParentNoticeKey === built.noticeKey) return;
+
+    const flightKey = `${run.id}::${built.noticeKey}`;
+    if (inFlightParentNotices.has(flightKey)) return;
+    inFlightParentNotices.add(flightKey);
+    store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+
+    const originThreadId = run.originThreadId;
+    const task = (async () => {
+      try {
+        let parentMode: "auto" | "queue-if-active" = "auto";
+        try {
+          const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
+          if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
+            store.appendEvent({
+              runId: run.id,
+              kind: "parent.notify_skipped",
+              stage: run.stage,
+              message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is deleted or archived.`,
+              payload: { originThreadId, noticeKey: built.noticeKey },
+            });
+            return;
+          }
+          parentMode = parentThread.status === "active" ? "queue-if-active" : "auto";
+        } catch {
+          store.appendEvent({
+            runId: run.id,
+            kind: "parent.notify_skipped",
+            stage: run.stage,
+            message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is unreachable.`,
+            payload: { originThreadId, noticeKey: built.noticeKey },
+          });
+          return;
+        }
+
+        await bb.sdk.threads.send({
+          threadId: originThreadId,
+          mode: parentMode,
+          input: [{ type: "text", text: built.message, mentions: [] }],
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "parent.notified",
+          stage: run.stage,
+          message: `Notified origin parent thread ${originThreadId} (${built.kind}).`,
+          payload: { originThreadId, kind: built.kind, noticeKey: built.noticeKey },
+        });
+      } catch (err) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "parent.notify_failed",
+          stage: run.stage,
+          message: `Failed to notify origin parent thread ${originThreadId}: ${err instanceof Error ? err.message : String(err)}`,
+          payload: { originThreadId, kind: built.kind, noticeKey: built.noticeKey },
+        });
+      } finally {
+        inFlightParentNotices.delete(flightKey);
+      }
+    })();
+
+    pendingParentNotifications.add(task);
+    void task.finally(() => {
+      pendingParentNotifications.delete(task);
+    });
+  }
+
   function publishRunUpdate(runId: string, reason: string): void {
     try {
       bb.realtime.publish(SPEC_HARNESS_RUN_CHANNEL, {
@@ -300,6 +533,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     } catch {
       // Ignore realtime errors during teardown
     }
+    maybeNotifyOriginParent(runId, reason);
   }
 
   function publishSettingsUpdate(): void {
@@ -784,7 +1018,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly projectId?: string | null;
   }): Promise<ThreadHarnessSnapshot> {
     const isManaged = store.isManagedThread(input.threadId);
-    let run = store.findRunByActiveThread(input.threadId);
+    let run =
+      store.findRunByActiveThread(input.threadId) ??
+      store.findRunByOriginThread(input.threadId);
     let project = run ? store.getProject(run.projectKey) : null;
     let openspecChanges: OpenSpecChangeInfo[] = [];
 
@@ -852,6 +1088,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     };
   }
 
+  async function resolveValidatedOriginThreadId(
+    candidateThreadId: string | null | undefined,
+    bbProjectId: string,
+  ): Promise<string | null> {
+    const tid = candidateThreadId?.trim();
+    if (!tid) return null;
+    // Zero-Trust: never bind a Spec Harness managed stage thread as origin parent.
+    if (
+      store.isManagedThread(tid) ||
+      store.findRunByCurrentActiveThread(tid) !== null ||
+      store.findRunningWaveByThread(tid) !== null
+    ) {
+      return null;
+    }
+    try {
+      const thread = await bb.sdk.threads.get({ threadId: tid });
+      if (thread.originKind === "fork") return null;
+      if (thread.deletedAt != null || thread.archivedAt != null) return null;
+      if (thread.projectId && thread.projectId !== bbProjectId) return null;
+      if (thread.parentThreadId && store.isManagedThread(thread.parentThreadId)) return null;
+      return tid;
+    } catch {
+      return null;
+    }
+  }
+
   async function spawnStageThread(params: {
     readonly run: RunRecord;
     readonly candidate: ModelCandidate;
@@ -862,6 +1124,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly waveId?: string | null;
   }): Promise<string> {
     const { run, candidate, permissionMode, prompt, title, worktreePath, waveId } = params;
+    const settings = store.getSettings();
+    const latestRun = store.getRun(run.id) ?? run;
+    const bindParentId =
+      settings.bindOriginParentThread && latestRun.originThreadId
+        ? latestRun.originThreadId
+        : undefined;
+    const parentNotifications = bindParentId
+      ? settings.parentMilestoneNotifications === "raw_auto"
+        ? ("auto" as const)
+        : ("off" as const)
+      : undefined;
+
     const environment = worktreePath
       ? ({
           type: "host",
@@ -878,28 +1152,64 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       stage: run.stage,
       waveId: waveId ?? null,
     });
+    const buildSpawnPayload = (withParent: boolean) => ({
+      projectId: run.bbProjectId,
+      environment,
+      title,
+      ...(withParent && bindParentId
+        ? {
+            parentThreadId: bindParentId,
+            ...(parentNotifications ? { parentNotifications } : {}),
+          }
+        : {}),
+      providerId: candidate.providerId,
+      model: candidate.model,
+      ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
+      ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      executionInputSources: buildExecutionSources(candidate, permissionMode),
+      pluginMetadata: {
+        managed: true,
+        runId: run.id,
+        stage: run.stage,
+        spawnNonce: nonce,
+        ...(waveId ? { waveId } : {}),
+      },
+      prompt,
+    });
+
     let threadId: string;
     try {
-      const spawned = await bb.sdk.threads.spawn({
-        projectId: run.bbProjectId,
-        environment,
-        title,
-        providerId: candidate.providerId,
-        model: candidate.model,
-        ...(candidate.reasoningLevel ? { reasoningLevel: candidate.reasoningLevel } : {}),
-        ...(candidate.serviceTier ? { serviceTier: candidate.serviceTier } : {}),
-        ...(permissionMode ? { permissionMode } : {}),
-        executionInputSources: buildExecutionSources(candidate, permissionMode),
-        pluginMetadata: {
-          managed: true,
+      try {
+        const spawned = await bb.sdk.threads.spawn(buildSpawnPayload(true));
+        threadId = spawned.id;
+      } catch (spawnErr) {
+        if (!bindParentId) throw spawnErr;
+        // Only fall back to top-level spawn if the bound parent thread itself became invalid/deleted/archived;
+        // never swallow genuine provider/model errors (401/429/timeout).
+        let parentDead = false;
+        try {
+          const parentInfo = await bb.sdk.threads.get({ threadId: bindParentId });
+          parentDead =
+            parentInfo.deletedAt != null ||
+            parentInfo.archivedAt != null ||
+            (Boolean(parentInfo.projectId) && parentInfo.projectId !== run.bbProjectId);
+        } catch {
+          parentDead = true;
+        }
+        if (!parentDead) throw spawnErr;
+
+        store.clearRunOriginThread(run.id);
+        store.appendEvent({
           runId: run.id,
+          kind: "parent.binding_fallback",
           stage: run.stage,
-          spawnNonce: nonce,
-          ...(waveId ? { waveId } : {}),
-        },
-        prompt,
-      });
-      threadId = spawned.id;
+          message: `Origin parent thread ${bindParentId} is no longer valid; detached parent binding and spawning top-level stage thread.`,
+          payload: { originThreadId: bindParentId },
+        });
+        const spawned = await bb.sdk.threads.spawn(buildSpawnPayload(false));
+        threadId = spawned.id;
+      }
     } finally {
       pendingSpawnNonces.delete(nonce);
     }
@@ -2206,6 +2516,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly autoDispatch?: boolean;
     readonly autoApprovePlan?: boolean;
     readonly skipPlan?: boolean;
+    readonly originThreadId?: string | null;
+    readonly bindParentThread?: boolean;
     readonly preflight?: {
       readonly summary?: string;
       readonly exemplars?: readonly string[];
@@ -2268,41 +2580,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const hasPlanStage = trackHasStage(track, "plan");
     const requestedSkipPlan = Boolean(input.skipPlan);
 
-    if (requestedSkipPlan && track === "strict") {
+    if (requestedSkipPlan && track !== "standard") {
       throw new Error(
-        'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.',
+        track === "strict"
+          ? 'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.'
+          : 'skipPlan is only supported on "standard" track ("lite" already skips planning and starts directly at "waves"). Omit skipPlan on "lite".',
       );
     }
-
-    let validatedCustomWaves: PlannedWaveInput[] | null = null;
-    if (input.waves && input.waves.length > 0) {
-      const candidateWaves: PlannedWaveInput[] = input.waves.map((def, idx) => ({
-        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
-        title: def.title,
-        dependsOn: [...(def.dependsOn ?? [])],
-        executionMode: def.executionMode ?? "serial",
-        maxConcurrency: def.maxConcurrency ?? 1,
-        taskItems: [...(def.taskItems ?? [])],
-        allowedScope: [...(def.allowedScope ?? [])],
-        exemplars: [...(def.exemplars ?? [])],
-        negativeCases: [...(def.negativeCases ?? [])],
-        verifyCommands: [...(def.verifyCommands ?? [])],
-      }));
-      const dagValidation = validateWaveDag(candidateWaves);
-      if (!dagValidation.ok) {
-        throw new Error(`Invalid Wave DAG in startRun: ${dagValidation.errors.join(" | ")}`);
-      }
-      validatedCustomWaves = dagValidation.orderedWaves;
-    }
-
-    if (requestedSkipPlan && hasPlanStage && !validatedCustomWaves) {
-      throw new Error(
-        `skipPlan on "${track}" track requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before dispatching workers.`,
-      );
-    }
-
-    const expressSkipPlan = requestedSkipPlan && hasPlanStage && Boolean(validatedCustomWaves);
-    const initialStage = expressSkipPlan ? "waves" : getInitialStage(track);
 
     const initialPreflight: PreflightReport | null = (() => {
       const p = input.preflight;
@@ -2331,6 +2615,47 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       };
     })();
 
+    let validatedCustomWaves: PlannedWaveInput[] | null = null;
+    if (input.waves && input.waves.length > 0) {
+      const candidateWaves: PlannedWaveInput[] = input.waves.map((def, idx) => ({
+        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
+        title: def.title,
+        dependsOn: [...(def.dependsOn ?? [])],
+        executionMode: def.executionMode ?? "serial",
+        maxConcurrency: def.maxConcurrency ?? 1,
+        taskItems: [...(def.taskItems ?? [])],
+        allowedScope: [...(def.allowedScope ?? [])],
+        exemplars:
+          def.exemplars && def.exemplars.length > 0
+            ? [...def.exemplars]
+            : [...(initialPreflight?.exemplars ?? [])],
+        negativeCases:
+          def.negativeCases && def.negativeCases.length > 0
+            ? [...def.negativeCases]
+            : [...(initialPreflight?.negativeCases ?? [])],
+        verifyCommands: [...(def.verifyCommands ?? [])],
+      }));
+      const dagValidation = validateWaveDag(candidateWaves);
+      if (!dagValidation.ok) {
+        throw new Error(`Invalid Wave DAG in startRun: ${dagValidation.errors.join(" | ")}`);
+      }
+      validatedCustomWaves = dagValidation.orderedWaves;
+    }
+
+    if (requestedSkipPlan && hasPlanStage && !validatedCustomWaves) {
+      throw new Error(
+        `skipPlan on "${track}" track requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before dispatching workers.`,
+      );
+    }
+
+    const expressSkipPlan = requestedSkipPlan && hasPlanStage && Boolean(validatedCustomWaves);
+    const initialStage = expressSkipPlan ? "waves" : getInitialStage(track);
+    const shouldBindParent = input.bindParentThread ?? settings.bindOriginParentThread;
+    const validatedOriginThreadId =
+      shouldBindParent && input.originThreadId
+        ? await resolveValidatedOriginThreadId(input.originThreadId, input.bbProjectId)
+        : null;
+
     const run: RunRecord = {
       id: runId,
       projectKey: resolved.project.projectKey,
@@ -2349,6 +2674,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       baseSha,
       currentWaveIndex: 0,
       activeThreadId: null,
+      originThreadId: validatedOriginThreadId,
+      lastParentNoticeKey: null,
       activeModelStage: null,
       activeCandidateId: null,
       activeProviderId: null,
@@ -2409,8 +2736,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         maxConcurrency: def.maxConcurrency ?? 1,
         taskItems: [...(def.taskItems ?? [])],
         allowedScope: [...(def.allowedScope ?? [])],
-        exemplars: [...(def.exemplars ?? [])],
-        negativeCases: [...(def.negativeCases ?? [])],
+        exemplars:
+          def.exemplars && def.exemplars.length > 0
+            ? [...def.exemplars]
+            : [...(initialPreflight?.exemplars ?? [])],
+        negativeCases:
+          def.negativeCases && def.negativeCases.length > 0
+            ? [...def.negativeCases]
+            : [...(initialPreflight?.negativeCases ?? [])],
         verifyCommands: [...(def.verifyCommands ?? [])],
         status: "pending",
         threadId: null,
@@ -2541,9 +2874,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       const now = Date.now();
-      const nextWaves = buildWavesFromPlan(run, validation.orderedWaves, now);
-      store.replaceRunWaves(run.id, nextWaves);
-
       const mergedPreflight: PreflightReport | null = (() => {
         const inlinePf = input.plan.preflight;
         if (!inlinePf) return run.preflight;
@@ -2558,8 +2888,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           inlinePf.negativeCases.length > 0
             ? inlinePf.negativeCases
             : (run.preflight?.negativeCases ?? []);
+        const summary = inlinePf.summary?.trim() || run.preflight?.summary || input.plan.summary.trim();
         if (
           !run.preflight &&
+          !inlinePf.summary?.trim() &&
           exemplars.length === 0 &&
           callers.length === 0 &&
           risks.length === 0 &&
@@ -2568,7 +2900,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           return null;
         }
         return {
-          summary: run.preflight?.summary || input.plan.summary.trim(),
+          summary,
           exemplars,
           callers,
           risks,
@@ -2585,6 +2917,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         preflight: mergedPreflight,
         updatedAt: now,
       };
+      const nextWaves = buildWavesFromPlan(updated, validation.orderedWaves, now);
+      store.replaceRunWaves(run.id, nextWaves);
       store.updateRun(updated);
       store.appendEvent({
         runId: run.id,
@@ -6487,11 +6821,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       };
     },
 
+    async flushParentNotifications(): Promise<void> {
+      while (pendingParentNotifications.size > 0) {
+        await Promise.allSettled(Array.from(pendingParentNotifications));
+      }
+    },
+
     dispose(): void {
       clearInterval(livenessTimer);
       unsubGateSignal();
       pendingSpawnNonces.clear();
       recentFailureHandledAt.clear();
+      inFlightParentNotices.clear();
+      pendingParentNotifications.clear();
     },
   };
 }

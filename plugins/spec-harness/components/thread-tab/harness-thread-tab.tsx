@@ -92,7 +92,11 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
     }
   };
 
-  const stages = run ? TRACK_STAGES[run.track] : [];
+  const stages = run
+    ? run.track === "standard" && run.stage === "preflight"
+      ? (["preflight", ...TRACK_STAGES.standard] as const)
+      : TRACK_STAGES[run.track]
+    : [];
   const stageIdx = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1 ? Math.round((stageIdx / (stages.length - 1)) * 100) : 0;
@@ -550,6 +554,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
           defaultBbProjectId={data?.project?.bbProjectId ?? null}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
+          defaultOriginThreadId={threadId ?? null}
           onSettingsChanged={() => {
             refresh();
             refreshDash();

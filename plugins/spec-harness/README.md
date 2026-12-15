@@ -36,7 +36,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 bb spec-harness --help
 bb spec-harness status [runId] [--project <projectId>] [--json]
 bb spec-harness spec list|create|read|update|validate|archive ... [--json]
-bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan]
+bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--no-bind-parent]
 bb spec-harness plan approve|reject [runId] [--note <text> | --feedback <text>]
 bb spec-harness clarify answer|dismiss [runId] [--id <clarificationId>] --answer <text>
 bb spec-harness decision add [runId] --topic <topic> --decision <text>
@@ -48,7 +48,7 @@ bb spec-harness wave cleanup [runId] --wave <waveId> [--force]
 bb spec-harness switch|advance|pause|resume|gates|probe|rollback [runId] ...
 bb spec-harness run preview|delete <runId>
 bb spec-harness cascade list|seed|upsert|move|toggle|remove|copy|reset-override|reset-cooldown ...
-bb spec-harness settings get|set [--spec-storage-mode external|repo] [--external-specs-dir <dir>]
+bb spec-harness settings get|set [--spec-storage-mode external|repo] [--external-specs-dir <dir>] [--bind-parent-thread true|false] [--parent-notifications milestones|off|raw_auto]
 bb spec-harness project info|update|detect-gates [--project <projectId>]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]

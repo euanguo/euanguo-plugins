@@ -10,6 +10,7 @@ import {
   holdoutSlotSchema,
   modelCandidateSchema,
   modelStageSchema,
+  parentNotificationModeSchema,
   specStorageModeSchema,
   trackSchema,
 } from "../lib/schemas.ts";
@@ -376,6 +377,7 @@ export function summarizeRunDetail(
     planSummary: detail.run.planSummary,
     reviewRound: detail.run.reviewRound,
     activeThreadId: detail.run.activeThreadId,
+    originThreadId: detail.run.originThreadId ?? null,
     activeModel: detail.run.activeModel
       ? `${detail.run.activeProviderId}/${detail.run.activeModel}`
       : null,
@@ -715,6 +717,8 @@ export async function runStatusInspection(
     isExternalSpec,
     autoApprovePlan: settings.autoApprovePlan,
     enableBuiltInStagePlaybooks: settings.enableBuiltInStagePlaybooks,
+    bindOriginParentThread: settings.bindOriginParentThread,
+    parentMilestoneNotifications: settings.parentMilestoneNotifications,
     enableParallelWorktrees: settings.failover.enableParallelWorktrees,
     maxWaveConcurrency: settings.failover.maxWaveConcurrency,
     configuredStageCounts,
@@ -850,6 +854,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           autoApprovePlan: dash.settings.autoApprovePlan,
           autoDispatch: dash.settings.autoDispatch,
           enableBuiltInStagePlaybooks: dash.settings.enableBuiltInStagePlaybooks,
+          bindOriginParentThread: dash.settings.bindOriginParentThread,
+          parentMilestoneNotifications: dash.settings.parentMilestoneNotifications,
           configuredStageCounts: Object.fromEntries(
             MODEL_STAGES.map((st) => [
               st,
@@ -886,6 +892,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         builtInStagePlaybooks: {
           enabled: settings.enableBuiltInStagePlaybooks,
           stages: Object.keys(BUILT_IN_STAGE_PLAYBOOKS),
+        },
+        originParentBinding: {
+          enabled: settings.bindOriginParentThread,
+          notifications: settings.parentMilestoneNotifications,
         },
         providers: catalog.providers.map((p) => ({
           providerId: p.providerId,
@@ -1386,13 +1396,11 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       track: trackSchema.optional(),
       autoApprovePlan: z.boolean().optional(),
       skipPlan: z.boolean().optional(),
+      originThreadId: z.string().min(1).optional(),
+      bindParentThread: z.boolean().optional(),
       autoDispatch: z.boolean().optional(),
       title: z.string().min(1).optional(),
-      preflight: planPreflightInputSchema
-        .extend({
-          summary: z.string().trim().optional(),
-        })
-        .optional(),
+      preflight: planPreflightInputSchema.optional(),
       waves: z.array(plannedWaveInputSchema).optional(),
       bbProjectId: z.string().min(1).optional(),
       environmentId: z.string().min(1).optional(),
@@ -1403,6 +1411,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoApprovePlan: "boolean? — Skip DAG approval pause after plan finishes when true.",
       skipPlan:
         "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` (standard track only; requires >=1 wave in `waves[]`; forbidden on strict).",
+      originThreadId:
+        "string? — Explicit origin parent thread ID (defaults automatically to caller chat thread when bindOriginParentThread is enabled).",
+      bindParentThread:
+        "boolean? — Override global bindOriginParentThread for this run (pass false to spawn top-level threads).",
       preflight:
         "object? — Optional pre-run grounding { summary?, exemplars?, callers?, risks?, negativeCases? } passed from parent chat to workers.",
       title: "string? — Display title.",
@@ -1418,6 +1430,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       const envId =
         input.environmentId?.trim() ||
         (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      const effectiveOriginThreadId = input.originThreadId?.trim() || ctx.threadId?.trim() || null;
       const detail = await ctx.runtime.startRun({
         bbProjectId,
         environmentId: envId,
@@ -1428,6 +1441,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           ? { autoApprovePlan: input.autoApprovePlan }
           : {}),
         ...(input.skipPlan !== undefined ? { skipPlan: input.skipPlan } : {}),
+        ...(effectiveOriginThreadId ? { originThreadId: effectiveOriginThreadId } : {}),
+        ...(input.bindParentThread !== undefined
+          ? { bindParentThread: input.bindParentThread }
+          : {}),
         ...(input.preflight ? { preflight: input.preflight } : {}),
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
         ...(input.waves ? { waves: input.waves } : {}),
@@ -2364,6 +2381,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoCommitOnArchive: z.boolean().optional(),
       autoApprovePlan: z.boolean().optional(),
       enableBuiltInStagePlaybooks: z.boolean().optional(),
+      bindOriginParentThread: z.boolean().optional(),
+      parentMilestoneNotifications: parentNotificationModeSchema.optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
       budget: budgetPatchSchema.optional(),
@@ -2378,6 +2397,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoApprovePlan: "boolean?",
       enableBuiltInStagePlaybooks:
         "boolean? — Inject built-in Spec Harness stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads (default true).",
+      bindOriginParentThread:
+        "boolean? — Bind spawned stage child threads under the originating main discussion thread (default true).",
+      parentMilestoneNotifications:
+        "'milestones' (default curated notices on waiting_approval/blocked/completed) | 'off' (tree hierarchy only) | 'raw_auto' (BB native auto parent notifications).",
       autoDispatch: "boolean?",
       autoAdvanceOnIdle: "boolean?",
       autoCommitOnArchive: "boolean?",
@@ -2408,6 +2431,12 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : {}),
         ...(input.enableBuiltInStagePlaybooks !== undefined
           ? { enableBuiltInStagePlaybooks: input.enableBuiltInStagePlaybooks }
+          : {}),
+        ...(input.bindOriginParentThread !== undefined
+          ? { bindOriginParentThread: input.bindOriginParentThread }
+          : {}),
+        ...(input.parentMilestoneNotifications !== undefined
+          ? { parentMilestoneNotifications: input.parentMilestoneNotifications }
           : {}),
         ...(input.specStorageMode !== undefined
           ? { specStorageMode: input.specStorageMode }

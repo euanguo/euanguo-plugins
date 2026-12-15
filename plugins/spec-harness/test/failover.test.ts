@@ -33,6 +33,8 @@ function makeRun(): RunRecord {
     baseSha: "111aaaa",
     currentWaveIndex: 0,
     activeThreadId: "thr_sample0001",
+    originThreadId: null,
+    lastParentNoticeKey: null,
     activeModelStage: "worker",
     activeCandidateId: "m1",
     activeProviderId: "pi",
