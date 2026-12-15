@@ -66,6 +66,7 @@ const stageSkillsPatchSchema = z.object({
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
+import { BUILT_IN_STAGE_PLAYBOOKS } from "./stage-playbooks.ts";
 import {
   type StructuredToolErrorIssue,
   type ToolDetailMode,
@@ -880,6 +881,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         hostId: catalog.hostId,
         specStorageMode: settings.specStorageMode,
         externalSpecsBaseDir: settings.externalSpecsBaseDir,
+        builtInStagePlaybooks: {
+          enabled: settings.enableBuiltInStagePlaybooks,
+          stages: Object.keys(BUILT_IN_STAGE_PLAYBOOKS),
+        },
         providers: catalog.providers.map((p) => ({
           providerId: p.providerId,
           available: p.available,
@@ -2287,7 +2292,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
       autoApprovePlan: "boolean?",
       enableBuiltInStagePlaybooks:
-        "boolean? — Inject built-in Spec Harness stage playbooks (plan/review/worker/remediation/simplify) into managed threads (default true).",
+        "boolean? — Inject built-in Spec Harness stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads (default true).",
       autoDispatch: "boolean?",
       autoAdvanceOnIdle: "boolean?",
       autoCommitOnArchive: "boolean?",

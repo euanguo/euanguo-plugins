@@ -18,7 +18,11 @@ import {
   OperatorActionError,
   summarizeRunDetail,
 } from "../server/operator-actions.ts";
-import { buildManagedThreadInstructions } from "../server/prompts.ts";
+import {
+  buildManagedThreadInstructions,
+  buildPlanPrompt,
+  buildRemediationPrompt,
+} from "../server/prompts.ts";
 import {
   BUILT_IN_STAGE_PLAYBOOKS,
   getBuiltInStagePlaybook,
@@ -157,9 +161,10 @@ function makeCleanGate(kind: "fast" | "milestone"): GateRunSummary {
 }
 
 describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
-  it("provides concise built-in playbooks for 5 execution/audit stages, skips preflight, and respects enableBuiltInStagePlaybooks toggle", () => {
+  it("provides deep, self-consistent built-in playbooks for all 7 active stages within BB's 32 KiB cap and respects enableBuiltInStagePlaybooks toggle", () => {
     const expectedStages = [
       "spec_review",
+      "preflight",
       "plan",
       "waves",
       "review",
@@ -169,35 +174,71 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     for (const stage of expectedStages) {
       const pb = getBuiltInStagePlaybook(stage, true);
       assert.ok(pb, `Expected built-in playbook for stage ${stage}`);
-      assert.ok(pb.content.length > 500 && pb.content.length < 5_000);
+      assert.ok(
+        pb.content.length >= 2_000 && pb.content.length <= 16_000,
+        `Playbook ${stage} length ${pb.content.length} outside deep budget [2000..16000]`,
+      );
       assert.equal(getBuiltInStagePlaybook(stage, false), null);
+      const instructions = buildManagedThreadInstructions({
+        run: makeSampleRun({ stage }),
+        wave: stage === "waves" ? makeSampleWave() : null,
+        openBlockingCount: 1,
+        pendingAmendmentsCount: 0,
+        builtInPlaybook: pb,
+      });
+      assert.ok(
+        instructions.length < 24_000,
+        `Managed instructions for ${stage} (${instructions.length} chars) must stay well below BB's 32 KiB cap`,
+      );
     }
-    assert.equal(getBuiltInStagePlaybook("preflight", true), null);
     assert.equal(getBuiltInStagePlaybook("completed", true), null);
     assert.equal(getBuiltInStagePlaybook("fast_gate", true), null);
 
-    // Plan playbook explicitly guards against the single-wave parallel_slices mistake
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /1 wave object = 1 worker thread/i);
+    // Key deep discipline checks across all 7 stage playbooks
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /1 WAVE OBJECT = 1 FRESH WORKER THREAD/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /Expand → Migrate → Contract/);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /STRICT READ-ONLY/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /allowedScope.*test/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.spec_review.content, /skip_specs: true/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.preflight.content, /spec_harness_record_preflight/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /Mental Mutation Check/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /spec_harness_propose_amendment/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /Anchor 100/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /All Writers of Shared Lifecycle State/);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /2-Strike/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /Red-Capable/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /PROTECT PROOF TESTS/);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /no changes needed/i);
 
-    // Managed thread instructions embed built-in playbook cleanly when enabled and stay under BB's 32 KiB cap
-    const run = makeSampleRun();
-    const withPlaybook = buildManagedThreadInstructions({
-      run,
-      wave: null,
-      openBlockingCount: 0,
-      pendingAmendmentsCount: 0,
-      builtInPlaybook: getBuiltInStagePlaybook("plan", true),
+    // Cross-stage prompt handoff consistency: preflight.callers -> plan, premiseStrikes -> remediation
+    const planPrompt = buildPlanPrompt({
+      run: makeSampleRun({
+        preflight: {
+          summary: "Found shared schema",
+          exemplars: ["src/a.ts"],
+          callers: ["src/router.ts calls parseState"],
+          risks: ["index.ts hotspot"],
+          negativeCases: ["null input"],
+          recordedAt: Date.now(),
+        },
+      }),
+      existingWaves: [],
     });
-    assert.match(withPlaybook, /Built-In Stage Playbook: Wave DAG Planning/);
-    assert.ok(withPlaybook.length < 32_768);
+    assert.match(planPrompt, /Callers & Shared State Writers: src\/router\.ts calls parseState/);
+    assert.match(planPrompt, /Max Parallel Slices: 4/);
 
+    const remPrompt = buildRemediationPrompt({
+      run: makeSampleRun({ stage: "remediation", premiseStrikes: 1 }),
+      wave: null,
+      findings: [],
+      lastGateFailure: null,
+      lastDiffGuard: null,
+    });
+    assert.match(remPrompt, /Premise Strikes: 1/);
+    assert.match(remPrompt, /Falsify the premise first/i);
+
+    // Toggle off omits built-in playbook cleanly
     const withoutPlaybook = buildManagedThreadInstructions({
-      run,
+      run: makeSampleRun(),
       wave: null,
       openBlockingCount: 0,
       pendingAmendmentsCount: 0,

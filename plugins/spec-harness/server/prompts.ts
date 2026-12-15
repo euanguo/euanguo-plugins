@@ -192,7 +192,7 @@ export function buildPlanPrompt(params: {
 
   const lines: string[] = [
     `[Spec Harness — Stage: Wave DAG Planning (Read-Only)]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Max Parallel Slices: ${run.maxWaveConcurrency}`,
     ``,
     `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
@@ -214,6 +214,9 @@ export function buildPlanPrompt(params: {
       `Summary: ${run.preflight.summary}`,
       ...(run.preflight.exemplars.length
         ? [`Exemplars: ${run.preflight.exemplars.join(", ")}`]
+        : []),
+      ...(run.preflight.callers.length
+        ? [`Callers & Shared State Writers: ${run.preflight.callers.join("; ")}`]
         : []),
       ...(run.preflight.risks.length
         ? [`Risks: ${run.preflight.risks.join("; ")}`]
@@ -454,8 +457,14 @@ export function buildRemediationPrompt(params: {
   const blocking = listBlockingFindings(findings);
   const lines: string[] = [
     `[Spec Harness — Stage: Targeted Remediation]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Review Round: ${run.reviewRound}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Review Round: ${run.reviewRound} | Premise Strikes: ${run.premiseStrikes}`,
     ``,
+    ...(run.premiseStrikes > 0
+      ? [
+          `WARNING (${run.premiseStrikes} prior remediation strike(s)): Do NOT tweak the previous failed hypothesis. Falsify the premise first, inspect all callers/writers of the affected state, rank 3–5 falsifiable hypotheses, and reproduce through a tight red-capable loop before patching.`,
+          ``,
+        ]
+      : []),
     `Fix the root causes of every blocking issue below without introducing hacks, disabled checks, or test skips.`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),

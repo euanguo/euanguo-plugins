@@ -1394,7 +1394,7 @@ export function registerSpecHarnessCli(
             "built-in-playbooks": {
               type: "enum",
               values: ["true", "false"],
-              description: "Inject built-in stage playbooks (plan/review/worker/remediation/simplify) into managed threads",
+              description: "Inject built-in stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads",
             },
             "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
             "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },

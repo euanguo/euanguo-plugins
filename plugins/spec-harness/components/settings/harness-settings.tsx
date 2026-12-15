@@ -199,14 +199,14 @@ export function HarnessSettingsSection() {
       {/* Section 1b: Built-In Stage Playbooks & Optional Per-Stage Skills Slot */}
       <SettingsSection
         title="内置阶段 Playbook 与可选 Skill 挂载槽 (Stage Skills)"
-        description="内置 5 阶段成熟 Playbook（plan / review / worker / remediation / simplify）仅注入对应托管线程、不污染普通对话 `/` 菜单；下方可继续叠加挂载本机任意领域 Skill（如 oil-frontend / property-based-testing）。"
+        description="内置全 7 阶段成熟 Playbook（spec_review / preflight / plan / waves / review / remediation / simplify），仅按阶段注入对应托管线程、不污染普通对话 `/` 菜单；下方可继续叠加挂载本机任意领域 Skill（如 oil-frontend / property-based-testing）。"
       >
         <div className="space-y-4">
           <SettingsRowList>
             <SettingsRow>
               <SettingsWithControl
                 label="启用内置阶段方法论 Playbook（推荐）"
-                description="按阶段精准注入 Wave DAG 拆波、盲审校准、切片实测、根因修复与安全化简规范，并与下方自定义 Stage Skills 叠加生效"
+                description="按阶段精准注入 OpenSpec 审校、Preflight 摸底、Wave DAG 拆波、行为优先 TDD、多维度盲审、2-Strike 根因修复与安全化简规范，并与下方自定义 Stage Skills 叠加生效"
               >
                 <Switch
                   checked={draft.enableBuiltInStagePlaybooks}
