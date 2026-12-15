@@ -319,6 +319,7 @@ export const globalSettingsSchema = z.object({
   autoAdvanceOnIdle: z.boolean().default(true),
   autoCommitOnArchive: z.boolean().default(true),
   autoApprovePlan: z.boolean().default(false),
+  enableBuiltInStagePlaybooks: z.boolean().default(true),
   specStorageMode: specStorageModeSchema.default("external"),
   externalSpecsBaseDir: z.string().nullable().default(null),
   cascades: stageModelCascadesSchema.default({
@@ -391,16 +392,18 @@ export const projectConfigSchema = z.object({
 });
 export type ProjectConfig = z.infer<typeof projectConfigSchema>;
 
-export const findingSeveritySchema = z.enum(["P0", "P1", "P2"]);
+export const findingSeveritySchema = z
+  .enum(["P0", "P1", "P2"])
+  .describe(
+    "Defect severity: 'P0' (critical blocker: data loss/security/crash/deadlock), 'P1' (blocker: functional bug/missing spec/regression/Anti-Goodhart bypass), or 'P2' (non-blocking: unrequested spec drift/maintainability).",
+  );
 export type FindingSeverity = z.infer<typeof findingSeveritySchema>;
 
-export const findingDimensionSchema = z.enum([
-  "spec",
-  "code",
-  "convergence",
-  "security",
-  "goodhart",
-]);
+export const findingDimensionSchema = z
+  .enum(["spec", "code", "convergence", "security", "goodhart"])
+  .describe(
+    "Audit dimension: 'spec' (requirement gap or unrequested behavior), 'code' (logic/bug/edge case), 'convergence' (cross-wave integration/architecture), 'security' (trust boundary/auth/injection), or 'goodhart' (weakened tests/checks).",
+  );
 export type FindingDimension = z.infer<typeof findingDimensionSchema>;
 
 export const findingStatusSchema = z.enum(["open", "fixed", "waived"]);
@@ -448,9 +451,18 @@ export const decisionClassSchema = z.enum(["user-directed", "user-approved"]);
 export type DecisionClass = z.infer<typeof decisionClassSchema>;
 
 export const clarificationOptionSchema = z.object({
-  label: z.string().min(1),
-  description: z.string().default(""),
-  recommended: z.boolean().default(false),
+  label: z
+    .string()
+    .min(1)
+    .describe("Short human-readable choice label (e.g. 'Fail closed (Recommended)')."),
+  description: z
+    .string()
+    .default("")
+    .describe("Brief trade-off or behavioral impact of choosing this option."),
+  recommended: z
+    .boolean()
+    .default(false)
+    .describe("Set true on the single recommended option."),
 });
 export type ClarificationOption = z.infer<typeof clarificationOptionSchema>;
 
@@ -534,7 +546,11 @@ export const WAVE_EXECUTION_MODES = [
   "parallel_slices",
   "exclusive_singleton",
 ] as const;
-export const waveExecutionModeSchema = z.enum(WAVE_EXECUTION_MODES);
+export const waveExecutionModeSchema = z
+  .enum(WAVE_EXECUTION_MODES)
+  .describe(
+    "'serial' (default, runs on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves in isolated Git worktrees — emit separate sibling waves with disjoint non-empty allowedScope), or 'exclusive_singleton' (exclusive lock for DB migrations, E2E browsers, or fixed-port harnesses).",
+  );
 export type WaveExecutionMode = z.infer<typeof waveExecutionModeSchema>;
 
 export const checkpointRecordSchema = z.object({
@@ -858,6 +874,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   autoAdvanceOnIdle: true,
   autoCommitOnArchive: true,
   autoApprovePlan: false,
+  enableBuiltInStagePlaybooks: true,
   specStorageMode: "external",
   externalSpecsBaseDir: null,
   cascades: DEFAULT_STAGE_MODEL_CASCADES,

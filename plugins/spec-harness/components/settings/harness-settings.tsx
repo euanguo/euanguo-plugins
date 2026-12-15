@@ -167,10 +167,9 @@ export function HarnessSettingsSection() {
         <AlertDescription className="sh-wrap-safe">
           支持在任意 BB 对话中输入 <span className="font-mono">@Spec Harness</span>、
           <span className="font-mono">#</span>、<span className="font-mono">/spec-harness</span>{" "}
-          或点击输入框 <span className="font-mono">+</span> 菜单（快捷键{" "}
-          <span className="font-mono">⌘⇧H</span>）直接驱动交付、审批与全量配置；日常对话默认以{" "}
+          或快捷键 <span className="font-mono">⌘⇧H</span> 直接驱动交付、审批与全量配置；日常对话默认以{" "}
           <span className="font-mono">bb spec-harness</span> CLI 为主 + 单个按需加载万能入口{" "}
-          <span className="font-mono">spec_harness_call</span> 兜底，零上下文膨胀。
+          <span className="font-mono">spec_harness_call</span> 兜底，默认紧凑返回零上下文膨胀。
         </AlertDescription>
       </Alert>
 
@@ -197,23 +196,41 @@ export function HarnessSettingsSection() {
         />
       </SettingsSection>
 
-      {/* Section 1b: Optional Per-Stage Skills Slot */}
+      {/* Section 1b: Built-In Stage Playbooks & Optional Per-Stage Skills Slot */}
       <SettingsSection
-        title="每阶段可选 Skill 挂载槽 (Stage Skills)"
-        description="默认留空，使用插件内置精简方法论开箱即用；按需挂载本机任意 Skill（如 ce-code-review / ce-simplify-code / oil-frontend），派发阶段线程时自动注入 SKILL.md。"
+        title="内置阶段 Playbook 与可选 Skill 挂载槽 (Stage Skills)"
+        description="内置 5 阶段成熟 Playbook（plan / review / worker / remediation / simplify）仅注入对应托管线程、不污染普通对话 `/` 菜单；下方可继续叠加挂载本机任意领域 Skill（如 oil-frontend / property-based-testing）。"
       >
-        <StageSkillsEditor
-          value={draft.stageSkills}
-          onChangeStageSkills={(st, skills) =>
-            patchDraft({
-              ...draft,
-              stageSkills: {
-                ...draft.stageSkills,
-                [st]: skills,
-              },
-            })
-          }
-        />
+        <div className="space-y-4">
+          <SettingsRowList>
+            <SettingsRow>
+              <SettingsWithControl
+                label="启用内置阶段方法论 Playbook（推荐）"
+                description="按阶段精准注入 Wave DAG 拆波、盲审校准、切片实测、根因修复与安全化简规范，并与下方自定义 Stage Skills 叠加生效"
+              >
+                <Switch
+                  checked={draft.enableBuiltInStagePlaybooks}
+                  onCheckedChange={(checked) =>
+                    patchDraft({ ...draft, enableBuiltInStagePlaybooks: checked })
+                  }
+                />
+              </SettingsWithControl>
+            </SettingsRow>
+          </SettingsRowList>
+
+          <StageSkillsEditor
+            value={draft.stageSkills}
+            onChangeStageSkills={(st, skills) =>
+              patchDraft({
+                ...draft,
+                stageSkills: {
+                  ...draft.stageSkills,
+                  [st]: skills,
+                },
+              })
+            }
+          />
+        </div>
       </SettingsSection>
 
       {/* Section 2: Delivery Track & Automation */}

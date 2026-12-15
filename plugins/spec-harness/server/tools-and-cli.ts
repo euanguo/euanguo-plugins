@@ -4,11 +4,17 @@ import { clarificationOptionSchema } from "../lib/schemas.ts";
 import { registerSpecHarnessCli } from "./cli-spec.ts";
 import { findingClosureSchema, incomingFindingSchema } from "./findings.ts";
 import {
+  OPERATOR_CALL_ACTION_NAMES,
   OperatorActionError,
   executeOperatorAction,
   runStatusInspection,
 } from "./operator-actions.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
+import {
+  buildToolErrorResult,
+  buildToolResult,
+  toolDetailModeSchema,
+} from "./tool-io.ts";
 import { plannedWaveInputSchema } from "./wave-dag.ts";
 
 export const SPEC_HARNESS_TOOL_NAMES = [
@@ -28,18 +34,6 @@ export const SPEC_HARNESS_TOOL_NAMES = [
  * covers shell-less/sandboxed environments, multi-line JSON payloads, and server-verified Zero-Trust calls.
  */
 export const OPERATOR_TOOL_NAMES = ["spec_harness_call"] as const;
-
-function textResult(payload: unknown, isError = false) {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: typeof payload === "string" ? payload : JSON.stringify(payload, null, 2),
-      },
-    ],
-    ...(isError ? { isError: true } : {}),
-  };
-}
 
 function resolveRunIdForTool(
   runtime: SpecHarnessRuntime,
@@ -67,7 +61,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator entrypoint covering all 50 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments, findings, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for complex/multi-line JSON or when shell/loopback is restricted. Call action='help' (optional {category, query}) to discover actions or action='schema' ({action}) for exact params & examples.",
+      "Universal Spec Harness operator tool covering all 50 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments, findings, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
     presentation: {
       label: {
         pending: "Running Spec Harness action",
@@ -76,21 +70,29 @@ export function registerSpecHarnessToolsAndCli(
     },
     parameters: z.object({
       action: z
-        .string()
-        .min(1)
+        .enum(OPERATOR_CALL_ACTION_NAMES)
         .describe(
-          "Action name: 'help', 'schema', 'status', 'doctor', 'project.info', 'spec.*' (list/create/read/update/validate/archive), 'run.*' (start/preview/advance/pause/resume/delete/switch_model/run_gates/probe_liveness/rollback), 'plan.*' (approve/reject), 'clarify.*' (answer/dismiss), 'decision.add', 'amendment.*' (approve/reject), 'finding.*' (waive/reopen), 'wave.*' (retry/cleanup), 'cascade.*' (list/seed/upsert/move/toggle/remove/copy/reset_override/reset_cooldown), 'settings.*' (get/update), 'project.*' (info/update/detect_gates), 'skills.*' (list/set), or 'holdout.*' (list/save/delete).",
+          "Exact Spec Harness action name. Call 'help' (params: {category?, query?}) to discover actions or 'schema' (params: {action}) for exact params & example.",
         ),
       params: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe("Optional JSON parameters object for the action."),
+        .describe(
+          "Optional JSON parameters object for the action (omit for parameterless actions like status/dashboard/doctor/cascade.seed).",
+        ),
+      detail: toolDetailModeSchema.optional(),
     }),
     async execute(params, ctx) {
+      const requestedDetail =
+        params.detail ??
+        (params.params?.detail === "detailed" || params.params?.detail === "concise"
+          ? params.params.detail
+          : "concise");
       try {
         const result = await executeOperatorAction({
           action: params.action,
           params: params.params ?? {},
+          detail: requestedDetail,
           ctx: {
             bb,
             runtime,
@@ -99,15 +101,21 @@ export function registerSpecHarnessToolsAndCli(
             allowNoThread: false,
           },
         });
-        return textResult(result);
+        return buildToolResult(result, { detail: requestedDetail });
       } catch (err) {
-        if (err instanceof OperatorActionError && err.hint) {
-          return textResult(
-            { ok: false, error: { code: err.code, message: err.message, hint: err.hint } },
-            true,
-          );
+        if (err instanceof OperatorActionError) {
+          return buildToolErrorResult(err, {
+            toolName: "spec_harness_call",
+            action: params.action,
+            code: err.code,
+            hint: err.hint,
+            issues: err.issues,
+          });
         }
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, {
+          toolName: "spec_harness_call",
+          action: params.action,
+        });
       }
     },
   });
@@ -127,11 +135,13 @@ export function registerSpecHarnessToolsAndCli(
         .string()
         .optional()
         .describe("Optional BB project ID."),
+      detail: toolDetailModeSchema.optional(),
     }),
     async execute(params, ctx) {
+      const detailMode = params.detail ?? "concise";
       try {
         const result = await runStatusInspection(
-          { runId: params.runId, bbProjectId: params.bbProjectId },
+          { runId: params.runId, bbProjectId: params.bbProjectId, detail: detailMode },
           {
             bb,
             runtime,
@@ -140,9 +150,9 @@ export function registerSpecHarnessToolsAndCli(
             allowNoThread: false,
           },
         );
-        return textResult(result);
+        return buildToolResult(result, { detail: detailMode });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_status" });
       }
     },
   });
@@ -151,14 +161,32 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_record_preflight",
     description:
-      "Record read-only preflight exploration results (exemplars, callers, risks, negative test cases) and advance to Wave DAG planning.",
+      "Record read-only preflight exploration results (exemplars, callers, risks, negative test cases) and advance the run to Wave DAG planning.",
     parameters: z.object({
-      runId: z.string().optional(),
-      summary: z.string().min(4),
-      exemplars: z.array(z.string()).default([]),
-      callers: z.array(z.string()).default([]),
-      risks: z.array(z.string()).default([]),
-      negativeCases: z.array(z.string()).default([]),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      summary: z
+        .string()
+        .min(4)
+        .describe("Concise factual summary of architecture findings, scope, and constraints."),
+      exemplars: z
+        .array(z.string())
+        .default([])
+        .describe("2-4 repo-relative exemplar file paths/patterns workers must follow."),
+      callers: z
+        .array(z.string())
+        .default([])
+        .describe("Upstream callers, shared schemas, and downstream consumers affected by this change."),
+      risks: z
+        .array(z.string())
+        .default([])
+        .describe("Concrete technical, compatibility, or concurrency risks identified."),
+      negativeCases: z
+        .array(z.string())
+        .default([])
+        .describe("Key edge inputs, failure modes, and negative test scenarios workers must verify."),
     }),
     async execute(params, ctx) {
       try {
@@ -174,14 +202,14 @@ export function registerSpecHarnessToolsAndCli(
             negativeCases: params.negativeCases,
           },
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           runId: detail.run.id,
           nextStage: detail.run.stage,
           status: detail.run.status,
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_record_preflight" });
       }
     },
   });
@@ -189,11 +217,23 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_plan",
     description:
-      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Host checks for cycles, invalid dependsOn refs, and overlapping parallel_slices scopes, then pauses for operator review (unless autoApprovePlan is enabled).",
+      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE worker thread in ONE isolated worktree — emit separate sibling `parallel_slices` waves with disjoint non-empty `allowedScope` to parallelize. Host validates cycles, dependsOn refs, and scope overlap.",
     parameters: z.object({
-      runId: z.string().optional(),
-      summary: z.string().min(4),
-      waves: z.array(plannedWaveInputSchema).min(1).max(20),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      summary: z
+        .string()
+        .min(4)
+        .describe("Concise explanation of wave decomposition, parallelism, and merge order."),
+      waves: z
+        .array(plannedWaveInputSchema)
+        .min(1)
+        .max(20)
+        .describe(
+          "Ordered acyclic array of waves (1-12 recommended). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel worktree slices.",
+        ),
     }),
     async execute(params, ctx) {
       try {
@@ -206,7 +246,7 @@ export function registerSpecHarnessToolsAndCli(
             waves: params.waves,
           },
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           runId: detail.run.id,
           planStatus: detail.run.planStatus,
@@ -215,7 +255,7 @@ export function registerSpecHarnessToolsAndCli(
           wavesCount: detail.waves.length,
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_submit_plan" });
       }
     },
   });
@@ -223,13 +263,30 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_ask_clarification",
     description:
-      "Pause the current planning/audit stage and ask the operator a concise material-ambiguity question with 2-3 concrete options (marking one recommended). NEVER use this for codebase facts you can inspect yourself.",
+      "Pause the current planning/audit stage and ask the operator ONE concise material-ambiguity question with 2-3 concrete options (marking one recommended). NEVER use this for codebase facts you can inspect directly.",
     parameters: z.object({
-      runId: z.string().optional(),
-      question: z.string().min(4),
-      context: z.string().default(""),
-      options: z.array(clarificationOptionSchema).min(2).max(5).optional(),
-      recommendedOption: z.string().optional(),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      question: z
+        .string()
+        .min(4)
+        .describe("Single clear decision question describing the unresolved ambiguity."),
+      context: z
+        .string()
+        .default("")
+        .describe("Relevant spec/code context explaining why this cannot be inferred from the repo."),
+      options: z
+        .array(clarificationOptionSchema)
+        .min(2)
+        .max(5)
+        .optional()
+        .describe("2-5 concrete choice options, with exactly one marked recommended: true."),
+      recommendedOption: z
+        .string()
+        .optional()
+        .describe("Exact label of your recommended option."),
     }),
     async execute(params, ctx) {
       try {
@@ -242,7 +299,7 @@ export function registerSpecHarnessToolsAndCli(
           options: params.options,
           recommendedOption: params.recommendedOption,
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           clarificationId: created.id,
           status: created.status,
@@ -250,7 +307,7 @@ export function registerSpecHarnessToolsAndCli(
             "Clarification logged and run paused waiting for operator answer. Stop working and wait for the operator's reply.",
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_ask_clarification" });
       }
     },
   });
@@ -258,10 +315,18 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_wave",
     description:
-      "Submit completion of the current implementation wave, remediation pass, or simplify pass so Host runs independent Fast Gates and Anti-Goodhart Diff Guard.",
+      "Submit completion of the current implementation wave, remediation pass, or simplify pass so Host commits/merges the slice and runs independent Fast Gates and Anti-Goodhart Diff Guard.",
     parameters: z.object({
-      runId: z.string().optional(),
-      summary: z.string().min(2),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      summary: z
+        .string()
+        .min(2)
+        .describe(
+          "Factual summary listing changed files, tests/checks run with exact exit outcomes (or 'no changes needed' in simplify), and findingId->file:line mappings during remediation.",
+        ),
     }),
     async execute(params, ctx) {
       try {
@@ -271,7 +336,7 @@ export function registerSpecHarnessToolsAndCli(
           callerThreadId: ctx.threadId,
           summary: params.summary,
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           runId: detail.run.id,
           stage: detail.run.stage,
@@ -279,7 +344,7 @@ export function registerSpecHarnessToolsAndCli(
           blockedReason: detail.run.blockedReason,
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_submit_wave" });
       }
     },
   });
@@ -287,13 +352,27 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_review",
     description:
-      "Submit structured blind review verdict (pass/fail), P0/P1/P2 findings, and explicit finding closures with proof.",
+      "Submit structured blind review verdict (pass/fail), evidence-backed P0/P1/P2 findings, and explicit finding closures with verification proof. Must be strictly read-only (zero workspace edits).",
     parameters: z.object({
-      runId: z.string().optional(),
-      verdict: z.enum(["pass", "fail"]),
-      summary: z.string().min(2),
-      findings: z.array(incomingFindingSchema).default([]),
-      closures: z.array(findingClosureSchema).default([]),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      verdict: z
+        .enum(["pass", "fail"])
+        .describe("'pass' ONLY if zero open P0/P1 defects remain after verification; otherwise 'fail'."),
+      summary: z
+        .string()
+        .min(2)
+        .describe("Concise objective audit rationale summarizing spec alignment, callers checked, and read-only commands executed."),
+      findings: z
+        .array(incomingFindingSchema)
+        .default([])
+        .describe("New defects found AND any previously open findings that remain unresolved (carry original findingId & chainKey)."),
+      closures: z
+        .array(findingClosureSchema)
+        .default([])
+        .describe("Explicit closures for previously open findings that are verifiably fixed, each with concrete proof (>=8 chars)."),
     }),
     async execute(params, ctx) {
       try {
@@ -308,7 +387,7 @@ export function registerSpecHarnessToolsAndCli(
             closures: params.closures,
           },
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           runId: detail.run.id,
           stage: detail.run.stage,
@@ -317,7 +396,7 @@ export function registerSpecHarnessToolsAndCli(
           blockedReason: detail.run.blockedReason,
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_submit_review" });
       }
     },
   });
@@ -325,13 +404,28 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_propose_amendment",
     description:
-      "Propose a controlled Spec Amendment when an OpenSpec file contains a stale premise, invalid file:line, or conflicting requirement. Pauses for operator approval.",
+      "Propose a controlled Spec Amendment when an OpenSpec file contains a stale premise, invalid file:line, or conflicting requirement. Pauses the run until the operator approves or rejects.",
     parameters: z.object({
-      runId: z.string().optional(),
-      targetFile: z.string().min(1),
-      reason: z.string().min(4),
-      proposedChange: z.string().min(4),
-      impact: z.string().default(""),
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      targetFile: z
+        .string()
+        .min(1)
+        .describe("OpenSpec file needing revision (e.g. 'proposal.md', 'design.md', 'tasks.md', or 'specs/<cap>/spec.md')."),
+      reason: z
+        .string()
+        .min(4)
+        .describe("Concrete factual contradiction observed between OpenSpec and codebase reality."),
+      proposedChange: z
+        .string()
+        .min(4)
+        .describe("Exact proposed update to the OpenSpec file."),
+      impact: z
+        .string()
+        .default("")
+        .describe("Impact on downstream waves, external contracts, or acceptance criteria."),
     }),
     async execute(params, ctx) {
       try {
@@ -344,7 +438,7 @@ export function registerSpecHarnessToolsAndCli(
           proposedChange: params.proposedChange,
           impact: params.impact,
         });
-        return textResult({
+        return buildToolResult({
           ok: true,
           amendmentId: created.id,
           status: created.status,
@@ -352,7 +446,7 @@ export function registerSpecHarnessToolsAndCli(
             "Spec amendment recorded and awaiting operator approval. Stop editing until approved.",
         });
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return buildToolErrorResult(err, { toolName: "spec_harness_propose_amendment" });
       }
     },
   });

@@ -8,6 +8,7 @@ import type {
   WaveRecord,
 } from "../lib/schemas.ts";
 import { listBlockingFindings } from "./findings.ts";
+import type { BuiltInStagePlaybook } from "./stage-playbooks.ts";
 
 export interface MountedSkillDirective {
   readonly name: string;
@@ -133,12 +134,8 @@ export function buildSpecReviewPrompt(params: {
   }
 
   lines.push(
-    ``,
-    `Submit your verdict by calling \`spec_harness_submit_review\` with:`,
-    `- \`verdict\`: "pass" or "fail"`,
-    `- \`findings\`: structured P0/P1/P2 spec gaps (dimension: "spec")`,
-    `- \`closures\`: array of \`{ findingId, proof }\` for previously open spec findings that are now resolved`,
-    `- \`summary\`: concise audit conclusion`,
+    "",
+    "Submit your audit via `spec_harness_submit_review` (pass only if zero blocking P0/P1 spec gaps remain; cite `findingId` + `proof` in `closures` to close resolved findings).",
   );
   return lines.join("\n");
 }
@@ -243,14 +240,7 @@ export function buildPlanPrompt(params: {
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
     "",
-    "### Wave DAG Design Rules (Enforced by Host Validator)",
-    "1. **Shared Foundations First (Serial)**: Put shared schemas, public types, DB migrations, and contracts into an early `serial` wave (`w1`) so downstream slices depend on stable interfaces.",
-    "2. **Bounded Vertical Slices (`parallel_slices`, 1 wave = 1 worker thread & 1 worktree)**: Each object in `waves[]` spawns ONE worker thread in ONE isolated worktree. To run N independent modules/files concurrently, emit N SEPARATE sibling wave entries (e.g. `w1a` and `w1b` sharing the same `dependsOn`), each marked `parallel_slices` with its OWN disjoint non-empty `allowedScope` (never merge multiple parallel slices into one combined wave object).",
-    "3. **Singleton Resources (`exclusive_singleton`)**: Mark E2E browser runs, DB migrations, or fixed-port harnesses as `exclusive_singleton` (`maxConcurrency: 1`).",
-    "4. **Acyclic Dependencies**: Every `dependsOn` entry must reference a valid earlier `waveKey` (`w1`, `w2`, ...). No cycles; concurrent `parallel_slices` waves MUST declare disjoint non-empty `allowedScope`.",
-    "5. **Verification Commands**: Attach fast targeted `verifyCommands` per wave where helpful.",
-    "6. **Clarification Gate**: Never ask about codebase facts you can inspect yourself. ONLY call `spec_harness_ask_clarification` if a genuine material ambiguity (scope, external contract, breaking compatibility) cannot be resolved from the repo or OpenSpec.",
-    "",
+    "Follow the Wave DAG Planning Playbook in your system instructions (1 wave object = 1 worker thread & 1 worktree; emit separate sibling `parallel_slices` waves with disjoint `allowedScope` to parallelize; cap <=4 concurrent slices; inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
     "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves }`.",
   );
 
@@ -437,11 +427,7 @@ export function buildDiffReviewPrompt(params: {
     "```",
     "",
     "### Submission Protocol",
-    "Call `spec_harness_submit_review` with:",
-    '- `verdict`: "pass" ONLY if there are zero open P0/P1 defects; otherwise "fail".',
-    "- `findings`: array of `{ findingId?, chainKey?, severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file, line, title, detail, fix }`.",
-    "- `closures`: array of `{ findingId, proof }` for previously open findings that are verifiably fixed.",
-    "- `summary`: concise objective rationale.",
+    "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; re-raise unresolved prior findings with their `findingId` & `chainKey`, and close fixed ones via `closures` with concrete `proof`).",
   );
 
   return lines.join("\n");
@@ -564,6 +550,7 @@ export function buildManagedThreadInstructions(params: {
   readonly pendingAmendmentsCount: number;
   readonly pendingClarificationsCount?: number;
   readonly mountedSkillNames?: readonly string[];
+  readonly builtInPlaybook?: BuiltInStagePlaybook | null;
 }): string {
   const {
     run,
@@ -572,6 +559,7 @@ export function buildManagedThreadInstructions(params: {
     pendingAmendmentsCount,
     pendingClarificationsCount = 0,
     mountedSkillNames = [],
+    builtInPlaybook = null,
   } = params;
   const specChangeDir = formatChangeDirectory(run);
   const isExternalSpec =
@@ -591,6 +579,7 @@ export function buildManagedThreadInstructions(params: {
       ? `- Mounted Stage Skills: ${mountedSkillNames.map(sanitizePromptInline).join(", ")} (read their SKILL.md paths from the stage prompt before acting)`
       : null,
     `- Hard Rules: Never run \`git push\`. Never add skipped tests or weaken gate thresholds. Report completion strictly through \`spec_harness_*\` tools; Host verifies all checks independently.`,
+    builtInPlaybook ? `\n${builtInPlaybook.content}` : null,
   ]
     .filter((line): line is string => line !== null)
     .join("\n");

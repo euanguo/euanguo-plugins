@@ -53,21 +53,63 @@ export function normalizeChainKey(input: {
 }
 
 export const incomingFindingSchema = z.object({
-  findingId: z.string().min(1).optional(),
-  chainKey: z.string().optional(),
+  findingId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Existing open finding ID (e.g. 'fnd_...') when re-raising an unresolved defect from a prior round so consensus tracking preserves its chain.",
+    ),
+  chainKey: z
+    .string()
+    .optional()
+    .describe(
+      "Optional stable dedupe key matching an existing finding's chainKey across parallel reviewers or rounds.",
+    ),
   severity: findingSeveritySchema,
-  dimension: findingDimensionSchema.default("code"),
-  file: z.string().nullable().optional(),
-  line: z.number().int().positive().nullable().optional(),
-  title: z.string().min(1),
-  detail: z.string().min(1),
-  fix: z.string().default(""),
+  dimension: findingDimensionSchema
+    .default("code")
+    .describe(
+      "Audit dimension: 'spec' (requirement gap or unrequested behavior), 'code' (logic/bug/edge case), 'convergence' (cross-wave integration/architecture), 'security' (trust boundary/auth/injection), or 'goodhart' (weakened tests/checks).",
+    ),
+  file: z
+    .string()
+    .nullable()
+    .optional()
+    .describe("Repo-relative file path where the defect occurs (null if cross-cutting/spec-wide)."),
+  line: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .describe("1-based line number of the defect when applicable."),
+  title: z
+    .string()
+    .min(1)
+    .describe("Short, concrete defect title stating the failure mode."),
+  detail: z
+    .string()
+    .min(1)
+    .describe("Evidence-backed explanation citing trigger path, root cause, and impact."),
+  fix: z
+    .string()
+    .default("")
+    .describe("Concrete, minimal fix guidance the remediation worker should apply."),
 });
 export type IncomingFinding = z.infer<typeof incomingFindingSchema>;
 
 export const findingClosureSchema = z.object({
-  findingId: z.string().min(1),
-  proof: z.string().min(8),
+  findingId: z
+    .string()
+    .min(1)
+    .describe("Exact ID of a previously open finding (e.g. 'fnd_...') that is now verifiably fixed."),
+  proof: z
+    .string()
+    .min(8)
+    .describe(
+      "Concrete verification evidence (>=8 chars) citing file:line and/or fresh command/test output proving the fix.",
+    ),
 });
 export type FindingClosure = z.infer<typeof findingClosureSchema>;
 

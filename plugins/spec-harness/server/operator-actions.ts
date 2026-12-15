@@ -66,6 +66,14 @@ const stageSkillsPatchSchema = z.object({
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
+import {
+  type StructuredToolErrorIssue,
+  type ToolDetailMode,
+  deriveRunNextHint,
+  formatGateSummaryForAgent,
+  summarizeFindingForAgent,
+  toolDetailModeSchema,
+} from "./tool-io.ts";
 import { plannedWaveInputSchema } from "./wave-dag.ts";
 
 const SAFE_CHANGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -296,8 +304,60 @@ export function resolveOperatorTargetRunId(
 
 export function summarizeRunDetail(
   detail: Awaited<ReturnType<SpecHarnessRuntime["getRunDetail"]>>,
+  mode: ToolDetailMode = "concise",
 ) {
   const blocking = listBlockingFindings(detail.findings);
+  const pendingAmendments = detail.amendments.filter((a) => a.status === "pending");
+  const pendingClarifications = detail.clarifications.filter((c) => c.status === "pending");
+  const activeWaveRecord = detail.waves[detail.run.currentWaveIndex] ?? null;
+  const activeWaveKey = activeWaveRecord
+    ? activeWaveRecord.waveKey || `w${activeWaveRecord.seq}`
+    : null;
+  const nextHint = deriveRunNextHint({
+    run: detail.run,
+    waves: detail.waves,
+    openBlockingCount: blocking.length,
+    pendingAmendmentsCount: pendingAmendments.length,
+    pendingClarificationsCount: pendingClarifications.length,
+  });
+
+  const wavesSummary = detail.waves.map((w) => {
+    const isCurrentWave = activeWaveRecord?.id === w.id;
+    const expandForWavesStage =
+      mode === "concise" && detail.run.stage === "waves" && isCurrentWave;
+    return {
+      id: w.id,
+      seq: w.seq,
+      waveKey: w.waveKey,
+      title: w.title,
+      executionMode: w.executionMode,
+      dependsOn: w.dependsOn,
+      allowedScope: w.allowedScope,
+      status: w.status,
+      mergeStatus: w.mergeStatus,
+      threadId: w.threadId,
+      model: w.activeModel ? `${w.activeProviderId}/${w.activeModel}` : null,
+      worktreePath: w.worktreePath,
+      stalledAt: w.stalledAt,
+      ...(w.checkpointId ? { checkpointId: w.checkpointId } : {}),
+      ...(w.summary ? { summary: w.summary } : {}),
+      ...(expandForWavesStage
+        ? {
+            taskItems: w.taskItems,
+            verifyCommands: w.verifyCommands,
+            fastGate: formatGateSummaryForAgent(w.fastGate, "concise"),
+            diffGuard: w.diffGuard
+              ? {
+                  passed: w.diffGuard.passed,
+                  scannedFiles: w.diffGuard.scannedFiles,
+                  violations: w.diffGuard.violations,
+                }
+              : null,
+          }
+        : {}),
+    };
+  });
+
   return {
     runId: detail.run.id,
     projectKey: detail.run.projectKey,
@@ -319,26 +379,21 @@ export function summarizeRunDetail(
     effectiveConcurrency: detail.run.effectiveConcurrency,
     maxWaveConcurrency: detail.run.maxWaveConcurrency,
     blockedReason: detail.run.blockedReason,
-    activeWave: detail.waves[detail.run.currentWaveIndex] ?? null,
-    waves: detail.waves.map((w) => ({
-      id: w.id,
-      seq: w.seq,
-      waveKey: w.waveKey,
-      title: w.title,
-      executionMode: w.executionMode,
-      dependsOn: w.dependsOn,
-      allowedScope: w.allowedScope,
-      status: w.status,
-      mergeStatus: w.mergeStatus,
-      threadId: w.threadId,
-      model: w.activeModel ? `${w.activeProviderId}/${w.activeModel}` : null,
-      worktreePath: w.worktreePath,
-      stalledAt: w.stalledAt,
-    })),
-    openBlockingFindings: blocking,
-    pendingAmendments: detail.amendments.filter((a) => a.status === "pending"),
-    pendingClarifications: detail.clarifications.filter((c) => c.status === "pending"),
-    settledDecisions: detail.settledDecisions,
+    activeWaveKey,
+    ...(mode === "detailed" ? { activeWave: activeWaveRecord } : {}),
+    waves: wavesSummary,
+    openBlockingFindings: blocking.map((f) => summarizeFindingForAgent(f, mode)),
+    pendingAmendments,
+    pendingClarifications,
+    settledDecisions:
+      mode === "detailed"
+        ? detail.settledDecisions
+        : detail.settledDecisions.map((d) => ({
+            id: d.id,
+            topic: d.topic,
+            decision: d.decision,
+            decisionClass: d.decisionClass,
+          })),
     reviewVotes: detail.reviewVotes.map((v) => ({
       id: v.id,
       round: v.reviewRound,
@@ -351,15 +406,27 @@ export function summarizeRunDetail(
       findingsCount: v.findingsCount,
       threadId: v.threadId,
     })),
-    checkpoints: detail.checkpoints.slice(0, 5).map((cp) => ({
+    checkpoints: detail.checkpoints.slice(0, mode === "detailed" ? 5 : 3).map((cp) => ({
       id: cp.id,
       waveId: cp.waveId,
       headSha: cp.headSha,
       restoredAt: cp.restoredAt,
     })),
-    holdoutGate: detail.run.holdoutGate,
-    milestoneGate: detail.run.milestoneGate,
+    holdoutGate: formatGateSummaryForAgent(detail.run.holdoutGate, mode),
+    milestoneGate: formatGateSummaryForAgent(detail.run.milestoneGate, mode),
     commitSha: detail.run.commitSha,
+    ...(mode === "detailed"
+      ? {
+          recentEvents: detail.events.slice(0, 25).map((e) => ({
+            id: e.id,
+            kind: e.kind,
+            stage: e.stage,
+            message: e.message,
+            createdAt: e.createdAt,
+          })),
+        }
+      : {}),
+    nextHint,
   };
 }
 
@@ -454,10 +521,15 @@ function requireBbProjectId(
 }
 
 export async function runStatusInspection(
-  input: { readonly runId?: string; readonly bbProjectId?: string },
+  input: {
+    readonly runId?: string;
+    readonly bbProjectId?: string;
+    readonly detail?: ToolDetailMode;
+  },
   ctx: OperatorCallContext,
 ): Promise<unknown> {
   const { bb, runtime } = ctx;
+  const detailMode: ToolDetailMode = input.detail ?? "concise";
   const callerPriv = await inspectCallerThreadPrivilege(bb, runtime, ctx.threadId);
   const explicitRunId = input.runId?.trim();
 
@@ -469,11 +541,11 @@ export async function runStatusInspection(
         );
       }
       const detail = await runtime.getRunDetail(explicitRunId);
-      return summarizeRunDetail(detail);
+      return summarizeRunDetail(detail, detailMode);
     }
     if (callerPriv.boundManagedRunId) {
       const detail = await runtime.getRunDetail(callerPriv.boundManagedRunId);
-      return summarizeRunDetail(detail);
+      return summarizeRunDetail(detail, detailMode);
     }
     throw new Error("No Spec Harness run is bound to this restricted thread.");
   }
@@ -486,14 +558,14 @@ export async function runStatusInspection(
         `Run ${explicitRunId} belongs to project "${detail.run.bbProjectId}", not "${allowedProject}". Pass bbProjectId: "${detail.run.bbProjectId}" explicitly to inspect across projects.`,
       );
     }
-    return summarizeRunDetail(detail);
+    return summarizeRunDetail(detail, detailMode);
   }
 
   if (ctx.threadId) {
     const boundRun = runtime.store.findRunByActiveThread(ctx.threadId);
     if (boundRun) {
       const detail = await runtime.getRunDetail(boundRun.id);
-      return summarizeRunDetail(detail);
+      return summarizeRunDetail(detail, detailMode);
     }
   }
 
@@ -522,7 +594,7 @@ export async function runStatusInspection(
   let availableChanges: Array<{
     readonly id: string;
     readonly title: string;
-    readonly path: string;
+    readonly path?: string;
     readonly tasksCompleted: number;
     readonly tasksTotal: number;
   }> = [];
@@ -546,7 +618,7 @@ export async function runStatusInspection(
       availableChanges = listed.changes.map((c) => ({
         id: c.id,
         title: c.title,
-        path: c.path,
+        ...(detailMode === "detailed" ? { path: c.path } : {}),
         tasksCompleted: c.tasksCompleted,
         tasksTotal: c.tasksTotal,
       }));
@@ -574,18 +646,31 @@ export async function runStatusInspection(
       effectiveCascades[st].filter((c) => c.enabled).length,
     ]),
   );
-  const effectiveCascadeSummary = Object.fromEntries(
-    MODEL_STAGES.map((st) => [
-      st,
-      effectiveCascades[st].map((c) => ({
-        id: c.id,
-        providerId: c.providerId,
-        model: c.model,
-        reasoningLevel: c.reasoningLevel ?? null,
-        enabled: c.enabled,
-      })),
-    ]),
-  );
+  const effectiveCascadeSummary =
+    detailMode === "detailed"
+      ? Object.fromEntries(
+          MODEL_STAGES.map((st) => [
+            st,
+            effectiveCascades[st].map((c) => ({
+              id: c.id,
+              providerId: c.providerId,
+              model: c.model,
+              reasoningLevel: c.reasoningLevel ?? null,
+              enabled: c.enabled,
+            })),
+          ]),
+        )
+      : Object.fromEntries(
+          MODEL_STAGES.filter((st) => effectiveCascades[st].some((c) => c.enabled)).map((st) => [
+            st,
+            effectiveCascades[st]
+              .filter((c) => c.enabled)
+              .map(
+                (c) =>
+                  `${c.providerId}/${c.model}${c.reasoningLevel ? ` (${c.reasoningLevel})` : ""}`,
+              ),
+          ]),
+        );
 
   const activeRuns = activeRunRows.map((run) => {
     const findings = runtime.store.listFindings(run.id);
@@ -626,6 +711,7 @@ export async function runStatusInspection(
     specLocation,
     isExternalSpec,
     autoApprovePlan: settings.autoApprovePlan,
+    enableBuiltInStagePlaybooks: settings.enableBuiltInStagePlaybooks,
     enableParallelWorktrees: settings.failover.enableParallelWorktrees,
     maxWaveConcurrency: settings.failover.maxWaveConcurrency,
     configuredStageCounts,
@@ -648,16 +734,18 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     mutating: false,
     summary:
       "Inspect a specific run (with runId) or current project overview (runs, attention queue, external/in-repo OpenSpec root & changes, cascades, cooldowns).",
-    cliHint: "bb spec-harness status [runId] [--project <bbProjectId>] --json",
+    cliHint: "bb spec-harness status [runId] [--project <bbProjectId>] [--detailed] --json",
     schema: z.object({
       runId: z.string().optional(),
       bbProjectId: z.string().optional(),
+      detail: toolDetailModeSchema.optional(),
     }),
     paramsDoc: {
       runId: "string? — Specific run ID; omit for bound run or project overview.",
       bbProjectId: "string? — Optional BB project ID (defaults to current thread project).",
+      detail: "'concise' (default) | 'detailed' — Verbosity mode.",
     },
-    example: { runId: "run_abc123" },
+    example: { runId: "run_abc123", detail: "concise" },
     run: (input, ctx) => runStatusInspection(input, ctx),
   }),
 
@@ -665,12 +753,110 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "dashboard",
     category: "inspect",
     mutating: false,
-    summary: "Fetch full Spec Harness dashboard (global settings, projects, recent runs, model health).",
-    cliHint: "bb spec-harness dashboard --json",
-    schema: z.object({}),
-    paramsDoc: {},
-    example: {},
-    run: (_input, ctx) => ctx.runtime.getDashboard(),
+    summary:
+      "Fetch Spec Harness dashboard (concise summary by default; pass detail='detailed' or filters for full records).",
+    cliHint:
+      "bb spec-harness dashboard [--project <bbProjectId>] [--active-only] [--limit 15] [--detailed] --json",
+    schema: z.object({
+      detail: toolDetailModeSchema.optional(),
+      bbProjectId: z.string().optional(),
+      activeOnly: z.boolean().optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    }),
+    paramsDoc: {
+      detail: "'concise' (default, compact summary) | 'detailed' (full settings/projects/health).",
+      bbProjectId: "string? — Filter runs & currentProject to one BB project ID.",
+      activeOnly: "boolean? — Return only non-completed/non-failed runs.",
+      limit: "number? — Max runs to return (1-50, default 15).",
+    },
+    example: { activeOnly: true, limit: 10 },
+    run: async (input, ctx) => {
+      const dash = await ctx.runtime.getDashboard();
+      const mode: ToolDetailMode = input.detail ?? "concise";
+      const limit = input.limit ?? 15;
+      const targetProject = input.bbProjectId?.trim() || null;
+      const filteredRuns = dash.runs.filter((s) => {
+        if (targetProject && s.run.bbProjectId !== targetProject) return false;
+        if (input.activeOnly && (s.run.status === "completed" || s.run.status === "failed")) {
+          return false;
+        }
+        return true;
+      });
+      const slicedRuns = filteredRuns.slice(0, limit);
+      if (mode === "detailed") {
+        return {
+          ...dash,
+          runs: slicedRuns,
+          totalRuns: dash.runs.length,
+          matchedRuns: filteredRuns.length,
+          runsTruncated: filteredRuns.length > slicedRuns.length,
+        };
+      }
+      const activeRunsCount = dash.runs.filter(
+        (s) => s.run.status !== "completed" && s.run.status !== "failed",
+      ).length;
+      const now = Date.now();
+      const activeCooldowns = dash.modelHealth.filter(
+        (h) => h.cooldownUntil !== null && h.cooldownUntil > now,
+      ).length;
+      const lookupProjectId = targetProject ?? ctx.projectId ?? null;
+      const matchedProject = lookupProjectId
+        ? (dash.projects.find((p) => p.bbProjectId === lookupProjectId) ?? null)
+        : null;
+      return {
+        detail: "concise",
+        totalNeedsAttention: dash.totalNeedsAttention,
+        totalRuns: dash.runs.length,
+        matchedRuns: filteredRuns.length,
+        activeRunsCount,
+        runsTruncated: filteredRuns.length > slicedRuns.length,
+        runs: slicedRuns.map((s) => ({
+          runId: s.run.id,
+          bbProjectId: s.run.bbProjectId,
+          projectName: s.run.projectName,
+          changeId: s.run.changeId,
+          track: s.run.track,
+          stage: s.run.stage,
+          status: s.run.status,
+          activeThreadId: s.run.activeThreadId,
+          openBlockingFindings: s.openBlockingFindings,
+          pendingAmendments: s.pendingAmendments,
+          pendingClarifications: s.pendingClarifications,
+          awaitingPlanApproval: s.awaitingPlanApproval,
+          blockedReason: s.run.blockedReason,
+        })),
+        ...(matchedProject
+          ? {
+              currentProject: {
+                projectKey: matchedProject.projectKey,
+                displayName: matchedProject.displayName,
+                bbProjectId: matchedProject.bbProjectId,
+                defaultTrack: matchedProject.defaultTrack,
+                openspecRoot: matchedProject.openspecRoot,
+                fastGatesCount: matchedProject.fastGates.length,
+                milestoneGatesCount: matchedProject.milestoneGates.length,
+              },
+            }
+          : {}),
+        configuredProjectsCount: dash.projects.length,
+        bbProjectsCount: dash.bbProjects.length,
+        settingsSummary: {
+          defaultTrack: dash.settings.defaultTrack,
+          specStorageMode: dash.settings.specStorageMode,
+          externalSpecsBaseDir: dash.settings.externalSpecsBaseDir,
+          autoApprovePlan: dash.settings.autoApprovePlan,
+          autoDispatch: dash.settings.autoDispatch,
+          enableBuiltInStagePlaybooks: dash.settings.enableBuiltInStagePlaybooks,
+          configuredStageCounts: Object.fromEntries(
+            MODEL_STAGES.map((st) => [
+              st,
+              dash.settings.cascades[st].filter((c) => c.enabled).length,
+            ]),
+          ),
+        },
+        activeCooldowns,
+      };
+    },
   }),
 
   defineAction({
@@ -715,16 +901,72 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "providers.list",
     category: "inspect",
     mutating: false,
-    summary: "List live BB providers, models, supported reasoning levels, and permission modes.",
-    cliHint: "bb spec-harness providers [--host <hostId>] --json",
+    summary:
+      "List live BB providers and models with optional providerId/query filtering and per-provider model limit.",
+    cliHint:
+      "bb spec-harness providers [--host <hostId>] [--provider <id>] [--query <text>] [--limit 20] [--detailed] --json",
     schema: z.object({
       hostId: z.string().optional(),
+      providerId: z.string().optional(),
+      query: z.string().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      detail: toolDetailModeSchema.optional(),
     }),
     paramsDoc: {
       hostId: "string? — Optional BB host ID.",
+      providerId: "string? — Filter to a specific providerId (e.g. 'pi', 'codex', 'antigravity-pro').",
+      query: "string? — Case-insensitive substring filter on model ID or displayName.",
+      limit: "number? — Max models per provider (1-100, default 20 in concise / 100 in detailed).",
+      detail: "'concise' (default, strips verbose descriptions) | 'detailed'.",
     },
-    example: {},
-    run: (input, ctx) => ctx.runtime.listProviderCatalog(input.hostId ?? null),
+    example: { providerId: "pi", query: "deepseek", limit: 10 },
+    run: async (input, ctx) => {
+      const catalog = await ctx.runtime.listProviderCatalog(input.hostId ?? null);
+      const mode: ToolDetailMode = input.detail ?? "concise";
+      const providerFilter = input.providerId?.trim().toLowerCase() || "";
+      const queryFilter = input.query?.trim().toLowerCase() || "";
+      const perProviderLimit = input.limit ?? (mode === "detailed" ? 100 : 20);
+      const providers = catalog.providers
+        .filter((p) => !providerFilter || p.providerId.toLowerCase() === providerFilter)
+        .map((p) => {
+          const matched = queryFilter
+            ? p.models.filter(
+                (m) =>
+                  m.model.toLowerCase().includes(queryFilter) ||
+                  m.displayName.toLowerCase().includes(queryFilter),
+              )
+            : p.models;
+          const sliced = matched.slice(0, perProviderLimit);
+          return {
+            providerId: p.providerId,
+            name: p.name,
+            available: p.available,
+            permissionModes: p.permissionModes,
+            totalModels: matched.length,
+            returnedModels: sliced.length,
+            ...(matched.length > sliced.length ? { truncated: true } : {}),
+            ...(p.error ? { error: p.error } : {}),
+            models:
+              mode === "detailed"
+                ? sliced
+                : sliced.map((m) => ({
+                    model: m.model,
+                    displayName: m.displayName,
+                    ...(m.isDefault ? { isDefault: true } : {}),
+                    reasoningLevels: m.reasoningLevels,
+                    ...(m.defaultReasoningLevel
+                      ? { defaultReasoningLevel: m.defaultReasoningLevel }
+                      : {}),
+                    ...(m.serviceTiers.length > 0 ? { serviceTiers: m.serviceTiers } : {}),
+                  })),
+          };
+        });
+      return {
+        hostId: catalog.hostId,
+        detail: mode,
+        providers,
+      };
+    },
   }),
 
   defineAction({
@@ -883,30 +1125,74 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "spec.read",
     category: "spec",
     mutating: false,
-    summary: "Read proposal.md, design.md, tasks.md, and specs/** of an OpenSpec change from its external or in-repo directory.",
-    cliHint: "bb spec-harness spec read <changeId> --json",
+    summary:
+      "Read proposal.md, design.md, tasks.md, and specs/** of an OpenSpec change with optional selective files[] filter and maxChars budget.",
+    cliHint:
+      "bb spec-harness spec read <changeId> [--files proposal,tasks] [--max-chars 12000] --json",
     schema: z.object({
       changeId: z.string().min(1),
       bbProjectId: z.string().optional(),
       environmentId: z.string().optional(),
+      files: z.array(z.enum(["proposal", "design", "tasks", "specs"])).optional(),
+      maxChars: z.number().int().min(1_000).max(64_000).optional(),
+      detail: toolDetailModeSchema.optional(),
     }),
     paramsDoc: {
       changeId: "string (required) — OpenSpec change ID.",
       bbProjectId: "string? — Target BB project ID.",
       environmentId: "string? — Target environment/worktree ID.",
+      files: "('proposal' | 'design' | 'tasks' | 'specs')[]? — Read only selected sections to save tokens.",
+      maxChars: "number? — Total character budget across returned content (default 12000 concise / 64000 detailed).",
+      detail: "'concise' (default) | 'detailed'.",
     },
-    example: { changeId: "add-payment-retry" },
+    example: { changeId: "add-payment-retry", files: ["proposal", "tasks"] },
     run: async (input, ctx) => {
       const changeId = validateChangeId(input.changeId);
       const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
       const envId =
         input.environmentId?.trim() ||
         (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
-      return ctx.runtime.readOpenSpecChange({
+      const full = await ctx.runtime.readOpenSpecChange({
         bbProjectId,
         environmentId: envId,
         changeId,
       });
+      const wanted = input.files && input.files.length > 0 ? new Set(input.files) : null;
+      const budget = input.maxChars ?? ((input.detail ?? "concise") === "detailed" ? 64_000 : 12_000);
+      let remaining = budget;
+      let truncated = full.truncated;
+      const takeText = (text: string | null): string | null => {
+        if (text === null) return null;
+        if (remaining <= 0) {
+          truncated = true;
+          return "... [truncated]";
+        }
+        if (text.length <= remaining) {
+          remaining -= text.length;
+          return text;
+        }
+        const slice = `${text.slice(0, remaining)}\n... [truncated]`;
+        remaining = 0;
+        truncated = true;
+        return slice;
+      };
+      const filteredSpecs: Record<string, string> = {};
+      if (!wanted || wanted.has("specs")) {
+        for (const [specPath, specContent] of Object.entries(full.files.specs)) {
+          const taken = takeText(specContent);
+          if (taken !== null) filteredSpecs[specPath] = taken;
+        }
+      }
+      return {
+        ...full,
+        truncated,
+        files: {
+          proposal: !wanted || wanted.has("proposal") ? takeText(full.files.proposal) : null,
+          design: !wanted || wanted.has("design") ? takeText(full.files.design) : null,
+          tasks: !wanted || wanted.has("tasks") ? takeText(full.files.tasks) : null,
+          specs: filteredSpecs,
+        },
+      };
     },
   }),
 
@@ -1987,6 +2273,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoAdvanceOnIdle: z.boolean().optional(),
       autoCommitOnArchive: z.boolean().optional(),
       autoApprovePlan: z.boolean().optional(),
+      enableBuiltInStagePlaybooks: z.boolean().optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
       budget: budgetPatchSchema.optional(),
@@ -1999,6 +2286,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       specStorageMode: "external | repo? — Default external (zero target repo intrusion).",
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
       autoApprovePlan: "boolean?",
+      enableBuiltInStagePlaybooks:
+        "boolean? — Inject built-in Spec Harness stage playbooks (plan/review/worker/remediation/simplify) into managed threads (default true).",
       autoDispatch: "boolean?",
       autoAdvanceOnIdle: "boolean?",
       autoCommitOnArchive: "boolean?",
@@ -2026,6 +2315,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : {}),
         ...(input.autoApprovePlan !== undefined
           ? { autoApprovePlan: input.autoApprovePlan }
+          : {}),
+        ...(input.enableBuiltInStagePlaybooks !== undefined
+          ? { enableBuiltInStagePlaybooks: input.enableBuiltInStagePlaybooks }
           : {}),
         ...(input.specStorageMode !== undefined
           ? { specStorageMode: input.specStorageMode }
@@ -2291,25 +2583,37 @@ function suggestSimilarActions(raw: string): string[] {
 export class OperatorActionError extends Error {
   readonly code: string;
   readonly hint?: string;
+  readonly issues?: readonly StructuredToolErrorIssue[];
 
-  constructor(message: string, code: string, hint?: string) {
+  constructor(
+    message: string,
+    code: string,
+    hint?: string,
+    issues?: readonly StructuredToolErrorIssue[],
+  ) {
     super(message);
     this.name = "OperatorActionError";
     this.code = code;
     this.hint = hint;
+    this.issues = issues;
   }
 }
 
 export async function executeOperatorAction(args: {
   readonly action: string;
   readonly params?: Record<string, unknown> | null;
+  readonly detail?: ToolDetailMode;
   readonly ctx: OperatorCallContext;
 }): Promise<unknown> {
   const actionName = args.action.trim();
-  const rawParams =
+  const baseParams =
     args.params && typeof args.params === "object" && !Array.isArray(args.params)
       ? args.params
       : {};
+  const rawParams: Record<string, unknown> =
+    args.detail && baseParams.detail === undefined
+      ? { ...baseParams, detail: args.detail }
+      : baseParams;
 
   // Built-in self-discovery: `help` and `schema` (read-only metadata)
   if (actionName === "help" || actionName === "catalog") {
@@ -2429,14 +2733,18 @@ export async function executeOperatorAction(args: {
 
   const parsed = spec.schema.safeParse(rawParams);
   if (!parsed.success) {
-    const issues = parsed.error.issues
-      .slice(0, 6)
-      .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
-      .join("; ");
+    const structuredIssues: StructuredToolErrorIssue[] = parsed.error.issues
+      .slice(0, 8)
+      .map((i) => ({
+        path: i.path.join(".") || "(root)",
+        message: i.message,
+      }));
+    const issues = structuredIssues.map((i) => `${i.path}: ${i.message}`).join("; ");
     throw new OperatorActionError(
       `Invalid parameters for "${spec.name}": ${issues}`,
       "invalid_value",
-      `Example params: ${JSON.stringify(spec.example)}`,
+      `Fix the listed params and retry, or call action="schema" with {"action":"${spec.name}"}. Example: ${JSON.stringify(spec.example)}`,
+      structuredIssues,
     );
   }
 
@@ -2457,3 +2765,9 @@ export async function executeOperatorAction(args: {
 export function getOperatorActionNames(): string[] {
   return OPERATOR_ACTIONS.map((a) => a.name);
 }
+
+export const OPERATOR_CALL_ACTION_NAMES: readonly [string, ...string[]] = [
+  "help",
+  "schema",
+  ...OPERATOR_ACTIONS.map((a) => a.name),
+];

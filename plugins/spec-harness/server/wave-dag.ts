@@ -14,16 +14,58 @@ export const plannedWaveInputSchema = z.object({
     .trim()
     .min(1)
     .max(48)
-    .regex(/^[a-zA-Z0-9_-]+$/, "waveKey must contain only letters, digits, '-' or '_'"),
-  title: z.string().trim().min(2).max(160),
-  dependsOn: z.array(z.string().trim().min(1)).default([]),
-  executionMode: waveExecutionModeSchema.default("serial"),
-  maxConcurrency: z.number().int().min(1).max(MAX_WAVE_CONCURRENCY).default(1),
-  taskItems: z.array(z.string().trim().min(1)).default([]),
-  allowedScope: z.array(z.string().trim().min(1)).default([]),
-  exemplars: z.array(z.string().trim().min(1)).default([]),
-  negativeCases: z.array(z.string().trim().min(1)).default([]),
-  verifyCommands: z.array(z.string().trim().min(1)).default([]),
+    .regex(/^[a-zA-Z0-9_-]+$/, "waveKey must contain only letters, digits, '-' or '_'")
+    .describe(
+      "Unique short ID for this wave (e.g. 'w1', 'w1a', 'w1b', 'w2'). Each wave object spawns ONE worker thread in ONE isolated worktree.",
+    ),
+  title: z
+    .string()
+    .trim()
+    .min(2)
+    .max(160)
+    .describe("Concise imperative title summarizing what this single wave delivers."),
+  dependsOn: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe(
+      "Array of earlier waveKey IDs that MUST complete before this wave starts (acyclic; empty [] for root/frontier waves).",
+    ),
+  executionMode: waveExecutionModeSchema
+    .default("serial")
+    .describe(
+      "'serial' (default, runs on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves in isolated Git worktrees — emit separate sibling waves with disjoint non-empty allowedScope), or 'exclusive_singleton' (exclusive lock for DB migrations, E2E browsers, or fixed-port harnesses).",
+    ),
+  maxConcurrency: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_WAVE_CONCURRENCY)
+    .default(1)
+    .describe(
+      "Concurrency budget hint for this wave's frontier layer (1-4; default 1). Does NOT split one wave into multiple threads — emit separate sibling wave objects to run slices in parallel.",
+    ),
+  taskItems: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe("Concrete tasks from tasks.md assigned to this wave."),
+  allowedScope: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe(
+      "Repo-relative file paths or globs this wave is allowed to edit (enforced by Host Diff Guard). REQUIRED and MUST be strictly non-overlapping across concurrent parallel_slices siblings.",
+    ),
+  exemplars: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe("2-3 relevant repo exemplar paths/patterns this slice should follow."),
+  negativeCases: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe("Slice-specific boundary, error, and negative test cases the worker must verify."),
+  verifyCommands: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe("Fast, worktree-safe shell commands to verify this wave locally."),
 });
 export type PlannedWaveInput = z.infer<typeof plannedWaveInputSchema>;
 

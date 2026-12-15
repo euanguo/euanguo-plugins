@@ -10,6 +10,7 @@ import { registerSpecHarnessMentionProvider } from "./server/mention-provider.ts
 import { resolveEffectiveStageSkills } from "./server/model-router.ts";
 import { buildManagedThreadInstructions } from "./server/prompts.ts";
 import { createSpecHarnessRuntime } from "./server/runtime.ts";
+import { getBuiltInStagePlaybook } from "./server/stage-playbooks.ts";
 import { stageToModelStage } from "./server/state-machine.ts";
 import {
   OPERATOR_TOOL_NAMES,
@@ -178,9 +179,14 @@ export default function register(bb: BbPluginApi): void {
     const project = store.getProject(run.projectKey);
     const effectiveSkills = resolveEffectiveStageSkills(settings.stageSkills, project);
     const mountedSkillNames = modelStage ? (effectiveSkills[modelStage] ?? []) : [];
+    const builtInPlaybook = getBuiltInStagePlaybook(
+      run.stage,
+      settings.enableBuiltInStagePlaybooks,
+    );
 
     // NOTE: bb.agents.configure({ skills }) ONLY accepts this plugin's own manifest skills;
-    // external stage skills are injected via dynamic prompt/instructions to avoid fail-closed rejection.
+    // external stage skills are injected via dynamic prompt/instructions, and built-in stage
+    // playbooks ride strictly on managed thread instructions so user `/` menus stay clean.
     return {
       tools: toolsForStage(run.stage),
       skills: ["spec-harness"],
@@ -191,6 +197,7 @@ export default function register(bb: BbPluginApi): void {
         pendingAmendmentsCount,
         pendingClarificationsCount,
         mountedSkillNames,
+        builtInPlaybook,
       }),
     };
   });

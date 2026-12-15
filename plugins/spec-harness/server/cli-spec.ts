@@ -147,6 +147,11 @@ export function registerSpecHarnessCli(
               type: "string",
               description: "Target action name when calling `schema`",
             },
+            detail: {
+              type: "enum",
+              values: ["concise", "detailed"],
+              description: "Response verbosity ('concise' default or 'detailed')",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON (always JSON for `call`)" },
           },
           async run(input, ctx) {
@@ -156,6 +161,7 @@ export function registerSpecHarnessCli(
               ...parsedParams,
               ...(input.options.category ? { category: input.options.category } : {}),
               ...(input.options.query ? { query: input.options.query } : {}),
+              ...(input.options.detail ? { detail: input.options.detail } : {}),
               ...(action === "schema" && input.options.target
                 ? { action: input.options.target }
                 : {}),
@@ -178,6 +184,7 @@ export function registerSpecHarnessCli(
           options: {
             run: { type: "string", description: "Explicit run ID" },
             project: { type: "string", description: "Target BB project ID" },
+            detailed: { type: "boolean", description: "Include full metadata, fingerprints, and expanded records" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -187,6 +194,7 @@ export function registerSpecHarnessCli(
               params: {
                 ...(runId ? { runId } : {}),
                 ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.detailed ? { detail: "detailed" } : {}),
               },
               ctx,
               asJson: input.options.json,
@@ -215,26 +223,50 @@ export function registerSpecHarnessCli(
         }),
 
         dashboard: cliCommand({
-          summary: "Show global Spec Harness dashboard summary",
+          summary: "Show Spec Harness dashboard summary (concise by default; pass --detailed for full payload)",
           options: {
+            project: { type: "string", description: "Filter runs to one BB project ID" },
+            "active-only": { type: "boolean", description: "Only list active (non-completed/non-failed) runs" },
+            limit: { type: "integer", min: 1, max: 50, description: "Max runs to return (default 15)" },
+            detailed: { type: "boolean", description: "Include full settings, all projects, and model health" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
             return runCliAction({
               action: "dashboard",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["active-only"] ? { activeOnly: true } : {}),
+                ...(input.options.limit !== undefined ? { limit: input.options.limit } : {}),
+                ...(input.options.detailed ? { detail: "detailed" } : {}),
+              },
               ctx,
               asJson: input.options.json,
               formatText(res) {
                 const dash = res as {
-                  runs: Array<{ run: Record<string, unknown>; openBlockingFindings: number }>;
-                  projects: unknown[];
+                  runs: Array<
+                    | { run: Record<string, unknown>; openBlockingFindings: number }
+                    | {
+                        runId: string;
+                        projectName: string;
+                        changeId: string;
+                        track: string;
+                        stage: string;
+                        status: string;
+                        openBlockingFindings: number;
+                      }
+                  >;
+                  projects?: unknown[];
+                  configuredProjectsCount?: number;
                   totalNeedsAttention: number;
                 };
+                const projectCount = dash.projects?.length ?? dash.configuredProjectsCount ?? 0;
                 return [
-                  `Spec Harness: ${dash.runs.length} run(s), ${dash.projects.length} project(s), ${dash.totalNeedsAttention} attention item(s)`,
-                  ...dash.runs.slice(0, 10).map(
-                    (s) =>
-                      `- ${String(s.run.id)} [${String(s.run.projectName)}/${String(s.run.changeId)}] ${String(s.run.track)} · ${String(s.run.stage)} (${String(s.run.status)}) · P0/P1=${s.openBlockingFindings}`,
+                  `Spec Harness: ${dash.runs.length} run(s), ${projectCount} project(s), ${dash.totalNeedsAttention} attention item(s)`,
+                  ...dash.runs.slice(0, 10).map((s) =>
+                    "run" in s
+                      ? `- ${String(s.run.id)} [${String(s.run.projectName)}/${String(s.run.changeId)}] ${String(s.run.track)} · ${String(s.run.stage)} (${String(s.run.status)}) · P0/P1=${s.openBlockingFindings}`
+                      : `- ${s.runId} [${s.projectName}/${s.changeId}] ${s.track} · ${s.stage} (${s.status}) · P0/P1=${s.openBlockingFindings}`,
                   ),
                 ].join("\n");
               },
@@ -259,15 +291,25 @@ export function registerSpecHarnessCli(
         }),
 
         providers: cliCommand({
-          summary: "List live BB providers and models available on the host",
+          summary: "List live BB providers and models available on the host (supports filtering & limit)",
           options: {
             host: { type: "string", description: "Optional BB host ID" },
+            provider: { type: "string", description: "Filter to one providerId (e.g. pi, codex, antigravity-pro)" },
+            query: { type: "string", description: "Substring filter on model ID or displayName" },
+            limit: { type: "integer", min: 1, max: 100, description: "Max models per provider (default 20)" },
+            detailed: { type: "boolean", description: "Include verbose model descriptions" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
             return runCliAction({
               action: "providers.list",
-              params: input.options.host ? { hostId: input.options.host } : {},
+              params: {
+                ...(input.options.host ? { hostId: input.options.host } : {}),
+                ...(input.options.provider ? { providerId: input.options.provider } : {}),
+                ...(input.options.query ? { query: input.options.query } : {}),
+                ...(input.options.limit !== undefined ? { limit: input.options.limit } : {}),
+                ...(input.options.detailed ? { detail: "detailed" } : {}),
+              },
               ctx,
               asJson: input.options.json,
               formatText(res) {
@@ -275,13 +317,14 @@ export function registerSpecHarnessCli(
                   providers: Array<{
                     providerId: string;
                     available: boolean;
+                    totalModels?: number;
                     models: Array<{ model: string }>;
                   }>;
                 };
                 return data.providers
                   .map(
                     (p) =>
-                      `- ${p.providerId}: ${p.available ? "available" : "unavailable"} (${p.models.length} models)`,
+                      `- ${p.providerId}: ${p.available ? "available" : "unavailable"} (${p.models.length}/${p.totalModels ?? p.models.length} models)`,
                   )
                   .join("\n");
               },
@@ -379,15 +422,37 @@ export function registerSpecHarnessCli(
           options: {
             project: { type: "string", description: "Target BB project ID" },
             environment: { type: "string", description: "Optional environment/worktree ID" },
+            files: {
+              type: "string",
+              description: "Comma-separated sections to read (proposal,design,tasks,specs)",
+            },
+            "max-chars": {
+              type: "integer",
+              min: 1000,
+              max: 64000,
+              description: "Total character budget across returned content",
+            },
+            detailed: { type: "boolean", description: "Use larger 64000 char budget" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
+            const filesList = input.options.files
+              ? input.options.files
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : undefined;
             return runCliAction({
               action: "spec.read",
               params: {
                 changeId: input.positionals.changeId,
                 ...(input.options.project ? { bbProjectId: input.options.project } : {}),
                 ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+                ...(filesList && filesList.length > 0 ? { files: filesList } : {}),
+                ...(input.options["max-chars"] !== undefined
+                  ? { maxChars: input.options["max-chars"] }
+                  : {}),
+                ...(input.options.detailed ? { detail: "detailed" } : {}),
               },
               ctx,
               asJson: true,
@@ -1326,6 +1391,11 @@ export function registerSpecHarnessCli(
               description: "Custom external base dir (pass empty string '' to reset to BB hostDataDir)",
             },
             "auto-approve-plan": { type: "enum", values: ["true", "false"], description: "Auto-approve DAG plans" },
+            "built-in-playbooks": {
+              type: "enum",
+              values: ["true", "false"],
+              description: "Inject built-in stage playbooks (plan/review/worker/remediation/simplify) into managed threads",
+            },
             "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
             "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },
             "parallel-reviewers": { type: "integer", min: 1, max: 3, description: "Parallel blind reviewers (1-3)" },
@@ -1364,6 +1434,9 @@ export function registerSpecHarnessCli(
                 : {}),
               ...(input.options["auto-approve-plan"] !== undefined
                 ? { autoApprovePlan: parseBoolEnum(input.options["auto-approve-plan"]) }
+                : {}),
+              ...(input.options["built-in-playbooks"] !== undefined
+                ? { enableBuiltInStagePlaybooks: parseBoolEnum(input.options["built-in-playbooks"]) }
                 : {}),
               ...(input.options["auto-dispatch"] !== undefined
                 ? { autoDispatch: parseBoolEnum(input.options["auto-dispatch"]) }

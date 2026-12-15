@@ -1165,5 +1165,115 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     assert.deepEqual(afterSettings.settings.stageSkills.worker, ["ce-code-review"]);
     assert.deepEqual(afterSettings.settings.stageSkills.diff_review, ["oil-frontend"]);
     assert.deepEqual(afterSettings.settings.stageSkills.plan, ["custom-plan-skill"]);
+
+    // Verify new Tool I/O filters (dashboard concise vs detailed, providers.list filter, spec.read files[]),
+    // structured Zod validation errors, and built-in stage playbook toggle via bb.agents.configure!
+    const dashConciseRes = await callTool.execute(
+      { action: "dashboard", params: { activeOnly: true, limit: 5 } },
+      userCtx,
+    );
+    assert.equal(dashConciseRes.isError, undefined);
+    const dashConciseText = dashConciseRes.content[0]?.text ?? "";
+    assert.ok(!dashConciseText.includes("\n  "), "Tool output must be compact JSON");
+    const dashConcise = JSON.parse(dashConciseText) as {
+      detail: string;
+      settingsSummary: { enableBuiltInStagePlaybooks: boolean };
+      runs: unknown[];
+    };
+    assert.equal(dashConcise.detail, "concise");
+    assert.equal(dashConcise.settingsSummary.enableBuiltInStagePlaybooks, true);
+
+    const provFilteredRes = await callTool.execute(
+      { action: "providers.list", params: { providerId: "pi", query: "deepseek", limit: 1 } },
+      userCtx,
+    );
+    assert.equal(provFilteredRes.isError, undefined);
+    const provFiltered = JSON.parse(provFilteredRes.content[0]?.text ?? "{}") as {
+      providers: Array<{ providerId: string; models: Array<{ model: string }> }>;
+    };
+    assert.equal(provFiltered.providers.length, 1);
+    assert.equal(provFiltered.providers[0]?.providerId, "pi");
+    assert.equal(provFiltered.providers[0]?.models.length, 1);
+
+    // spec.read selective files[] filter
+    await callTool.execute(
+      {
+        action: "spec.create",
+        params: {
+          changeId: "tool-io-selective-read",
+          proposal: "# Proposal body",
+          tasks: "- [ ] 1. Selective read check",
+        },
+      },
+      userCtx,
+    );
+    const specTasksOnlyRes = await callTool.execute(
+      {
+        action: "spec.read",
+        params: { changeId: "tool-io-selective-read", files: ["tasks"] },
+      },
+      userCtx,
+    );
+    assert.equal(specTasksOnlyRes.isError, undefined);
+    const specTasksOnly = JSON.parse(specTasksOnlyRes.content[0]?.text ?? "{}") as {
+      files: { proposal?: string; tasks?: string };
+    };
+    assert.ok(specTasksOnly.files.tasks);
+    assert.equal(specTasksOnly.files.proposal, undefined);
+
+    // Structured validation error carries issues[] + recoveryHint + retryable: true
+    const badCreateRes = await callTool.execute(
+      { action: "spec.create", params: {} },
+      userCtx,
+    );
+    assert.equal(badCreateRes.isError, true);
+    const badCreateJson = JSON.parse(badCreateRes.content[0]?.text ?? "{}") as {
+      ok: boolean;
+      error: { code: string; recoveryHint: string; retryable: boolean; issues: Array<{ path: string }> };
+    };
+    assert.equal(badCreateJson.ok, false);
+    assert.equal(badCreateJson.error.code, "invalid_value");
+    assert.equal(badCreateJson.error.retryable, true);
+    assert.ok(badCreateJson.error.issues.some((i) => i.path === "changeId"));
+    assert.match(badCreateJson.error.recoveryHint, /action="schema"/);
+
+    // Built-in stage playbook injects into managed plan threads (and NEVER user chats), and respects toggle
+    const planRunRes = await callTool.execute(
+      { action: "run.start", params: { changeId: "add-billing-alerts", track: "standard" } },
+      userCtx,
+    );
+    const planRun = JSON.parse(planRunRes.content[0]?.text ?? "{}") as {
+      runId: string;
+      activeThreadId: string;
+    };
+    // Move run to plan stage for configure verification
+    host.db.prepare("UPDATE sh_runs SET stage = 'plan' WHERE id = ?").run(planRun.runId);
+    const userCfg = configure({
+      origin: { kind: "user" },
+      thread: { id: "thr_regular_chat_99", parentThreadId: null, sourceThreadId: null },
+      pluginMetadata: {},
+    });
+    assert.equal(userCfg.instructions, undefined);
+    assert.deepEqual(userCfg.skills, ["spec-harness"]);
+
+    const planCfgOn = configure({
+      origin: { kind: "plugin" },
+      thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
+      pluginMetadata: { managed: true, runId: planRun.runId, stage: "plan" },
+    });
+    assert.match(String(planCfgOn.instructions ?? ""), /Built-In Stage Playbook: Wave DAG Planning/);
+
+    // Disable built-in stage playbooks via CLI `--built-in-playbooks false`
+    const toggleOffCli = await cli.run(
+      ["settings", "set", "--built-in-playbooks", "false", "--json"],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(toggleOffCli.exitCode, 0);
+    const planCfgOff = configure({
+      origin: { kind: "plugin" },
+      thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
+      pluginMetadata: { managed: true, runId: planRun.runId, stage: "plan" },
+    });
+    assert.ok(!String(planCfgOff.instructions ?? "").includes("Built-In Stage Playbook:"));
   });
 });
