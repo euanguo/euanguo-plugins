@@ -27,6 +27,8 @@ import {
   ANTI_GOODHART_RULE_IDS,
   type AntiGoodhartRuleId,
   type GlobalSettings,
+  SPEC_STORAGE_MODES,
+  type SpecStorageMode,
   TRACKS,
   type Track,
 } from "../../lib/schemas.ts";
@@ -166,7 +168,9 @@ export function HarnessSettingsSection() {
           支持在任意 BB 对话中输入 <span className="font-mono">@Spec Harness</span>、
           <span className="font-mono">#</span>、<span className="font-mono">/spec-harness</span>{" "}
           或点击输入框 <span className="font-mono">+</span> 菜单（快捷键{" "}
-          <span className="font-mono">⌘⇧H</span>）直接驱动交付、审批与模型配置。
+          <span className="font-mono">⌘⇧H</span>）直接驱动交付、审批与全量配置；日常对话默认以{" "}
+          <span className="font-mono">bb spec-harness</span> CLI 为主 + 单个按需加载万能入口{" "}
+          <span className="font-mono">spec_harness_call</span> 兜底，零上下文膨胀。
         </AlertDescription>
       </Alert>
 
@@ -284,6 +288,58 @@ export function HarnessSettingsSection() {
               />
             </SettingsWithControl>
           </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="计划文档存储位置 (OpenSpec Storage)"
+              description="默认外置目录优先（零侵入业务仓库，自动兼容已存在 openspec/ 的老仓库）"
+            >
+              <Select
+                value={draft.specStorageMode ?? "external"}
+                onValueChange={(v) =>
+                  patchDraft({
+                    ...draft,
+                    specStorageMode: v as SpecStorageMode,
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-60">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  {SPEC_STORAGE_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {mode === "external"
+                        ? "外置托管优先（0 侵入仓库，推荐）"
+                        : "业务仓库内 openspec/"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingsWithControl>
+          </SettingsRow>
+
+          {(draft.specStorageMode ?? "external") === "external" ? (
+            <SettingsRow>
+              <SettingsWithControl
+                label="自定义外置 Spec 根目录 (可选)"
+                description="留空默认由 BB Host 数据目录按项目隔离托管 (<hostDataDir>/spec-harness/specs/<project>/openspec/)；也可指定任意外部目录如 ~/specs"
+                controlPlacement="below"
+              >
+                <Input
+                  value={draft.externalSpecsBaseDir ?? ""}
+                  onChange={(e) =>
+                    patchDraft({
+                      ...draft,
+                      externalSpecsBaseDir: e.target.value || null,
+                    })
+                  }
+                  placeholder="留空默认由 BB Host 数据目录托管（例如 ~/specs）"
+                  className="font-mono"
+                />
+              </SettingsWithControl>
+            </SettingsRow>
+          ) : null}
 
           <SettingsRow>
             <SettingsWithControl

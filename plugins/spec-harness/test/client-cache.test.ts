@@ -63,6 +63,8 @@ function makeRun(id: string, status: RunRecord["status"] = "waiting_agent"): Run
     environmentId: "env_primary",
     environmentPath: "/work/acme-app",
     hostId: "local",
+    openspecRoot: null,
+    specLocation: null,
     changeId: `chg-${id}`,
     title: `Deliver ${id}`,
     track: "standard",
@@ -439,6 +441,9 @@ describe("Spec Harness client cache store", () => {
         if (method === "getRunWorkspacePreview") {
           const p: RunWorkspacePreview = {
             changeId: `chg-${String(input.runId)}`,
+            openspecRoot: null,
+            specLocation: "external_managed",
+            isExternalSpec: true,
             changeInfo: null,
             diffStat: "a.ts | 1 +",
             statusShort: " M a.ts",
@@ -468,6 +473,9 @@ describe("Spec Harness client cache store", () => {
             detectedGates: [],
             openspecDetected: true,
             openspecCliAvailable: true,
+            openspecRoot: "/work/host-data/spec-harness/specs/acme/openspec",
+            specLocation: "external_managed",
+            isExternalSpec: true,
             changes: [],
           };
           return info;

@@ -1,6 +1,6 @@
 ---
 name: spec-harness
-description: "Operate BB Spec Harness deterministic OpenSpec delivery gates from chat or managed threads: start runs for OpenSpec changes, inspect status and pending approvals, approve Wave DAG plans, answer clarifications, approve spec amendments, switch or reorder per-stage model cascades, retry failed worktree slices, and submit verified stage outputs."
+description: "Operate BB Spec Harness deterministic OpenSpec delivery gates from chat or managed threads: create/read/update/archive zero-intrusion external OpenSpec changes, start runs, inspect status and pending approvals, approve Wave DAG plans, answer clarifications, approve spec amendments, configure model cascades/gates/holdouts/settings, and submit verified stage outputs."
 ---
 
 # Spec Harness Protocol
@@ -9,23 +9,40 @@ Spec Harness operates in **two distinct modes** depending on whether you are in 
 
 ---
 
-## Mode A: User Chat Operator Mode (`/spec-harness`, `@Spec Harness`, or `#`)
+## Mode A: User Chat Operator Mode (`/spec-harness`, `@Spec Harness`, `#`, or plain chat)
 
-When the user invokes `/spec-harness`, inserts an `@Spec Harness` / `#` mention pill, or says in normal chat that they want to start or control a Spec Harness delivery flow:
+Regular user chats use a **CLI-first + single universal tool fallback** architecture so unrelated chats pay near-zero tool-schema overhead while still exposing **100% of Spec Harness backend capabilities**:
 
-1. **Inspect First (`spec_harness_status`)**: Call `spec_harness_status` (omit `runId` to inspect the current project's active runs, pending approvals/clarifications/amendments, discovered OpenSpec changes, and model cascade readiness).
-2. **Start a Delivery Run (`spec_harness_start_run`)**:
-   - If the target OpenSpec `changeId` already exists (or is specified by the user), start it directly via `spec_harness_start_run({ changeId, track, autoApprovePlan })`.
-   - If the global worker model cascade is empty, offer or call `spec_harness_configure({ action: "seed_cascades" })` before starting.
-   - If no OpenSpec change exists yet for the user's request, help draft the OpenSpec change under `openspec/changes/<changeId>/` (or ask the user to pick from discovered changes) and then call `spec_harness_start_run`.
-   - Once started, report the `runId`, stage, spawned child thread link (`@thread:<activeThreadId>`), and next expected gate. Do NOT implement the feature manually in the parent chat thread when the user explicitly asked Spec Harness to run it.
-3. **Approve, Answer, Retry & Control in Chat (`spec_harness_control`)**:
-   - Approve/reject Wave DAG plans (`approve_plan`, `reject_plan`).
-   - Answer/dismiss clarification questions (`answer_clarification`, `dismiss_clarification`) or pin `Settled Decisions` (`add_settled_decision`).
-   - Approve/reject spec amendments (`approve_amendment`, `reject_amendment`).
-   - Control execution (`advance`, `pause`, `resume`, `switch_next_model`, `retry_wave`, `probe_liveness`, `run_gates`, `rollback`, `cleanup_worktree`). Before destructive `rollback` or `cleanup_worktree(force: true)`, confirm clearly with the user unless they explicitly asked for it.
-4. **Live Model & Skill Configuration (`spec_harness_configure`)**:
-   - Seed cascades (`seed_cascades`), reorder candidates (`move_candidate`), toggle candidates (`toggle_candidate`), clear cooldowns (`reset_cooldown`), mount stage skills (`set_stage_skills`), or tune defaults (`set_defaults`).
+- **Preferred (when shell is available)**: `bb spec-harness <command> --json` (built with BB SDK `defineCli` — run `bb spec-harness --help` or `bb spec-harness <group> --help` for full syntax, or `bb spec-harness call help` / `bb spec-harness call <action> --params <json>` to reach every backend action).
+- **Universal Tool Fallback (shell-less / sandboxed / multi-line JSON or Markdown payloads)**: `spec_harness_call({ action, params })` — call `action: "help"` to list all ~37 actions or `action: "schema"` with `{ action: "<name>" }` for exact parameters and examples.
+
+### External-First OpenSpec Storage (Zero Target-Repo Intrusion)
+
+By default (`specStorageMode: "external"`), Spec Harness stores OpenSpec plans (`proposal.md`, `design.md`, `tasks.md`, `specs/`, `changes/archive/`) in an **external BB-managed directory** (`<hostDataDir>/spec-harness/specs/<projectSlug>/openspec/` or a user-configured external base path), keeping target business repositories 100% clean (zero `openspec/` clutter in `git status` or commits). Repositories that already have an in-repo `openspec/` directory remain automatically supported.
+
+- **NEVER** create a new `openspec/` folder inside a clean target business repository unless the user explicitly requested `repo` storage mode.
+- Always create/edit plans via **`spec.create`** / **`spec.update`** (`bb spec-harness spec create <changeId>` or `spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks, specFiles } })`) so Host writes directly to the project's resolved external directory.
+
+### Standard Chat Operator Flow
+
+1. **Inspect First (`status`)**:
+   - CLI: `bb spec-harness status --json`
+   - Tool: `spec_harness_call({ action: "status" })`
+   - Returns the current project's `projectKey`, resolved `openspecRoot` + `specLocation`, active runs, pending approvals/clarifications/amendments, discovered OpenSpec changes, effective model cascades (with candidate IDs), and active cooldowns.
+2. **Create External Spec (if none exists yet) & Start Delivery (`spec.create` → `run.start`)**:
+   - Draft the plan externally via `spec.create` (`proposal`, `design`, `tasks`, optional `specFiles`).
+   - If the effective worker cascade is empty, offer or call `cascade.seed` (`bb spec-harness cascade seed --json` or `spec_harness_call({ action: "cascade.seed" })`).
+   - Start the run via `bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] --json` or `spec_harness_call({ action: "run.start", params: { changeId, track, autoApprovePlan } })`.
+   - Report the `runId`, resolved external/in-repo spec path, spawned `@thread:<activeThreadId>` link, and next gate. Do NOT implement the feature manually in the parent chat thread once the user delegates delivery to Spec Harness.
+3. **Full Run, Plan, Clarification, Amendment, Finding & Wave Control**:
+   - Plan DAG: `plan.approve` / `plan.reject` (`bb spec-harness plan approve|reject`)
+   - Clarifications & Settled Decisions: `clarify.answer` / `clarify.dismiss` / `decision.add`
+   - Spec Amendments: `amendment.approve` / `amendment.reject`
+   - Findings: `finding.waive` / `finding.reopen`
+   - Waves & Run Control: `run.advance`, `run.pause`, `run.resume`, `run.switch_model`, `run.run_gates`, `run.probe_liveness`, `wave.retry`, `wave.cleanup`, `run.rollback`, `run.delete`, `run.preview`. Before destructive `run.rollback`, `run.delete`, or `wave.cleanup(force: true)`, confirm with the user unless explicitly instructed.
+4. **Full Configuration, Cascades, Gates, Skills & Holdouts**:
+   - Model cascades: `cascade.list`, `cascade.seed`, `cascade.upsert`, `cascade.move`, `cascade.toggle`, `cascade.remove`, `cascade.copy`, `cascade.reset_override`, `cascade.reset_cooldown`.
+   - Global & project config: `settings.get`, `settings.update` (including `specStorageMode`, `externalSpecsBaseDir`), `project.info`, `project.update` (including `openspecRoot`, `fastGates`, `milestoneGates`, `antiGoodhartOverride`), `project.detect_gates`, `skills.list`, `skills.set`, `holdout.list`, `holdout.save`, `holdout.delete`.
 
 ---
 
@@ -33,12 +50,13 @@ When the user invokes `/spec-harness`, inserts an `@Spec Harness` / `#` mention 
 
 When working inside a child thread spawned and managed by **Spec Harness**, obey these strict invariants:
 
-1. **Never self-certify or skip stages**: The Spec Harness plugin owns all stage transitions, gate runs, review verdicts, archiving, and local commits. Managed threads — and any child threads or CLI write commands launched from them — are physically blocked from invoking operator control operations (`plan approve`, `amendment approve`, `start`, `pause`, `resume`, `cascade`, etc.).
-2. **Never run `git push`**: Commits are created strictly locally by the Spec Harness host after verified `openspec archive`.
-3. **Never weaken checks or tests (Anti-Goodhart)**: Do not add `.skip`/`.only`, delete tests, drop assertions, lower mutation/coverage thresholds, or edit protected files to make checks pass. The host Diff Guard automatically rejects such diffs.
-4. **Read-only reviewers must not modify any file**: Before and after review turns, the host verifies the workspace Git tree fingerprint. Any mutation invalidates the review verdict.
-5. **Use narrow stage tools**:
-   - Planners & Spec Auditors (`spec_review`, `preflight`, `plan`): inspect the codebase for facts yourself — NEVER ask about verifiable repo facts. Call `spec_harness_ask_clarification` ONLY when an unresolvable material ambiguity blocks planning; call `spec_harness_record_preflight` in `preflight` and `spec_harness_submit_plan` in `plan` with an acyclic Wave DAG (`dependsOn`, `executionMode`, disjoint `allowedScope`, `maxConcurrency <= 4`).
-   - Workers (`waves`, `remediation`, `simplify`): call `spec_harness_status` to read your bound run's scope, settled decisions, exemplars, and negative test requirements; honor locked Settled Decisions without re-asking; when running in an isolated slice worktree, edit ONLY inside your worktree within your `allowedScope` (if Host returns merge conflicts on submission, resolve them inside your worktree and resubmit); call `spec_harness_submit_wave` when code and targeted local checks are ready; call `spec_harness_propose_amendment` if the OpenSpec plan contains a stale premise or invalid `file:line`.
-   - Reviewers (`spec_review`, `review`): read the actual `git diff` and trace callers; check both missing spec requirements and unrequested behavior rules; call `spec_harness_submit_review` with structured `verdict` (`"pass"` | `"fail"`), `findings[]` (`severity: P0|P1|P2`, `dimension`, `file`, `line`, `title`, `detail`, `fix`), and explicit `closures[]` (`{ findingId, proof }`) for re-reviews. Silence never closes an open finding.
-   - Read-only CLI inspection (inside managed threads): `bb spec-harness status` only; operator CLI write subcommands (`start`, `plan`, `clarify`, `amendment`, `wave`, `switch`, `advance`, `pause`, `resume`, `gates`, `rollback`, `cascade`) are reserved exclusively for operator terminals and regular user chat threads.
+1. **Never self-certify or skip stages**: Spec Harness Host owns all stage transitions, gate runs, review verdicts, archiving, and local commits. Managed threads — and any descendants or CLI commands launched from them or from slice worktrees — are physically blocked from invoking operator write or inspection actions (`spec_harness_call`, `bb spec-harness start|plan|clarify|amendment|cascade|holdout|settings|project|spec|call`, etc.).
+2. **Respect External OpenSpec Storage**: Read `proposal.md`, `design.md`, `tasks.md`, and `specs/` from the exact `OpenSpec Storage Location` injected in your stage prompt. When external, NEVER create or commit an `openspec/` folder inside the target business repository.
+3. **Never run `git push`**: Commits are created strictly locally by the Spec Harness host after verified OpenSpec archive.
+4. **Never weaken checks or tests (Anti-Goodhart)**: Do not add `.skip`/`.only`, delete tests, drop assertions, lower thresholds, or edit protected files. Host Diff Guard rejects such diffs automatically.
+5. **Read-only reviewers must not modify any file**: Before and after review turns, Host verifies the workspace Git tree fingerprint. Any mutation invalidates the review verdict.
+6. **Use narrow stage tools**:
+   - Planners & Spec Auditors (`spec_review`, `preflight`, `plan`): inspect codebase facts yourself; call `spec_harness_ask_clarification` ONLY for unresolvable material ambiguities; call `spec_harness_record_preflight` in `preflight` and `spec_harness_submit_plan` in `plan` with an acyclic Wave DAG (`dependsOn`, `executionMode`, disjoint `allowedScope`, `maxConcurrency <= 4`).
+   - Workers (`waves`, `remediation`, `simplify`): call `spec_harness_status` to read your bound run's scope, settled decisions, exemplars, and external spec path; edit ONLY inside your worktree within `allowedScope`; call `spec_harness_submit_wave` when ready; call `spec_harness_propose_amendment` if the OpenSpec plan conflicts with reality.
+   - Reviewers (`spec_review`, `review`): read the actual diff and trace callers; call `spec_harness_submit_review` with structured `verdict` (`"pass"` | `"fail"`), `findings[]`, and explicit `closures[]` (`{ findingId, proof }`). Silence never closes an open finding.
+   - Read-only CLI inspection (inside managed threads): `bb spec-harness status` only.

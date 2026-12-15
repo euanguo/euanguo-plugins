@@ -1,0 +1,2382 @@
+import { z } from "zod";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  MODEL_STAGES,
+  type ProjectConfig,
+  antiGoodhartConfigSchema,
+  budgetConfigSchema,
+  failoverPolicySchema,
+  gateCommandSchema,
+  holdoutSlotSchema,
+  modelCandidateSchema,
+  modelStageSchema,
+  specStorageModeSchema,
+  stageSkillsSchema,
+  trackSchema,
+} from "../lib/schemas.ts";
+import { listBlockingFindings } from "./findings.ts";
+import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
+import type { SpecHarnessRuntime } from "./runtime.ts";
+import { plannedWaveInputSchema } from "./wave-dag.ts";
+
+const SAFE_CHANGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function validateChangeId(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("..") || !SAFE_CHANGE_ID_RE.test(trimmed)) {
+    throw new Error(
+      `Invalid changeId "${raw}". Use 1–128 alphanumeric, '.', '_', or '-' characters (no spaces, slashes, or '..').`,
+    );
+  }
+  return trimmed;
+}
+
+export function isDirectManagedThread(
+  runtime: SpecHarnessRuntime,
+  threadId: string | null | undefined,
+): boolean {
+  const tid = threadId?.trim();
+  if (!tid) return false;
+  return (
+    runtime.store.isManagedThread(tid) ||
+    Boolean(runtime.store.findRunByCurrentActiveThread(tid)) ||
+    Boolean(runtime.store.findRunningWaveByThread(tid))
+  );
+}
+
+export async function inspectCallerThreadPrivilege(
+  bb: BbPluginApi,
+  runtime: SpecHarnessRuntime,
+  threadId: string | null | undefined,
+): Promise<{
+  readonly restricted: boolean;
+  readonly reason: string | null;
+  readonly boundManagedRunId: string | null;
+}> {
+  const tid = threadId?.trim();
+  if (!tid) {
+    return { restricted: false, reason: null, boundManagedRunId: null };
+  }
+
+  if (isDirectManagedThread(runtime, tid)) {
+    const bound =
+      runtime.store.findRunByCurrentActiveThread(tid) ??
+      runtime.store.findRunByActiveThread(tid);
+    return {
+      restricted: true,
+      reason:
+        "Permission denied: Spec Harness managed execution threads cannot invoke operator control operations.",
+      boundManagedRunId: bound?.id ?? null,
+    };
+  }
+
+  try {
+    const thread = await bb.sdk.threads.get({ threadId: tid });
+    if (thread.originKind === "fork") {
+      return {
+        restricted: true,
+        reason: "Permission denied: side-chat forks have read-only Spec Harness access.",
+        boundManagedRunId:
+          (thread.sourceThreadId
+            ? runtime.store.findRunByActiveThread(thread.sourceThreadId)?.id
+            : null) ?? null,
+      };
+    }
+    if (
+      isDirectManagedThread(runtime, thread.parentThreadId) ||
+      isDirectManagedThread(runtime, thread.sourceThreadId)
+    ) {
+      const ancestorId = isDirectManagedThread(runtime, thread.parentThreadId)
+        ? thread.parentThreadId
+        : thread.sourceThreadId;
+      runtime.store.recordManagedThreadTombstone(tid, null, "descendant");
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: child threads spawned beneath Spec Harness managed threads cannot invoke operator control operations.",
+        boundManagedRunId: ancestorId
+          ? (runtime.store.findRunByActiveThread(ancestorId)?.id ?? null)
+          : null,
+      };
+    }
+
+    if (typeof bb.sdk.threads.experimental_listAncestors !== "function") {
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: unable to verify complete caller thread ancestry (experimental_listAncestors unavailable, Fail-Closed).",
+        boundManagedRunId: null,
+      };
+    }
+    const ancestorsRes = await bb.sdk.threads.experimental_listAncestors({
+      threadIds: [tid],
+    });
+    const entry = ancestorsRes.threads.find((row) => row.threadId === tid);
+    if (!entry) {
+      return {
+        restricted: true,
+        reason:
+          "Permission denied: caller thread ancestry record missing (Fail-Closed).",
+        boundManagedRunId: null,
+      };
+    }
+    for (const ancestorId of entry.ancestorIds) {
+      if (isDirectManagedThread(runtime, ancestorId)) {
+        runtime.store.recordManagedThreadTombstone(tid, null, "descendant");
+        return {
+          restricted: true,
+          reason:
+            "Permission denied: descendants of Spec Harness managed execution threads cannot invoke operator control operations.",
+          boundManagedRunId:
+            runtime.store.findRunByActiveThread(ancestorId)?.id ?? null,
+        };
+      }
+    }
+  } catch {
+    return {
+      restricted: true,
+      reason:
+        "Permission denied: unable to verify caller thread ancestry for operator control operation (Fail-Closed).",
+      boundManagedRunId: null,
+    };
+  }
+
+  return { restricted: false, reason: null, boundManagedRunId: null };
+}
+
+export function isManagedWorktreeCwd(cwd: string | undefined): boolean {
+  if (!cwd) return false;
+  const normalized = cwd.replace(/\\/g, "/");
+  return /(?:^|\/)spec-harness\/worktrees(?:\/|$)/.test(normalized);
+}
+
+export async function assertOperatorChatCaller(
+  bb: BbPluginApi,
+  runtime: SpecHarnessRuntime,
+  threadId: string | null | undefined,
+  options?: { readonly allowNoThread?: boolean; readonly cwd?: string },
+): Promise<void> {
+  if (isManagedWorktreeCwd(options?.cwd)) {
+    throw new Error(
+      "Permission denied: Spec Harness operator write commands cannot run from inside a managed slice worktree.",
+    );
+  }
+  const tid = threadId?.trim();
+  if (!tid) {
+    if (options?.allowNoThread) return;
+    throw new Error(
+      "Permission denied: caller threadId is required for Spec Harness operator tools.",
+    );
+  }
+  const check = await inspectCallerThreadPrivilege(bb, runtime, tid);
+  if (check.restricted) {
+    throw new Error(
+      check.reason ??
+        "Permission denied: caller thread is not authorized for operator control operations.",
+    );
+  }
+}
+
+export async function resolveCallerEnvironmentId(
+  bb: BbPluginApi,
+  threadId: string | null | undefined,
+  targetBbProjectId: string,
+): Promise<string | null> {
+  const tid = threadId?.trim();
+  if (!tid) return null;
+  try {
+    const thread = await bb.sdk.threads.get({ threadId: tid });
+    if (thread.projectId && thread.projectId !== targetBbProjectId) {
+      return null;
+    }
+    return thread.environmentId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveOperatorTargetRunId(
+  runtime: SpecHarnessRuntime,
+  explicitRunId: string | undefined,
+  projectId: string | undefined,
+): string {
+  if (explicitRunId?.trim()) return explicitRunId.trim();
+  const active = projectId
+    ? runtime.store.listRunsByBbProject(projectId, { activeOnly: true, limit: 10 })
+    : runtime.store.listActiveRuns(10);
+  if (active.length === 1 && active[0]) {
+    return active[0].id;
+  }
+  if (active.length > 1) {
+    const list = active
+      .slice(0, 6)
+      .map((r) => `${r.id} (${r.changeId}, ${r.stage}/${r.status})`)
+      .join("; ");
+    throw new Error(
+      `Multiple active Spec Harness runs exist in this project. Pass runId explicitly: ${list}`,
+    );
+  }
+  throw new Error(
+    "No active Spec Harness run found for this project. Start one with run.start (`bb spec-harness start`) or pass runId explicitly.",
+  );
+}
+
+export function summarizeRunDetail(
+  detail: Awaited<ReturnType<SpecHarnessRuntime["getRunDetail"]>>,
+) {
+  const blocking = listBlockingFindings(detail.findings);
+  return {
+    runId: detail.run.id,
+    projectKey: detail.run.projectKey,
+    projectName: detail.run.projectName,
+    bbProjectId: detail.run.bbProjectId,
+    changeId: detail.run.changeId,
+    openspecRoot: detail.run.openspecRoot ?? null,
+    specLocation: detail.run.specLocation ?? null,
+    track: detail.run.track,
+    stage: detail.run.stage,
+    status: detail.run.status,
+    planStatus: detail.run.planStatus,
+    planSummary: detail.run.planSummary,
+    reviewRound: detail.run.reviewRound,
+    activeThreadId: detail.run.activeThreadId,
+    activeModel: detail.run.activeModel
+      ? `${detail.run.activeProviderId}/${detail.run.activeModel}`
+      : null,
+    effectiveConcurrency: detail.run.effectiveConcurrency,
+    maxWaveConcurrency: detail.run.maxWaveConcurrency,
+    blockedReason: detail.run.blockedReason,
+    activeWave: detail.waves[detail.run.currentWaveIndex] ?? null,
+    waves: detail.waves.map((w) => ({
+      id: w.id,
+      seq: w.seq,
+      waveKey: w.waveKey,
+      title: w.title,
+      executionMode: w.executionMode,
+      dependsOn: w.dependsOn,
+      allowedScope: w.allowedScope,
+      status: w.status,
+      mergeStatus: w.mergeStatus,
+      threadId: w.threadId,
+      model: w.activeModel ? `${w.activeProviderId}/${w.activeModel}` : null,
+      worktreePath: w.worktreePath,
+      stalledAt: w.stalledAt,
+    })),
+    openBlockingFindings: blocking,
+    pendingAmendments: detail.amendments.filter((a) => a.status === "pending"),
+    pendingClarifications: detail.clarifications.filter((c) => c.status === "pending"),
+    settledDecisions: detail.settledDecisions,
+    reviewVotes: detail.reviewVotes.map((v) => ({
+      id: v.id,
+      round: v.reviewRound,
+      slotIndex: v.slotIndex,
+      model: `${v.providerId}/${v.model}`,
+      vendorFamily: v.vendorFamily,
+      lens: v.lens,
+      status: v.status,
+      verdict: v.verdict,
+      findingsCount: v.findingsCount,
+      threadId: v.threadId,
+    })),
+    checkpoints: detail.checkpoints.slice(0, 5).map((cp) => ({
+      id: cp.id,
+      waveId: cp.waveId,
+      headSha: cp.headSha,
+      restoredAt: cp.restoredAt,
+    })),
+    holdoutGate: detail.run.holdoutGate,
+    milestoneGate: detail.run.milestoneGate,
+    commitSha: detail.run.commitSha,
+  };
+}
+
+export interface OperatorCallContext {
+  readonly bb: BbPluginApi;
+  readonly runtime: SpecHarnessRuntime;
+  readonly threadId?: string | null;
+  readonly projectId?: string | null;
+  readonly cwd?: string;
+  readonly allowNoThread?: boolean;
+}
+
+export type OperatorActionCategory = "inspect" | "spec" | "run" | "cascade" | "config";
+
+interface OperatorActionSpec<TInput extends z.ZodTypeAny = z.ZodTypeAny> {
+  readonly name: string;
+  readonly category: OperatorActionCategory;
+  readonly mutating: boolean;
+  readonly summary: string;
+  readonly cliHint: string;
+  readonly schema: TInput;
+  readonly paramsDoc: Readonly<Record<string, string>>;
+  readonly example: Readonly<Record<string, unknown>>;
+  readonly run: (input: z.infer<TInput>, ctx: OperatorCallContext) => Promise<unknown> | unknown;
+}
+
+function defineAction<TInput extends z.ZodTypeAny>(
+  spec: OperatorActionSpec<TInput>,
+): OperatorActionSpec<TInput> {
+  return spec;
+}
+
+function resolveProjectTargetSync(
+  runtime: SpecHarnessRuntime,
+  input: { readonly projectKey?: string; readonly bbProjectId?: string },
+  fallbackBbProjectId?: string | null,
+): { readonly projectKey: string | null; readonly project: ProjectConfig | null } {
+  if (input.projectKey !== undefined) {
+    const trimmed = input.projectKey.trim();
+    if (!trimmed) throw new Error("projectKey must be a non-empty string when provided.");
+    const project = runtime.store.getProject(trimmed);
+    if (!project) throw new Error(`Project not found for projectKey "${trimmed}".`);
+    return { projectKey: project.projectKey, project };
+  }
+  const bbId = input.bbProjectId?.trim() || fallbackBbProjectId?.trim() || "";
+  if (input.bbProjectId !== undefined && !input.bbProjectId.trim()) {
+    throw new Error("bbProjectId must be a non-empty string when provided.");
+  }
+  if (bbId) {
+    const project = runtime.store.findProjectByBbProjectId(bbId);
+    if (project) return { projectKey: project.projectKey, project };
+    if (input.bbProjectId !== undefined) {
+      throw new Error(
+        `No Spec Harness project record found for bbProjectId "${bbId}". Run status or project.info first.`,
+      );
+    }
+  }
+  return { projectKey: null, project: null };
+}
+
+async function resolveProjectKeyEnsuringInit(
+  runtime: SpecHarnessRuntime,
+  input: { readonly projectKey?: string; readonly bbProjectId?: string },
+  fallbackBbProjectId?: string | null,
+): Promise<ProjectConfig> {
+  if (input.projectKey?.trim()) {
+    const project = runtime.store.getProject(input.projectKey.trim());
+    if (!project) throw new Error(`Project not found for projectKey "${input.projectKey}".`);
+    return project;
+  }
+  const bbProjectId = input.bbProjectId?.trim() || fallbackBbProjectId?.trim();
+  if (!bbProjectId) {
+    throw new Error(
+      "Cannot determine project. Pass projectKey or bbProjectId explicitly, or invoke from a project thread.",
+    );
+  }
+  const info = await runtime.getProjectWorkspaceInfo({ bbProjectId });
+  return info.project;
+}
+
+function requireBbProjectId(
+  explicit: string | undefined,
+  ctx: OperatorCallContext,
+): string {
+  const id = explicit?.trim() || ctx.projectId?.trim();
+  if (!id) {
+    throw new Error(
+      "Cannot determine BB project ID. Pass bbProjectId explicitly or run from inside a project thread.",
+    );
+  }
+  return id;
+}
+
+export async function runStatusInspection(
+  input: { readonly runId?: string; readonly bbProjectId?: string },
+  ctx: OperatorCallContext,
+): Promise<unknown> {
+  const { bb, runtime } = ctx;
+  const callerPriv = await inspectCallerThreadPrivilege(bb, runtime, ctx.threadId);
+  const explicitRunId = input.runId?.trim();
+
+  if (callerPriv.restricted) {
+    if (explicitRunId) {
+      if (!callerPriv.boundManagedRunId || explicitRunId !== callerPriv.boundManagedRunId) {
+        throw new Error(
+          "Permission denied: managed execution threads and forks may only inspect their own bound Spec Harness run.",
+        );
+      }
+      const detail = await runtime.getRunDetail(explicitRunId);
+      return summarizeRunDetail(detail);
+    }
+    if (callerPriv.boundManagedRunId) {
+      const detail = await runtime.getRunDetail(callerPriv.boundManagedRunId);
+      return summarizeRunDetail(detail);
+    }
+    throw new Error("No Spec Harness run is bound to this restricted thread.");
+  }
+
+  if (explicitRunId) {
+    const detail = await runtime.getRunDetail(explicitRunId);
+    const allowedProject = input.bbProjectId?.trim() || ctx.projectId || undefined;
+    if (allowedProject && detail.run.bbProjectId !== allowedProject) {
+      throw new Error(
+        `Run ${explicitRunId} belongs to project "${detail.run.bbProjectId}", not "${allowedProject}". Pass bbProjectId: "${detail.run.bbProjectId}" explicitly to inspect across projects.`,
+      );
+    }
+    return summarizeRunDetail(detail);
+  }
+
+  if (ctx.threadId) {
+    const boundRun = runtime.store.findRunByActiveThread(ctx.threadId);
+    if (boundRun) {
+      const detail = await runtime.getRunDetail(boundRun.id);
+      return summarizeRunDetail(detail);
+    }
+  }
+
+  const targetProjectId = input.bbProjectId?.trim() || ctx.projectId?.trim() || null;
+  const settings = runtime.store.getSettings();
+  const project = targetProjectId
+    ? runtime.store.findProjectByBbProjectId(targetProjectId)
+    : null;
+  const effectiveCascades = resolveEffectiveCascades(settings.cascades, project);
+  const effectiveTrack = project?.defaultTrack ?? settings.defaultTrack;
+
+  const ACTIVE_LIMIT = 50;
+  const activeRunRows = targetProjectId
+    ? runtime.store.listRunsByBbProject(targetProjectId, {
+        activeOnly: true,
+        limit: ACTIVE_LIMIT,
+      })
+    : runtime.store.listActiveRuns(ACTIVE_LIMIT);
+  const totalActiveRuns = targetProjectId
+    ? runtime.store.countRunsByBbProject(targetProjectId, true)
+    : activeRunRows.length;
+  const totalProjectRuns = targetProjectId
+    ? runtime.store.countRunsByBbProject(targetProjectId, false)
+    : totalActiveRuns;
+
+  let availableChanges: Array<{
+    readonly id: string;
+    readonly title: string;
+    readonly path: string;
+    readonly tasksCompleted: number;
+    readonly tasksTotal: number;
+  }> = [];
+  let openspecDetected = false;
+  let resolvedOpenspecRoot: string | null = project?.openspecRoot ?? null;
+  let specLocation: string | null = null;
+  let isExternalSpec = settings.specStorageMode === "external";
+  let resolvedProjectKey = project?.projectKey ?? null;
+  if (targetProjectId) {
+    try {
+      const envId = await resolveCallerEnvironmentId(bb, ctx.threadId, targetProjectId);
+      const listed = await runtime.listProjectChanges({
+        bbProjectId: targetProjectId,
+        environmentId: envId,
+      });
+      resolvedProjectKey = listed.projectKey;
+      openspecDetected = listed.openspecDetected;
+      resolvedOpenspecRoot = listed.openspecRoot;
+      specLocation = listed.specLocation;
+      isExternalSpec = listed.isExternalSpec;
+      availableChanges = listed.changes.map((c) => ({
+        id: c.id,
+        title: c.title,
+        path: c.path,
+        tasksCompleted: c.tasksCompleted,
+        tasksTotal: c.tasksTotal,
+      }));
+    } catch {
+      // Keep empty list when project host is offline
+    }
+  }
+
+  const now = Date.now();
+  const activeCooldowns = runtime.store
+    .listModelHealth()
+    .filter((h) => h.cooldownUntil !== null && h.cooldownUntil > now)
+    .map((h) => ({
+      key: h.key,
+      providerId: h.providerId,
+      model: h.model,
+      quotaPoolKey: h.quotaPoolKey,
+      cooldownUntil: h.cooldownUntil,
+      lastError: h.lastError,
+    }));
+
+  const configuredStageCounts = Object.fromEntries(
+    MODEL_STAGES.map((st) => [
+      st,
+      effectiveCascades[st].filter((c) => c.enabled).length,
+    ]),
+  );
+  const effectiveCascadeSummary = Object.fromEntries(
+    MODEL_STAGES.map((st) => [
+      st,
+      effectiveCascades[st].map((c) => ({
+        id: c.id,
+        providerId: c.providerId,
+        model: c.model,
+        reasoningLevel: c.reasoningLevel ?? null,
+        enabled: c.enabled,
+      })),
+    ]),
+  );
+
+  const activeRuns = activeRunRows.map((run) => {
+    const findings = runtime.store.listFindings(run.id);
+    const pendingAmendments = runtime.store
+      .listAmendments(run.id)
+      .filter((a) => a.status === "pending").length;
+    const pendingClarifications = runtime.store
+      .listClarifications(run.id)
+      .filter((c) => c.status === "pending").length;
+    return {
+      runId: run.id,
+      changeId: run.changeId,
+      title: run.title,
+      track: run.track,
+      stage: run.stage,
+      status: run.status,
+      openspecRoot: run.openspecRoot ?? null,
+      specLocation: run.specLocation ?? null,
+      activeThreadId: run.activeThreadId,
+      openBlockingFindings: listBlockingFindings(findings).length,
+      pendingAmendments,
+      pendingClarifications,
+      awaitingPlanApproval:
+        run.stage === "plan" &&
+        run.planStatus === "draft" &&
+        run.status === "waiting_approval",
+      blockedReason: run.blockedReason,
+    };
+  });
+
+  return {
+    mode: "project_overview",
+    bbProjectId: targetProjectId,
+    projectKey: resolvedProjectKey,
+    defaultTrack: effectiveTrack,
+    specStorageMode: settings.specStorageMode,
+    openspecRoot: resolvedOpenspecRoot,
+    specLocation,
+    isExternalSpec,
+    autoApprovePlan: settings.autoApprovePlan,
+    enableParallelWorktrees: settings.failover.enableParallelWorktrees,
+    maxWaveConcurrency: settings.failover.maxWaveConcurrency,
+    configuredStageCounts,
+    effectiveCascades: effectiveCascadeSummary,
+    activeCooldowns,
+    openspecDetected,
+    availableOpenSpecChanges: availableChanges,
+    activeRuns,
+    totalActiveRuns,
+    activeRunsTruncated: totalActiveRuns > activeRuns.length,
+    completedCount: Math.max(0, totalProjectRuns - totalActiveRuns),
+  };
+}
+
+export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
+  // ─── 1. Inspect & Discovery ────────────────────────────────────────────────
+  defineAction({
+    name: "status",
+    category: "inspect",
+    mutating: false,
+    summary:
+      "Inspect a specific run (with runId) or current project overview (runs, attention queue, external/in-repo OpenSpec root & changes, cascades, cooldowns).",
+    cliHint: "bb spec-harness status [runId] [--project <bbProjectId>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Specific run ID; omit for bound run or project overview.",
+      bbProjectId: "string? — Optional BB project ID (defaults to current thread project).",
+    },
+    example: { runId: "run_abc123" },
+    run: (input, ctx) => runStatusInspection(input, ctx),
+  }),
+
+  defineAction({
+    name: "dashboard",
+    category: "inspect",
+    mutating: false,
+    summary: "Fetch full Spec Harness dashboard (global settings, projects, recent runs, model health).",
+    cliHint: "bb spec-harness dashboard --json",
+    schema: z.object({}),
+    paramsDoc: {},
+    example: {},
+    run: (_input, ctx) => ctx.runtime.getDashboard(),
+  }),
+
+  defineAction({
+    name: "doctor",
+    category: "inspect",
+    mutating: false,
+    summary: "Diagnose live providers, model counts, stage cascade readiness, cooldowns, and external spec mode.",
+    cliHint: "bb spec-harness doctor --json",
+    schema: z.object({
+      hostId: z.string().optional(),
+    }),
+    paramsDoc: {
+      hostId: "string? — Optional host ID to query provider catalog.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const catalog = await ctx.runtime.listProviderCatalog(input.hostId ?? null);
+      const settings = ctx.runtime.store.getSettings();
+      const health = ctx.runtime.store.listModelHealth();
+      return {
+        hostId: catalog.hostId,
+        specStorageMode: settings.specStorageMode,
+        externalSpecsBaseDir: settings.externalSpecsBaseDir,
+        providers: catalog.providers.map((p) => ({
+          providerId: p.providerId,
+          available: p.available,
+          permissionModes: p.permissionModes,
+          modelCount: p.models.length,
+          error: p.error,
+        })),
+        configuredStageCounts: Object.fromEntries(
+          MODEL_STAGES.map((s) => [s, settings.cascades[s].filter((c) => c.enabled).length]),
+        ),
+        activeCooldowns: health.filter(
+          (h) => h.cooldownUntil !== null && h.cooldownUntil > Date.now(),
+        ).length,
+      };
+    },
+  }),
+
+  defineAction({
+    name: "providers.list",
+    category: "inspect",
+    mutating: false,
+    summary: "List live BB providers, models, supported reasoning levels, and permission modes.",
+    cliHint: "bb spec-harness providers [--host <hostId>] --json",
+    schema: z.object({
+      hostId: z.string().optional(),
+    }),
+    paramsDoc: {
+      hostId: "string? — Optional BB host ID.",
+    },
+    example: {},
+    run: (input, ctx) => ctx.runtime.listProviderCatalog(input.hostId ?? null),
+  }),
+
+  defineAction({
+    name: "skills.list",
+    category: "inspect",
+    mutating: false,
+    summary: "List locally available Agent Skills that can be mounted into Spec Harness stages.",
+    cliHint: "bb spec-harness skills list [--project <bbProjectId>] --json",
+    schema: z.object({
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      bbProjectId: "string? — Optional BB project ID.",
+      environmentId: "string? — Optional environment/worktree ID.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const bbProjectId = input.bbProjectId?.trim() || ctx.projectId || null;
+      const envId =
+        input.environmentId?.trim() ||
+        (bbProjectId
+          ? await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId)
+          : null);
+      const skills = await ctx.runtime.listAvailableSkills({
+        bbProjectId,
+        environmentId: envId,
+      });
+      return { skills };
+    },
+  }),
+
+  defineAction({
+    name: "run.preview",
+    category: "inspect",
+    mutating: false,
+    summary: "Inspect a run's live workspace git diff stat, changed files, and OpenSpec task progress.",
+    cliHint: "bb spec-harness run preview [runId] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected when strictly one active run exists in project).",
+    },
+    example: { runId: "run_abc123" },
+    run: (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      return ctx.runtime.getRunWorkspacePreview(runId);
+    },
+  }),
+
+  defineAction({
+    name: "project.info",
+    category: "inspect",
+    mutating: false,
+    summary:
+      "Inspect a project's effective config, resolved external/in-repo OpenSpec root, gates, holdouts, cascades, and changes.",
+    cliHint: "bb spec-harness project info [--project <bbProjectId> | --project-key <key>] --json",
+    schema: z.object({
+      bbProjectId: z.string().optional(),
+      projectKey: z.string().optional(),
+    }),
+    paramsDoc: {
+      bbProjectId: "string? — BB project ID (defaults to current thread project).",
+      projectKey: "string? — Spec Harness projectKey.",
+    },
+    example: {},
+    run: (input, ctx) =>
+      ctx.runtime.getProjectWorkspaceInfo({
+        bbProjectId: input.bbProjectId?.trim() || ctx.projectId || null,
+        projectKey: input.projectKey?.trim() || null,
+      }),
+  }),
+
+  // ─── 2. External-First OpenSpec Management ─────────────────────────────────
+  defineAction({
+    name: "spec.list",
+    category: "spec",
+    mutating: false,
+    summary: "List active OpenSpec changes and show the resolved external/in-repo OpenSpec directory.",
+    cliHint: "bb spec-harness spec list [--project <bbProjectId>] --json",
+    schema: z.object({
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      bbProjectId: "string? — BB project ID (defaults to current thread project).",
+      environmentId: "string? — Optional environment/worktree ID.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.listProjectChanges({ bbProjectId, environmentId: envId });
+    },
+  }),
+
+  defineAction({
+    name: "spec.create",
+    category: "spec",
+    mutating: true,
+    summary:
+      "Create an OpenSpec change in the resolved external directory (zero intrusion into target repo, or in-repo if repo already uses openspec/).",
+    cliHint: "bb spec-harness spec create <changeId> [--title <text>] [--json]",
+    schema: z.object({
+      changeId: z.string().min(1),
+      title: z.string().optional(),
+      proposal: z.string().optional(),
+      design: z.string().optional(),
+      tasks: z.string().optional(),
+      specFiles: z.record(z.string(), z.string()).optional(),
+      overwrite: z.boolean().optional(),
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — Safe kebab-case ID, e.g. 'add-payment-retry'.",
+      title: "string? — Human-readable title.",
+      proposal: "string? — Full proposal.md markdown content.",
+      design: "string? — Optional design.md markdown content.",
+      tasks: "string? — Full tasks.md markdown checklist content.",
+      specFiles: "Record<string,string>? — Map of capability/path -> spec.md markdown.",
+      overwrite: "boolean? — Allow overwriting an existing change folder (default false).",
+      bbProjectId: "string? — Target BB project ID.",
+      environmentId: "string? — Target environment/worktree ID.",
+    },
+    example: {
+      changeId: "add-payment-retry",
+      title: "Payment Retry Policy",
+      proposal: "# Payment Retry Policy\n\n## Why\nRetry transient 5xx failures.\n",
+      tasks: "- [ ] 1. Implement exponential backoff\n- [ ] 2. Add boundary tests\n",
+    },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.createOpenSpecChange({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+        title: input.title,
+        proposal: input.proposal,
+        design: input.design,
+        tasks: input.tasks,
+        specFiles: input.specFiles,
+        overwrite: input.overwrite,
+      });
+    },
+  }),
+
+  defineAction({
+    name: "spec.read",
+    category: "spec",
+    mutating: false,
+    summary: "Read proposal.md, design.md, tasks.md, and specs/** of an OpenSpec change from its external or in-repo directory.",
+    cliHint: "bb spec-harness spec read <changeId> --json",
+    schema: z.object({
+      changeId: z.string().min(1),
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — OpenSpec change ID.",
+      bbProjectId: "string? — Target BB project ID.",
+      environmentId: "string? — Target environment/worktree ID.",
+    },
+    example: { changeId: "add-payment-retry" },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.readOpenSpecChange({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+      });
+    },
+  }),
+
+  defineAction({
+    name: "spec.update",
+    category: "spec",
+    mutating: true,
+    summary: "Update a single markdown file (proposal.md, design.md, tasks.md, or specs/<cap>/spec.md) inside an existing OpenSpec change.",
+    cliHint: "bb spec-harness spec update <changeId> <relativePath> --content <text>",
+    schema: z.object({
+      changeId: z.string().min(1),
+      relativePath: z.string().min(1),
+      content: z.string(),
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — Existing OpenSpec change ID.",
+      relativePath: "string (required) — proposal.md | design.md | tasks.md | specs/<cap>/spec.md.",
+      content: "string (required) — Full file markdown content.",
+      bbProjectId: "string? — Target BB project ID.",
+    },
+    example: {
+      changeId: "add-payment-retry",
+      relativePath: "tasks.md",
+      content: "- [ ] 1. Add retry helper\n- [ ] 2. Add unit tests\n",
+    },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.updateOpenSpecFile({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+        relativePath: input.relativePath,
+        content: input.content,
+      });
+    },
+  }),
+
+  defineAction({
+    name: "spec.validate",
+    category: "spec",
+    mutating: false,
+    summary: "Validate an OpenSpec change in its resolved external or in-repo directory.",
+    cliHint: "bb spec-harness spec validate <changeId> --json",
+    schema: z.object({
+      changeId: z.string().min(1),
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — OpenSpec change ID.",
+      bbProjectId: "string? — Target BB project ID.",
+    },
+    example: { changeId: "add-payment-retry" },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.validateOpenSpecChange({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+      });
+    },
+  }),
+
+  defineAction({
+    name: "spec.archive",
+    category: "spec",
+    mutating: true,
+    summary: "Archive a completed OpenSpec change inside its resolved external or in-repo directory.",
+    cliHint: "bb spec-harness spec archive <changeId> --json",
+    schema: z.object({
+      changeId: z.string().min(1),
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — OpenSpec change ID.",
+      bbProjectId: "string? — Target BB project ID.",
+    },
+    example: { changeId: "add-payment-retry" },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.archiveOpenSpecChange({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+      });
+    },
+  }),
+
+  // ─── 3. Run Lifecycle, Approvals & Wave Control ────────────────────────────
+  defineAction({
+    name: "run.start",
+    category: "run",
+    mutating: true,
+    summary: "Start a deterministic Spec Harness delivery run for an OpenSpec change.",
+    cliHint: "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] --json",
+    schema: z.object({
+      changeId: z.string().min(1),
+      track: trackSchema.optional(),
+      autoApprovePlan: z.boolean().optional(),
+      autoDispatch: z.boolean().optional(),
+      title: z.string().min(1).optional(),
+      waves: z.array(plannedWaveInputSchema).optional(),
+      bbProjectId: z.string().min(1).optional(),
+      environmentId: z.string().min(1).optional(),
+    }),
+    paramsDoc: {
+      changeId: "string (required) — OpenSpec change ID.",
+      track: "lite | standard | strict (optional).",
+      autoApprovePlan: "boolean? — Skip DAG approval pause when true.",
+      title: "string? — Display title.",
+      waves: "PlannedWaveInput[]? — Optional pre-defined initial waves.",
+      bbProjectId: "string? — Defaults to current thread project.",
+      environmentId: "string? — Defaults to current thread environment/worktree.",
+    },
+    example: { changeId: "add-payment-retry", track: "standard", autoApprovePlan: false },
+    run: async (input, ctx) => {
+      const changeId = validateChangeId(input.changeId);
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      const detail = await ctx.runtime.startRun({
+        bbProjectId,
+        environmentId: envId,
+        changeId,
+        ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+        ...(input.track ? { track: input.track } : {}),
+        ...(input.autoApprovePlan !== undefined
+          ? { autoApprovePlan: input.autoApprovePlan }
+          : {}),
+        ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
+        ...(input.waves ? { waves: input.waves } : {}),
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "plan.approve",
+    category: "run",
+    mutating: true,
+    summary: "Approve a pending Wave DAG plan (optionally overriding waves) and launch execution.",
+    cliHint: "bb spec-harness plan approve [runId] [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      note: z.string().optional(),
+      waves: z.array(plannedWaveInputSchema).optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      note: "string? — Optional approval note.",
+      waves: "PlannedWaveInput[]? — Optional edited Wave DAG replacing the draft.",
+    },
+    example: { runId: "run_abc123", note: "DAG scope looks clean" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.approvePlan({
+        runId,
+        note: input.note?.trim() || undefined,
+        ...(input.waves ? { waves: input.waves } : {}),
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "plan.reject",
+    category: "run",
+    mutating: true,
+    summary: "Reject a draft Wave DAG plan with concrete revision feedback.",
+    cliHint: "bb spec-harness plan reject [runId] --feedback <text> --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      feedback: z.string().min(2),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      feedback: "string (required) — Revision feedback for the planner.",
+    },
+    example: { runId: "run_abc123", feedback: "Split DB migration into serial w1 first." },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const feedback = input.feedback.trim();
+      if (feedback.length < 2) throw new Error("plan.reject requires non-empty `feedback`.");
+      const detail = await ctx.runtime.rejectPlan({ runId, feedback });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "clarify.answer",
+    category: "run",
+    mutating: true,
+    summary: "Answer a pending clarification question and optionally lock it as a Settled Decision.",
+    cliHint: "bb spec-harness clarify answer [runId] [--id <clarId>] --answer <text> --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      clarificationId: z.string().optional(),
+      answer: z.string().min(1),
+      lockAsSettledDecision: z.boolean().optional(),
+      topic: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      clarificationId: "string? — Auto-selected when strictly one pending clarification exists.",
+      answer: "string (required) — Operator answer.",
+      lockAsSettledDecision: "boolean? — Default true; locks decision for all downstream stages.",
+      topic: "string? — Optional short topic label for the settled decision.",
+    },
+    example: { answer: "Keep backwards-compatible v1 endpoint", lockAsSettledDecision: true },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      let targetId = input.clarificationId?.trim();
+      if (!targetId) {
+        const pending = ctx.runtime.store
+          .listClarifications(runId)
+          .filter((c) => c.status === "pending");
+        if (pending.length === 1 && pending[0]) {
+          targetId = pending[0].id;
+        } else {
+          const ids = pending.map((c) => c.id).join(", ");
+          throw new Error(
+            `Specify clarificationId explicitly (${pending.length} pending${ids ? `: ${ids}` : ""}).`,
+          );
+        }
+      }
+      const answer = input.answer.trim();
+      if (!answer) throw new Error("clarify.answer requires non-empty `answer`.");
+      const detail = await ctx.runtime.answerClarification({
+        runId,
+        clarificationId: targetId,
+        answer,
+        lockAsSettledDecision: input.lockAsSettledDecision,
+        topic: input.topic?.trim() || undefined,
+      });
+      return { ok: true, clarificationId: targetId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "clarify.dismiss",
+    category: "run",
+    mutating: true,
+    summary: "Dismiss a pending clarification question and wake the stage agent.",
+    cliHint: "bb spec-harness clarify dismiss [runId] [--id <clarId>] [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      clarificationId: z.string().optional(),
+      note: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      clarificationId: "string? — Auto-selected if strictly one pending.",
+      note: "string? — Optional dismissal note.",
+    },
+    example: { note: "Proceed with sensible default" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      let targetId = input.clarificationId?.trim();
+      if (!targetId) {
+        const pending = ctx.runtime.store
+          .listClarifications(runId)
+          .filter((c) => c.status === "pending");
+        if (pending.length === 1 && pending[0]) {
+          targetId = pending[0].id;
+        } else {
+          const ids = pending.map((c) => c.id).join(", ");
+          throw new Error(
+            `Specify clarificationId explicitly (${pending.length} pending${ids ? `: ${ids}` : ""}).`,
+          );
+        }
+      }
+      const detail = await ctx.runtime.dismissClarification({
+        runId,
+        clarificationId: targetId,
+        note: input.note?.trim() || undefined,
+      });
+      return { ok: true, clarificationId: targetId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "decision.add",
+    category: "run",
+    mutating: true,
+    summary: "Pin an immutable Settled Decision on a run so downstream agents never re-ask or override it.",
+    cliHint: "bb spec-harness decision add [runId] --topic <topic> --decision <text> --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      topic: z.string().min(1),
+      decision: z.string().min(1),
+      rationale: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      topic: "string (required) — Short decision topic.",
+      decision: "string (required) — Locked behavior/architecture rule.",
+      rationale: "string? — Optional context.",
+    },
+    example: { topic: "Retry policy", decision: "Max 3 retries with jittered backoff" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const topic = input.topic.trim();
+      const decision = input.decision.trim();
+      if (!topic || !decision) {
+        throw new Error("decision.add requires non-empty `topic` and `decision`.");
+      }
+      const detail = await ctx.runtime.addSettledDecision({
+        runId,
+        topic,
+        decision,
+        rationale: input.rationale?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "amendment.approve",
+    category: "run",
+    mutating: true,
+    summary: "Approve a pending spec amendment and resume the waiting worker.",
+    cliHint: "bb spec-harness amendment approve [runId] [--id <amdId>] [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      amendmentId: z.string().optional(),
+      note: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      amendmentId: "string? — Auto-selected if strictly one pending amendment exists.",
+      note: "string? — Optional approval note.",
+    },
+    example: { note: "Approved updated API contract" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      let targetId = input.amendmentId?.trim();
+      if (!targetId) {
+        const pending = ctx.runtime.store
+          .listAmendments(runId)
+          .filter((a) => a.status === "pending");
+        if (pending.length === 1 && pending[0]) targetId = pending[0].id;
+        else {
+          const ids = pending.map((a) => a.id).join(", ");
+          throw new Error(
+            `Specify amendmentId explicitly (${pending.length} pending${ids ? `: ${ids}` : ""}).`,
+          );
+        }
+      }
+      const detail = await ctx.runtime.decideAmendment({
+        runId,
+        amendmentId: targetId,
+        status: "approved",
+        note: input.note?.trim() || undefined,
+      });
+      return { ok: true, amendmentId: targetId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "amendment.reject",
+    category: "run",
+    mutating: true,
+    summary: "Reject a pending spec amendment and resume the worker with your note.",
+    cliHint: "bb spec-harness amendment reject [runId] [--id <amdId>] [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      amendmentId: z.string().optional(),
+      note: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      amendmentId: "string? — Auto-selected if strictly one pending amendment exists.",
+      note: "string? — Optional rejection reason.",
+    },
+    example: { note: "Stick to original schema" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      let targetId = input.amendmentId?.trim();
+      if (!targetId) {
+        const pending = ctx.runtime.store
+          .listAmendments(runId)
+          .filter((a) => a.status === "pending");
+        if (pending.length === 1 && pending[0]) targetId = pending[0].id;
+        else {
+          const ids = pending.map((a) => a.id).join(", ");
+          throw new Error(
+            `Specify amendmentId explicitly (${pending.length} pending${ids ? `: ${ids}` : ""}).`,
+          );
+        }
+      }
+      const detail = await ctx.runtime.decideAmendment({
+        runId,
+        amendmentId: targetId,
+        status: "rejected",
+        note: input.note?.trim() || undefined,
+      });
+      return { ok: true, amendmentId: targetId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "finding.waive",
+    category: "run",
+    mutating: true,
+    summary: "Waive a review finding with an explicit operator rationale.",
+    cliHint: "bb spec-harness finding waive [runId] --id <findingId> --reason <text> --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findingId: z.string().min(1),
+      reason: z.string().min(1),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findingId: "string (required) — Finding ID.",
+      reason: "string (required) — Non-empty waiver rationale.",
+    },
+    example: { findingId: "fnd_abc123", reason: "False positive: covered by integration guard" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const reason = input.reason.trim();
+      if (!reason) throw new Error("finding.waive requires non-empty `reason`.");
+      const detail = await ctx.runtime.waiveFinding({
+        runId,
+        findingId: input.findingId.trim(),
+        reason,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "finding.reopen",
+    category: "run",
+    mutating: true,
+    summary: "Reopen a previously fixed or waived finding.",
+    cliHint: "bb spec-harness finding reopen [runId] --id <findingId> [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findingId: z.string().min(1),
+      note: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findingId: "string (required) — Finding ID.",
+      note: "string? — Optional reopen note.",
+    },
+    example: { findingId: "fnd_abc123", note: "Edge case still reproduces" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.reopenFinding({
+        runId,
+        findingId: input.findingId.trim(),
+        note: input.note?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.advance",
+    category: "run",
+    mutating: true,
+    summary: "Force-advance or dispatch the next stage on an active run.",
+    cliHint: "bb spec-harness advance [runId] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      forceDispatch: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      forceDispatch: "boolean? — Default true.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.advanceRun(runId, input.forceDispatch ?? true);
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.pause",
+    category: "run",
+    mutating: true,
+    summary: "Pause an active run and stop its running child threads.",
+    cliHint: "bb spec-harness pause [runId] [--reason <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      reason: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      reason: "string? — Optional pause reason.",
+    },
+    example: { reason: "Waiting on upstream schema" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.pauseRun(runId, input.reason?.trim() || undefined);
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.resume",
+    category: "run",
+    mutating: true,
+    summary: "Resume a paused or blocked run.",
+    cliHint: "bb spec-harness resume [runId] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      resetPremiseStrikes: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      resetPremiseStrikes: "boolean? — Default true.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.resumeRun(runId, input.resetPremiseStrikes ?? true);
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.delete",
+    category: "run",
+    mutating: true,
+    summary: "Stop active threads, clean safe worktrees, and delete a Spec Harness run record (requires explicit runId).",
+    cliHint: "bb spec-harness run delete <runId> --json",
+    schema: z.object({
+      runId: z.string().min(1),
+    }),
+    paramsDoc: {
+      runId: "string (required) — Explicit run ID to delete.",
+    },
+    example: { runId: "run_abc123" },
+    run: async (input, ctx) => {
+      const ok = await ctx.runtime.deleteRun(input.runId.trim());
+      return { ok, deletedRunId: input.runId.trim() };
+    },
+  }),
+
+  defineAction({
+    name: "run.switch_model",
+    category: "run",
+    mutating: true,
+    summary: "Manually fail over the active stage to the next healthy model candidate in its cascade.",
+    cliHint: "bb spec-harness switch [runId] [--reason <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      reason: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      reason: "string? — Optional switch rationale.",
+    },
+    example: { reason: "Rate limited on current provider" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.switchNextModel({
+        runId,
+        reason: input.reason?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.run_gates",
+    category: "run",
+    mutating: true,
+    summary: "Run Host fast, milestone, or external holdout gates immediately on a run.",
+    cliHint: "bb spec-harness gates [runId] [--kind fast|milestone|holdout] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      kind: z.enum(["fast", "milestone", "holdout"]).default("fast"),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      kind: "fast | milestone | holdout (default fast).",
+    },
+    example: { kind: "fast" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const res = await ctx.runtime.runGatesNow({ runId, kind: input.kind });
+      return {
+        ok: res.summary.passed && !res.summary.treeTampered,
+        runId,
+        kind: input.kind,
+        summary: res.summary,
+      };
+    },
+  }),
+
+  defineAction({
+    name: "run.probe_liveness",
+    category: "run",
+    mutating: true,
+    summary: "Probe parallel wave worktree side-effect liveness and detect stalled slices.",
+    cliHint: "bb spec-harness probe [runId] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const res = await ctx.runtime.probeWaveLiveness(runId);
+      return {
+        ok: true,
+        checked: res.checked,
+        stalledWaveIds: res.stalledWaveIds,
+        ...summarizeRunDetail(res.detail),
+      };
+    },
+  }),
+
+  defineAction({
+    name: "run.rollback",
+    category: "run",
+    mutating: true,
+    summary: "Roll back a run's integration checkout to a wave checkpoint (destructive — confirm with user first).",
+    cliHint: "bb spec-harness rollback [runId] --checkpoint <checkpointId> --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      checkpointId: z.string().min(1),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      checkpointId: "string (required) — Checkpoint ID from status.",
+    },
+    example: { checkpointId: "cp_abc123" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const checkpointId = input.checkpointId.trim();
+      if (!checkpointId) throw new Error("run.rollback requires non-empty `checkpointId`.");
+      const detail = await ctx.runtime.rollbackWave({ runId, checkpointId });
+      return { ok: true, checkpointId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "wave.retry",
+    category: "run",
+    mutating: true,
+    summary: "Retry a failed or rolled-back worktree wave slice.",
+    cliHint: "bb spec-harness wave retry [runId] [--wave <waveId>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      waveId: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      waveId: "string? — Auto-selected if strictly one failed/rolled_back wave exists.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      let targetWaveId = input.waveId?.trim();
+      if (!targetWaveId) {
+        const failed = ctx.runtime.store
+          .listWaves(runId)
+          .filter((w) => w.status === "failed" || w.status === "rolled_back");
+        if (failed.length === 1 && failed[0]) {
+          targetWaveId = failed[0].id;
+        } else {
+          const ids = failed.map((w) => `${w.id} (${w.waveKey || `w${w.seq}`})`).join(", ");
+          throw new Error(
+            `Specify waveId explicitly (${failed.length} failed/rolled_back wave(s)${ids ? `: ${ids}` : ""}).`,
+          );
+        }
+      }
+      const detail = await ctx.runtime.retryFailedWave({ runId, waveId: targetWaveId });
+      return { ok: true, waveId: targetWaveId, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "wave.cleanup",
+    category: "run",
+    mutating: true,
+    summary: "Clean up an isolated slice worktree (pass force=true only after explicit user confirmation).",
+    cliHint: "bb spec-harness wave cleanup [runId] --wave <waveId> [--force] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      waveId: z.string().min(1),
+      force: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      waveId: "string (required) — Explicit wave ID.",
+      force: "boolean? — Force cleanup even if dirty/unmerged (default false).",
+    },
+    example: { waveId: "wave_abc123", force: false },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const waveId = input.waveId.trim();
+      const res = await ctx.runtime.cleanupWaveWorktree({
+        runId,
+        waveId,
+        force: Boolean(input.force),
+      });
+      return {
+        ok: res.removed,
+        runId,
+        waveId,
+        removed: res.removed,
+        retainedReason: res.retainedReason,
+      };
+    },
+  }),
+
+  // ─── 4. Model Cascades & Cooldowns ─────────────────────────────────────────
+  defineAction({
+    name: "cascade.list",
+    category: "cascade",
+    mutating: false,
+    summary: "List effective global or project-overridden model cascades per stage.",
+    cliHint: "bb spec-harness cascade list [--stage <stage>] [--project <bbProjectId>] --json",
+    schema: z.object({
+      stage: modelStageSchema.optional(),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage? — Filter to one stage (plan|spec_review|preflight|worker|diff_review|simplify|remediation).",
+      projectKey: "string? — Inspect a project's effective cascades.",
+      bbProjectId: "string? — Inspect a BB project's effective cascades.",
+    },
+    example: { stage: "worker" },
+    run: (input, ctx) => {
+      const settings = ctx.runtime.store.getSettings();
+      const { project } = resolveProjectTargetSync(ctx.runtime, input);
+      const effective = resolveEffectiveCascades(settings.cascades, project);
+      return {
+        scope: project ? `project:${project.projectKey}` : "global",
+        cascades: input.stage ? { [input.stage]: effective[input.stage] } : effective,
+      };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.seed",
+    category: "cascade",
+    mutating: true,
+    summary: "Auto-seed recommended worker & heterogeneous review model cascades from live providers.",
+    cliHint: "bb spec-harness cascade seed [--overwrite] [--project <bbProjectId>] --json",
+    schema: z.object({
+      overwrite: z.boolean().optional(),
+      hostId: z.string().optional(),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      overwrite: "boolean? — Overwrite non-empty cascades (default false).",
+      hostId: "string? — Optional host ID.",
+      projectKey: "string? — Seed into a project override instead of global.",
+      bbProjectId: "string? — Seed into a BB project override.",
+    },
+    example: { overwrite: false },
+    run: async (input, ctx) => {
+      const { projectKey } = resolveProjectTargetSync(ctx.runtime, input);
+      const res = await ctx.runtime.seedRecommendedCascades({
+        hostId: input.hostId ?? null,
+        projectKey,
+        overwrite: Boolean(input.overwrite),
+      });
+      return { ok: true, seededCount: res.seededCount, summary: res.summary };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.upsert",
+    category: "cascade",
+    mutating: true,
+    summary: "Add or update a model candidate inside a stage cascade (global or project override).",
+    cliHint: "bb spec-harness cascade upsert --stage <stage> --provider <p> --model <m> [--id <id>] --json",
+    schema: z.object({
+      stage: modelStageSchema,
+      candidate: modelCandidateSchema,
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage (required).",
+      candidate: "ModelCandidate (required) — { id, providerId, model, reasoningLevel?, permissionMode?, enabled?, label?, quotaPoolKey? }.",
+      projectKey: "string? — Target project override.",
+      bbProjectId: "string? — Target BB project override.",
+    },
+    example: {
+      stage: "worker",
+      candidate: {
+        id: "cand_worker_1",
+        providerId: "pi",
+        model: "deepseek-v4.1-flash-free",
+        reasoningLevel: "max",
+        enabled: true,
+      },
+    },
+    run: async (input, ctx) => {
+      const { projectKey } = resolveProjectTargetSync(ctx.runtime, input);
+      const res = await ctx.runtime.upsertModelCandidate({
+        stage: input.stage,
+        candidate: input.candidate,
+        projectKey,
+      });
+      const updated = projectKey
+        ? (res.project?.cascadeOverrides[input.stage] ?? [])
+        : res.settings.cascades[input.stage];
+      return { ok: true, stage: input.stage, projectKey, cascade: updated };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.move",
+    category: "cascade",
+    mutating: true,
+    summary: "Reorder model candidates in a stage cascade by direction (up/down/top/bottom) or explicit orderedIds.",
+    cliHint: "bb spec-harness cascade move --stage <stage> --id <candidateId> --direction up|down|top|bottom --json",
+    schema: z.object({
+      stage: modelStageSchema,
+      candidateId: z.string().min(1).optional(),
+      direction: z.enum(["up", "down", "top", "bottom"]).optional(),
+      orderedIds: z.array(z.string().min(1)).optional(),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage (required).",
+      candidateId: "string? — Candidate ID when using `direction`.",
+      direction: "up | down | top | bottom (optional; pair with candidateId).",
+      orderedIds: "string[]? — Full ordered candidate ID list (alternative to candidateId + direction).",
+      projectKey: "string? — Optional project override.",
+      bbProjectId: "string? — Optional BB project override.",
+    },
+    example: { stage: "worker", candidateId: "cand_2", direction: "top" },
+    run: async (input, ctx) => {
+      const { projectKey, project } = resolveProjectTargetSync(ctx.runtime, input);
+      let nextOrder: string[];
+      if (input.orderedIds && input.orderedIds.length > 0) {
+        nextOrder = [...input.orderedIds];
+      } else {
+        if (!input.candidateId || !input.direction) {
+          throw new Error("cascade.move requires either `orderedIds` or both `candidateId` and `direction`.");
+        }
+        const settings = ctx.runtime.store.getSettings();
+        const effective = resolveEffectiveCascades(settings.cascades, project);
+        const list = effective[input.stage] ?? [];
+        if (!list.some((c) => c.id === input.candidateId)) {
+          throw new Error(
+            `Candidate "${input.candidateId}" not found in stage "${input.stage}". Available: ${list.map((c) => c.id).join(", ") || "(empty)"}.`,
+          );
+        }
+        if (input.direction === "bottom") {
+          nextOrder = [
+            ...list.filter((c) => c.id !== input.candidateId).map((c) => c.id),
+            input.candidateId,
+          ];
+        } else {
+          nextOrder = moveCandidate(list, input.candidateId, input.direction).map((c) => c.id);
+        }
+      }
+      const res = await ctx.runtime.reorderModelCascade({
+        stage: input.stage,
+        orderedIds: nextOrder,
+        projectKey,
+      });
+      const updated = projectKey
+        ? (res.project?.cascadeOverrides[input.stage] ?? [])
+        : res.settings.cascades[input.stage];
+      return { ok: true, stage: input.stage, projectKey, cascade: updated };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.toggle",
+    category: "cascade",
+    mutating: true,
+    summary: "Enable or disable a model candidate in a stage cascade.",
+    cliHint: "bb spec-harness cascade toggle --stage <stage> --id <candidateId> --enabled true|false --json",
+    schema: z.object({
+      stage: modelStageSchema,
+      candidateId: z.string().min(1),
+      enabled: z.boolean(),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage (required).",
+      candidateId: "string (required).",
+      enabled: "boolean (required).",
+      projectKey: "string? — Optional project override.",
+      bbProjectId: "string? — Optional BB project override.",
+    },
+    example: { stage: "diff_review", candidateId: "cand_rev_1", enabled: false },
+    run: async (input, ctx) => {
+      const { projectKey, project } = resolveProjectTargetSync(ctx.runtime, input);
+      const settings = ctx.runtime.store.getSettings();
+      const effective = resolveEffectiveCascades(settings.cascades, project);
+      const list = effective[input.stage] ?? [];
+      if (!list.some((c) => c.id === input.candidateId)) {
+        throw new Error(
+          `Candidate "${input.candidateId}" not found in stage "${input.stage}". Available: ${list.map((c) => c.id).join(", ") || "(empty)"}.`,
+        );
+      }
+      const res = await ctx.runtime.toggleModelCandidate({
+        stage: input.stage,
+        candidateId: input.candidateId,
+        enabled: input.enabled,
+        projectKey,
+      });
+      const updated = projectKey
+        ? (res.project?.cascadeOverrides[input.stage] ?? [])
+        : res.settings.cascades[input.stage];
+      return { ok: true, stage: input.stage, projectKey, cascade: updated };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.remove",
+    category: "cascade",
+    mutating: true,
+    summary: "Remove a model candidate from a stage cascade.",
+    cliHint: "bb spec-harness cascade remove --stage <stage> --id <candidateId> --json",
+    schema: z.object({
+      stage: modelStageSchema,
+      candidateId: z.string().min(1),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage (required).",
+      candidateId: "string (required).",
+      projectKey: "string? — Optional project override.",
+      bbProjectId: "string? — Optional BB project override.",
+    },
+    example: { stage: "worker", candidateId: "cand_old" },
+    run: async (input, ctx) => {
+      const { projectKey } = resolveProjectTargetSync(ctx.runtime, input);
+      const res = await ctx.runtime.removeModelCandidate({
+        stage: input.stage,
+        candidateId: input.candidateId,
+        projectKey,
+      });
+      const updated = projectKey
+        ? (res.project?.cascadeOverrides[input.stage] ?? [])
+        : res.settings.cascades[input.stage];
+      return { ok: true, stage: input.stage, projectKey, cascade: updated };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.copy",
+    category: "cascade",
+    mutating: true,
+    summary: "Copy a model cascade from one stage to another.",
+    cliHint: "bb spec-harness cascade copy --from <stage> --to <stage> --json",
+    schema: z.object({
+      fromStage: modelStageSchema,
+      toStage: modelStageSchema,
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      fromStage: "ModelStage (required).",
+      toStage: "ModelStage (required).",
+      projectKey: "string? — Optional project override.",
+      bbProjectId: "string? — Optional BB project override.",
+    },
+    example: { fromStage: "worker", toStage: "remediation" },
+    run: async (input, ctx) => {
+      const { projectKey } = resolveProjectTargetSync(ctx.runtime, input);
+      const res = await ctx.runtime.copyModelCascade({
+        fromStage: input.fromStage,
+        toStage: input.toStage,
+        projectKey,
+      });
+      const updated = projectKey
+        ? (res.project?.cascadeOverrides[input.toStage] ?? [])
+        : res.settings.cascades[input.toStage];
+      return { ok: true, fromStage: input.fromStage, toStage: input.toStage, cascade: updated };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.reset_override",
+    category: "cascade",
+    mutating: true,
+    summary: "Clear project-level model cascade overrides so the project inherits global cascades.",
+    cliHint: "bb spec-harness cascade reset-override --project <bbProjectId> [--stage <stage>] --json",
+    schema: z.object({
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+      stage: modelStageSchema.optional(),
+    }),
+    paramsDoc: {
+      projectKey: "string? — Spec Harness projectKey.",
+      bbProjectId: "string? — BB project ID.",
+      stage: "ModelStage? — Omit to reset all stages.",
+    },
+    example: { stage: "worker" },
+    run: async (input, ctx) => {
+      const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      const res = ctx.runtime.resetProjectCascadeOverride({
+        projectKey: project.projectKey,
+        stage: input.stage ?? null,
+      });
+      return { ok: true, projectKey: res.project.projectKey, cascadeOverrides: res.project.cascadeOverrides };
+    },
+  }),
+
+  defineAction({
+    name: "cascade.reset_cooldown",
+    category: "cascade",
+    mutating: true,
+    summary: "Clear model failover cooldowns (pass key for a single entry, omit key to clear all).",
+    cliHint: "bb spec-harness cascade reset-cooldown [--key <healthKey>] --json",
+    schema: z.object({
+      key: z.string().optional(),
+    }),
+    paramsDoc: {
+      key: "string? — Specific modelHealth key from status.activeCooldowns; omit to clear all.",
+    },
+    example: {},
+    run: (input, ctx) => {
+      if (input.key !== undefined && !input.key.trim()) {
+        throw new Error("key must be non-empty when provided (omit it to clear all cooldowns).");
+      }
+      const cleared = ctx.runtime.resetModelCooldown(input.key?.trim() || null);
+      return { ok: true, cleared };
+    },
+  }),
+
+  // ─── 5. Settings, Project Config, Skills & Holdouts ────────────────────────
+  defineAction({
+    name: "settings.get",
+    category: "config",
+    mutating: false,
+    summary: "Read global Spec Harness settings (track, external spec storage, failover, budget, Anti-Goodhart, stage skills).",
+    cliHint: "bb spec-harness settings get --json",
+    schema: z.object({}),
+    paramsDoc: {},
+    example: {},
+    run: (_input, ctx) => ctx.runtime.store.getSettings(),
+  }),
+
+  defineAction({
+    name: "settings.update",
+    category: "config",
+    mutating: true,
+    summary:
+      "Update global Spec Harness settings (defaultTrack, specStorageMode, externalSpecsBaseDir, autoApprovePlan, failover, budget, antiGoodhart, stageSkills).",
+    cliHint: "bb spec-harness settings set [--spec-storage-mode external|repo] [--default-track standard] --json",
+    schema: z.object({
+      defaultTrack: trackSchema.optional(),
+      autoDispatch: z.boolean().optional(),
+      autoAdvanceOnIdle: z.boolean().optional(),
+      autoCommitOnArchive: z.boolean().optional(),
+      autoApprovePlan: z.boolean().optional(),
+      specStorageMode: specStorageModeSchema.optional(),
+      externalSpecsBaseDir: z.string().nullable().optional(),
+      budget: budgetConfigSchema.partial().optional(),
+      failover: failoverPolicySchema.partial().optional(),
+      antiGoodhart: antiGoodhartConfigSchema.partial().optional(),
+      stageSkills: stageSkillsSchema.partial().optional(),
+    }),
+    paramsDoc: {
+      defaultTrack: "lite | standard | strict?",
+      specStorageMode: "external | repo? — Default external (zero target repo intrusion).",
+      externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
+      autoApprovePlan: "boolean?",
+      autoDispatch: "boolean?",
+      autoAdvanceOnIdle: "boolean?",
+      autoCommitOnArchive: "boolean?",
+      budget: "Partial<BudgetConfig>?",
+      failover: "Partial<FailoverPolicy>?",
+      antiGoodhart: "Partial<AntiGoodhartConfig>?",
+      stageSkills: "Partial<StageSkillsConfig>?",
+    },
+    example: {
+      specStorageMode: "external",
+      defaultTrack: "standard",
+      failover: { parallelReviewers: 2, maxWaveConcurrency: 4 },
+    },
+    run: (input, ctx) => {
+      const current = ctx.runtime.store.getSettings();
+      const saved = ctx.runtime.updateSettings({
+        ...current,
+        ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
+        ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
+        ...(input.autoAdvanceOnIdle !== undefined
+          ? { autoAdvanceOnIdle: input.autoAdvanceOnIdle }
+          : {}),
+        ...(input.autoCommitOnArchive !== undefined
+          ? { autoCommitOnArchive: input.autoCommitOnArchive }
+          : {}),
+        ...(input.autoApprovePlan !== undefined
+          ? { autoApprovePlan: input.autoApprovePlan }
+          : {}),
+        ...(input.specStorageMode !== undefined
+          ? { specStorageMode: input.specStorageMode }
+          : {}),
+        ...(input.externalSpecsBaseDir !== undefined
+          ? { externalSpecsBaseDir: input.externalSpecsBaseDir }
+          : {}),
+        ...(input.budget ? { budget: { ...current.budget, ...input.budget } } : {}),
+        ...(input.failover ? { failover: { ...current.failover, ...input.failover } } : {}),
+        ...(input.antiGoodhart
+          ? { antiGoodhart: { ...current.antiGoodhart, ...input.antiGoodhart } }
+          : {}),
+        ...(input.stageSkills
+          ? { stageSkills: { ...current.stageSkills, ...input.stageSkills } }
+          : {}),
+      });
+      return { ok: true, settings: saved };
+    },
+  }),
+
+  defineAction({
+    name: "project.update",
+    category: "config",
+    mutating: true,
+    summary:
+      "Update per-project config: defaultTrack, openspecRoot override (external path / 'external' / 'repo' / null), fastGates, milestoneGates, antiGoodhartOverride, stageSkillsOverrides.",
+    cliHint: "bb spec-harness project update [--project <bbProjectId>] [--openspec-root <path>] --json",
+    schema: z.object({
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+      defaultTrack: trackSchema.nullable().optional(),
+      openspecRoot: z.string().nullable().optional(),
+      fastGates: z.array(gateCommandSchema).optional(),
+      milestoneGates: z.array(gateCommandSchema).optional(),
+      antiGoodhartOverride: antiGoodhartConfigSchema.nullable().optional(),
+      stageSkillsOverrides: z
+        .partialRecord(modelStageSchema, z.array(z.string().min(1)))
+        .optional(),
+    }),
+    paramsDoc: {
+      projectKey: "string? — Spec Harness projectKey.",
+      bbProjectId: "string? — BB project ID (defaults to current thread project).",
+      defaultTrack: "lite | standard | strict | null?",
+      openspecRoot: "string | null? — Absolute external path, 'external', 'repo', or null (auto).",
+      fastGates: "GateCommand[]? — Replace project fast gates.",
+      milestoneGates: "GateCommand[]? — Replace project milestone gates.",
+      antiGoodhartOverride: "AntiGoodhartConfig | null?",
+      stageSkillsOverrides: "Partial<Record<ModelStage, string[]>>?",
+    },
+    example: {
+      openspecRoot: "/work/my-specs/acme-app/openspec",
+      fastGates: [{ id: "gate_test", name: "Unit tests", command: "npm test", timeoutSec: 180, required: true, enabled: true }],
+    },
+    run: async (input, ctx) => {
+      const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      const updated = ctx.runtime.updateProjectConfig({
+        projectKey: project.projectKey,
+        defaultTrack: input.defaultTrack,
+        openspecRoot: input.openspecRoot,
+        fastGates: input.fastGates,
+        milestoneGates: input.milestoneGates,
+        antiGoodhartOverride: input.antiGoodhartOverride,
+        stageSkillsOverrides: input.stageSkillsOverrides,
+      });
+      return { ok: true, project: updated };
+    },
+  }),
+
+  defineAction({
+    name: "project.detect_gates",
+    category: "config",
+    mutating: false,
+    summary: "Auto-detect recommended Fast and Milestone gate commands from package.json / repo tooling.",
+    cliHint: "bb spec-harness project detect-gates [--project <bbProjectId>] --json",
+    schema: z.object({
+      bbProjectId: z.string().optional(),
+      environmentId: z.string().optional(),
+    }),
+    paramsDoc: {
+      bbProjectId: "string? — Target BB project ID.",
+      environmentId: "string? — Target worktree/environment ID.",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
+      const envId =
+        input.environmentId?.trim() ||
+        (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
+      return ctx.runtime.detectProjectGatesForProject({ bbProjectId, environmentId: envId });
+    },
+  }),
+
+  defineAction({
+    name: "skills.set",
+    category: "config",
+    mutating: true,
+    summary: "Set mounted stage skills globally or for a specific project.",
+    cliHint: "bb spec-harness skills set --stage <stage> --skills a,b [--project <bbProjectId>] --json",
+    schema: z.object({
+      stage: modelStageSchema,
+      skills: z.array(z.string()),
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      stage: "ModelStage (required).",
+      skills: "string[] (required) — Skill names to mount (empty array clears).",
+      projectKey: "string? — Optional project override.",
+      bbProjectId: "string? — Optional BB project override.",
+    },
+    example: { stage: "diff_review", skills: ["ce-code-review"] },
+    run: (input, ctx) => {
+      const invalidSkills = input.skills.filter(
+        (s) => !s.trim() || s.trim() === "spec-harness",
+      );
+      if (invalidSkills.length > 0) {
+        throw new Error(
+          `Invalid stage skill name(s): ${invalidSkills.map((s) => JSON.stringify(s)).join(", ")}. Skills must be non-empty and cannot be "spec-harness".`,
+        );
+      }
+      const cleanSkills = Array.from(new Set(input.skills.map((s) => s.trim())));
+      const { projectKey, project } = resolveProjectTargetSync(ctx.runtime, input);
+      if (projectKey && project) {
+        const updated = ctx.runtime.updateProjectConfig({
+          projectKey,
+          stageSkillsOverrides: {
+            ...project.stageSkillsOverrides,
+            [input.stage]: cleanSkills,
+          },
+        });
+        return {
+          ok: true,
+          stage: input.stage,
+          projectKey,
+          skills: updated.stageSkillsOverrides[input.stage] ?? [],
+        };
+      }
+      const settings = ctx.runtime.store.getSettings();
+      const saved = ctx.runtime.updateSettings({
+        ...settings,
+        stageSkills: {
+          ...settings.stageSkills,
+          [input.stage]: cleanSkills,
+        },
+      });
+      return { ok: true, stage: input.stage, projectKey: null, skills: saved.stageSkills[input.stage] };
+    },
+  }),
+
+  defineAction({
+    name: "holdout.list",
+    category: "config",
+    mutating: false,
+    summary: "List external Holdout verification scenario slots for a project.",
+    cliHint: "bb spec-harness holdout list [--project <bbProjectId>] --json",
+    schema: z.object({
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+    }),
+    paramsDoc: {
+      projectKey: "string? — Spec Harness projectKey.",
+      bbProjectId: "string? — BB project ID (defaults to current thread project).",
+    },
+    example: {},
+    run: async (input, ctx) => {
+      const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      const slots = await ctx.runtime.listHoldoutsForProject(project.projectKey);
+      return { projectKey: project.projectKey, slots };
+    },
+  }),
+
+  defineAction({
+    name: "holdout.save",
+    category: "config",
+    mutating: true,
+    summary: "Create or update an external Holdout scenario slot & private script outside the target repo.",
+    cliHint: "bb spec-harness holdout save --id <id> --name <name> [--command <cmd>] [--script <text>] --json",
+    schema: z.object({
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+      slot: holdoutSlotSchema.omit({ updatedAt: true }),
+    }),
+    paramsDoc: {
+      projectKey: "string? — Spec Harness projectKey.",
+      bbProjectId: "string? — BB project ID (defaults to current thread project).",
+      slot: "{ id, name, description?, command, scriptContent?, timeoutSec?, enabled? }.",
+    },
+    example: {
+      slot: {
+        id: "ho_smoke",
+        name: "Smoke E2E",
+        description: "Verify critical checkout flow",
+        command: 'sh "$HOLDOUT_SCRIPT"',
+        scriptContent: "#!/usr/bin/env sh\nset -e\nnpm test\n",
+        timeoutSec: 180,
+        enabled: true,
+      },
+    },
+    run: async (input, ctx) => {
+      const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      const slot = await ctx.runtime.saveHoldout({
+        projectKey: project.projectKey,
+        slot: input.slot,
+      });
+      return { ok: true, projectKey: project.projectKey, slot };
+    },
+  }),
+
+  defineAction({
+    name: "holdout.delete",
+    category: "config",
+    mutating: true,
+    summary: "Delete an external Holdout scenario slot and its private script.",
+    cliHint: "bb spec-harness holdout delete --id <holdoutId> [--project <bbProjectId>] --json",
+    schema: z.object({
+      projectKey: z.string().optional(),
+      bbProjectId: z.string().optional(),
+      holdoutId: z.string().min(1),
+    }),
+    paramsDoc: {
+      projectKey: "string? — Spec Harness projectKey.",
+      bbProjectId: "string? — BB project ID.",
+      holdoutId: "string (required) — Holdout slot ID.",
+    },
+    example: { holdoutId: "ho_smoke" },
+    run: async (input, ctx) => {
+      const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      const ok = await ctx.runtime.deleteHoldout({
+        projectKey: project.projectKey,
+        holdoutId: input.holdoutId.trim(),
+      });
+      return { ok, projectKey: project.projectKey, holdoutId: input.holdoutId.trim() };
+    },
+  }),
+];
+
+const ACTION_BY_NAME = new Map<string, OperatorActionSpec>(
+  OPERATOR_ACTIONS.map((a) => [a.name, a]),
+);
+
+function suggestSimilarActions(raw: string): string[] {
+  const q = raw.trim().toLowerCase();
+  if (!q) return [];
+  const scored = OPERATOR_ACTIONS.map((a) => {
+    const name = a.name.toLowerCase();
+    let score = 0;
+    if (name.includes(q) || q.includes(name)) score += 3;
+    const qParts = q.split(/[._-]+/).filter(Boolean);
+    for (const part of qParts) {
+      if (name.includes(part)) score += 1;
+    }
+    return { name: a.name, score };
+  })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((x) => x.name);
+  return scored;
+}
+
+export class OperatorActionError extends Error {
+  readonly code: string;
+  readonly hint?: string;
+
+  constructor(message: string, code: string, hint?: string) {
+    super(message);
+    this.name = "OperatorActionError";
+    this.code = code;
+    this.hint = hint;
+  }
+}
+
+export async function executeOperatorAction(args: {
+  readonly action: string;
+  readonly params?: Record<string, unknown> | null;
+  readonly ctx: OperatorCallContext;
+}): Promise<unknown> {
+  const actionName = args.action.trim();
+  const rawParams =
+    args.params && typeof args.params === "object" && !Array.isArray(args.params)
+      ? args.params
+      : {};
+
+  // Built-in self-discovery: `help` and `schema` (read-only metadata)
+  if (actionName === "help" || actionName === "catalog") {
+    const categoryFilter =
+      typeof rawParams.category === "string" ? rawParams.category.trim().toLowerCase() : "";
+    const queryFilter =
+      typeof rawParams.query === "string" ? rawParams.query.trim().toLowerCase() : "";
+    const filtered = OPERATOR_ACTIONS.filter((a) => {
+      if (categoryFilter && a.category !== categoryFilter) return false;
+      if (queryFilter) {
+        const hay = `${a.name} ${a.category} ${a.summary} ${a.cliHint}`.toLowerCase();
+        return hay.includes(queryFilter);
+      }
+      return true;
+    });
+    return {
+      totalActions: OPERATOR_ACTIONS.length,
+      matched: filtered.length,
+      usage:
+        'Call action="schema" with { "action": "<name>" } to inspect exact parameters & example, or invoke any action directly.',
+      actions: filtered.map((a) => ({
+        action: a.name,
+        category: a.category,
+        mutating: a.mutating,
+        summary: a.summary,
+        cli: a.cliHint,
+      })),
+    };
+  }
+
+  if (actionName === "schema") {
+    const targetName =
+      typeof rawParams.action === "string" ? rawParams.action.trim() : "";
+    if (!targetName) {
+      throw new OperatorActionError(
+        'action="schema" requires params.action (e.g. { "action": "spec.create" }).',
+        "missing_required",
+        'Call action="help" to list all available actions.',
+      );
+    }
+    const target = ACTION_BY_NAME.get(targetName);
+    if (!target) {
+      const suggestions = suggestSimilarActions(targetName);
+      throw new OperatorActionError(
+        `Unknown Spec Harness action "${targetName}".`,
+        "unknown_action",
+        suggestions.length > 0
+          ? `Did you mean: ${suggestions.join(", ")}?`
+          : 'Call action="help" to list all available actions.',
+      );
+    }
+    return {
+      action: target.name,
+      category: target.category,
+      mutating: target.mutating,
+      summary: target.summary,
+      cli: target.cliHint,
+      params: target.paramsDoc,
+      example: target.example,
+    };
+  }
+
+  const spec = ACTION_BY_NAME.get(actionName);
+  if (!spec) {
+    const suggestions = suggestSimilarActions(actionName);
+    throw new OperatorActionError(
+      `Unknown Spec Harness action "${actionName}".`,
+      "unknown_action",
+      suggestions.length > 0
+        ? `Did you mean: ${suggestions.join(", ")}? Call action="help" to list all actions.`
+        : 'Call action="help" to list all available actions.',
+    );
+  }
+
+  // Strict Zero-Trust enforcement:
+  // - Every mutating action requires verified non-managed operator caller (and rejects managed worktree cwd).
+  // - Non-status inspect actions also reject restricted managed threads, forks, and managed worktree cwds
+  //   so Workers/Reviewers can never inspect holdouts, other runs, or global settings.
+  if (spec.mutating) {
+    try {
+      await assertOperatorChatCaller(args.ctx.bb, args.ctx.runtime, args.ctx.threadId, {
+        allowNoThread: args.ctx.allowNoThread,
+        cwd: args.ctx.cwd,
+      });
+    } catch (err) {
+      throw new OperatorActionError(
+        err instanceof Error ? err.message : String(err),
+        "permission_denied",
+      );
+    }
+  } else if (spec.name !== "status") {
+    if (isManagedWorktreeCwd(args.ctx.cwd)) {
+      throw new OperatorActionError(
+        "Permission denied: Spec Harness operator inspection commands cannot run from inside a managed slice worktree.",
+        "permission_denied",
+      );
+    }
+    if (!args.ctx.allowNoThread && !args.ctx.threadId?.trim()) {
+      throw new OperatorActionError(
+        "Permission denied: caller threadId is required for Spec Harness operator tools.",
+        "permission_denied",
+      );
+    }
+    const priv = await inspectCallerThreadPrivilege(
+      args.ctx.bb,
+      args.ctx.runtime,
+      args.ctx.threadId,
+    );
+    if (priv.restricted) {
+      throw new OperatorActionError(
+        priv.reason ??
+          "Permission denied: restricted threads may only inspect their own bound run via `status`.",
+        "permission_denied",
+      );
+    }
+  }
+
+  const parsed = spec.schema.safeParse(rawParams);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .slice(0, 6)
+      .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+      .join("; ");
+    throw new OperatorActionError(
+      `Invalid parameters for "${spec.name}": ${issues}`,
+      "invalid_value",
+      `Example params: ${JSON.stringify(spec.example)}`,
+    );
+  }
+
+  try {
+    return await spec.run(parsed.data, args.ctx);
+  } catch (err) {
+    if (err instanceof OperatorActionError) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const code = /permission denied/i.test(message)
+      ? "permission_denied"
+      : /not found/i.test(message)
+        ? "not_found"
+        : "command_failed";
+    throw new OperatorActionError(message, code);
+  }
+}
+
+export function getOperatorActionNames(): string[] {
+  return OPERATOR_ACTIONS.map((a) => a.name);
+}

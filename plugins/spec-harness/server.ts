@@ -131,21 +131,28 @@ export default function register(bb: BbPluginApi): void {
     const run = activeRun ?? metaRun;
 
     if (!run) {
-      // Historical managed thread (persisted in sh_managed_threads even after deleteRun)
+      // Historical managed thread (persisted in sh_managed_threads even after deleteRun,
+      // or pre-upgrade thread still carrying pluginMetadata.managed === true)
       // OR any child/descendant spawned under a managed thread: persist tombstone & lock read-only.
       if (
+        metaManaged ||
         isManagedOrDescendant(ctx.thread.id) ||
         isManagedOrDescendant(ctx.thread.parentThreadId) ||
         isManagedOrDescendant(ctx.thread.sourceThreadId)
       ) {
         markManagedDescendant(ctx.thread.id);
-        store.recordManagedThreadTombstone(ctx.thread.id, null, "descendant");
+        store.recordManagedThreadTombstone(
+          ctx.thread.id,
+          metaRunId,
+          metaManaged ? "legacy_managed" : "descendant",
+        );
         return {
           tools: ["spec_harness_status"],
           skills: ["spec-harness"],
         };
       }
-      // Regular user chat thread: expose Operator Control Tools for Chat-First usage.
+      // Regular user chat thread (Scheme A): expose ONLY the single non-alwaysListed
+      // universal tool (`spec_harness_call`) + `spec-harness` skill (CLI-first workflow).
       return {
         tools: [...OPERATOR_TOOL_NAMES],
         skills: ["spec-harness"],
@@ -240,6 +247,21 @@ export default function register(bb: BbPluginApi): void {
     },
     async listProjectChanges(input) {
       return runtime.listProjectChanges(input);
+    },
+    async createOpenSpecChange(input) {
+      return runtime.createOpenSpecChange(input);
+    },
+    async readOpenSpecChange(input) {
+      return runtime.readOpenSpecChange(input);
+    },
+    async updateOpenSpecFile(input) {
+      return runtime.updateOpenSpecFile(input);
+    },
+    async validateOpenSpecChange(input) {
+      return runtime.validateOpenSpecChange(input);
+    },
+    async archiveOpenSpecChange(input) {
+      return runtime.archiveOpenSpecChange(input);
     },
     async listProviderCatalog(input) {
       return runtime.listProviderCatalog(input.hostId);

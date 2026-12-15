@@ -289,6 +289,8 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
    )`,
   `INSERT OR IGNORE INTO sh_managed_threads (thread_id, run_id, stage, created_at)
      SELECT thread_id, run_id, stage, created_at FROM sh_run_threads`,
+  `ALTER TABLE sh_runs ADD COLUMN openspec_root TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN spec_location TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -308,6 +310,8 @@ interface RawRunRow {
   environment_id: string | null;
   environment_path: string;
   host_id: string;
+  openspec_root?: string | null;
+  spec_location?: RunRecord["specLocation"];
   change_id: string;
   title: string;
   track: RunRecord["track"];
@@ -353,6 +357,8 @@ function mapRunRow(row: RawRunRow): RunRecord {
     environmentId: row.environment_id,
     environmentPath: row.environment_path,
     hostId: row.host_id,
+    openspecRoot: row.openspec_root ?? null,
+    specLocation: row.spec_location ?? null,
     changeId: row.change_id,
     title: row.title,
     track: row.track,
@@ -802,7 +808,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       db.prepare(
         `INSERT INTO sh_runs (
            id, project_key, project_name, bb_project_id, environment_id, environment_path,
-           host_id, change_id, title, track, stage, status, base_sha, current_wave_index,
+           host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, current_wave_index,
            active_thread_id, active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
            review_round, premise_strikes, last_premise_hash, tokens_used,
@@ -813,7 +819,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -823,6 +829,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.environmentId,
         run.environmentPath,
         run.hostId,
+        run.openspecRoot ?? null,
+        run.specLocation ?? null,
         run.changeId,
         run.title,
         run.track,
@@ -863,6 +871,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       db.prepare(
         `UPDATE sh_runs SET
+           openspec_root = ?,
+           spec_location = ?,
            stage = ?,
            status = ?,
            base_sha = ?,
@@ -895,6 +905,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            completed_at = ?
          WHERE id = ?`,
       ).run(
+        run.openspecRoot ?? null,
+        run.specLocation ?? null,
         run.stage,
         run.status,
         run.baseSha,

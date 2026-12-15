@@ -20,7 +20,8 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 - **Fail-Closed Multi-Finding Ledger & Controlled Spec Amendments**:
   - Tracks multiple structured `P0` / `P1` / `P2` findings with anti-downgrade severity chains (`strongerSeverity`), explicit per-ID proof closure, and Fail-Closed blocking of milestone gates and archiving.
   - Supports controlled bidirectional spec amendment proposals (`spec_harness_propose_amendment`) so discovered premise changes are reviewed and synced instead of causing silent drift.
-- **Chat-First Invocation (`@Spec Harness` / `#` / `/spec-harness` / `⌘⇧H`)**: Start and drive the entire delivery flow directly inside any BB conversation via `@` / `#` mention autocomplete, composer `+` menu / `⌘⇧H` clean pill insertion (auto-routing natural follow-up text to the right stage/action), `/spec-harness` skill, and operator tools — with strict Zero-Trust isolation preventing managed worker/reviewer threads from invoking operator controls.
+- **External-First Zero-Intrusion Spec Storage**: Defaults to storing OpenSpec changes, delta specs, and archives outside your target Git repo (`<hostDataDir>/spec-harness/specs/<projectSlug>/openspec/` or a custom external path) so business repo commits contain only clean code & tests, while staying automatically backward-compatible with repositories that already contain `openspec/`. Built-in structural validation and non-destructive archiving work even without the `openspec` CLI installed.
+- **Chat-First Progressive Disclosure (`@Spec Harness` / `#` / `/spec-harness` / `⌘⇧H`)**: Everyday chats carry only **1 lazy-loaded universal operator tool (`spec_harness_call`)** paired with a **full declarative `bb spec-harness` CLI (`defineCli`)** covering 100% of backend capabilities (`help`/`schema` self-discovery, external `spec.*` CRUD, runs, approvals, cascades, gates, holdouts, settings) — while managed worker/reviewer/planner threads remain strictly locked to narrow stage-scoped submission tools.
 - **Zero-Flicker Cached Desktop & Mobile UI**: Unified `useSyncExternalStore` client cache with `localStorage` warm-start, TTL stale-while-revalidate, and `@bb-ui/delayed-loading`, paired with an Action-First 3-tab Workbench (`执行进度` / `审查与缺陷` / `记录与回滚`), Core-3 stage `ModelCascadeEditor` (expandable to all 7 stages), and touch-friendly narrow-viewport layouts.
 
 ## Install
@@ -32,18 +33,24 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 ## CLI Quick Reference
 
 ```sh
-bb spec-harness status [--run <runId>] [--json]
-bb spec-harness changes [--project <projectId>] [--json]
+bb spec-harness --help
+bb spec-harness status [runId] [--project <projectId>] [--json]
+bb spec-harness spec list|create|read|update|validate|archive ... [--json]
 bb spec-harness start <changeId> [--track lite|standard|strict] [--project <projectId>] [--auto-approve-plan]
-bb spec-harness plan <approve|reject> <runId> [--note <text> | --feedback <text>]
-bb spec-harness clarify <answer|dismiss> <runId> [--id <clarificationId>] --answer <text>
-bb spec-harness amendment <approve|reject> <runId> [--id <amendmentId>] [--note <text>]
-bb spec-harness wave <retry|probe|cleanup> <runId> [--wave <waveId>] [--force]
-bb spec-harness switch <runId> [--reason <text>]
-bb spec-harness cascade list [--stage <stage>]
-bb spec-harness cascade move --stage <stage> --id <entryId> --to <index>
-bb spec-harness gates run --run <runId> --kind fast|milestone|holdout
-bb spec-harness rollback --run <runId> --checkpoint <checkpointId>
+bb spec-harness plan approve|reject [runId] [--note <text> | --feedback <text>]
+bb spec-harness clarify answer|dismiss [runId] [--id <clarificationId>] --answer <text>
+bb spec-harness decision add [runId] --topic <topic> --decision <text>
+bb spec-harness amendment approve|reject [runId] [--id <amendmentId>] [--note <text>]
+bb spec-harness finding waive|reopen [runId] --id <findingId> [--reason <text>]
+bb spec-harness wave retry|cleanup [runId] [--wave <waveId>] [--force]
+bb spec-harness switch|advance|pause|resume|gates|probe|rollback [runId] ...
+bb spec-harness run preview|delete <runId>
+bb spec-harness cascade list|seed|upsert|move|toggle|remove|copy|reset-override|reset-cooldown ...
+bb spec-harness settings get|set [--spec-storage-mode external|repo] [--external-specs-dir <dir>]
+bb spec-harness project info|update|detect-gates [--project <projectId>]
+bb spec-harness skills list|set --stage <stage> --skills a,b
+bb spec-harness holdout list|save|delete [--project <projectId>]
+bb spec-harness call <action> [--params <json> | --params-stdin]   # universal escape hatch (`call help` / `call schema`)
 bb spec-harness doctor
 ```
 

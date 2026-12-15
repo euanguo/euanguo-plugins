@@ -38,6 +38,7 @@ import {
   type RunSummary,
   type RunWorkspacePreview,
   type SettledDecisionRecord,
+  type SpecLocation,
   type StageModelCascades,
   type StageSkillsConfig,
   type ThreadHarnessSnapshot,
@@ -528,12 +529,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     let remoteUrl: string | null = bbProject.gitRemoteUrl ?? null;
     let openspecDetected = false;
     let openspecCliAvailable = false;
-    let openspecRoot: string | null = null;
+    const settings = store.getSettings();
 
     try {
       const inspected = await hostClient.call(
         "inspectWorkspace",
-        { cwd: environmentPath },
+        {
+          cwd: environmentPath,
+          specStorageMode: settings.specStorageMode,
+          externalSpecsBaseDir: settings.externalSpecsBaseDir,
+        },
         { hostId, timeoutMs: 15_000 },
       );
       gitCommonDir = inspected.commonDir;
@@ -541,7 +546,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       remoteUrl = inspected.remoteUrl ?? remoteUrl;
       openspecDetected = inspected.openspecDetected;
       openspecCliAvailable = inspected.openspecCliAvailable;
-      openspecRoot = inspected.openspecRoot;
     } catch {
       // Fallback to BB metadata if host inspection fails transiently
     }
@@ -567,7 +571,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       workspacePath: identity.workspacePath ?? existing?.workspacePath ?? environmentPath,
       hostId,
       defaultTrack: existing?.defaultTrack ?? null,
-      openspecRoot: existing?.openspecRoot ?? openspecRoot,
+      // Strictly preserve explicit user override; null follows external-first auto-resolution.
+      openspecRoot: existing?.openspecRoot ?? null,
       fastGates: existing?.fastGates ?? [],
       milestoneGates: existing?.milestoneGates ?? [],
       antiGoodhartOverride: existing?.antiGoodhartOverride ?? null,
@@ -587,6 +592,24 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     };
   }
 
+  function buildOpenSpecHostInput(
+    cwd: string,
+    project: Pick<ProjectConfig, "projectKey" | "openspecRoot"> | null | undefined,
+    override?: { readonly projectKey?: string; readonly openspecRoot?: string | null },
+  ) {
+    const settings = store.getSettings();
+    return {
+      cwd,
+      projectKey: override?.projectKey ?? project?.projectKey ?? null,
+      openspecRoot:
+        override?.openspecRoot !== undefined
+          ? override.openspecRoot
+          : (project?.openspecRoot ?? null),
+      specStorageMode: settings.specStorageMode,
+      externalSpecsBaseDir: settings.externalSpecsBaseDir,
+    };
+  }
+
   async function listProjectChanges(input: {
     readonly bbProjectId: string;
     readonly environmentId?: string | null;
@@ -594,19 +617,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const resolved = await resolveProjectContext(input);
     const listed = await hostClient.call(
       "listOpenSpecChanges",
-      {
-        cwd: resolved.environmentPath,
-        openspecRoot: resolved.project.openspecRoot,
-      },
+      buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
       { hostId: resolved.hostId, timeoutMs: 15_000 },
     );
+    const specLocation: SpecLocation = listed.specLocation ?? "external_managed";
+    const isExternalSpec = listed.isExternalSpec ?? specLocation !== "in_repo";
     return {
       projectKey: resolved.project.projectKey,
       environmentId: resolved.environmentId,
       environmentPath: resolved.environmentPath,
       hostId: resolved.hostId,
-      openspecDetected: resolved.openspecDetected || listed.openspecRoot !== null,
+      openspecDetected:
+        Boolean(listed.openspecExists) || isExternalSpec || resolved.openspecDetected,
       openspecCliAvailable: resolved.openspecCliAvailable,
+      openspecRoot: listed.openspecRoot ?? null,
+      specLocation,
+      isExternalSpec,
       changes: listed.changes,
     };
   }
@@ -796,10 +822,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       try {
         const listed = await hostClient.call(
           "listOpenSpecChanges",
-          {
-            cwd: project.workspacePath,
-            openspecRoot: project.openspecRoot,
-          },
+          buildOpenSpecHostInput(project.workspacePath, project),
           { hostId: project.hostId, timeoutMs: 10_000 },
         );
         openspecChanges = listed.changes;
@@ -2049,10 +2072,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
       }
 
+      const openSpecHostParams = buildOpenSpecHostInput(
+        run.environmentPath,
+        project,
+        {
+          projectKey: run.projectKey,
+          openspecRoot: run.openspecRoot ?? project?.openspecRoot ?? null,
+        },
+      );
       const validate = await hostClient.call(
         "validateOpenSpec",
         {
-          cwd: run.environmentPath,
+          ...openSpecHostParams,
           changeId: run.changeId,
         },
         { hostId: run.hostId, timeoutMs: 90_000 },
@@ -2072,7 +2103,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const archived = await hostClient.call(
         "archiveOpenSpec",
         {
-          cwd: run.environmentPath,
+          ...openSpecHostParams,
           changeId: run.changeId,
         },
         { hostId: run.hostId, timeoutMs: 120_000 },
@@ -2206,15 +2237,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     let changeInfo: OpenSpecChangeInfo | null = null;
+    let resolvedOpenspecRoot: string | null = resolved.project.openspecRoot ?? null;
+    let resolvedSpecLocation: SpecLocation | null = null;
     try {
       const listed = await hostClient.call(
         "listOpenSpecChanges",
-        {
-          cwd: resolved.environmentPath,
-          openspecRoot: resolved.project.openspecRoot,
-        },
+        buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
         { hostId: resolved.hostId, timeoutMs: 20_000 },
       );
+      resolvedOpenspecRoot = listed.openspecRoot ?? resolvedOpenspecRoot;
+      resolvedSpecLocation = listed.specLocation ?? null;
       changeInfo = listed.changes.find((c) => c.id === input.changeId) ?? null;
     } catch {
       changeInfo = null;
@@ -2231,6 +2263,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       environmentId: resolved.environmentId,
       environmentPath: resolved.environmentPath,
       hostId: resolved.hostId,
+      openspecRoot: resolvedOpenspecRoot,
+      specLocation: resolvedSpecLocation,
       changeId: input.changeId,
       title: input.title?.trim() || changeInfo?.title || input.changeId,
       track,
@@ -3427,6 +3461,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot answer clarification on completed run: ${input.runId}`);
+      }
       const existing = store.getClarification(input.clarificationId);
       if (!existing || existing.runId !== run.id || existing.status !== "pending") {
         throw new Error(
@@ -5309,6 +5346,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly reason: string;
     }): Promise<RunDetail> {
       await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot waive finding on completed run: ${input.runId}`);
+        }
         const findings = store.listFindings(input.runId);
         const found = findings.find((f) => f.id === input.findingId);
         if (!found) throw new Error(`Finding not found: ${input.findingId}`);
@@ -5322,7 +5364,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         store.appendEvent({
           runId: input.runId,
           kind: "finding.waived",
-          stage: store.getRun(input.runId)?.stage ?? null,
+          stage: run.stage,
           message: `Operator waived ${found.severity} finding ${found.id}: ${input.reason}`,
         });
         publishRunUpdate(input.runId, "finding.waived");
@@ -5336,6 +5378,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly note?: string;
     }): Promise<RunDetail> {
       await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot reopen finding on completed run: ${input.runId}`);
+        }
         const findings = store.listFindings(input.runId);
         const found = findings.find((f) => f.id === input.findingId);
         if (!found) throw new Error(`Finding not found: ${input.findingId}`);
@@ -5349,7 +5396,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         store.appendEvent({
           runId: input.runId,
           kind: "finding.reopened",
-          stage: store.getRun(input.runId)?.stage ?? null,
+          stage: run.stage,
           message: `Reopened finding ${found.id}${input.note ? `: ${input.note}` : ""}.`,
         });
         publishRunUpdate(input.runId, "finding.reopened");
@@ -5359,6 +5406,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     updateSettings(settings: GlobalSettings): GlobalSettings {
       const parsed = globalSettingsSchema.parse(settings);
+      const rawExternalBase = parsed.externalSpecsBaseDir?.trim() || null;
+      if (rawExternalBase && (rawExternalBase.includes("\0") || /[\r\n]/.test(rawExternalBase))) {
+        throw new Error("Invalid externalSpecsBaseDir: control characters or NUL bytes are not allowed.");
+      }
       const cleanStageSkills = Object.fromEntries(
         MODEL_STAGES.map((st) => [
           st,
@@ -5373,6 +5424,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ) as GlobalSettings["stageSkills"];
       const saved = store.saveSettings({
         ...parsed,
+        externalSpecsBaseDir: rawExternalBase,
         stageSkills: cleanStageSkills,
       });
       publishSettingsUpdate();
@@ -5405,10 +5457,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ]),
             ) as ProjectConfig["stageSkillsOverrides"])
           : undefined;
+      const cleanOpenspecRoot =
+        input.openspecRoot === undefined
+          ? undefined
+          : input.openspecRoot?.trim() || null;
+      if (
+        cleanOpenspecRoot &&
+        (cleanOpenspecRoot.includes("\0") || /[\r\n]/.test(cleanOpenspecRoot))
+      ) {
+        throw new Error("Invalid openspecRoot: control characters or NUL bytes are not allowed.");
+      }
       const updated: ProjectConfig = {
         ...existing,
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
-        ...(input.openspecRoot !== undefined ? { openspecRoot: input.openspecRoot } : {}),
+        ...(cleanOpenspecRoot !== undefined ? { openspecRoot: cleanOpenspecRoot } : {}),
         ...(input.fastGates !== undefined ? { fastGates: input.fastGates } : {}),
         ...(input.milestoneGates !== undefined ? { milestoneGates: input.milestoneGates } : {}),
         ...(input.antiGoodhartOverride !== undefined
@@ -6010,6 +6072,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly detectedGates: DetectedGateSuggestion[];
       readonly openspecDetected: boolean;
       readonly openspecCliAvailable: boolean;
+      readonly openspecRoot: string | null;
+      readonly specLocation: SpecLocation;
+      readonly isExternalSpec: boolean;
       readonly changes: OpenSpecChangeInfo[];
     }> {
       const settings = store.getSettings();
@@ -6055,6 +6120,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
       let detectedGates: DetectedGateSuggestion[] = [];
       let changes: OpenSpecChangeInfo[] = [];
+      let resolvedOpenspecRoot: string | null = project.openspecRoot ?? null;
+      let specLocation: SpecLocation = "external_managed";
+      let isExternalSpec = true;
       if (workspacePath) {
         try {
           const detected = await hostClient.call(
@@ -6069,11 +6137,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         try {
           const listed = await hostClient.call(
             "listOpenSpecChanges",
-            { cwd: workspacePath, openspecRoot: project.openspecRoot },
+            buildOpenSpecHostInput(workspacePath, project),
             { hostId: resolvedHostId, timeoutMs: 10_000 },
           );
           changes = listed.changes;
-          if (listed.openspecRoot !== null) openspecDetected = true;
+          resolvedOpenspecRoot = listed.openspecRoot ?? resolvedOpenspecRoot;
+          specLocation = listed.specLocation ?? specLocation;
+          isExternalSpec = listed.isExternalSpec ?? specLocation !== "in_repo";
+          if (listed.openspecExists || isExternalSpec) openspecDetected = true;
         } catch {
           changes = [];
         }
@@ -6087,7 +6158,168 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         detectedGates,
         openspecDetected,
         openspecCliAvailable,
+        openspecRoot: resolvedOpenspecRoot,
+        specLocation,
+        isExternalSpec,
         changes,
+      };
+    },
+
+    async createOpenSpecChange(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+      readonly changeId: string;
+      readonly title?: string;
+      readonly proposal?: string;
+      readonly design?: string;
+      readonly tasks?: string;
+      readonly specFiles?: Readonly<Record<string, string>>;
+      readonly overwrite?: boolean;
+    }) {
+      const resolved = await resolveProjectContext({
+        bbProjectId: input.bbProjectId,
+        environmentId: input.environmentId,
+      });
+      const res = await hostClient.call(
+        "createOpenSpecChange",
+        {
+          ...buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+          projectKey: resolved.project.projectKey,
+          changeId: input.changeId,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.proposal !== undefined ? { proposal: input.proposal } : {}),
+          ...(input.design !== undefined ? { design: input.design } : {}),
+          ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
+          ...(input.specFiles !== undefined ? { specFiles: { ...input.specFiles } } : {}),
+          ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {}),
+        },
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      publishSettingsUpdate();
+      return {
+        projectKey: resolved.project.projectKey,
+        ...res,
+      };
+    },
+
+    async readOpenSpecChange(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+      readonly changeId: string;
+    }) {
+      const resolved = await resolveProjectContext({
+        bbProjectId: input.bbProjectId,
+        environmentId: input.environmentId,
+      });
+      const res = await hostClient.call(
+        "readOpenSpecChange",
+        {
+          ...buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+          changeId: input.changeId,
+        },
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      return {
+        projectKey: resolved.project.projectKey,
+        ...res,
+      };
+    },
+
+    async updateOpenSpecFile(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+      readonly changeId: string;
+      readonly relativePath: string;
+      readonly content: string;
+    }) {
+      const resolved = await resolveProjectContext({
+        bbProjectId: input.bbProjectId,
+        environmentId: input.environmentId,
+      });
+      const res = await hostClient.call(
+        "updateOpenSpecFile",
+        {
+          ...buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+          projectKey: resolved.project.projectKey,
+          changeId: input.changeId,
+          relativePath: input.relativePath,
+          content: input.content,
+        },
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      return {
+        projectKey: resolved.project.projectKey,
+        ...res,
+      };
+    },
+
+    async validateOpenSpecChange(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+      readonly changeId: string;
+    }) {
+      const resolved = await resolveProjectContext({
+        bbProjectId: input.bbProjectId,
+        environmentId: input.environmentId,
+      });
+      return hostClient.call(
+        "validateOpenSpec",
+        {
+          ...buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+          changeId: input.changeId,
+        },
+        { hostId: resolved.hostId, timeoutMs: 90_000 },
+      );
+    },
+
+    async archiveOpenSpecChange(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+      readonly changeId: string;
+    }) {
+      const resolved = await resolveProjectContext({
+        bbProjectId: input.bbProjectId,
+        environmentId: input.environmentId,
+      });
+      const res = await hostClient.call(
+        "archiveOpenSpec",
+        {
+          ...buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+          changeId: input.changeId,
+        },
+        { hostId: resolved.hostId, timeoutMs: 120_000 },
+      );
+      publishSettingsUpdate();
+      return res;
+    },
+
+    async listHoldoutsForProject(projectKey: string): Promise<HoldoutSlot[]> {
+      const project = store.getProject(projectKey);
+      const hostId = project?.hostId ?? (await resolveDefaultHostId());
+      const res = await hostClient.call(
+        "listHoldouts",
+        { projectKey },
+        { hostId, timeoutMs: 15_000 },
+      );
+      return res.slots;
+    },
+
+    async detectProjectGatesForProject(input: {
+      readonly bbProjectId: string;
+      readonly environmentId?: string | null;
+    }): Promise<{
+      readonly projectKey: string;
+      readonly suggestions: DetectedGateSuggestion[];
+    }> {
+      const resolved = await resolveProjectContext(input);
+      const res = await hostClient.call(
+        "detectProjectGates",
+        { cwd: resolved.environmentPath },
+        { hostId: resolved.hostId, timeoutMs: 15_000 },
+      );
+      return {
+        projectKey: resolved.project.projectKey,
+        suggestions: res.suggestions,
       };
     },
 
@@ -6097,15 +6329,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const project = store.getProject(run.projectKey);
 
       let changeInfo: OpenSpecChangeInfo | null = null;
+      let resolvedOpenspecRoot: string | null = run.openspecRoot ?? project?.openspecRoot ?? null;
+      let specLocation: SpecLocation | null = run.specLocation ?? null;
+      let isExternalSpec =
+        specLocation === "external_managed" || specLocation === "external_custom";
       try {
         const listed = await hostClient.call(
           "listOpenSpecChanges",
-          {
-            cwd: run.environmentPath,
-            openspecRoot: project?.openspecRoot ?? null,
-          },
+          buildOpenSpecHostInput(run.environmentPath, project, {
+            projectKey: run.projectKey,
+            openspecRoot: run.openspecRoot ?? project?.openspecRoot ?? null,
+          }),
           { hostId: run.hostId, timeoutMs: 10_000 },
         );
+        resolvedOpenspecRoot = listed.openspecRoot ?? resolvedOpenspecRoot;
+        specLocation = listed.specLocation ?? specLocation;
+        isExternalSpec = listed.isExternalSpec ?? isExternalSpec;
         changeInfo = listed.changes.find((c) => c.id === run.changeId) ?? null;
       } catch {
         changeInfo = null;
@@ -6137,6 +6376,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
       return {
         changeId: run.changeId,
+        openspecRoot: resolvedOpenspecRoot,
+        specLocation,
+        isExternalSpec,
         changeInfo,
         diffStat,
         statusShort,

@@ -23,6 +23,8 @@ function makeRun(): RunRecord {
     environmentId: "env_primary",
     environmentPath: "/repos/sample-portal",
     hostId: "host_local",
+    openspecRoot: null,
+    specLocation: null,
     changeId: "refactor-checkout",
     title: "Refactor Checkout",
     track: "standard",

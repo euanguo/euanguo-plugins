@@ -19,6 +19,35 @@ function sanitizePromptInline(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
 }
 
+function formatChangeDirectory(run: RunRecord): string | null {
+  if (!run.openspecRoot?.trim()) return null;
+  const trimmed = run.openspecRoot.trim().replace(/[\\/]+$/, "");
+  return `${trimmed}/changes/${run.changeId}`;
+}
+
+function buildSpecLocationBlock(run: RunRecord): string[] {
+  const changeDir = formatChangeDirectory(run);
+  if (!changeDir) return [];
+  const safeDir = sanitizePromptInline(changeDir);
+  const isExternal =
+    run.specLocation === "external_managed" ||
+    run.specLocation === "external_custom";
+  if (isExternal) {
+    return [
+      "",
+      "### OpenSpec Storage Location (EXTERNAL — Zero Repo Intrusion)",
+      `- Change Directory: \`${safeDir}\``,
+      "- Read `proposal.md`, `design.md`, `tasks.md`, and `specs/` directly from the external path above.",
+      "- NEVER create or commit an `openspec/` directory inside the target business repository; keep the target repository git diff strictly limited to business code and tests.",
+    ];
+  }
+  return [
+    "",
+    "### OpenSpec Storage Location (In-Repo)",
+    `- Change Directory: \`${safeDir}\``,
+  ];
+}
+
 function buildMountedSkillsBlock(
   mountedSkills: readonly MountedSkillDirective[] | undefined,
 ): string[] {
@@ -81,6 +110,7 @@ export function buildSpecReviewPrompt(params: {
     `1. Are acceptance criteria concrete, testable, and unambiguous?`,
     `2. Are failure modes, boundary conditions, and out-of-scope guards specified?`,
     `3. Are tasks decomposable into clean single-writer slices without hidden shared-state conflicts?`,
+    ...buildSpecLocationBlock(run),
     ``,
     `### Material Ambiguity Clarification Protocol`,
     `- Finding codebase FACTS is your job — inspect the repository first; NEVER ask the user about facts you can verify from code or OpenSpec.`,
@@ -137,6 +167,7 @@ export function buildPreflightPrompt(params: {
     `4. List key edge cases and negative test scenarios that workers MUST verify.`,
     ``,
     `Only call \`spec_harness_ask_clarification\` if an unresolvable material ambiguity blocks safe planning (never for codebase facts).`,
+    ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
     waveList ? `\nInitial Wave Outline:\n${waveList}` : "",
@@ -168,6 +199,7 @@ export function buildPlanPrompt(params: {
     ``,
     `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
+    ...buildSpecLocationBlock(run),
   ];
 
   if (operatorFeedback) {
@@ -285,6 +317,7 @@ export function buildWaveWorkerPrompt(params: {
   }
 
   sections.push(
+    ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
     "",
@@ -374,6 +407,7 @@ export function buildDiffReviewPrompt(params: {
     ``,
     `### Audit Scope`,
     ...describeReviewLens(lens, run.track),
+    ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions, { blindReview: true }),
     ...buildMountedSkillsBlock(mountedSkills),
   ];
@@ -437,6 +471,7 @@ export function buildRemediationPrompt(params: {
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Review Round: ${run.reviewRound}`,
     ``,
     `Fix the root causes of every blocking issue below without introducing hacks, disabled checks, or test skips.`,
+    ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
   ];
@@ -509,6 +544,7 @@ export function buildSimplifyPrompt(params: {
     `2. **Never simplify away safety checks**: preserve trust-boundary validation, data-loss protection, security checks, and accessibility affordances.`,
     `3. **Protect Proof Tests**: do NOT delete, weaken, skip, or rewrite the tests added/changed to verify this OpenSpec change.`,
     `4. Do NOT run \`git push\`.`,
+    ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
     ``,
@@ -537,9 +573,16 @@ export function buildManagedThreadInstructions(params: {
     pendingClarificationsCount = 0,
     mountedSkillNames = [],
   } = params;
+  const specChangeDir = formatChangeDirectory(run);
+  const isExternalSpec =
+    run.specLocation === "external_managed" ||
+    run.specLocation === "external_custom";
   return [
     `[Spec Harness Managed Thread Context]`,
     `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage} | Status: ${run.status}`,
+    specChangeDir
+      ? `- OpenSpec Change Path (${isExternalSpec ? "EXTERNAL, do not create openspec/ in target repo" : "in-repo"}): ${sanitizePromptInline(specChangeDir)}`
+      : null,
     wave
       ? `- Active Wave: #${wave.seq} (${wave.waveKey || `w${wave.seq}`}: ${wave.title})${wave.worktreePath ? ` [worktree: ${wave.worktreePath}]` : ""}`
       : null,

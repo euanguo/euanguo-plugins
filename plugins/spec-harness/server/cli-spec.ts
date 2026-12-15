@@ -1,0 +1,1611 @@
+import {
+  type BbPluginApi,
+  type PluginCliContext,
+  type PluginCliExecutionResult,
+  PluginCliError,
+  cliCommand,
+  defineCli,
+} from "@get-bb/plugin-sdk";
+import { MODEL_STAGES, PERMISSION_MODES, SPEC_STORAGE_MODES, TRACKS } from "../lib/schemas.ts";
+import {
+  OperatorActionError,
+  type OperatorCallContext,
+  executeOperatorAction,
+} from "./operator-actions.ts";
+import type { SpecHarnessRuntime } from "./runtime.ts";
+
+function parseJsonObjectOption(
+  raw: string | undefined,
+  optionName: string,
+): Record<string, unknown> {
+  if (!raw?.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("expected a JSON object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    throw new PluginCliError(
+      `Invalid JSON for --${optionName}: ${err instanceof Error ? err.message : String(err)}`,
+      {
+        code: "invalid_value",
+        hint: `Pass a valid JSON object, e.g. --${optionName} '{"key":"value"}' (or pipe via --${optionName}-stdin).`,
+      },
+    );
+  }
+}
+
+function parseBoolEnum(raw: string | undefined): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return undefined;
+}
+
+function makeCliRunner(bb: BbPluginApi, runtime: SpecHarnessRuntime) {
+  return async function runCliAction(args: {
+    readonly action: string;
+    readonly params?: Record<string, unknown>;
+    readonly ctx: PluginCliContext;
+    readonly asJson?: boolean;
+    readonly formatText?: (result: unknown) => string;
+  }): Promise<PluginCliExecutionResult> {
+    const callCtx: OperatorCallContext = {
+      bb,
+      runtime,
+      threadId: args.ctx.threadId,
+      projectId: args.ctx.projectId,
+      cwd: args.ctx.cwd,
+      allowNoThread: true,
+    };
+    try {
+      const result = await executeOperatorAction({
+        action: args.action,
+        params: args.params ?? {},
+        ctx: callCtx,
+      });
+      const stdout =
+        args.asJson || !args.formatText
+          ? JSON.stringify(result, null, 2)
+          : args.formatText(result);
+      return { exitCode: 0, stdout, stderr: "" };
+    } catch (err) {
+      if (err instanceof PluginCliError) throw err;
+      if (err instanceof OperatorActionError) {
+        throw new PluginCliError(err.message, {
+          code: err.code,
+          hint: err.hint,
+        });
+      }
+      throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+        code: "command_failed",
+      });
+    }
+  };
+}
+
+function formatRunSummaryLine(result: unknown, prefix?: string): string {
+  const rec = result as Record<string, unknown>;
+  const runId = String(rec.runId ?? "");
+  const changeId = String(rec.changeId ?? "");
+  const track = String(rec.track ?? "");
+  const stage = String(rec.stage ?? "");
+  const status = String(rec.status ?? "");
+  const blocking = Array.isArray(rec.openBlockingFindings)
+    ? rec.openBlockingFindings.length
+    : 0;
+  const amd = Array.isArray(rec.pendingAmendments) ? rec.pendingAmendments.length : 0;
+  const clr = Array.isArray(rec.pendingClarifications) ? rec.pendingClarifications.length : 0;
+  const head = prefix ? `${prefix} ` : "";
+  return `${head}Run ${runId} [${changeId}] | track=${track} | stage=${stage} | status=${status} | openBlocking=${blocking} | pendingAmendments=${amd} | pendingClarifications=${clr}`;
+}
+
+export function registerSpecHarnessCli(
+  bb: BbPluginApi,
+  runtime: SpecHarnessRuntime,
+): void {
+  const runCliAction = makeCliRunner(bb, runtime);
+
+  bb.cli.register(
+    defineCli({
+      name: "spec-harness",
+      summary:
+        "Deterministic OpenSpec delivery harness — external-first specs, Wave DAGs, gates, cascades, and universal action dispatch",
+      description:
+        "Prefer `bb spec-harness <command> --json` from agent shells for zero tool-schema bloat. Use `bb spec-harness call help` or `bb spec-harness call <action> --params <json>` to reach every backend capability.",
+      commands: {
+        // ─── Universal Action Escape Hatch ──────────────────────────────────
+        call: cliCommand({
+          summary: "Invoke any Spec Harness operator action (or `help` / `schema`) with JSON params",
+          description:
+            "Universal single-source dispatcher covering all ~40 backend capabilities. Run `bb spec-harness call help` to discover actions, or `bb spec-harness call schema --params '{\"action\":\"spec.create\"}'` for exact parameters and examples.",
+          positionals: [
+            {
+              name: "action",
+              description: "Action name (e.g. help, schema, status, spec.create, project.update, holdout.save)",
+              required: true,
+            },
+          ],
+          options: {
+            params: {
+              type: "string",
+              stdin: true,
+              description:
+                "JSON object of action parameters (supports --params-stdin for piped single-line JSON)",
+            },
+            category: {
+              type: "enum",
+              values: ["inspect", "spec", "run", "cascade", "config"],
+              description: "Filter `help` output by action category",
+            },
+            query: {
+              type: "string",
+              description: "Filter `help` output by keyword",
+            },
+            target: {
+              type: "string",
+              description: "Target action name when calling `schema`",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON (always JSON for `call`)" },
+          },
+          async run(input, ctx) {
+            const parsedParams = parseJsonObjectOption(input.options.params, "params");
+            const action = input.positionals.action;
+            const mergedParams: Record<string, unknown> = {
+              ...parsedParams,
+              ...(input.options.category ? { category: input.options.category } : {}),
+              ...(input.options.query ? { query: input.options.query } : {}),
+              ...(action === "schema" && input.options.target
+                ? { action: input.options.target }
+                : {}),
+            };
+            return runCliAction({
+              action,
+              params: mergedParams,
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        // ─── Inspect & Discovery ────────────────────────────────────────────
+        status: cliCommand({
+          summary: "Show a specific run or the current project's Spec Harness overview",
+          positionals: [
+            { name: "runId", description: "Optional run ID", required: false },
+          ],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            project: { type: "string", description: "Target BB project ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const runId = input.options.run ?? input.positionals.runId;
+            return runCliAction({
+              action: "status",
+              params: {
+                ...(runId ? { runId } : {}),
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const rec = res as Record<string, unknown>;
+                if (rec.mode === "project_overview") {
+                  const runs = Array.isArray(rec.activeRuns)
+                    ? (rec.activeRuns as Array<Record<string, unknown>>)
+                    : [];
+                  const changes = Array.isArray(rec.availableOpenSpecChanges)
+                    ? (rec.availableOpenSpecChanges as Array<Record<string, unknown>>)
+                    : [];
+                  return [
+                    `Spec Harness [${String(rec.projectKey ?? rec.bbProjectId ?? "global")}] · mode=${String(rec.specStorageMode)} · root=${String(rec.openspecRoot ?? "(unresolved)")} (${String(rec.specLocation ?? "auto")})`,
+                    `Active runs: ${runs.length} | OpenSpec changes: ${changes.length} | Cooldowns: ${Array.isArray(rec.activeCooldowns) ? rec.activeCooldowns.length : 0}`,
+                    ...runs.map(
+                      (r) =>
+                        `- ${String(r.runId)} [${String(r.changeId)}] ${String(r.track)} · ${String(r.stage)} (${String(r.status)}) · P0/P1=${String(r.openBlockingFindings ?? 0)}`,
+                    ),
+                  ].join("\n");
+                }
+                return formatRunSummaryLine(res);
+              },
+            });
+          },
+        }),
+
+        dashboard: cliCommand({
+          summary: "Show global Spec Harness dashboard summary",
+          options: {
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "dashboard",
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const dash = res as {
+                  runs: Array<{ run: Record<string, unknown>; openBlockingFindings: number }>;
+                  projects: unknown[];
+                  totalNeedsAttention: number;
+                };
+                return [
+                  `Spec Harness: ${dash.runs.length} run(s), ${dash.projects.length} project(s), ${dash.totalNeedsAttention} attention item(s)`,
+                  ...dash.runs.slice(0, 10).map(
+                    (s) =>
+                      `- ${String(s.run.id)} [${String(s.run.projectName)}/${String(s.run.changeId)}] ${String(s.run.track)} · ${String(s.run.stage)} (${String(s.run.status)}) · P0/P1=${s.openBlockingFindings}`,
+                  ),
+                ].join("\n");
+              },
+            });
+          },
+        }),
+
+        doctor: cliCommand({
+          summary: "Check live BB providers, stage cascade counts, cooldowns, and external spec mode",
+          options: {
+            host: { type: "string", description: "Optional BB host ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "doctor",
+              params: input.options.host ? { hostId: input.options.host } : {},
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        providers: cliCommand({
+          summary: "List live BB providers and models available on the host",
+          options: {
+            host: { type: "string", description: "Optional BB host ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "providers.list",
+              params: input.options.host ? { hostId: input.options.host } : {},
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const data = res as {
+                  providers: Array<{
+                    providerId: string;
+                    available: boolean;
+                    models: Array<{ model: string }>;
+                  }>;
+                };
+                return data.providers
+                  .map(
+                    (p) =>
+                      `- ${p.providerId}: ${p.available ? "available" : "unavailable"} (${p.models.length} models)`,
+                  )
+                  .join("\n");
+              },
+            });
+          },
+        }),
+
+        // ─── External-First OpenSpec Commands ───────────────────────────────
+        "spec list": cliCommand({
+          summary: "List active OpenSpec changes and resolved external/in-repo storage root",
+          aliases: ["changes"],
+          options: {
+            project: { type: "string", description: "Target BB project ID (defaults to current thread project)" },
+            environment: { type: "string", description: "Optional worktree/environment ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.list",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const listed = res as {
+                  openspecRoot: string | null;
+                  specLocation: string;
+                  changes: Array<{
+                    id: string;
+                    title: string;
+                    tasksCompleted: number;
+                    tasksTotal: number;
+                  }>;
+                };
+                const header = `OpenSpec root: ${listed.openspecRoot ?? "(none)"} [${listed.specLocation}]`;
+                if (listed.changes.length === 0) {
+                  return `${header}\nNo active OpenSpec changes found.`;
+                }
+                return [
+                  header,
+                  ...listed.changes.map(
+                    (c) => `- ${c.id}: ${c.title} (${c.tasksCompleted}/${c.tasksTotal} tasks)`,
+                  ),
+                ].join("\n");
+              },
+            });
+          },
+        }),
+
+        "spec create": cliCommand({
+          summary: "Create a new OpenSpec change in the external (zero-intrusion) or configured directory",
+          positionals: [
+            { name: "changeId", description: "Safe kebab-case change ID", required: true },
+          ],
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            title: { type: "string", description: "Human-readable change title" },
+            proposal: { type: "string", stdin: true, description: "proposal.md content" },
+            design: { type: "string", description: "Optional design.md content" },
+            tasks: { type: "string", description: "tasks.md checklist content" },
+            overwrite: { type: "boolean", description: "Overwrite if change directory already exists" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.create",
+              params: {
+                changeId: input.positionals.changeId,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+                ...(input.options.title ? { title: input.options.title } : {}),
+                ...(input.options.proposal !== undefined ? { proposal: input.options.proposal } : {}),
+                ...(input.options.design !== undefined ? { design: input.options.design } : {}),
+                ...(input.options.tasks !== undefined ? { tasks: input.options.tasks } : {}),
+                ...(input.options.overwrite ? { overwrite: true } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { changePath: string; specLocation: string; createdFiles: string[] };
+                return `Created OpenSpec change at ${r.changePath} [${r.specLocation}] (${r.createdFiles.join(", ")}).`;
+              },
+            });
+          },
+        }),
+
+        "spec read": cliCommand({
+          summary: "Read proposal.md, design.md, tasks.md, and specs/** for an OpenSpec change",
+          positionals: [
+            { name: "changeId", description: "OpenSpec change ID", required: true },
+          ],
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.read",
+              params: {
+                changeId: input.positionals.changeId,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "spec update": cliCommand({
+          summary: "Update a file inside an OpenSpec change (proposal.md, design.md, tasks.md, specs/<cap>/spec.md)",
+          positionals: [
+            { name: "changeId", description: "OpenSpec change ID", required: true },
+            { name: "relativePath", description: "File path relative to change folder", required: true },
+          ],
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            content: {
+              type: "string",
+              required: true,
+              stdin: true,
+              description: "Full markdown content (supports --content-stdin)",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.update",
+              params: {
+                changeId: input.positionals.changeId,
+                relativePath: input.positionals.relativePath,
+                content: input.options.content,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { filePath: string; bytesWritten: number };
+                return `Updated ${r.filePath} (${r.bytesWritten} bytes).`;
+              },
+            });
+          },
+        }),
+
+        "spec validate": cliCommand({
+          summary: "Validate an OpenSpec change in its external or in-repo directory",
+          positionals: [
+            { name: "changeId", description: "OpenSpec change ID", required: true },
+          ],
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.validate",
+              params: {
+                changeId: input.positionals.changeId,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { passed: boolean; output: string };
+                return `${r.passed ? "PASSED" : "FAILED"}: ${r.output}`;
+              },
+            });
+          },
+        }),
+
+        "spec archive": cliCommand({
+          summary: "Archive an OpenSpec change inside its external or in-repo directory",
+          positionals: [
+            { name: "changeId", description: "OpenSpec change ID", required: true },
+          ],
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "spec.archive",
+              params: {
+                changeId: input.positionals.changeId,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { passed: boolean; output: string };
+                return `${r.passed ? "ARCHIVED" : "FAILED"}: ${r.output}`;
+              },
+            });
+          },
+        }),
+
+        // ─── Run Lifecycle, Approvals & Wave Control ────────────────────────
+        start: cliCommand({
+          summary: "Start a deterministic Spec Harness delivery run for an OpenSpec change",
+          positionals: [
+            { name: "changeId", description: "OpenSpec change ID", required: false },
+          ],
+          options: {
+            change: { type: "string", description: "OpenSpec change ID (alternative to positional)" },
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            track: { type: "enum", values: TRACKS, description: "Delivery track: lite | standard | strict" },
+            title: { type: "string", description: "Optional display title" },
+            "auto-approve-plan": { type: "boolean", description: "Auto-approve generated Wave DAG plan" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const changeId = input.options.change ?? input.positionals.changeId;
+            if (!changeId) {
+              throw new PluginCliError("Missing required changeId.", {
+                code: "missing_required",
+                hint: "Pass <changeId> or --change <changeId>.",
+              });
+            }
+            return runCliAction({
+              action: "run.start",
+              params: {
+                changeId,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+                ...(input.options.track ? { track: input.options.track } : {}),
+                ...(input.options.title ? { title: input.options.title } : {}),
+                ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Started"),
+            });
+          },
+        }),
+
+        "plan approve": cliCommand({
+          summary: "Approve a pending Wave DAG plan",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            note: { type: "string", description: "Optional approval note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "plan.approve",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Approved plan for"),
+            });
+          },
+        }),
+
+        "plan reject": cliCommand({
+          summary: "Reject a pending Wave DAG plan with revision feedback",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            feedback: { type: "string", description: "Revision feedback for the planner" },
+            note: { type: "string", description: "Alias for --feedback" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const feedback = input.options.feedback ?? input.options.note;
+            if (!feedback?.trim()) {
+              throw new PluginCliError("plan reject requires non-empty --feedback <text>.", {
+                code: "missing_required",
+              });
+            }
+            return runCliAction({
+              action: "plan.reject",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                feedback,
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Requested plan revision for"),
+            });
+          },
+        }),
+
+        "clarify answer": cliCommand({
+          summary: "Answer a pending clarification question and lock it as a Settled Decision",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", description: "Clarification ID (auto-selected when single pending)" },
+            answer: { type: "string", description: "Operator answer text" },
+            note: { type: "string", description: "Alias for --answer" },
+            topic: { type: "string", description: "Optional topic for the settled decision" },
+            "no-lock": { type: "boolean", description: "Do not lock as a Settled Decision" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const answer = input.options.answer ?? input.options.note;
+            if (!answer?.trim()) {
+              throw new PluginCliError("clarify answer requires non-empty --answer <text>.", {
+                code: "missing_required",
+              });
+            }
+            return runCliAction({
+              action: "clarify.answer",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.id ? { clarificationId: input.options.id } : {}),
+                answer,
+                ...(input.options.topic ? { topic: input.options.topic } : {}),
+                ...(input.options["no-lock"] ? { lockAsSettledDecision: false } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Answered clarification on"),
+            });
+          },
+        }),
+
+        "clarify dismiss": cliCommand({
+          summary: "Dismiss a pending clarification question",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", description: "Clarification ID" },
+            note: { type: "string", description: "Optional dismissal note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "clarify.dismiss",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.id ? { clarificationId: input.options.id } : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Dismissed clarification on"),
+            });
+          },
+        }),
+
+        "decision add": cliCommand({
+          summary: "Pin an immutable Settled Decision on a run",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            topic: { type: "string", required: true, description: "Decision topic" },
+            decision: { type: "string", required: true, description: "Locked decision rule" },
+            rationale: { type: "string", description: "Optional rationale" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "decision.add",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                topic: input.options.topic,
+                decision: input.options.decision,
+                ...(input.options.rationale ? { rationale: input.options.rationale } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Pinned decision on"),
+            });
+          },
+        }),
+
+        "amendment approve": cliCommand({
+          summary: "Approve a pending spec amendment",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", description: "Amendment ID (auto-selected when single pending)" },
+            note: { type: "string", description: "Optional approval note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "amendment.approve",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.id ? { amendmentId: input.options.id } : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Approved amendment on"),
+            });
+          },
+        }),
+
+        "amendment reject": cliCommand({
+          summary: "Reject a pending spec amendment",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", description: "Amendment ID (auto-selected when single pending)" },
+            note: { type: "string", description: "Optional rejection reason" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "amendment.reject",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.id ? { amendmentId: input.options.id } : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Rejected amendment on"),
+            });
+          },
+        }),
+
+        "finding waive": cliCommand({
+          summary: "Waive a review finding with operator rationale",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", required: true, description: "Finding ID" },
+            reason: { type: "string", required: true, description: "Waiver rationale" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "finding.waive",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                findingId: input.options.id,
+                reason: input.options.reason,
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Waived finding on"),
+            });
+          },
+        }),
+
+        "finding reopen": cliCommand({
+          summary: "Reopen a previously fixed or waived finding",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", required: true, description: "Finding ID" },
+            note: { type: "string", description: "Optional reopen note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "finding.reopen",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                findingId: input.options.id,
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Reopened finding on"),
+            });
+          },
+        }),
+
+        "wave retry": cliCommand({
+          summary: "Retry a failed or rolled-back worktree wave slice",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            wave: { type: "string", description: "Wave ID (auto-selected when single failed wave)" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "wave.retry",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.wave ? { waveId: input.options.wave } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Retried wave on"),
+            });
+          },
+        }),
+
+        "wave cleanup": cliCommand({
+          summary: "Clean up a slice worktree",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            wave: { type: "string", required: true, description: "Explicit wave ID" },
+            force: { type: "boolean", description: "Force removal even if dirty/unmerged" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "wave.cleanup",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                waveId: input.options.wave,
+                ...(input.options.force ? { force: true } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { removed: boolean; waveId: string; retainedReason: string | null };
+                return r.removed
+                  ? `Cleaned worktree for wave ${r.waveId}.`
+                  : `Retained worktree for wave ${r.waveId}: ${r.retainedReason ?? "unknown"}`;
+              },
+            });
+          },
+        }),
+
+        switch: cliCommand({
+          summary: "Switch active stage to the next healthy model candidate",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            reason: { type: "string", description: "Switch reason" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.switch_model",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.reason ? { reason: input.options.reason } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Switched model on"),
+            });
+          },
+        }),
+
+        advance: cliCommand({
+          summary: "Force-advance or dispatch the next stage on a run",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.advance",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Advanced"),
+            });
+          },
+        }),
+
+        pause: cliCommand({
+          summary: "Pause an active run and stop its running child threads",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            reason: { type: "string", description: "Optional pause reason" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.pause",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.reason ? { reason: input.options.reason } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Paused"),
+            });
+          },
+        }),
+
+        resume: cliCommand({
+          summary: "Resume a paused or blocked run",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.resume",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Resumed"),
+            });
+          },
+        }),
+
+        gates: cliCommand({
+          summary: "Run Host fast, milestone, or external holdout gates immediately",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            kind: {
+              type: "enum",
+              values: ["fast", "milestone", "holdout"],
+              default: "fast",
+              description: "Gate suite kind",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.run_gates",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                kind: input.options.kind,
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        probe: cliCommand({
+          summary: "Probe parallel worktree wave side-effect liveness",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.probe_liveness",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        rollback: cliCommand({
+          summary: "Roll back a run to a wave checkpoint",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            checkpoint: { type: "string", required: true, description: "Checkpoint ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.rollback",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                checkpointId: input.options.checkpoint,
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Rolled back"),
+            });
+          },
+        }),
+
+        "run preview": cliCommand({
+          summary: "Show a run's workspace git diff stat and OpenSpec task progress",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.preview",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "run delete": cliCommand({
+          summary: "Stop active threads, clean safe worktrees, and delete a run record",
+          positionals: [{ name: "runId", description: "Explicit run ID to delete", required: true }],
+          options: {
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "run.delete",
+              params: { runId: input.positionals.runId },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const r = res as { ok: boolean; deletedRunId: string };
+                return r.ok
+                  ? `Deleted run ${r.deletedRunId}.`
+                  : `Run ${r.deletedRunId} was not found.`;
+              },
+            });
+          },
+        }),
+
+        // ─── Model Cascades & Cooldowns ─────────────────────────────────────
+        "cascade list": cliCommand({
+          summary: "List effective per-stage model cascades (global or project)",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, description: "Filter to one model stage" },
+            project: { type: "string", description: "Inspect a BB project's effective cascades" },
+            "project-key": { type: "string", description: "Inspect a projectKey's effective cascades" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.list",
+              params: {
+                ...(input.options.stage ? { stage: input.options.stage } : {}),
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const data = res as {
+                  cascades: Record<
+                    string,
+                    Array<{ id: string; providerId: string; model: string; enabled: boolean }>
+                  >;
+                };
+                return Object.entries(data.cascades)
+                  .map(
+                    ([stage, items]) =>
+                      `${stage}: ${items.length ? items.map((c, i) => `${i + 1}.[${c.enabled ? "on" : "off"}] ${c.providerId}/${c.model} (${c.id})`).join(" -> ") : "(empty)"}`,
+                  )
+                  .join("\n");
+              },
+            });
+          },
+        }),
+
+        "cascade seed": cliCommand({
+          summary: "Seed recommended worker and review cascades from live BB providers",
+          options: {
+            overwrite: { type: "boolean", description: "Overwrite non-empty cascades" },
+            host: { type: "string", description: "Optional BB host ID" },
+            project: { type: "string", description: "Target BB project override" },
+            "project-key": { type: "string", description: "Target projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.seed",
+              params: {
+                ...(input.options.overwrite ? { overwrite: true } : {}),
+                ...(input.options.host ? { hostId: input.options.host } : {}),
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => String((res as { summary: string }).summary),
+            });
+          },
+        }),
+
+        "cascade upsert": cliCommand({
+          summary: "Add or update a model candidate in a stage cascade",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, required: true, description: "Model stage" },
+            id: { type: "string", description: "Candidate ID (auto-generated if omitted)" },
+            provider: { type: "string", required: true, description: "BB provider ID (e.g. pi, codex, claude-code, antigravity-pro)" },
+            model: { type: "string", required: true, description: "Model ID" },
+            reasoning: { type: "string", description: "Optional reasoning level" },
+            permission: { type: "enum", values: PERMISSION_MODES, description: "Permission mode" },
+            label: { type: "string", description: "Optional display label" },
+            enabled: { type: "enum", values: ["true", "false"], description: "Enabled state (default true)" },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const id =
+              input.options.id?.trim() ||
+              `cand_${input.options.stage}_${Date.now().toString(36)}`;
+            return runCliAction({
+              action: "cascade.upsert",
+              params: {
+                stage: input.options.stage,
+                candidate: {
+                  id,
+                  providerId: input.options.provider,
+                  model: input.options.model,
+                  ...(input.options.reasoning ? { reasoningLevel: input.options.reasoning } : {}),
+                  ...(input.options.permission ? { permissionMode: input.options.permission } : {}),
+                  ...(input.options.label ? { label: input.options.label } : {}),
+                  enabled: parseBoolEnum(input.options.enabled) ?? true,
+                },
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => `Saved candidate ${id} (${input.options.provider}/${input.options.model}) in ${input.options.stage}.`,
+            });
+          },
+        }),
+
+        "cascade move": cliCommand({
+          summary: "Reorder a model candidate in a stage cascade",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, required: true, description: "Model stage" },
+            id: { type: "string", required: true, description: "Candidate ID" },
+            direction: {
+              type: "enum",
+              values: ["up", "down", "top", "bottom"],
+              required: true,
+              description: "Move direction",
+            },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.move",
+              params: {
+                stage: input.options.stage,
+                candidateId: input.options.id,
+                direction: input.options.direction,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () =>
+                `Moved ${input.options.id} ${input.options.direction} in ${input.options.stage}.`,
+            });
+          },
+        }),
+
+        "cascade toggle": cliCommand({
+          summary: "Enable or disable a model candidate",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, required: true, description: "Model stage" },
+            id: { type: "string", required: true, description: "Candidate ID" },
+            enabled: { type: "enum", values: ["true", "false"], required: true, description: "true or false" },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const enabled = input.options.enabled === "true";
+            return runCliAction({
+              action: "cascade.toggle",
+              params: {
+                stage: input.options.stage,
+                candidateId: input.options.id,
+                enabled,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () =>
+                `Set ${input.options.id} enabled=${String(enabled)} in ${input.options.stage}.`,
+            });
+          },
+        }),
+
+        "cascade remove": cliCommand({
+          summary: "Remove a model candidate from a stage cascade",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, required: true, description: "Model stage" },
+            id: { type: "string", required: true, description: "Candidate ID" },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.remove",
+              params: {
+                stage: input.options.stage,
+                candidateId: input.options.id,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => `Removed ${input.options.id} from ${input.options.stage}.`,
+            });
+          },
+        }),
+
+        "cascade copy": cliCommand({
+          summary: "Copy a model cascade from one stage to another",
+          options: {
+            from: { type: "enum", values: MODEL_STAGES, required: true, description: "Source stage" },
+            to: { type: "enum", values: MODEL_STAGES, required: true, description: "Target stage" },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.copy",
+              params: {
+                fromStage: input.options.from,
+                toStage: input.options.to,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => `Copied cascade ${input.options.from} -> ${input.options.to}.`,
+            });
+          },
+        }),
+
+        "cascade reset-override": cliCommand({
+          summary: "Reset project-level cascade overrides back to global defaults",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            stage: { type: "enum", values: MODEL_STAGES, description: "Optional stage (omit to reset all)" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.reset_override",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+                ...(input.options.stage ? { stage: input.options.stage } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => "Cleared project model cascade override.",
+            });
+          },
+        }),
+
+        "cascade reset-cooldown": cliCommand({
+          summary: "Clear failover cooldown entries (all or by key)",
+          options: {
+            key: { type: "string", description: "Optional health key; omit to clear all cooldowns" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "cascade.reset_cooldown",
+              params: input.options.key !== undefined ? { key: input.options.key } : {},
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => `Cleared ${(res as { cleared: number }).cleared} cooldown record(s).`,
+            });
+          },
+        }),
+
+        // ─── Settings, Project Config, Skills & Holdouts ────────────────────
+        "settings get": cliCommand({
+          summary: "Read global Spec Harness settings",
+          options: {
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(_input, ctx) {
+            return runCliAction({
+              action: "settings.get",
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "settings set": cliCommand({
+          summary: "Update global Spec Harness settings (flags and/or --params JSON)",
+          options: {
+            "default-track": { type: "enum", values: TRACKS, description: "Global default delivery track" },
+            "spec-storage-mode": {
+              type: "enum",
+              values: SPEC_STORAGE_MODES,
+              description: "external (zero repo intrusion) or repo",
+            },
+            "external-specs-dir": {
+              type: "string",
+              description: "Custom external base dir (pass empty string '' to reset to BB hostDataDir)",
+            },
+            "auto-approve-plan": { type: "enum", values: ["true", "false"], description: "Auto-approve DAG plans" },
+            "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
+            "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },
+            "parallel-reviewers": { type: "integer", min: 1, max: 3, description: "Parallel blind reviewers (1-3)" },
+            "max-wave-concurrency": { type: "integer", min: 1, max: 4, description: "Max parallel worktrees (1-4)" },
+            params: { type: "string", stdin: true, description: "Additional settings patch JSON object" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const extra = parseJsonObjectOption(input.options.params, "params");
+            const extraFailover =
+              extra.failover && typeof extra.failover === "object"
+                ? (extra.failover as Record<string, unknown>)
+                : {};
+            const failoverPatch: Record<string, unknown> = {
+              ...extraFailover,
+              ...(input.options["parallel-reviewers"] !== undefined
+                ? { parallelReviewers: input.options["parallel-reviewers"] }
+                : {}),
+              ...(input.options["max-wave-concurrency"] !== undefined
+                ? { maxWaveConcurrency: input.options["max-wave-concurrency"] }
+                : {}),
+            };
+            const merged: Record<string, unknown> = {
+              ...extra,
+              ...(input.options["default-track"]
+                ? { defaultTrack: input.options["default-track"] }
+                : {}),
+              ...(input.options["spec-storage-mode"]
+                ? { specStorageMode: input.options["spec-storage-mode"] }
+                : {}),
+              ...(input.options["external-specs-dir"] !== undefined
+                ? {
+                    externalSpecsBaseDir:
+                      input.options["external-specs-dir"].trim() || null,
+                  }
+                : {}),
+              ...(input.options["auto-approve-plan"] !== undefined
+                ? { autoApprovePlan: parseBoolEnum(input.options["auto-approve-plan"]) }
+                : {}),
+              ...(input.options["auto-dispatch"] !== undefined
+                ? { autoDispatch: parseBoolEnum(input.options["auto-dispatch"]) }
+                : {}),
+              ...(input.options["auto-commit"] !== undefined
+                ? { autoCommitOnArchive: parseBoolEnum(input.options["auto-commit"]) }
+                : {}),
+              ...(Object.keys(failoverPatch).length > 0 ? { failover: failoverPatch } : {}),
+            };
+            return runCliAction({
+              action: "settings.update",
+              params: merged,
+              ctx,
+              asJson: input.options.json,
+              formatText: () => "Updated global Spec Harness settings.",
+            });
+          },
+        }),
+
+        "project info": cliCommand({
+          summary: "Inspect a project's config, external/in-repo OpenSpec path, gates, holdouts, and cascades",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "project.info",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "project update": cliCommand({
+          summary: "Update per-project config (openspecRoot, defaultTrack, gates, antiGoodhartOverride)",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            "default-track": { type: "enum", values: [...TRACKS, "inherit"], description: "Project default track or 'inherit'" },
+            "openspec-root": {
+              type: "string",
+              description: "External path, 'external', 'repo', or '' to reset to auto",
+            },
+            params: { type: "string", stdin: true, description: "Additional project.update JSON fields (e.g. fastGates, milestoneGates)" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const extra = parseJsonObjectOption(input.options.params, "params");
+            const merged: Record<string, unknown> = {
+              ...extra,
+              ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+              ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              ...(input.options["default-track"]
+                ? {
+                    defaultTrack:
+                      input.options["default-track"] === "inherit"
+                        ? null
+                        : input.options["default-track"],
+                  }
+                : {}),
+              ...(input.options["openspec-root"] !== undefined
+                ? { openspecRoot: input.options["openspec-root"].trim() || null }
+                : {}),
+            };
+            return runCliAction({
+              action: "project.update",
+              params: merged,
+              ctx,
+              asJson: input.options.json,
+              formatText(res) {
+                const p = (res as { project: { projectKey: string } }).project;
+                return `Updated project config for ${p.projectKey}.`;
+              },
+            });
+          },
+        }),
+
+        "project detect-gates": cliCommand({
+          summary: "Auto-detect recommended Fast and Milestone gates from project files",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "project.detect_gates",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "skills list": cliCommand({
+          summary: "List locally available Agent Skills",
+          options: {
+            project: { type: "string", description: "Optional BB project ID" },
+            environment: { type: "string", description: "Optional environment/worktree ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "skills.list",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options.environment ? { environmentId: input.options.environment } : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "skills set": cliCommand({
+          summary: "Mount stage skills globally or for a project",
+          options: {
+            stage: { type: "enum", values: MODEL_STAGES, required: true, description: "Model stage" },
+            skills: {
+              type: "string",
+              repeatable: true,
+              split: ",",
+              description: "Skill names (comma-separated or repeated; omit to clear)",
+            },
+            project: { type: "string", description: "Optional BB project override" },
+            "project-key": { type: "string", description: "Optional projectKey override" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "skills.set",
+              params: {
+                stage: input.options.stage,
+                skills: input.options.skills,
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () =>
+                `Set ${input.options.stage} skills to [${input.options.skills.join(", ")}].`,
+            });
+          },
+        }),
+
+        "holdout list": cliCommand({
+          summary: "List external Holdout verification slots for a project",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "holdout.list",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              },
+              ctx,
+              asJson: true,
+            });
+          },
+        }),
+
+        "holdout save": cliCommand({
+          summary: "Create or update an external Holdout scenario slot",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            id: { type: "string", required: true, description: "Holdout slot ID" },
+            name: { type: "string", required: true, description: "Display name" },
+            command: {
+              type: "string",
+              default: 'sh "$HOLDOUT_SCRIPT"',
+              description: "Shell command executed on Host",
+            },
+            description: { type: "string", default: "", description: "Optional description" },
+            script: {
+              type: "string",
+              stdin: true,
+              description: "Private holdout script written to $HOLDOUT_SCRIPT",
+            },
+            timeout: { type: "integer", min: 5, max: 1800, default: 180, description: "Timeout seconds" },
+            enabled: { type: "enum", values: ["true", "false"], description: "Enabled state (default true)" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "holdout.save",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+                slot: {
+                  id: input.options.id,
+                  name: input.options.name,
+                  description: input.options.description,
+                  command: input.options.command,
+                  scriptContent: input.options.script ?? "",
+                  timeoutSec: input.options.timeout,
+                  enabled: parseBoolEnum(input.options.enabled) ?? true,
+                },
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => `Saved external holdout slot "${input.options.id}".`,
+            });
+          },
+        }),
+
+        "holdout delete": cliCommand({
+          summary: "Delete an external Holdout slot",
+          options: {
+            project: { type: "string", description: "Target BB project ID" },
+            "project-key": { type: "string", description: "Target projectKey" },
+            id: { type: "string", required: true, description: "Holdout slot ID" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "holdout.delete",
+              params: {
+                ...(input.options.project ? { bbProjectId: input.options.project } : {}),
+                ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+                holdoutId: input.options.id,
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: () => `Deleted external holdout slot "${input.options.id}".`,
+            });
+          },
+        }),
+      },
+    }),
+  );
+}

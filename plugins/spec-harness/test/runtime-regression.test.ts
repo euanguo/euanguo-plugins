@@ -353,6 +353,8 @@ function seedActiveRun(
     environmentId: "env_primary",
     environmentPath: "/repos/acme-app",
     hostId: "host_local",
+    openspecRoot: null,
+    specLocation: null,
     changeId: "add-cache",
     title: "Add Cache",
     track: "strict",

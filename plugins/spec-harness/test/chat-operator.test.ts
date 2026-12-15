@@ -12,6 +12,7 @@ import { OPERATOR_TOOL_NAMES } from "../server/tools-and-cli.ts";
 
 interface RegisteredTool {
   readonly name: string;
+  readonly experimental_alwaysListed?: boolean;
   readonly execute: (
     params: Record<string, unknown>,
     ctx: { readonly threadId: string; readonly projectId?: string; readonly signal: AbortSignal },
@@ -33,10 +34,11 @@ interface RegisteredMentionProvider {
 
 interface RegisteredCli {
   readonly name: string;
+  readonly rendersHelp?: boolean;
   readonly run: (
     args: string[],
     ctx: { readonly cwd: string; readonly projectId?: string; readonly threadId?: string },
-  ) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
+  ) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr?: string }>;
 }
 
 interface MockThreadMeta {
@@ -85,11 +87,12 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
   ]);
 
   const changeCount = options?.extraChangeCount ?? 8;
+  const externalRoot = "/work/host-data/spec-harness/specs/acme-app_1234567890/openspec";
   const mockChanges = [
     {
       id: "add-billing-alerts",
       title: "Billing Alerts",
-      path: "/work/acme-app/openspec/changes/add-billing-alerts",
+      path: `${externalRoot}/changes/add-billing-alerts`,
       source: "local",
       hasProposal: true,
       hasDesign: true,
@@ -102,7 +105,7 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
     ...Array.from({ length: changeCount }, (_, idx) => ({
       id: `feature-item-${idx + 2}`,
       title: `Feature Item ${idx + 2}`,
-      path: `/work/acme-app/openspec/changes/feature-item-${idx + 2}`,
+      path: `${externalRoot}/changes/feature-item-${idx + 2}`,
       source: "local",
       hasProposal: true,
       hasDesign: false,
@@ -113,6 +116,11 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
       taskItems: [],
     })),
   ];
+
+  const createdSpecs = new Map<
+    string,
+    { proposal: string; design: string | null; tasks: string; specs: Record<string, string> }
+  >();
 
   const mockBb = {
     storage: {
@@ -157,16 +165,69 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
             if (method === "inspectWorkspace") {
               const cwd = String(input?.cwd ?? "/work/acme-app");
               return {
+                exists: true,
+                isGit: true,
                 commonDir: `${cwd}/.git`,
                 repositoryRoot: cwd,
                 remoteUrl: "https://github.com/example/acme-app.git",
+                branch: "main",
+                headSha: "abc1234",
                 openspecDetected: true,
                 openspecCliAvailable: true,
-                openspecRoot: "openspec",
+                openspecRoot: externalRoot,
+                specLocation: "external_managed",
+                isExternalSpec: true,
               };
             }
             if (method === "listOpenSpecChanges") {
-              return { openspecRoot: "openspec", changes: mockChanges };
+              return {
+                openspecRoot: externalRoot,
+                specLocation: "external_managed",
+                isExternalSpec: true,
+                openspecExists: true,
+                changes: mockChanges,
+              };
+            }
+            if (method === "createOpenSpecChange") {
+              const changeId = String(input?.changeId ?? "");
+              createdSpecs.set(changeId, {
+                proposal: String(input?.proposal ?? `# ${changeId}`),
+                design: input?.design ? String(input.design) : null,
+                tasks: String(input?.tasks ?? "- [ ] 1. Task"),
+                specs: (input?.specFiles as Record<string, string>) ?? {},
+              });
+              return {
+                openspecRoot: externalRoot,
+                changePath: `${externalRoot}/changes/${changeId}`,
+                specLocation: "external_managed",
+                isExternalSpec: true,
+                createdFiles: ["proposal.md", "tasks.md"],
+              };
+            }
+            if (method === "readOpenSpecChange") {
+              const changeId = String(input?.changeId ?? "");
+              const saved = createdSpecs.get(changeId);
+              return {
+                openspecRoot: externalRoot,
+                changePath: `${externalRoot}/changes/${changeId}`,
+                specLocation: "external_managed",
+                isExternalSpec: true,
+                exists: Boolean(saved),
+                files: saved ?? { proposal: null, design: null, tasks: null, specs: {} },
+                truncated: false,
+              };
+            }
+            if (method === "updateOpenSpecFile") {
+              const changeId = String(input?.changeId ?? "");
+              const rel = String(input?.relativePath ?? "tasks.md");
+              const content = String(input?.content ?? "");
+              return {
+                openspecRoot: externalRoot,
+                filePath: `${externalRoot}/changes/${changeId}/${rel}`,
+                specLocation: "external_managed",
+                isExternalSpec: true,
+                bytesWritten: Buffer.byteLength(content, "utf8"),
+              };
             }
             if (method === "captureTreeFingerprint") {
               return {
@@ -202,17 +263,34 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
                 ranAt: Date.now(),
               };
             }
-            if (method === "listHoldouts") return { slots: [] };
+            if (method === "listHoldouts") {
+              return {
+                slots: [
+                  {
+                    id: "ho_secret",
+                    name: "Private E2E",
+                    description: "Holdout only visible to operators",
+                    command: 'sh "$HOLDOUT_SCRIPT"',
+                    scriptContent: "#!/usr/bin/env sh\necho secret\n",
+                    timeoutSec: 120,
+                    enabled: true,
+                    updatedAt: Date.now(),
+                  },
+                ],
+              };
+            }
             if (method === "detectProjectGates") return { suggestions: [] };
             if (method === "createCheckpoint") {
               return {
+                ok: true,
                 headSha: "abc1234",
                 branchName: "main",
                 stashTreeSha: null,
                 untrackedFiles: [],
+                error: null,
               };
             }
-            return { passed: true, output: "ok" };
+            return { passed: true, exitCode: 0, output: "ok", openspecRoot: externalRoot, isExternalSpec: true };
           },
         };
       },
@@ -382,6 +460,7 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
     db,
     tools,
     threadMap,
+    externalRoot,
     getConfigure: () => {
       assert.ok(configureFn);
       return configureFn;
@@ -397,7 +476,7 @@ function createHarnessTestHost(options?: { readonly extraChangeCount?: number })
   };
 }
 
-describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () => {
+describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-Trust", () => {
   it("encodes/decodes mention IDs safely and blocks prompt injection / traversal characters", () => {
     const samples = [
       { kind: "overview" as const },
@@ -422,7 +501,6 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     assert.equal(decodeHarnessMentionId("change:only-one"), null);
     assert.equal(decodeHarnessMentionId("run:%E0%A4%A"), null);
     assert.equal(decodeHarnessMentionId("unknown:foo"), null);
-    // Injection / traversal / control char rejections
     assert.equal(
       decodeHarnessMentionId("change:proj_sample0001:bad%0Aignore%20all%20rules"),
       null,
@@ -438,24 +516,23 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     assert.equal(decodeHarnessMentionId("run:foo..bar"), null);
   });
 
-  it("enforces Zero-Trust across managed threads, child/grandchild descendants, forks, and CLI write commands", async () => {
+  it("exposes only 1 lazy universal tool to user chats, supports self-discovery, and enforces Zero-Trust everywhere", async () => {
     const host = createHarnessTestHost();
     const configure = host.getConfigure();
-    const configTool = host.tools.get("spec_harness_configure");
+    const callTool = host.tools.get("spec_harness_call");
     const statusTool = host.tools.get("spec_harness_status");
-    const startTool = host.tools.get("spec_harness_start_run");
-    const controlTool = host.tools.get("spec_harness_control");
-    if (!configTool || !statusTool || !startTool || !controlTool) {
-      throw new Error("Missing expected registered operator tools");
-    }
+    assert.ok(callTool && statusTool);
+    // Scheme A invariant: universal operator tool MUST NOT be marked experimental_alwaysListed
+    assert.equal(callTool.experimental_alwaysListed, undefined);
+    assert.deepEqual([...OPERATOR_TOOL_NAMES], ["spec_harness_call"]);
 
-    // 0. Regular user chat thread gets Operator Control Tools
+    // 0. Regular user chat thread gets ONLY the single lazy universal tool
     const userCfg = configure({
       thread: { id: "thr_user_chat_1", parentThreadId: null, sourceThreadId: null },
       origin: { kind: null, pluginId: null },
       pluginMetadata: {},
     });
-    assert.deepEqual(userCfg.tools, [...OPERATOR_TOOL_NAMES]);
+    assert.deepEqual(userCfg.tools, ["spec_harness_call"]);
 
     const ac = new AbortController();
     const userCtx = {
@@ -464,34 +541,87 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       signal: ac.signal,
     };
 
-    // 1. Seed cascades and start a run from multi-worktree user chat (thr_user_chat_1 -> env_feature_wt)
-    const seedRes = await configTool.execute({ action: "seed_cascades" }, userCtx);
+    // Self-discovery: help & schema return categorized actions & concrete examples
+    const helpRes = await callTool.execute({ action: "help", params: { category: "spec" } }, userCtx);
+    assert.equal(helpRes.isError, undefined);
+    const helpJson = JSON.parse(helpRes.content[0]?.text ?? "{}") as {
+      actions: Array<{ action: string }>;
+    };
+    assert.ok(helpJson.actions.some((a) => a.action === "spec.create"));
+
+    const schemaRes = await callTool.execute(
+      { action: "schema", params: { action: "spec.create" } },
+      userCtx,
+    );
+    assert.equal(schemaRes.isError, undefined);
+    const schemaJson = JSON.parse(schemaRes.content[0]?.text ?? "{}") as {
+      action: string;
+      example: Record<string, unknown>;
+    };
+    assert.equal(schemaJson.action, "spec.create");
+    assert.ok(schemaJson.example.changeId);
+
+    // Unknown action suggests closest match
+    const unknownRes = await callTool.execute({ action: "spec.crea" }, userCtx);
+    assert.equal(unknownRes.isError, true);
+    assert.match(unknownRes.content[0]?.text ?? "", /spec\.create/);
+
+    // 1. Seed cascades, create external spec, and start a run from multi-worktree user chat
+    const seedRes = await callTool.execute({ action: "cascade.seed" }, userCtx);
     assert.equal(seedRes.isError, undefined);
 
-    const startRes = await startTool.execute(
-      { changeId: "add-billing-alerts", track: "standard" },
+    const createSpecRes = await callTool.execute(
+      {
+        action: "spec.create",
+        params: {
+          changeId: "add-billing-alerts",
+          title: "Billing Alerts",
+          proposal: "# Billing Alerts\n\nExternal spec.",
+          tasks: "- [ ] 1. Implement alert engine",
+        },
+      },
+      userCtx,
+    );
+    assert.equal(createSpecRes.isError, undefined);
+    const createdSpec = JSON.parse(createSpecRes.content[0]?.text ?? "{}") as {
+      isExternalSpec: boolean;
+      specLocation: string;
+    };
+    assert.equal(createdSpec.isExternalSpec, true);
+    assert.equal(createdSpec.specLocation, "external_managed");
+
+    const startRes = await callTool.execute(
+      { action: "run.start", params: { changeId: "add-billing-alerts", track: "standard" } },
       userCtx,
     );
     assert.equal(startRes.isError, undefined);
     const startJson = JSON.parse(startRes.content[0]?.text ?? "{}") as {
       runId: string;
       activeThreadId: string;
-      projectKey: string;
+      openspecRoot: string;
+      specLocation: string;
     };
     const runId = startJson.runId;
     const managedThreadId = startJson.activeThreadId;
-    if (!runId || !managedThreadId) {
-      throw new Error("Expected runId and managedThreadId");
-    }
+    assert.ok(runId && managedThreadId);
+    assert.equal(startJson.openspecRoot, host.externalRoot);
+    assert.equal(startJson.specLocation, "external_managed");
 
-    // Verify worktree inheritance: row in SQLite must have environment_id = 'env_feature_wt' (NOT env_primary!)
+    // Verify worktree inheritance + persisted external openspecRoot snapshot
     const runRow = host.db
-      .prepare("SELECT environment_id, environment_path FROM sh_runs WHERE id = ?")
-      .get(runId) as { environment_id: string; environment_path: string };
+      .prepare("SELECT environment_id, environment_path, openspec_root, spec_location FROM sh_runs WHERE id = ?")
+      .get(runId) as {
+      environment_id: string;
+      environment_path: string;
+      openspec_root: string;
+      spec_location: string;
+    };
     assert.equal(runRow.environment_id, "env_feature_wt");
     assert.equal(runRow.environment_path, "/work/acme-app-wt");
+    assert.equal(runRow.openspec_root, host.externalRoot);
+    assert.equal(runRow.spec_location, "external_managed");
 
-    // 2. Register child & grandchild spawned beneath the managed thread
+    // 2. Register child, grandchild, and pre-upgrade legacy managed thread
     host.threadMap.set("thr_managed_child_1", {
       id: "thr_managed_child_1",
       projectId: "proj_sample0001",
@@ -511,21 +641,23 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       ancestorIds: ["thr_managed_child_1", managedThreadId],
     });
 
-    // bb.agents.configure locks down fork, child, and grandchild to read-only status
-    for (const [tid, originKind, parentThreadId] of [
-      ["thr_user_fork_1", "fork", null],
-      ["thr_managed_child_1", null, managedThreadId],
-      ["thr_managed_grandchild_1", null, "thr_managed_child_1"],
+    // bb.agents.configure locks down fork, child, grandchild, AND legacy pluginMetadata.managed thread
+    for (const [tid, originKind, parentThreadId, meta] of [
+      ["thr_user_fork_1", "fork", null, {}],
+      ["thr_managed_child_1", null, managedThreadId, {}],
+      ["thr_managed_grandchild_1", null, "thr_managed_child_1", {}],
+      ["thr_legacy_pre_upgrade", null, null, { managed: true, runId: "run_gone" }],
     ] as const) {
       const cfg = configure({
         thread: { id: tid, parentThreadId, sourceThreadId: null },
         origin: { kind: originKind, pluginId: null },
-        pluginMetadata: {},
+        pluginMetadata: meta,
       });
       assert.deepEqual(cfg.tools, ["spec_harness_status"]);
     }
 
-    // Operator tools physically reject managed thread, child, grandchild, AND fork
+    // Operator universal tool physically rejects managed thread, child, grandchild, AND fork
+    // for BOTH mutating actions AND holdout/non-status read actions
     for (const restrictedTid of [
       managedThreadId,
       "thr_managed_child_1",
@@ -533,23 +665,26 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       "thr_user_fork_1",
     ]) {
       const rCtx = { threadId: restrictedTid, projectId: "proj_sample0001", signal: ac.signal };
-      const b1: Awaited<ReturnType<RegisteredTool["execute"]>> = await controlTool.execute(
-        { action: "pause", runId },
-        rCtx,
-      );
+      const b1 = await callTool.execute({ action: "run.pause", params: { runId } }, rCtx);
       assert.equal(b1.isError, true);
       assert.match(b1.content[0]?.text ?? "", /Permission denied/i);
 
-      const b2: Awaited<ReturnType<RegisteredTool["execute"]>> = await configTool.execute(
-        { action: "set_defaults", autoApprovePlan: true },
+      const b2 = await callTool.execute(
+        { action: "settings.update", params: { autoApprovePlan: true } },
         rCtx,
       );
       assert.equal(b2.isError, true);
       assert.match(b2.content[0]?.text ?? "", /Permission denied/i);
+
+      // Holdout secrecy: restricted threads cannot read private external holdout scripts!
+      const b3 = await callTool.execute({ action: "holdout.list" }, rCtx);
+      assert.equal(b3.isError, true);
+      assert.match(b3.content[0]?.text ?? "", /Permission denied/i);
     }
 
-    // CLI write commands ALSO physically reject managed thread & grandchild via ctx.threadId
+    // CLI write & holdout commands ALSO physically reject managed thread, grandchild, and worktree cwd
     const cli = host.getCli();
+    assert.equal(cli.rendersHelp, true);
     for (const restrictedTid of [managedThreadId, "thr_managed_grandchild_1"]) {
       const cliBlocked = await cli.run(["pause", runId], {
         cwd: "/work/acme-app",
@@ -557,17 +692,27 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
         threadId: restrictedTid,
       });
       assert.equal(cliBlocked.exitCode, 1);
-      assert.match(cliBlocked.stderr, /Permission denied/i);
+      assert.match(cliBlocked.stderr ?? "", /Permission denied/i);
+
+      const cliHoldoutBlocked = await cli.run(["holdout", "list"], {
+        cwd: "/work/acme-app",
+        projectId: "proj_sample0001",
+        threadId: restrictedTid,
+      });
+      assert.equal(cliHoldoutBlocked.exitCode, 1);
+      assert.match(cliHoldoutBlocked.stderr ?? "", /Permission denied/i);
     }
 
     // Start a second run in another project -> cross-project status inspection blocked unless explicit bbProjectId
-    const otherStart = await startTool.execute(
-      { changeId: "web-nav-fix", bbProjectId: "proj_other0002", track: "lite" },
+    const otherStart = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "web-nav-fix", bbProjectId: "proj_other0002", track: "lite" },
+      },
       userCtx,
     );
     assert.equal(otherStart.isError, undefined);
     const otherRun = JSON.parse(otherStart.content[0]?.text ?? "{}") as { runId: string };
-    // Cross-project start must NOT leak caller's proj_sample0001 worktree into proj_other0002
     const otherRow = host.db
       .prepare("SELECT environment_id FROM sh_runs WHERE id = ?")
       .get(otherRun.runId) as { environment_id: string };
@@ -581,26 +726,26 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     assert.equal(crossManaged.isError, true);
     assert.match(crossManaged.content[0]?.text ?? "", /Permission denied/i);
 
-    // User chat in proj_sample0001 inspecting proj_other0002 run without explicit bbProjectId -> rejected
-    const crossUser = await statusTool.execute({ runId: otherRun.runId }, userCtx);
+    // User chat inspecting cross-project run without explicit bbProjectId -> rejected
+    const crossUser = await callTool.execute(
+      { action: "status", params: { runId: otherRun.runId } },
+      userCtx,
+    );
     assert.equal(crossUser.isError, true);
     assert.match(crossUser.content[0]?.text ?? "", /belongs to project/i);
 
     // With explicit bbProjectId -> allowed
-    const crossUserExplicit = await statusTool.execute(
-      { runId: otherRun.runId, bbProjectId: "proj_other0002" },
+    const crossUserExplicit = await callTool.execute(
+      { action: "status", params: { runId: otherRun.runId, bbProjectId: "proj_other0002" } },
       userCtx,
     );
     assert.equal(crossUserExplicit.isError, undefined);
   });
 
-  it("validates configure guardrails, completed run guards, mention match-before-slice, and two-pass CLI parsing", async () => {
+  it("validates defineCli ergonomics, universal call, guardrails, completed run guards, and tombstones", async () => {
     const host = createHarnessTestHost({ extraChangeCount: 10 });
-    const configTool = host.tools.get("spec_harness_configure");
-    const statusTool = host.tools.get("spec_harness_status");
-    const startTool = host.tools.get("spec_harness_start_run");
-    const controlTool = host.tools.get("spec_harness_control");
-    assert.ok(configTool && statusTool && startTool && controlTool);
+    const callTool = host.tools.get("spec_harness_call");
+    assert.ok(callTool);
 
     const ac = new AbortController();
     const userCtx = {
@@ -609,57 +754,63 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       signal: ac.signal,
     };
 
-    await configTool.execute({ action: "seed_cascades" }, userCtx);
+    await callTool.execute({ action: "cascade.seed" }, userCtx);
 
-    // 1. Status overview exposes projectKey, effectiveCascades (with IDs), and activeCooldowns
-    const ovRes = await statusTool.execute({}, userCtx);
+    // 1. Status overview exposes projectKey, external openspecRoot, cascades, and cooldowns
+    const ovRes = await callTool.execute({ action: "status" }, userCtx);
     assert.equal(ovRes.isError, undefined);
     const ov = JSON.parse(ovRes.content[0]?.text ?? "{}") as {
       projectKey: string;
+      openspecRoot: string;
+      specStorageMode: string;
       effectiveCascades: { worker: Array<{ id: string }> };
       activeCooldowns: unknown[];
     };
     assert.ok(ov.projectKey);
+    assert.equal(ov.specStorageMode, "external");
+    assert.equal(ov.openspecRoot, host.externalRoot);
     assert.ok(ov.effectiveCascades.worker.length > 0);
     assert.ok(Array.isArray(ov.activeCooldowns));
 
-    // 2. Configure rejects nonexistent candidateId, empty cooldownKey, projectKey on set_defaults, and self-skill
-    const badMove = await configTool.execute(
-      { action: "move_candidate", stage: "worker", candidateId: "mc_does_not_exist", to: "top" },
+    // 2. Guardrails reject invalid candidateId, empty cooldownKey, and self-skill
+    const badMove = await callTool.execute(
+      {
+        action: "cascade.move",
+        params: { stage: "worker", candidateId: "mc_does_not_exist", direction: "top" },
+      },
       userCtx,
     );
     assert.equal(badMove.isError, true);
     assert.match(badMove.content[0]?.text ?? "", /not found/i);
 
-    const badToggle = await configTool.execute(
-      { action: "toggle_candidate", stage: "worker", candidateId: "mc_nope", enabled: false },
+    const badToggle = await callTool.execute(
+      {
+        action: "cascade.toggle",
+        params: { stage: "worker", candidateId: "mc_nope", enabled: false },
+      },
       userCtx,
     );
     assert.equal(badToggle.isError, true);
 
-    const badCooldown = await configTool.execute(
-      { action: "reset_cooldown", cooldownKey: "   " },
+    const badCooldown = await callTool.execute(
+      { action: "cascade.reset_cooldown", params: { key: "   " } },
       userCtx,
     );
     assert.equal(badCooldown.isError, true);
 
-    const badScope = await configTool.execute(
-      { action: "set_defaults", autoApprovePlan: true, projectKey: ov.projectKey },
-      userCtx,
-    );
-    assert.equal(badScope.isError, true);
-
-    const badSkill = await configTool.execute(
-      { action: "set_stage_skills", stage: "worker", skills: ["spec-harness"] },
+    const badSkill = await callTool.execute(
+      { action: "skills.set", params: { stage: "worker", skills: ["spec-harness"] } },
       userCtx,
     );
     assert.equal(badSkill.isError, true);
 
-    const goodSkill = await configTool.execute(
+    const goodSkill = await callTool.execute(
       {
-        action: "set_stage_skills",
-        stage: "worker",
-        skills: ["  ce-code-review ", "ce-code-review", "oil-frontend"],
+        action: "skills.set",
+        params: {
+          stage: "worker",
+          skills: ["  ce-code-review ", "ce-code-review", "oil-frontend"],
+        },
       },
       userCtx,
     );
@@ -667,7 +818,7 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     const goodSkillJson = JSON.parse(goodSkill.content[0]?.text ?? "{}") as { skills: string[] };
     assert.deepEqual(goodSkillJson.skills, ["ce-code-review", "oil-frontend"]);
 
-    // 3. Mention search matches the 9th OpenSpec change, blocks managed threads, and scopes overview
+    // 3. Mention search matches the 9th OpenSpec change, blocks managed threads AND forks, and scopes overview
     const mention = host.getMention();
     const foundLate = await mention.search({
       trigger: "@",
@@ -678,9 +829,18 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     });
     assert.ok(foundLate.some((item) => item.title.includes("feature-item-10")));
 
-    // 4. Start a run, test CLI two-pass flag-before-positional parsing, and completed terminal guard
-    const startRes = await startTool.execute(
-      { changeId: "add-billing-alerts", track: "standard" },
+    const forkMentionItems = await mention.search({
+      trigger: "@",
+      query: "",
+      projectId: "proj_sample0001",
+      threadId: "thr_user_fork_1",
+      experimental_signal: ac.signal,
+    });
+    assert.deepEqual(forkMentionItems, []);
+
+    // 4. Start a run & test defineCli features (--help, typo suggestion, universal `call`, flag-before-positional)
+    const startRes = await callTool.execute(
+      { action: "run.start", params: { changeId: "add-billing-alerts", track: "standard" } },
       userCtx,
     );
     const started = JSON.parse(startRes.content[0]?.text ?? "{}") as {
@@ -688,7 +848,6 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       activeThreadId: string;
     };
 
-    // Managed thread calling mention.search receives [] (no operator mention injection)
     const managedMentionItems = await mention.search({
       trigger: "@",
       query: "",
@@ -698,47 +857,78 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     });
     assert.deepEqual(managedMentionItems, []);
 
-    // Overview resolve never dumps cross-project run IDs into hidden context
     const overviewResolved = await mention.resolve("overview");
     assert.ok(!overviewResolved.context.includes(started.runId));
+    assert.match(overviewResolved.context, /spec_harness_call/);
 
-    // CLI cascade unknown action reports clear action error (not unknown subcommand)
     const cli = host.getCli();
+
+    // defineCli `--help` exits 0 at top level and group level
+    const topHelp = await cli.run(["--help"], { cwd: "/work/acme-app" });
+    assert.equal(topHelp.exitCode, 0);
+    assert.match(topHelp.stdout, /spec create/);
+    assert.match(topHelp.stdout, /bb spec-harness call/);
+
+    const groupHelp = await cli.run(["spec", "--help"], { cwd: "/work/acme-app" });
+    assert.equal(groupHelp.exitCode, 0);
+    assert.match(groupHelp.stdout, /spec archive/);
+
+    // defineCli unknown subcommand returns error with suggestions
     const unknownCascade = await cli.run(["cascade", "bogus"], {
       cwd: "/work/acme-app",
       projectId: "proj_sample0001",
     });
     assert.equal(unknownCascade.exitCode, 1);
-    assert.match(unknownCascade.stderr, /Unknown cascade action/i);
+    assert.match(unknownCascade.stderr ?? "", /unknown command/i);
 
-    // CLI write command invoked from inside a managed slice worktree WITHOUT threadId is rejected
+    // Universal CLI escape hatch `bb spec-harness call`
+    const cliCallHelp = await cli.run(["call", "help", "--category", "config"], {
+      cwd: "/work/acme-app",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(cliCallHelp.exitCode, 0);
+    const cliCallHelpJson = JSON.parse(cliCallHelp.stdout) as {
+      actions: Array<{ action: string }>;
+    };
+    assert.ok(cliCallHelpJson.actions.some((a) => a.action === "settings.update"));
+
+    // CLI write & holdout commands invoked from inside a managed slice worktree WITHOUT threadId are rejected
     const wtCliBlocked = await cli.run(["pause", started.runId], {
       cwd: "/work/spec-harness/worktrees/run_1/w1",
       projectId: "proj_sample0001",
     });
     assert.equal(wtCliBlocked.exitCode, 1);
-    assert.match(wtCliBlocked.stderr, /Permission denied/i);
+    assert.match(wtCliBlocked.stderr ?? "", /Permission denied/i);
 
-    // CLI pause with flag BEFORE positional runId (two-pass parser fix)
+    const wtHoldoutBlocked = await cli.run(["holdout", "list"], {
+      cwd: "/work/spec-harness/worktrees/run_1/w1",
+      projectId: "proj_sample0001",
+    });
+    assert.equal(wtHoldoutBlocked.exitCode, 1);
+    assert.match(wtHoldoutBlocked.stderr ?? "", /Permission denied/i);
+
+    // CLI pause with flag BEFORE positional runId
     const pauseCli = await cli.run(["pause", "--reason", "operator hold", started.runId, "--json"], {
       cwd: "/work/acme-app",
       projectId: "proj_sample0001",
     });
     assert.equal(pauseCli.exitCode, 0);
-    const pausedDetail = JSON.parse(pauseCli.stdout) as { run: { status: string } };
-    assert.equal(pausedDetail.run.status, "paused");
+    const pausedDetail = JSON.parse(pauseCli.stdout) as { status: string };
+    assert.equal(pausedDetail.status, "paused");
 
-    // Missing value for flag must fail cleanly
+    // Missing value for flag must fail cleanly with --json error envelope
     const badCli = await cli.run(["pause", "--reason", "--json"], {
       cwd: "/work/acme-app",
       projectId: "proj_sample0001",
     });
     assert.equal(badCli.exitCode, 1);
-    assert.match(badCli.stderr, /requires a value/i);
+    assert.match(badCli.stderr ?? "", /requires a value/i);
+    const badCliJson = JSON.parse(badCli.stdout) as { ok: boolean; error: { code: string } };
+    assert.equal(badCliJson.ok, false);
 
-    // Operator control run_gates returns runId cleanly
-    const gatesRes = await controlTool.execute(
-      { action: "run_gates", runId: started.runId, gateKind: "fast" },
+    // Operator actions: run.run_gates, decision.add, run.probe_liveness, wave.cleanup validation
+    const gatesRes = await callTool.execute(
+      { action: "run.run_gates", params: { runId: started.runId, kind: "fast" } },
       userCtx,
     );
     assert.equal(gatesRes.isError, undefined);
@@ -749,30 +939,31 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
     assert.equal(gatesJson.ok, true);
     assert.equal(gatesJson.runId, started.runId);
 
-    // Operator control add_settled_decision, probe_liveness, switch_next_model & cleanup_worktree validation
-    const sdRes = await controlTool.execute(
+    const sdRes = await callTool.execute(
       {
-        action: "add_settled_decision",
-        runId: started.runId,
-        topic: "API pagination",
-        decision: "Cursor-based pagination only",
+        action: "decision.add",
+        params: {
+          runId: started.runId,
+          topic: "API pagination",
+          decision: "Cursor-based pagination only",
+        },
       },
       userCtx,
     );
     assert.equal(sdRes.isError, undefined);
 
-    const probeRes = await controlTool.execute(
-      { action: "probe_liveness", runId: started.runId },
+    const probeRes = await callTool.execute(
+      { action: "run.probe_liveness", params: { runId: started.runId } },
       userCtx,
     );
     assert.equal(probeRes.isError, undefined);
 
-    const cleanupMissingWave = await controlTool.execute(
-      { action: "cleanup_worktree", runId: started.runId },
+    const cleanupMissingWave = await callTool.execute(
+      { action: "wave.cleanup", params: { runId: started.runId } },
       userCtx,
     );
     assert.equal(cleanupMissingWave.isError, true);
-    assert.match(cleanupMissingWave.content[0]?.text ?? "", /explicit `waveId`/i);
+    assert.match(cleanupMissingWave.content[0]?.text ?? "", /waveId/i);
 
     // CLI plan approve with flag BEFORE positional runId on a draft plan
     host.db
@@ -783,54 +974,33 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       { cwd: "/work/acme-app", projectId: "proj_sample0001" },
     );
     assert.equal(planApproveCli.exitCode, 0);
-    const approvedDetail = JSON.parse(planApproveCli.stdout) as { run: { planStatus: string } };
-    assert.equal(approvedDetail.run.planStatus, "approved");
+    const approvedDetail = JSON.parse(planApproveCli.stdout) as { planStatus: string };
+    assert.equal(approvedDetail.planStatus, "approved");
 
-    // Mark run completed -> implicit resolveOperatorTargetRunId MUST NOT pick it, and pauseRun rejects it
+    // Mark run completed -> implicit run resolution & ALL mutating ops reject completed runs
     host.db
       .prepare("UPDATE sh_runs SET stage = 'completed', status = 'completed' WHERE id = ?")
       .run(started.runId);
 
-    const implicitAfterComplete = await controlTool.execute({ action: "pause" }, userCtx);
+    const implicitAfterComplete = await callTool.execute({ action: "run.pause" }, userCtx);
     assert.equal(implicitAfterComplete.isError, true);
     assert.match(implicitAfterComplete.content[0]?.text ?? "", /No active Spec Harness run/i);
 
-    const explicitCompletePause = await controlTool.execute(
-      { action: "pause", runId: started.runId },
-      userCtx,
-    );
-    assert.equal(explicitCompletePause.isError, true);
-    assert.match(explicitCompletePause.content[0]?.text ?? "", /Cannot pause completed run/i);
+    for (const [act, params] of [
+      ["run.pause", { runId: started.runId }],
+      ["decision.add", { runId: started.runId, topic: "Late", decision: "Should fail" }],
+      ["run.rollback", { runId: started.runId, checkpointId: "cp_any" }],
+      ["wave.retry", { runId: started.runId, waveId: "w_any" }],
+      ["finding.waive", { runId: started.runId, findingId: "fnd_any", reason: "late" }],
+      ["finding.reopen", { runId: started.runId, findingId: "fnd_any" }],
+      ["clarify.answer", { runId: started.runId, clarificationId: "clr_any", answer: "late" }],
+    ] as const) {
+      const r = await callTool.execute({ action: act, params: { ...params } }, userCtx);
+      assert.equal(r.isError, true, `Expected ${act} on completed run to fail`);
+      assert.match(r.content[0]?.text ?? "", /completed run/i);
+    }
 
-    // Explicit add_settled_decision, rollback, retry_wave also reject completed runs
-    const explicitCompleteSd = await controlTool.execute(
-      {
-        action: "add_settled_decision",
-        runId: started.runId,
-        topic: "Late",
-        decision: "Should fail",
-      },
-      userCtx,
-    );
-    assert.equal(explicitCompleteSd.isError, true);
-    assert.match(explicitCompleteSd.content[0]?.text ?? "", /completed run/i);
-
-    const explicitCompleteRollback = await controlTool.execute(
-      { action: "rollback", runId: started.runId, checkpointId: "cp_any" },
-      userCtx,
-    );
-    assert.equal(explicitCompleteRollback.isError, true);
-    assert.match(explicitCompleteRollback.content[0]?.text ?? "", /completed run/i);
-
-    const explicitCompleteRetry = await controlTool.execute(
-      { action: "retry_wave", runId: started.runId, waveId: "w_any" },
-      userCtx,
-    );
-    assert.equal(explicitCompleteRetry.isError, true);
-    assert.match(explicitCompleteRetry.content[0]?.text ?? "", /completed run/i);
-
-    // P0-1 permanent tombstone regression: delete the run (clearing sh_run_threads), then verify
-    // historical managed thread AND its child remain permanently locked down!
+    // Permanent tombstone regression: delete the run, verify historical managed thread & child stay locked
     host.threadMap.set("thr_post_delete_child", {
       id: "thr_post_delete_child",
       projectId: "proj_sample0001",
@@ -840,8 +1010,11 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       sourceThreadId: null,
       ancestorIds: [started.activeThreadId],
     });
-    host.db.prepare("DELETE FROM sh_run_threads WHERE run_id = ?").run(started.runId);
-    host.db.prepare("DELETE FROM sh_runs WHERE id = ?").run(started.runId);
+    const delRes = await callTool.execute(
+      { action: "run.delete", params: { runId: started.runId } },
+      userCtx,
+    );
+    assert.equal(delRes.isError, undefined);
 
     const configure = host.getConfigure();
     for (const [tid, parentId] of [
@@ -855,11 +1028,10 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
       });
       assert.deepEqual(postDelCfg.tools, ["spec_harness_status"]);
 
-      const postDelStart: Awaited<ReturnType<RegisteredTool["execute"]>> =
-        await startTool.execute(
-          { changeId: "add-billing-alerts", track: "lite" },
-          { threadId: tid, projectId: "proj_sample0001", signal: ac.signal },
-        );
+      const postDelStart = await callTool.execute(
+        { action: "run.start", params: { changeId: "add-billing-alerts", track: "lite" } },
+        { threadId: tid, projectId: "proj_sample0001", signal: ac.signal },
+      );
       assert.equal(postDelStart.isError, true);
       assert.match(postDelStart.content[0]?.text ?? "", /Permission denied/i);
 
@@ -869,9 +1041,10 @@ describe("Spec Harness Chat-First Operator, Mention Provider & Zero-Trust", () =
         threadId: tid,
       });
       assert.equal(postDelCli.exitCode, 1);
-      assert.match(postDelCli.stderr, /Permission denied/i);
+      assert.match(postDelCli.stderr ?? "", /Permission denied/i);
     }
 
     assert.equal(DEFAULT_GLOBAL_SETTINGS.autoApprovePlan, false);
+    assert.equal(DEFAULT_GLOBAL_SETTINGS.specStorageMode, "external");
   });
 });

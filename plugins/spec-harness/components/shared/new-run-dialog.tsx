@@ -315,7 +315,11 @@ export function NewRunDialog({
               </Pill>
             ) : openspecDetected ? (
               <Pill variant="secondary" size="sm" className="sh-badge-info">
-                OpenSpec 已就绪 ({changes.length} 活跃变更)
+                {changesData?.specLocation === "external_managed"
+                  ? `外置托管就绪 · 0 侵入 (${changes.length} 活跃变更)`
+                  : changesData?.specLocation === "external_custom"
+                    ? `自定义外置目录 (${changes.length} 活跃变更)`
+                    : `仓库内 openspec/ (${changes.length} 活跃变更)`}
               </Pill>
             ) : openspecDetected === false ? (
               <Pill variant="secondary" size="sm" className="sh-badge-warning">

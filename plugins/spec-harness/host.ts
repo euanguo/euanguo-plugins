@@ -17,11 +17,14 @@ import {
   rollbackCheckpoint,
 } from "./host/git-ops.ts";
 import {
+  createOpenSpecChange,
   listOpenSpecChangesUnified,
   probeOpenSpecCli,
-  resolveOpenSpecRoot,
+  readOpenSpecChange,
+  resolveEffectiveOpenSpecRoot,
   runOpenSpecArchive,
   runOpenSpecValidate,
+  updateOpenSpecFile,
 } from "./host/openspec-bridge.ts";
 import {
   cleanupSliceWorktree,
@@ -40,25 +43,104 @@ export default experimental_defineHostEntry({
   contract: specHarnessHostContract,
   experimental_signals: specHarnessHostSignals,
   handlers: {
-    async inspectWorkspace(input) {
+    async inspectWorkspace(input, context) {
       const git = await inspectGitWorkspace(input.cwd);
-      const openspecRoot = git.exists ? resolveOpenSpecRoot(input.cwd) : null;
+      const resolvedSpec = git.exists
+        ? resolveEffectiveOpenSpecRoot({
+            cwd: input.cwd,
+            hostDataDir: context.experimental_paths.dataDir,
+            projectKey: input.projectKey,
+            explicitRoot: input.openspecRoot,
+            storageMode: input.specStorageMode ?? "external",
+            externalSpecsBaseDir: input.externalSpecsBaseDir,
+          })
+        : null;
       const openspecCliAvailable = git.exists ? await probeOpenSpecCli(input.cwd) : false;
       return {
         ...git,
-        openspecDetected: openspecRoot !== null,
+        openspecDetected: resolvedSpec ? resolvedSpec.exists || resolvedSpec.isExternalSpec : false,
         openspecCliAvailable,
-        openspecRoot,
+        openspecRoot: resolvedSpec?.openspecRoot ?? null,
+        specLocation: resolvedSpec?.specLocation ?? "external_managed",
+        isExternalSpec: resolvedSpec?.isExternalSpec ?? true,
       };
     },
-    async listOpenSpecChanges(input) {
-      return listOpenSpecChangesUnified(input.cwd, input.openspecRoot);
+    async listOpenSpecChanges(input, context) {
+      return listOpenSpecChangesUnified({
+        cwd: input.cwd,
+        hostDataDir: context.experimental_paths.dataDir,
+        projectKey: input.projectKey,
+        explicitRoot: input.openspecRoot,
+        storageMode: input.specStorageMode ?? "external",
+        externalSpecsBaseDir: input.externalSpecsBaseDir,
+      });
     },
-    async validateOpenSpec(input) {
-      return runOpenSpecValidate(input.cwd, input.changeId);
+    async createOpenSpecChange(input, context) {
+      return createOpenSpecChange({
+        cwd: input.cwd,
+        hostDataDir: context.experimental_paths.dataDir,
+        projectKey: input.projectKey,
+        explicitRoot: input.openspecRoot,
+        storageMode: input.specStorageMode ?? "external",
+        externalSpecsBaseDir: input.externalSpecsBaseDir,
+        changeId: input.changeId,
+        title: input.title,
+        proposal: input.proposal,
+        design: input.design,
+        tasks: input.tasks,
+        specFiles: input.specFiles,
+        overwrite: input.overwrite,
+      });
     },
-    async archiveOpenSpec(input) {
-      return runOpenSpecArchive(input.cwd, input.changeId);
+    async readOpenSpecChange(input, context) {
+      return readOpenSpecChange({
+        cwd: input.cwd,
+        hostDataDir: context.experimental_paths.dataDir,
+        projectKey: input.projectKey,
+        explicitRoot: input.openspecRoot,
+        storageMode: input.specStorageMode ?? "external",
+        externalSpecsBaseDir: input.externalSpecsBaseDir,
+        changeId: input.changeId,
+      });
+    },
+    async updateOpenSpecFile(input, context) {
+      return updateOpenSpecFile({
+        cwd: input.cwd,
+        hostDataDir: context.experimental_paths.dataDir,
+        projectKey: input.projectKey,
+        explicitRoot: input.openspecRoot,
+        storageMode: input.specStorageMode ?? "external",
+        externalSpecsBaseDir: input.externalSpecsBaseDir,
+        changeId: input.changeId,
+        relativePath: input.relativePath,
+        content: input.content,
+      });
+    },
+    async validateOpenSpec(input, context) {
+      return runOpenSpecValidate(
+        {
+          cwd: input.cwd,
+          hostDataDir: context.experimental_paths.dataDir,
+          projectKey: input.projectKey,
+          explicitRoot: input.openspecRoot,
+          storageMode: input.specStorageMode ?? "external",
+          externalSpecsBaseDir: input.externalSpecsBaseDir,
+        },
+        input.changeId,
+      );
+    },
+    async archiveOpenSpec(input, context) {
+      return runOpenSpecArchive(
+        {
+          cwd: input.cwd,
+          hostDataDir: context.experimental_paths.dataDir,
+          projectKey: input.projectKey,
+          explicitRoot: input.openspecRoot,
+          storageMode: input.specStorageMode ?? "external",
+          externalSpecsBaseDir: input.externalSpecsBaseDir,
+        },
+        input.changeId,
+      );
     },
     async captureTreeFingerprint(input) {
       return captureTreeFingerprint(input.cwd);

@@ -4,6 +4,18 @@ export const TRACKS = ["lite", "standard", "strict"] as const;
 export const trackSchema = z.enum(TRACKS);
 export type Track = z.infer<typeof trackSchema>;
 
+export const SPEC_STORAGE_MODES = ["external", "repo"] as const;
+export const specStorageModeSchema = z.enum(SPEC_STORAGE_MODES);
+export type SpecStorageMode = z.infer<typeof specStorageModeSchema>;
+
+export const SPEC_LOCATIONS = [
+  "external_managed",
+  "external_custom",
+  "in_repo",
+] as const;
+export const specLocationSchema = z.enum(SPEC_LOCATIONS);
+export type SpecLocation = z.infer<typeof specLocationSchema>;
+
 export const RUN_STAGES = [
   "spec_review",
   "preflight",
@@ -307,6 +319,8 @@ export const globalSettingsSchema = z.object({
   autoAdvanceOnIdle: z.boolean().default(true),
   autoCommitOnArchive: z.boolean().default(true),
   autoApprovePlan: z.boolean().default(false),
+  specStorageMode: specStorageModeSchema.default("external"),
+  externalSpecsBaseDir: z.string().nullable().default(null),
   cascades: stageModelCascadesSchema.default({
     plan: [],
     spec_review: [],
@@ -621,6 +635,8 @@ export const runRecordSchema = z.object({
   environmentId: z.string().nullable(),
   environmentPath: z.string(),
   hostId: z.string(),
+  openspecRoot: z.string().nullable().default(null),
+  specLocation: specLocationSchema.nullable().default(null),
   changeId: z.string(),
   title: z.string(),
   track: trackSchema,
@@ -723,6 +739,9 @@ export type DetectedGateSuggestion = z.infer<typeof detectedGateSuggestionSchema
 
 export const runWorkspacePreviewSchema = z.object({
   changeId: z.string(),
+  openspecRoot: z.string().nullable().default(null),
+  specLocation: specLocationSchema.nullable().default(null),
+  isExternalSpec: z.boolean().default(false),
   changeInfo: openspecChangeInfoSchema.nullable().default(null),
   diffStat: z.string().default(""),
   statusShort: z.string().default(""),
@@ -839,6 +858,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   autoAdvanceOnIdle: true,
   autoCommitOnArchive: true,
   autoApprovePlan: false,
+  specStorageMode: "external",
+  externalSpecsBaseDir: null,
   cascades: DEFAULT_STAGE_MODEL_CASCADES,
   stageSkills: DEFAULT_STAGE_SKILLS,
   budget: DEFAULT_BUDGET_CONFIG,

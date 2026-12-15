@@ -185,17 +185,21 @@ export function registerSpecHarnessMentionProvider(
     }
   }
 
-  async function resolveSearchThreadEnvId(
+  async function resolveSearchThreadMeta(
     threadId: string | null,
-    projectId: string,
-  ): Promise<string | null> {
-    if (!threadId) return null;
+    projectId: string | null,
+  ): Promise<{ readonly environmentId: string | null; readonly isFork: boolean }> {
+    if (!threadId) return { environmentId: null, isFork: false };
     try {
       const thread = await bb.sdk.threads.get({ threadId });
-      if (thread.projectId && thread.projectId !== projectId) return null;
-      return thread.environmentId ?? null;
+      const isFork = thread.originKind === "fork";
+      if (isFork) return { environmentId: null, isFork: true };
+      if (projectId && thread.projectId && thread.projectId !== projectId) {
+        return { environmentId: null, isFork: false };
+      }
+      return { environmentId: thread.environmentId ?? null, isFork: false };
     } catch {
-      return null;
+      return { environmentId: null, isFork: false };
     }
   }
 
@@ -204,13 +208,20 @@ export function registerSpecHarnessMentionProvider(
     label: "Spec Harness 交付流程",
     triggers: ["@", "#"],
     async search(ctx) {
-      // Never offer operator mention items inside Spec Harness managed execution threads.
+      // Never offer operator mention items inside Spec Harness managed execution threads or side-chat forks.
       if (
         ctx.threadId &&
         (runtime.store.isManagedThread(ctx.threadId) ||
           Boolean(runtime.store.findRunByCurrentActiveThread(ctx.threadId)) ||
           Boolean(runtime.store.findRunningWaveByThread(ctx.threadId)))
       ) {
+        return [];
+      }
+      const threadMeta = await resolveSearchThreadMeta(
+        ctx.threadId ?? null,
+        ctx.projectId ?? null,
+      );
+      if (threadMeta.isFork || ctx.experimental_signal.aborted) {
         return [];
       }
 
@@ -249,11 +260,9 @@ export function registerSpecHarnessMentionProvider(
 
       // 2. Discovered OpenSpec changes in the current project (respect caller thread worktree)
       if (ctx.projectId && isSafeIdentifier(ctx.projectId) && !ctx.experimental_signal.aborted) {
-        const envId = await resolveSearchThreadEnvId(ctx.threadId, ctx.projectId);
-        if (ctx.experimental_signal.aborted) return [];
         const changes = await getProjectChangesCached(
           ctx.projectId,
-          envId,
+          threadMeta.environmentId,
           ctx.experimental_signal,
         );
         if (ctx.experimental_signal.aborted) return [];
@@ -323,16 +332,15 @@ export function registerSpecHarnessMentionProvider(
       const settings = runtime.store.getSettings();
 
       if (decoded.kind === "overview") {
-        // Never leak cross-project runs into user-hidden mention context; let spec_harness_status
-        // inspect strictly within the current thread's project scope.
+        // Never leak cross-project runs into user-hidden mention context; inspect strictly within current project scope.
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Overview)]",
             "The user explicitly invoked Spec Harness from chat to inspect status and pending approvals for the current project.",
             "",
-            "Execution instructions:",
-            "1. Call `spec_harness_status` (omitting `runId` inspects the current project's active runs, pending approvals/clarifications/amendments, effective model cascades, active cooldown keys, and OpenSpec changes).",
-            "2. Present a clear summary and let the user act directly in chat via `spec_harness_control`, `spec_harness_start_run`, or `spec_harness_configure`.",
+            "Execution instructions (prefer `bb spec-harness ... --json` CLI when shell works, or universal `spec_harness_call` tool otherwise):",
+            '1. Inspect current project status via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` (returns active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, effective model cascades, and active cooldowns).',
+            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all ~37 actions).',
           ].join("\n"),
         };
       }
@@ -344,12 +352,17 @@ export function registerSpecHarnessMentionProvider(
         const failedWaves = detail.waves.filter(
           (w) => w.status === "failed" || w.status === "rolled_back",
         );
-        const statusArgs = JSON.stringify({ runId: detail.run.id });
+        const statusCall = JSON.stringify({ action: "status", params: { runId: detail.run.id } });
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Active Run)]",
             `- Run ID: ${detail.run.id}`,
             `- Project: ${sanitizeSingleLine(detail.run.projectName, 80)} (${detail.run.bbProjectId}) | Change: ${sanitizeSingleLine(detail.run.changeId, 80)}`,
+            ...(detail.run.openspecRoot
+              ? [
+                  `- OpenSpec Root (${detail.run.specLocation ?? "auto"}): ${sanitizeSingleLine(detail.run.openspecRoot, 180)}`,
+                ]
+              : []),
             `- Track: ${detail.run.track} | Stage: ${detail.run.stage} | Status: ${detail.run.status}`,
             `- Plan Status: ${detail.run.planStatus} | Review Round: ${detail.run.reviewRound}`,
             ...(detail.run.blockedReason
@@ -357,9 +370,9 @@ export function registerSpecHarnessMentionProvider(
               : []),
             `- Pending Clarifications: ${pendingClr.length} | Pending Amendments: ${pendingAmd.length} | Failed Waves: ${failedWaves.length}`,
             "",
-            "Execution instructions:",
-            `1. Call \`spec_harness_status\` with \`${statusArgs}\` if you need full details of waves, findings, clarifications, or amendments.`,
-            "2. Fulfill the user's request directly using `spec_harness_control` (approve_plan, reject_plan, answer_clarification, approve_amendment, reject_amendment, pause, resume, advance, switch_next_model, retry_wave, run_gates, probe_liveness, rollback) or `spec_harness_configure`.",
+            "Execution instructions (prefer `bb spec-harness` CLI or universal `spec_harness_call` tool):",
+            `1. Inspect full run details if needed via \`bb spec-harness status ${detail.run.id} --json\` or \`spec_harness_call(${statusCall})\`.`,
+            "2. Fulfill the user's request directly via `bb spec-harness` or `spec_harness_call` (`plan.approve`, `plan.reject`, `clarify.answer`, `amendment.approve`, `amendment.reject`, `finding.waive`, `run.pause`, `run.resume`, `run.advance`, `run.switch_model`, `wave.retry`, `run.run_gates`, `run.probe_liveness`, `run.rollback`, `cascade.*`, `project.*`, `settings.*`).",
             "3. Never bypass Spec Harness gates manually; let the harness state machine orchestrate execution.",
           ].join("\n"),
         };
@@ -370,23 +383,26 @@ export function registerSpecHarnessMentionProvider(
         const effectiveTrack = project?.defaultTrack ?? settings.defaultTrack;
         const effectiveCascades = resolveEffectiveCascades(settings.cascades, project);
         const configuredWorkerCount = effectiveCascades.worker.filter((c) => c.enabled).length;
-        const startArgs = JSON.stringify({
-          changeId: decoded.changeId,
-          bbProjectId: decoded.bbProjectId,
+        const startCall = JSON.stringify({
+          action: "run.start",
+          params: {
+            changeId: decoded.changeId,
+            bbProjectId: decoded.bbProjectId,
+          },
         });
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Start OpenSpec Change)]",
             `- Target Project ID: ${decoded.bbProjectId}`,
             `- Target OpenSpec Change ID: ${decoded.changeId}`,
-            `- Effective Default Track: ${effectiveTrack} | Auto-Approve Plan: ${settings.autoApprovePlan}`,
+            `- Effective Default Track: ${effectiveTrack} | Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage: ${settings.specStorageMode}`,
             `- Enabled Worker Candidates (effective): ${configuredWorkerCount}`,
             "",
             "Execution instructions:",
-            `1. If the user confirmed starting the flow (or said to start/run this change), immediately call \`spec_harness_start_run\` with \`${startArgs}\` (honoring any track like \`lite\`/\`standard\`/\`strict\` or \`autoApprovePlan\` flag mentioned in the user's message).`,
+            `1. If the user confirmed starting the flow (or said to start/run this change), immediately start it via \`bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --json\` or \`spec_harness_call(${startCall})\` (honoring any track like \`lite\`/\`standard\`/\`strict\` or \`autoApprovePlan\` flag mentioned in the user's message).`,
             configuredWorkerCount === 0
-              ? '2. NOTE: Effective worker model cascade is currently empty — call `spec_harness_configure` with `{"action":"seed_cascades"}` first (or ask the user) so dispatch succeeds.'
-              : "2. Report the created `runId`, current stage, spawned child `@thread:<activeThreadId>` link, and next expected gate.",
+              ? '2. NOTE: Effective worker model cascade is currently empty — run `bb spec-harness cascade seed --json` or `spec_harness_call({"action":"cascade.seed"})` first (or ask the user) so dispatch succeeds.'
+              : "2. Report the created `runId`, current stage, external/in-repo OpenSpec path, spawned child `@thread:<activeThreadId>` link, and next expected gate.",
             "3. Do NOT implement the change manually inside this chat thread — delegate deterministic execution to Spec Harness.",
           ].join("\n"),
         };
@@ -396,12 +412,12 @@ export function registerSpecHarnessMentionProvider(
       return {
         context: [
           `[Spec Harness — Chat Delivery Router (Default Track: ${decoded.track})]`,
-          `- Default Track: ${decoded.track} | Default Auto-Approve Plan: ${settings.autoApprovePlan}`,
+          `- Default Track: ${decoded.track} | Default Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage Mode: ${settings.specStorageMode}`,
           "",
-          "Execution instructions (auto-route based on the user's message):",
-          "1. Call `spec_harness_status` (without `runId`) first to inspect the current project's active runs, pending approvals/clarifications/amendments, discovered OpenSpec changes, and effective project model cascades.",
-          "2. If the user's message is controlling or responding to an existing active run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, retrying a failed wave, or checking progress), route directly to `spec_harness_control` or `spec_harness_configure`.",
-          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match the existing OpenSpec change (or help draft one under \`openspec/changes/<changeId>/\` first if none exists) and start delivery via \`spec_harness_start_run\` with ${JSON.stringify({ changeId: "<changeId>", track: decoded.track })} (honoring any track/options stated by the user; if effective worker cascade is empty, offer or call \`spec_harness_configure\` with \`{"action":"seed_cascades"}\`).`,
+          "Execution instructions (auto-route based on the user's message; prefer `bb spec-harness ... --json` CLI or universal `spec_harness_call` tool):",
+          '1. First inspect the current project via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` to see active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, and effective cascades.',
+          "2. If the user's message controls or responds to an existing run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, retrying a failed wave, or changing settings/gates/holdouts/cascades), execute the matching `bb spec-harness` subcommand or `spec_harness_call` action directly.",
+          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match an existing change or create a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks } })\` (NEVER pollute a clean target repo with \`openspec/\` unless the project already uses in-repo \`openspec/\`), then start delivery via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades first via \`cascade.seed\` if empty).`,
           "4. Do NOT implement the feature manually in this chat thread once the user invokes Spec Harness — let the deterministic Spec Harness state machine orchestrate planning, worktrees, gates, and blind review.",
         ].join("\n"),
       };

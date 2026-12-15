@@ -354,9 +354,13 @@ export function ProjectConfigDrawer({
                     info.openspecDetected ? "sh-badge-success" : "sh-badge-warning"
                   }
                 >
-                  {info.openspecDetected
-                    ? `OpenSpec 已发现 (${info.changes.length} 变更)`
-                    : "未检测到 openspec/"}
+                  {info.specLocation === "external_managed"
+                    ? `外置托管 · 0 侵入 (${info.changes.length} 变更)`
+                    : info.specLocation === "external_custom"
+                      ? `自定义外置目录 (${info.changes.length} 变更)`
+                      : info.openspecDetected
+                        ? `仓库内 openspec/ (${info.changes.length} 变更)`
+                        : "未检测到 openspec/"}
                 </Pill>
                 <Pill
                   variant="secondary"
@@ -367,7 +371,7 @@ export function ProjectConfigDrawer({
                 >
                   {info.openspecCliAvailable
                     ? "openspec CLI 可用"
-                    : "openspec CLI 未安装"}
+                    : "内置原生校验/归档"}
                 </Pill>
                 <Pill variant="outline" size="sm">
                   Fast {info.project.fastGates.length} · Milestone{" "}
@@ -375,6 +379,11 @@ export function ProjectConfigDrawer({
                   {info.holdouts.length}
                 </Pill>
               </div>
+              {info.openspecRoot ? (
+                <div className="sh-wrap-safe rounded-md border border-border bg-muted/20 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                  当前解析路径：{info.openspecRoot}
+                </div>
+              ) : null}
 
               <Tabs
                 value={activeTab}
@@ -793,14 +802,14 @@ export function ProjectConfigDrawer({
                       <SettingsRow>
                         <SettingsWithControl
                           label="OpenSpec 根目录覆盖 (可选)"
-                          description="默认自动探测项目根下的 openspec/，如需指向自定义子目录可在此指定"
+                          description="留空按全局策略自动解析（外置托管优先，自动兼容已有仓库 openspec/）；可填外部绝对路径（如 ~/specs/acme/openspec），或填 external / repo 强制指定"
                           controlPlacement="below"
                         >
                           <div className="flex flex-col gap-2 sm:flex-row">
                             <Input
                               value={openspecRoot}
                               onChange={(e) => setOpenspecRoot(e.target.value)}
-                              placeholder="例如: openspec 或 docs/openspec"
+                              placeholder="留空自动；或填 ~/specs/project/openspec、external、repo"
                               className="flex-1 font-mono"
                             />
                             <Button
