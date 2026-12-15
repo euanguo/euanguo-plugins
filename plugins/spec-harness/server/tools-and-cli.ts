@@ -15,7 +15,7 @@ import {
   buildToolResult,
   toolDetailModeSchema,
 } from "./tool-io.ts";
-import { plannedWaveInputSchema } from "./wave-dag.ts";
+import { planPreflightInputSchema, plannedWaveInputSchema } from "./wave-dag.ts";
 
 export const SPEC_HARNESS_TOOL_NAMES = [
   "spec_harness_status",
@@ -233,7 +233,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_plan",
     description:
-      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE worker thread in ONE isolated worktree — emit separate sibling `parallel_slices` waves with disjoint non-empty `allowedScope` to parallelize. Host validates cycles, dependsOn refs, and scope overlap.",
+      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings each run in an isolated Git worktree; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding when `preflight` was merged into single-pass planning (e.g. `standard` track).",
     parameters: z.object({
       runId: z
         .string()
@@ -250,6 +250,7 @@ export function registerSpecHarnessToolsAndCli(
         .describe(
           "Ordered acyclic array of waves (1-12 recommended). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel worktree slices.",
         ),
+      preflight: planPreflightInputSchema.optional(),
     }),
     async execute(params, ctx) {
       try {
@@ -260,6 +261,7 @@ export function registerSpecHarnessToolsAndCli(
           plan: {
             summary: params.summary,
             waves: params.waves,
+            ...(params.preflight ? { preflight: params.preflight } : {}),
           },
         });
         return buildToolResult({

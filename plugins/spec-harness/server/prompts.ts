@@ -236,6 +236,16 @@ export function buildPlanPrompt(params: {
         ? [`Negative Cases: ${run.preflight.negativeCases.join("; ")}`]
         : []),
     );
+  } else {
+    lines.push(
+      "",
+      "### Single-Pass Grounding + Wave DAG Planning",
+      "No separate preflight stage ran before this step. Inspect the codebase directly in THIS single pass:",
+      "1. Read 2–4 real exemplar implementation & test files so downstream waves follow exact repo conventions.",
+      "2. Trace upstream callers, shared barrels/schemas, and all existing writers of touched lifecycle state to quarantine merge hotspots.",
+      "3. Check package scripts / test runners to ensure every wave's `verifyCommands` work cleanly inside fresh isolated Git worktrees.",
+      "4. Include concise `preflight: { exemplars, callers, risks, negativeCases }` alongside `{ summary, waves }` when calling `spec_harness_submit_plan` so downstream workers inherit shared grounding automatically.",
+    );
   }
 
   if (existingWaves.length > 0) {
@@ -266,7 +276,7 @@ export function buildPlanPrompt(params: {
           "4. **Acyclic & Verifiable**: Keep `dependsOn` strictly acyclic, map 100% of OpenSpec tasks to waves, and provide fast worktree-safe `verifyCommands`, `exemplars`, and `negativeCases` per wave.",
           "5. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
         ]),
-    "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves }`.",
+    "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves, preflight? }`.",
   );
 
   return lines.join("\n");

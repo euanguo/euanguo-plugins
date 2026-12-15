@@ -89,19 +89,19 @@ const FLOW_STARTERS: ReadonlyArray<{
   {
     track: "standard",
     title: "Spec Harness · 启动标准交付 (standard)",
-    subtitle: "Preflight → Plan 拆波审批 → 并行 Worktree 波次 → 异构盲审 → 本地提交",
+    subtitle: "中大型并行(5–15文件)：单轮 Plan 拆波 → 并行 Worktree 波次 → 并行异构盲审 → 里程碑提交",
     keywords: "spec harness standard 标准 交付 流程 openspec plan dag worktree",
   },
   {
     track: "lite",
     title: "Spec Harness · 启动轻量交付 (lite)",
-    subtitle: "小改快跑：单波次实现 → Fast Gate / Diff Guard → 单盲审 → 本地提交",
+    subtitle: "中小改快跑(2–5文件/2步零审批)：单波实现 → Fast Gate / Diff 守卫 → 异构单盲审 → 本地提交",
     keywords: "spec harness lite 轻量 小改 快速 交付 流程",
   },
   {
     track: "strict",
     title: "Spec Harness · 启动严苛交付 (strict)",
-    subtitle: "高危跨模块：Spec Review → Plan → Holdout → 并行盲审 → Simplify → 里程碑验收",
+    subtitle: "高危/过夜大工程(15+文件)：Spec Review → Preflight → Plan → Holdout → 多盲审 → Simplify",
     keywords: "spec harness strict 严苛 严格 完整 交付 流程 holdout",
   },
 ];
@@ -399,7 +399,7 @@ export function registerSpecHarnessMentionProvider(
             `- Enabled Worker Candidates (effective): ${configuredWorkerCount}`,
             "",
             "Execution instructions:",
-            `1. If the user confirmed starting the flow (or said to start/run this change), immediately start it via \`bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --json\` or \`spec_harness_call(${startCall})\` (honoring any track like \`lite\`/\`standard\`/\`strict\` or \`autoApprovePlan\` flag mentioned in the user's message).`,
+            `1. If the user confirmed starting the flow (or said to start/run this change), immediately start it via \`bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --json\` or \`spec_harness_call(${startCall})\` (honoring any track like \`lite\`/\`standard\`/\`strict\` or \`autoApprovePlan\` flag; on \`standard\`, if this chat already finalized the exact Wave DAG with the user, you may pass pre-validated \`waves[]\` + \`skipPlan: true\` to jump straight into \`waves\`).`,
             configuredWorkerCount === 0
               ? '2. NOTE: Effective worker model cascade is currently empty — run `bb spec-harness cascade seed --json` or `spec_harness_call({"action":"cascade.seed"})` first (or ask the user) so dispatch succeeds.'
               : "2. Report the created `runId`, current stage, external/in-repo OpenSpec path, spawned child `@thread:<activeThreadId>` link, and next expected gate.",
@@ -417,7 +417,7 @@ export function registerSpecHarnessMentionProvider(
           "Execution instructions (auto-route based on the user's message; prefer `bb spec-harness ... --json` CLI or universal `spec_harness_call` tool):",
           '1. First inspect the current project via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` to see active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, and effective cascades.',
           "2. If the user's message controls or responds to an existing run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, retrying a failed wave, or changing settings/gates/holdouts/cascades), execute the matching `bb spec-harness` subcommand or `spec_harness_call` action directly.",
-          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match an existing change or create a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks } })\` (NEVER pollute a clean target repo with \`openspec/\` unless the project already uses in-repo \`openspec/\`), then start delivery via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades first via \`cascade.seed\` if empty).`,
+          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match proportional rigor (for tiny 1–2 file fixes suggest direct chat edit unless user explicitly insists on Harness; use \`lite\` for 2–5 file single-module work; \`standard\` for multi-module parallel work; \`strict\` for high-risk/overnight work). Match an existing change or create a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks } })\` (NEVER pollute a clean target repo with \`openspec/\` unless the project already uses in-repo \`openspec/\`), then start delivery via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades first via \`cascade.seed\` if empty). Express Handoff: when this chat already explored the repo and finalized the exact Wave DAG with the user on \`standard\`, pass pre-validated \`waves[]\` + \`skipPlan: true\` (and optional \`preflight\`) into \`run.start\` to jump straight into \`waves\` without redundant planning.`,
           "4. Do NOT implement the feature manually in this chat thread once the user invokes Spec Harness — let the deterministic Spec Harness state machine orchestrate planning, worktrees, gates, and blind review.",
         ].join("\n"),
       };

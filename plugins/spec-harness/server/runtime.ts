@@ -2205,6 +2205,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly track?: Track;
     readonly autoDispatch?: boolean;
     readonly autoApprovePlan?: boolean;
+    readonly skipPlan?: boolean;
+    readonly preflight?: {
+      readonly summary?: string;
+      readonly exemplars?: readonly string[];
+      readonly callers?: readonly string[];
+      readonly risks?: readonly string[];
+      readonly negativeCases?: readonly string[];
+    };
     readonly waves?: ReadonlyArray<{
       readonly waveKey?: string;
       readonly title: string;
@@ -2256,9 +2264,73 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       changeInfo = null;
     }
 
-    const initialStage = getInitialStage(track);
     const autoApprovePlan = input.autoApprovePlan ?? settings.autoApprovePlan;
     const hasPlanStage = trackHasStage(track, "plan");
+    const requestedSkipPlan = Boolean(input.skipPlan);
+
+    if (requestedSkipPlan && track === "strict") {
+      throw new Error(
+        'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.',
+      );
+    }
+
+    let validatedCustomWaves: PlannedWaveInput[] | null = null;
+    if (input.waves && input.waves.length > 0) {
+      const candidateWaves: PlannedWaveInput[] = input.waves.map((def, idx) => ({
+        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
+        title: def.title,
+        dependsOn: [...(def.dependsOn ?? [])],
+        executionMode: def.executionMode ?? "serial",
+        maxConcurrency: def.maxConcurrency ?? 1,
+        taskItems: [...(def.taskItems ?? [])],
+        allowedScope: [...(def.allowedScope ?? [])],
+        exemplars: [...(def.exemplars ?? [])],
+        negativeCases: [...(def.negativeCases ?? [])],
+        verifyCommands: [...(def.verifyCommands ?? [])],
+      }));
+      const dagValidation = validateWaveDag(candidateWaves);
+      if (!dagValidation.ok) {
+        throw new Error(`Invalid Wave DAG in startRun: ${dagValidation.errors.join(" | ")}`);
+      }
+      validatedCustomWaves = dagValidation.orderedWaves;
+    }
+
+    if (requestedSkipPlan && hasPlanStage && !validatedCustomWaves) {
+      throw new Error(
+        `skipPlan on "${track}" track requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before dispatching workers.`,
+      );
+    }
+
+    const expressSkipPlan = requestedSkipPlan && hasPlanStage && Boolean(validatedCustomWaves);
+    const initialStage = expressSkipPlan ? "waves" : getInitialStage(track);
+
+    const initialPreflight: PreflightReport | null = (() => {
+      const p = input.preflight;
+      if (!p) return null;
+      const exemplars = (p.exemplars ?? []).map((s) => s.trim()).filter(Boolean);
+      const callers = (p.callers ?? []).map((s) => s.trim()).filter(Boolean);
+      const risks = (p.risks ?? []).map((s) => s.trim()).filter(Boolean);
+      const negativeCases = (p.negativeCases ?? []).map((s) => s.trim()).filter(Boolean);
+      const summary = p.summary?.trim() || "";
+      if (
+        !summary &&
+        exemplars.length === 0 &&
+        callers.length === 0 &&
+        risks.length === 0 &&
+        negativeCases.length === 0
+      ) {
+        return null;
+      }
+      return {
+        summary: summary || `Pre-run grounding provided for ${input.changeId}.`,
+        exemplars,
+        callers,
+        risks,
+        negativeCases,
+        recordedAt: now,
+      };
+    })();
+
     const run: RunRecord = {
       id: runId,
       projectKey: resolved.project.projectKey,
@@ -2291,11 +2363,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       attemptedCandidateIds: [],
       compactedThreadIds: [],
       autoApprovePlan,
-      planStatus: hasPlanStage ? "none" : "skipped",
-      planSummary: null,
+      planStatus: expressSkipPlan ? "approved" : hasPlanStage ? "none" : "skipped",
+      planSummary: expressSkipPlan
+        ? `Express handoff: ${validatedCustomWaves?.length ?? 0} pre-validated wave(s) supplied at run start (plan stage skipped).`
+        : null,
       maxWaveConcurrency: settings.failover.maxWaveConcurrency,
       effectiveConcurrency: settings.failover.maxWaveConcurrency,
-      preflight: null,
+      preflight: initialPreflight,
       holdoutGate: null,
       milestoneGate: null,
       commitSha: null,
@@ -2304,27 +2378,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       updatedAt: now,
       completedAt: null,
     };
-
-    let validatedCustomWaves: PlannedWaveInput[] | null = null;
-    if (input.waves && input.waves.length > 0) {
-      const candidateWaves: PlannedWaveInput[] = input.waves.map((def, idx) => ({
-        waveKey: def.waveKey?.trim() || `w${idx + 1}`,
-        title: def.title,
-        dependsOn: [...(def.dependsOn ?? [])],
-        executionMode: def.executionMode ?? "serial",
-        maxConcurrency: def.maxConcurrency ?? 1,
-        taskItems: [...(def.taskItems ?? [])],
-        allowedScope: [...(def.allowedScope ?? [])],
-        exemplars: [...(def.exemplars ?? [])],
-        negativeCases: [...(def.negativeCases ?? [])],
-        verifyCommands: [...(def.verifyCommands ?? [])],
-      }));
-      const dagValidation = validateWaveDag(candidateWaves);
-      if (!dagValidation.ok) {
-        throw new Error(`Invalid Wave DAG in startRun: ${dagValidation.errors.join(" | ")}`);
-      }
-      validatedCustomWaves = dagValidation.orderedWaves;
-    }
 
     store.insertRun(run);
 
@@ -2376,8 +2429,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       runId,
       kind: "run.started",
       stage: initialStage,
-      message: `Started ${track} track run for OpenSpec change "${input.changeId}" (${waveDefs.length} wave(s)).`,
-      payload: { track, changeId: input.changeId, baseSha },
+      message: expressSkipPlan
+        ? `Started ${track} track run for OpenSpec change "${input.changeId}" via Express Handoff (${waveDefs.length} pre-validated wave(s), plan stage skipped).`
+        : `Started ${track} track run for OpenSpec change "${input.changeId}" (${waveDefs.length} wave(s)).`,
+      payload: {
+        track,
+        changeId: input.changeId,
+        baseSha,
+        ...(expressSkipPlan ? { skipPlan: true, waveCount: waveDefs.length } : {}),
+      },
     });
     publishRunUpdate(runId, "run.started");
 
@@ -2484,11 +2544,45 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const nextWaves = buildWavesFromPlan(run, validation.orderedWaves, now);
       store.replaceRunWaves(run.id, nextWaves);
 
+      const mergedPreflight: PreflightReport | null = (() => {
+        const inlinePf = input.plan.preflight;
+        if (!inlinePf) return run.preflight;
+        const exemplars =
+          inlinePf.exemplars.length > 0
+            ? inlinePf.exemplars
+            : (run.preflight?.exemplars ?? []);
+        const callers =
+          inlinePf.callers.length > 0 ? inlinePf.callers : (run.preflight?.callers ?? []);
+        const risks = inlinePf.risks.length > 0 ? inlinePf.risks : (run.preflight?.risks ?? []);
+        const negativeCases =
+          inlinePf.negativeCases.length > 0
+            ? inlinePf.negativeCases
+            : (run.preflight?.negativeCases ?? []);
+        if (
+          !run.preflight &&
+          exemplars.length === 0 &&
+          callers.length === 0 &&
+          risks.length === 0 &&
+          negativeCases.length === 0
+        ) {
+          return null;
+        }
+        return {
+          summary: run.preflight?.summary || input.plan.summary.trim(),
+          exemplars,
+          callers,
+          risks,
+          negativeCases,
+          recordedAt: run.preflight?.recordedAt ?? now,
+        };
+      })();
+
       const updated: RunRecord = {
         ...run,
         currentWaveIndex: 0,
         planStatus: run.autoApprovePlan ? "approved" : "draft",
         planSummary: input.plan.summary.trim(),
+        preflight: mergedPreflight,
         updatedAt: now,
       };
       store.updateRun(updated);

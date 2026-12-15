@@ -1536,5 +1536,134 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     assert.deepEqual(settingsGet.antiGoodhart.protectedGlobs, []);
     assert.deepEqual(settingsGet.antiGoodhart.disabledBuiltins, []);
     assert.deepEqual(settingsGet.antiGoodhart.customRules, []);
+
+    // Express Handoff (skipPlan) + single-pass standard planning verification
+    // 1. Default standard run starts directly at `plan` (no redundant `preflight` stage)
+    const stdDirectRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "add-billing-alerts", track: "standard", autoDispatch: false },
+      },
+      userCtx,
+    );
+    assert.equal(stdDirectRes.isError, undefined);
+    const stdDirect = JSON.parse(stdDirectRes.content[0]?.text ?? "{}") as {
+      stage: string;
+      planStatus: string;
+    };
+    assert.equal(stdDirect.stage, "plan");
+    assert.equal(stdDirect.planStatus, "none");
+
+    // 2. Express Handoff on `standard` with skipPlan=true + pre-validated parallel waves jumps straight to `waves`
+    const expressWaves = [
+      {
+        waveKey: "w1a",
+        title: "Implement slice A",
+        executionMode: "parallel_slices" as const,
+        dependsOn: [],
+        allowedScope: ["src/a.ts", "test/a.test.ts"],
+        taskItems: ["Implement A + tests"],
+        verifyCommands: ["npm test"],
+      },
+      {
+        waveKey: "w1b",
+        title: "Implement slice B",
+        executionMode: "parallel_slices" as const,
+        dependsOn: [],
+        allowedScope: ["src/b.ts", "test/b.test.ts"],
+        taskItems: ["Implement B + tests"],
+        verifyCommands: ["npm test"],
+      },
+    ];
+    const expressRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "standard",
+          skipPlan: true,
+          autoDispatch: false,
+          preflight: {
+            exemplars: ["src/exemplar.ts"],
+            negativeCases: ["handles empty input"],
+          },
+          waves: expressWaves,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(expressRes.isError, undefined);
+    const expressJson = JSON.parse(expressRes.content[0]?.text ?? "{}") as {
+      runId: string;
+      stage: string;
+      planStatus: string;
+      waves: Array<{ waveKey: string }>;
+    };
+    assert.equal(expressJson.stage, "waves");
+    assert.equal(expressJson.planStatus, "approved");
+    assert.deepEqual(
+      expressJson.waves.map((w) => w.waveKey),
+      ["w1a", "w1b"],
+    );
+    const expressRow = host.db
+      .prepare("SELECT preflight_json FROM sh_runs WHERE id = ?")
+      .get(expressJson.runId) as { preflight_json: string | null } | undefined;
+    const savedPreflight = expressRow?.preflight_json
+      ? (JSON.parse(expressRow.preflight_json) as { exemplars: string[] })
+      : null;
+    assert.deepEqual(savedPreflight?.exemplars, ["src/exemplar.ts"]);
+
+    // 3. CLI `bb spec-harness start --skip-plan --waves <json>` works end-to-end
+    const cliExpress = await cli.run(
+      [
+        "start",
+        "add-billing-alerts",
+        "--track",
+        "standard",
+        "--skip-plan",
+        "--waves",
+        JSON.stringify(expressWaves),
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliExpress.exitCode, 0);
+    const cliExpressParsed = JSON.parse(cliExpress.stdout) as { stage: string; planStatus: string };
+    assert.equal(cliExpressParsed.stage, "waves");
+    assert.equal(cliExpressParsed.planStatus, "approved");
+
+    // 4. Fail-Closed guards on skipPlan: missing waves on standard -> invalid_value; skipPlan on strict -> invalid_value
+    const skipWithoutWaves = await callTool.execute(
+      {
+        action: "run.start",
+        params: { changeId: "add-billing-alerts", track: "standard", skipPlan: true },
+      },
+      userCtx,
+    );
+    assert.equal(skipWithoutWaves.isError, true);
+    const skipWithoutWavesJson = JSON.parse(skipWithoutWaves.content[0]?.text ?? "{}") as {
+      error: { code: string; retryable: boolean };
+    };
+    assert.equal(skipWithoutWavesJson.error.code, "invalid_value");
+    assert.equal(skipWithoutWavesJson.error.retryable, true);
+
+    const skipOnStrict = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "strict",
+          skipPlan: true,
+          waves: expressWaves,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(skipOnStrict.isError, true);
+    const skipOnStrictJson = JSON.parse(skipOnStrict.content[0]?.text ?? "{}") as {
+      error: { code: string; retryable: boolean };
+    };
+    assert.equal(skipOnStrictJson.error.code, "invalid_value");
+    assert.equal(skipOnStrictJson.error.retryable, true);
   });
 });

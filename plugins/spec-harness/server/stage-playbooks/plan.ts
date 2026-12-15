@@ -30,7 +30,7 @@ You own the execution architecture for this OpenSpec change. The quality of your
 
 #### 2. Choose the Right DAG Topology (By Blast Radius)
 
-Inspect \`PreflightReport\` (\`exemplars\`, \`callers\`, \`risks\`, \`negativeCases\`), external/in-repo OpenSpec (\`proposal.md\`, \`design.md\`, \`tasks.md\`, \`specs/**\`), and \`Settled Decisions\`, then pick the topology that keeps EVERY intermediate merge green:
+Inspect \`Preflight Context\` (if provided — otherwise inspect the repository directly in THIS single pass to discover real \`exemplars\`, \`callers\`, shared-state writers, merge hotspots, worktree-safe \`verifyCommands\`, and \`negativeCases\`, and attach concise \`preflight: { exemplars, callers, risks, negativeCases }\` alongside \`waves[]\` in \`spec_harness_submit_plan\`), external/in-repo OpenSpec (\`proposal.md\`, \`design.md\`, \`tasks.md\`, \`specs/**\`), and \`Settled Decisions\`, then pick the topology that keeps EVERY intermediate merge green:
 
 1. **Topology A — Foundation → Parallel Vertical Slices → Convergence (Default for Features & Medium Refactors)**
    - **Foundation (\`w1\`, \`serial\`, \`dependsOn: []\`)**: Prefactoring ("make the change easy, then make the easy change"), shared schemas/contracts/types, shared pure utilities, or registry/barrel scaffolding that downstream slices import. Omit \`w1\` if slices are already completely independent. (If the foundation includes an executable DB schema migration or lockfile mutation, mark it \`exclusive_singleton\` instead of \`serial\`.)

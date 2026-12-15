@@ -1652,5 +1652,63 @@ describe("runtime regression suite", () => {
       cpEnv.runtime.dispose();
       cpEnv.db.close();
     }
+
+    // Single-pass standard submitPlan persists inline preflight grounding for downstream workers
+    const spEnv = createMockEnv();
+    try {
+      spEnv.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          plan: [{ id: "p_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const r = seedActiveRun(spEnv.store, {
+        id: "run_single_pass_plan",
+        track: "standard",
+        stage: "plan",
+        status: "waiting_agent",
+        activeThreadId: "thr_plan_sp",
+        activeModelStage: "plan",
+        autoApprovePlan: true,
+        preflight: null,
+      });
+      const submitted = await spEnv.runtime.submitPlan({
+        runId: r.id,
+        callerThreadId: "thr_plan_sp",
+        plan: {
+          summary: "Single-pass plan with inline grounding",
+          preflight: {
+            exemplars: ["src/existing.ts"],
+            callers: ["src/router.ts"],
+            risks: ["index.ts hotspot"],
+            negativeCases: ["rejects empty id"],
+          },
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Implement core",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["Implement helper"],
+              allowedScope: ["src/core.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: ["npm test"],
+            },
+          ],
+        },
+      });
+      assert.equal(submitted.run.stage, "waves");
+      assert.deepEqual(submitted.run.preflight?.exemplars, ["src/existing.ts"]);
+      assert.deepEqual(submitted.run.preflight?.callers, ["src/router.ts"]);
+      assert.deepEqual(submitted.run.preflight?.risks, ["index.ts hotspot"]);
+      assert.deepEqual(submitted.run.preflight?.negativeCases, ["rejects empty id"]);
+    } finally {
+      spEnv.runtime.dispose();
+      spEnv.db.close();
+    }
   });
 });

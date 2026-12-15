@@ -448,4 +448,24 @@ describe("state-machine", () => {
     assert.equal(ok.nextStatus, "running");
     assert.equal(ok.nextStage, "holdout_gate");
   });
+
+  it("starts standard track directly at plan (merging preflight) while keeping legacy preflight->plan transition safe", () => {
+    assert.equal(getInitialStage("lite"), "waves");
+    assert.equal(getInitialStage("standard"), "plan");
+    assert.equal(getInitialStage("strict"), "spec_review");
+
+    // Backwards compatibility: an existing standard run already sitting in preflight still transitions to plan
+    const legacyStandard = makeRun({ track: "standard", stage: "preflight" });
+    const dec = evaluateTransition({
+      run: legacyStandard,
+      waves: [makeWave(1, "pending")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: { type: "preflight_completed" },
+      now: legacyStandard.startedAt + 1000,
+    });
+    assert.equal(dec.nextStage, "plan");
+    assert.equal(dec.nextStatus, "running");
+  });
 });

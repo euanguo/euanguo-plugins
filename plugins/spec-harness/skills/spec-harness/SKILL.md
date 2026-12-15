@@ -23,6 +23,15 @@ By default (`specStorageMode: "external"`), Spec Harness stores OpenSpec plans (
 - **NEVER** create a new `openspec/` folder inside a clean target business repository unless the user explicitly requested `repo` storage mode.
 - Always create/edit plans via **`spec.create`** / **`spec.update`** (`bb spec-harness spec create <changeId>` or `spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks, specFiles } })`) so Host writes directly to the project's resolved external directory.
 
+### Size-Aware Routing (Proportional Rigor — Do NOT Over-Engineer Small Tasks)
+
+Match delivery ceremony to the actual blast radius before starting a run:
+
+- **Tiny / Trivial (`1–2` files, `<100` LOC, obvious bugfix / copy / styling)**: Do **NOT** force Spec Harness unless the user explicitly asked for it — tell the user it is faster to edit directly in chat and run local tests.
+- **Small / Medium Single-Module (`2–5` files, `100–400` LOC, clear scope)**: Default to **`lite`** (`waves` → Host Fast Gate / Anti-Goodhart → 1 heterogeneous blind review → local commit; **2 LLM steps, 0 approval pauses**).
+- **Medium / Large Multi-Module (`5–15` files, parallelizable slices)**: Use **`standard`** (single-pass `plan` with built-in grounding → parallel worktree `waves` → parallel blind review → `milestone_gate` → archive & commit). **Express Handoff**: when you and the user already explored the repo and agreed on the concrete slice split in this chat, pass pre-planned `waves[]` + `skipPlan: true` (and optional `preflight: { exemplars, callers, risks, negativeCases }`) to `run.start` so Host validates the DAG and jumps straight into `waves` without re-reading the repo.
+- **Large / High-Risk / Core Architecture / Overnight (`15+` files, auth/data/migrations/state machine)**: Use **`strict`** (`spec_review` → `preflight` → `plan` → `waves` → `holdout_gate` → parallel review → `simplify` → `milestone_gate`).
+
 ### Standard Chat Operator Flow
 
 1. **Inspect First (`status`)**:
@@ -32,7 +41,7 @@ By default (`specStorageMode: "external"`), Spec Harness stores OpenSpec plans (
 2. **Create External Spec (if none exists yet) & Start Delivery (`spec.create` → `run.start`)**:
    - Draft the plan externally via `spec.create` (`proposal`, `design`, `tasks`, optional `specFiles`).
    - If the effective worker cascade is empty, offer or call `cascade.seed` (`bb spec-harness cascade seed --json` or `spec_harness_call({ action: "cascade.seed" })`).
-   - Start the run via `bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] --json` or `spec_harness_call({ action: "run.start", params: { changeId, track, autoApprovePlan } })`.
+   - Pick the proportional track (`lite` for 2–5 file single-module work, `standard` for multi-module parallel work, `strict` for high-risk/overnight work). Start via `bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] [--skip-plan --waves-stdin] --json` or `spec_harness_call({ action: "run.start", params: { changeId, track, autoApprovePlan, skipPlan, waves, preflight } })`.
    - Report the `runId`, resolved external/in-repo spec path, spawned `@thread:<activeThreadId>` link, and next gate. Do NOT implement the feature manually in the parent chat thread once the user delegates delivery to Spec Harness.
 3. **Full Run, Plan, Clarification, Amendment, Finding & Wave Control**:
    - Plan DAG: `plan.approve` / `plan.reject` (`bb spec-harness plan approve|reject`)
@@ -57,7 +66,7 @@ When working inside a child thread spawned and managed by **Spec Harness**, obey
 5. **Read-only reviewers must not modify any file**: Before and after review turns, Host verifies the workspace Git tree fingerprint. Any mutation invalidates the review verdict.
 6. **Follow your Built-In Stage Playbook & use narrow stage tools**:
    - Each managed stage (`spec_review`, `preflight`, `plan`, `waves`, `review`, `remediation`, `simplify`) receives its specialized Built-In Stage Playbook via system instructions (when `enableBuiltInStagePlaybooks` is enabled) alongside any mounted stage skills — follow both strictly while honoring every Harness invariant above.
-   - Planners & Spec Auditors (`spec_review`, `preflight`, `plan`): inspect codebase facts yourself; call `spec_harness_ask_clarification` ONLY for unresolvable material ambiguities; call `spec_harness_record_preflight` in `preflight` and `spec_harness_submit_plan` in `plan` with an acyclic Wave DAG (`dependsOn`, `executionMode`, disjoint `allowedScope`, `maxConcurrency <= 4`).
+   - Planners & Spec Auditors (`spec_review`, `preflight`, `plan`): inspect codebase facts yourself; call `spec_harness_ask_clarification` ONLY for unresolvable material ambiguities; call `spec_harness_record_preflight` in `preflight` (strict track) and `spec_harness_submit_plan` in `plan` with an acyclic Wave DAG (`dependsOn`, `executionMode`, disjoint `allowedScope`, `maxConcurrency <= 4`, and optional `preflight` grounding when `preflight` stage was merged into `plan`).
    - Workers (`waves`, `remediation`, `simplify`): call `spec_harness_status` to read your bound run's scope, settled decisions, exemplars, and external spec path; edit ONLY inside your worktree within `allowedScope`; call `spec_harness_submit_wave` when ready; call `spec_harness_propose_amendment` if the OpenSpec plan conflicts with reality.
    - Reviewers (`spec_review`, `review`): read the actual diff and trace callers; call `spec_harness_submit_review` with structured `verdict` (`"pass"` | `"fail"`), `findings[]`, and explicit `closures[]` (`{ findingId, proof }`). Silence never closes an open finding.
    - Read-only CLI inspection (inside managed threads): `bb spec-harness status` only.

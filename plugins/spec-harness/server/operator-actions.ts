@@ -77,7 +77,7 @@ import {
   summarizeFindingForAgent,
   toolDetailModeSchema,
 } from "./tool-io.ts";
-import { plannedWaveInputSchema } from "./wave-dag.ts";
+import { planPreflightInputSchema, plannedWaveInputSchema } from "./wave-dag.ts";
 
 const SAFE_CHANGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -1377,25 +1377,37 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "run.start",
     category: "run",
     mutating: true,
-    summary: "Start a deterministic Spec Harness delivery run for an OpenSpec change.",
-    cliHint: "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] --json",
+    summary:
+      "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports Express Handoff via skipPlan + pre-validated waves[] on standard track).",
+    cliHint:
+      "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] [--skip-plan --waves-stdin] --json",
     schema: z.object({
       changeId: z.string().min(1),
       track: trackSchema.optional(),
       autoApprovePlan: z.boolean().optional(),
+      skipPlan: z.boolean().optional(),
       autoDispatch: z.boolean().optional(),
       title: z.string().min(1).optional(),
+      preflight: planPreflightInputSchema
+        .extend({
+          summary: z.string().trim().optional(),
+        })
+        .optional(),
       waves: z.array(plannedWaveInputSchema).optional(),
       bbProjectId: z.string().min(1).optional(),
       environmentId: z.string().min(1).optional(),
     }),
     paramsDoc: {
       changeId: "string (required) — OpenSpec change ID.",
-      track: "lite | standard | strict (optional).",
-      autoApprovePlan: "boolean? — Skip DAG approval pause when true.",
+      track: "lite | standard | strict (optional; lite for 2-5 file changes, standard for multi-module parallel, strict for high-risk/overnight).",
+      autoApprovePlan: "boolean? — Skip DAG approval pause after plan finishes when true.",
+      skipPlan:
+        "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` (standard track only; requires >=1 wave in `waves[]`; forbidden on strict).",
+      preflight:
+        "object? — Optional pre-run grounding { summary?, exemplars?, callers?, risks?, negativeCases? } passed from parent chat to workers.",
       title: "string? — Display title.",
       waves:
-        'PlannedWaveInput[]? — Optional pre-defined initial waves: [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
       bbProjectId: "string? — Defaults to current thread project.",
       environmentId: "string? — Defaults to current thread environment/worktree.",
     },
@@ -1415,6 +1427,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.autoApprovePlan !== undefined
           ? { autoApprovePlan: input.autoApprovePlan }
           : {}),
+        ...(input.skipPlan !== undefined ? { skipPlan: input.skipPlan } : {}),
+        ...(input.preflight ? { preflight: input.preflight } : {}),
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
         ...(input.waves ? { waves: input.waves } : {}),
       });

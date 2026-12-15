@@ -45,7 +45,6 @@ export const TRACK_STAGES: Record<Track, readonly RunStage[]> = {
     "completed",
   ],
   standard: [
-    "preflight",
     "plan",
     "waves",
     "fast_gate",

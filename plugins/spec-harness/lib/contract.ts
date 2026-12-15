@@ -167,6 +167,16 @@ export const specHarnessRpcContract = defineRpcContract({
       track: trackSchema.optional(),
       autoDispatch: z.boolean().optional(),
       autoApprovePlan: z.boolean().optional(),
+      skipPlan: z.boolean().optional(),
+      preflight: z
+        .object({
+          summary: z.string().trim().optional(),
+          exemplars: z.array(z.string().trim().min(1)).default([]),
+          callers: z.array(z.string().trim().min(1)).default([]),
+          risks: z.array(z.string().trim().min(1)).default([]),
+          negativeCases: z.array(z.string().trim().min(1)).default([]),
+        })
+        .optional(),
       waves: z
         .array(
           z.object({

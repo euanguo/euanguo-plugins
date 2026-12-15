@@ -44,10 +44,11 @@ export interface NewRunDialogProps {
 }
 
 const TRACK_HINTS: Record<Track, string> = {
-  lite: "单波实现 -> 快速门禁 -> Diff 守卫 -> 单次盲审 -> 归档提交",
-  standard: "预检 -> Plan 拆波(DAG) -> 波次实现 -> 并行异构盲审 -> 里程碑验收 -> 归档提交",
+  lite: "中小改快跑(2–5文件 / 2步零审批)：单波实现 -> 快速门禁 / Diff 守卫 -> 异构单盲审 -> 归档提交",
+  standard:
+    "中大型并行(5–15文件)：单轮 Plan 拆波(含探路) -> 并行 Worktree 波次 -> 并行异构盲审 -> 里程碑验收 -> 归档提交",
   strict:
-    "规格前置审查 -> 预检 -> Plan 拆波(DAG) -> 波次 -> 外置 Holdout -> 并行异构盲审 -> 精简 -> 里程碑验收",
+    "高危/过夜大工程(15+文件)：规格前置审 -> 独立预检 -> Plan 拆波 -> 并行波次 -> 外置 Holdout -> 多盲审 -> 精简 -> 里程碑",
 };
 
 export function NewRunDialog({

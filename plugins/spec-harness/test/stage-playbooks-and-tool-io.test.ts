@@ -228,6 +228,14 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.match(planPrompt, /Callers & Shared State Writers: src\/router\.ts calls parseState/);
     assert.match(planPrompt, /Max Parallel Slices: 4/);
 
+    // Single-pass standard planning (no prior preflight) instructs planner to ground & optionally submit preflight inline
+    const singlePassPlanPrompt = buildPlanPrompt({
+      run: makeSampleRun({ preflight: null }),
+      existingWaves: [],
+    });
+    assert.match(singlePassPlanPrompt, /### Single-Pass Grounding \+ Wave DAG Planning/);
+    assert.match(singlePassPlanPrompt, /preflight\?/);
+
     // P1-1: When enableBuiltInStagePlaybooks=false, plan/review prompts must NOT emit dangling Playbook pointers
     // and MUST provide self-contained fallback rules/schemas.
     const planPromptNoPlaybook = buildPlanPrompt({

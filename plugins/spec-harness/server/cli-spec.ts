@@ -566,6 +566,15 @@ export function registerSpecHarnessCli(
             track: { type: "enum", values: TRACKS, description: "Delivery track: lite | standard | strict" },
             title: { type: "string", description: "Optional display title" },
             "auto-approve-plan": { type: "boolean", description: "Auto-approve generated Wave DAG plan" },
+            "skip-plan": {
+              type: "boolean",
+              description: "Express Handoff: skip plan stage and jump straight to waves (standard track with --waves)",
+            },
+            waves: {
+              type: "string",
+              stdin: true,
+              description: "JSON array of pre-planned waves (supports --waves-stdin)",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -576,6 +585,24 @@ export function registerSpecHarnessCli(
                 hint: "Pass <changeId> or --change <changeId>.",
               });
             }
+            let parsedWaves: unknown;
+            if (input.options.waves !== undefined) {
+              try {
+                const decoded = JSON.parse(input.options.waves);
+                if (!Array.isArray(decoded)) {
+                  throw new Error("Expected JSON array");
+                }
+                parsedWaves = decoded;
+              } catch (err) {
+                throw new PluginCliError(
+                  `Invalid --waves JSON: ${err instanceof Error ? err.message : String(err)}`,
+                  {
+                    code: "invalid_value",
+                    hint: "Pass a valid JSON array of PlannedWaveInput objects (or use --waves-stdin).",
+                  },
+                );
+              }
+            }
             return runCliAction({
               action: "run.start",
               params: {
@@ -585,6 +612,8 @@ export function registerSpecHarnessCli(
                 ...(input.options.track ? { track: input.options.track } : {}),
                 ...(input.options.title ? { title: input.options.title } : {}),
                 ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
+                ...(input.options["skip-plan"] ? { skipPlan: true } : {}),
+                ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),
               },
               ctx,
               asJson: input.options.json,

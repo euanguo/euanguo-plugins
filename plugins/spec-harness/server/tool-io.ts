@@ -362,6 +362,17 @@ export function classifyStructuredToolError(
     };
   }
 
+  if (/skipPlan/i.test(rawMessage)) {
+    return {
+      code: "invalid_value",
+      message: rawMessage,
+      recoveryHint:
+        explicitHint ??
+        'Use skipPlan=true only on "standard" track with >=1 valid wave in waves[], or choose track="lite" for fast single-wave execution.',
+      retryable: true,
+    };
+  }
+
   if (
     /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid wave dag/i.test(
       rawMessage,
