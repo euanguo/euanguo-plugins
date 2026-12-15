@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   specHarnessHostContract,
@@ -109,6 +109,8 @@ import {
 export interface SpecHarnessRuntimeDeps {
   readonly bb: BbPluginApi;
   readonly store: SpecHarnessStore;
+  /** Optional base delay (ms) for bounded transient parent-notification retries (defaults to 1500ms). */
+  readonly parentNoticeRetryDelayMs?: number;
 }
 
 function asPermissionModes(modes: readonly string[] | undefined): PermissionMode[] {
@@ -179,6 +181,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   // In-flight deduplication and tracking for curated milestone notifications sent to origin parent threads.
   const inFlightParentNotices = new Set<string>();
   const pendingParentNotifications = new Set<Promise<void>>();
+  const activeRetryCancels = new Set<() => void>();
+  const parentNoticeRetryBaseMs = Math.max(0, deps.parentNoticeRetryDelayMs ?? 1_500);
+  let disposed = false;
+
+  function sleepCancellable(ms: number): Promise<boolean> {
+    if (disposed) return Promise.resolve(false);
+    if (ms <= 0) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        activeRetryCancels.delete(cancel);
+        resolve(!disposed);
+      }, ms);
+      timer.unref?.();
+      const cancel = () => {
+        clearTimeout(timer);
+        activeRetryCancels.delete(cancel);
+        resolve(false);
+      };
+      activeRetryCancels.add(cancel);
+    });
+  }
 
   function verifyPendingSpawnNonce(
     nonce: string,
@@ -376,13 +399,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             waveKey: w.waveKey,
             title: w.title,
             executionMode: w.executionMode,
+            maxConcurrency: w.maxConcurrency,
             dependsOn: w.dependsOn,
             allowedScope: w.allowedScope,
             taskItems: w.taskItems,
+            exemplars: w.exemplars,
+            negativeCases: w.negativeCases,
             verifyCommands: w.verifyCommands,
           })),
         });
-        const planHash = computePremiseHash("plan", planContentSig);
+        // True SHA-256 content hash (no premise digit/hex normalization) so numeric/path revisions never collide.
+        const planHash = createHash("sha256")
+          .update(planContentSig)
+          .digest("hex")
+          .slice(0, 16);
         const waveLines = waves
           .map(
             (w) =>
@@ -483,57 +513,92 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     inFlightParentNotices.add(flightKey);
 
     const originThreadId = run.originThreadId;
+    const maxAttempts = 3;
     const task = (async () => {
       try {
-        let parentMode: "auto" | "queue-if-active" = "auto";
-        try {
-          const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
-          if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
-            store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          if (attempt > 0) {
+            const keepGoing = await sleepCancellable(parentNoticeRetryBaseMs * attempt);
+            if (!keepGoing || disposed) return;
+            const freshRun = store.getRun(run.id);
+            if (!freshRun?.originThreadId || freshRun.originThreadId !== originThreadId) return;
+            if (freshRun.lastParentNoticeKey === built.noticeKey) return;
+            const freshSettings = store.getSettings();
+            if (freshSettings.parentMilestoneNotifications !== "milestones") return;
+            const freshBuilt = buildMilestoneParentNotice(freshRun);
+            if (!freshBuilt || freshBuilt.noticeKey !== built.noticeKey) return;
+          }
+
+          let parentMode: "auto" | "queue-if-active" = "auto";
+          try {
+            const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
+            if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
+              store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+              store.appendEvent({
+                runId: run.id,
+                kind: "parent.notify_skipped",
+                stage: run.stage,
+                message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is deleted or archived.`,
+                payload: { originThreadId, noticeKey: built.noticeKey },
+              });
+              return;
+            }
+            parentMode = parentThread.status === "active" ? "queue-if-active" : "auto";
+          } catch {
+            if (attempt + 1 < maxAttempts) {
+              continue;
+            }
+            // Exhausted retries on transient lookup error: leave lastParentNoticeKey unset so later events can retry.
             store.appendEvent({
               runId: run.id,
               kind: "parent.notify_skipped",
               stage: run.stage,
-              message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is deleted or archived.`,
-              payload: { originThreadId, noticeKey: built.noticeKey },
+              message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is temporarily unreachable after ${maxAttempts} attempt(s).`,
+              payload: { originThreadId, noticeKey: built.noticeKey, attempts: maxAttempts },
             });
             return;
           }
-          parentMode = parentThread.status === "active" ? "queue-if-active" : "auto";
-        } catch {
-          // Transient lookup error: do NOT persist lastParentNoticeKey so a subsequent event can retry delivery.
-          store.appendEvent({
-            runId: run.id,
-            kind: "parent.notify_skipped",
-            stage: run.stage,
-            message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is temporarily unreachable.`,
-            payload: { originThreadId, noticeKey: built.noticeKey },
-          });
-          return;
-        }
 
-        await bb.sdk.threads.send({
-          threadId: originThreadId,
-          mode: parentMode,
-          input: [{ type: "text", text: built.message, mentions: [] }],
-        });
-        store.setRunLastParentNoticeKey(run.id, built.noticeKey);
-        store.appendEvent({
-          runId: run.id,
-          kind: "parent.notified",
-          stage: run.stage,
-          message: `Notified origin parent thread ${originThreadId} (${built.kind}).`,
-          payload: { originThreadId, kind: built.kind, noticeKey: built.noticeKey },
-        });
-      } catch (err) {
-        // Send failed: do NOT persist lastParentNoticeKey so retry remains possible.
-        store.appendEvent({
-          runId: run.id,
-          kind: "parent.notify_failed",
-          stage: run.stage,
-          message: `Failed to notify origin parent thread ${originThreadId}: ${err instanceof Error ? err.message : String(err)}`,
-          payload: { originThreadId, kind: built.kind, noticeKey: built.noticeKey },
-        });
+          try {
+            await bb.sdk.threads.send({
+              threadId: originThreadId,
+              mode: parentMode,
+              input: [{ type: "text", text: built.message, mentions: [] }],
+            });
+            store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+            store.appendEvent({
+              runId: run.id,
+              kind: "parent.notified",
+              stage: run.stage,
+              message: `Notified origin parent thread ${originThreadId} (${built.kind}).`,
+              payload: {
+                originThreadId,
+                kind: built.kind,
+                noticeKey: built.noticeKey,
+                ...(attempt > 0 ? { attempt: attempt + 1 } : {}),
+              },
+            });
+            return;
+          } catch (err) {
+            if (attempt + 1 < maxAttempts) {
+              continue;
+            }
+            // Exhausted retries on send error: leave lastParentNoticeKey unset so later events can retry.
+            store.appendEvent({
+              runId: run.id,
+              kind: "parent.notify_failed",
+              stage: run.stage,
+              message: `Failed to notify origin parent thread ${originThreadId} after ${maxAttempts} attempt(s): ${err instanceof Error ? err.message : String(err)}`,
+              payload: {
+                originThreadId,
+                kind: built.kind,
+                noticeKey: built.noticeKey,
+                attempts: maxAttempts,
+              },
+            });
+            return;
+          }
+        }
       } finally {
         inFlightParentNotices.delete(flightKey);
       }
@@ -1250,15 +1315,24 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             parentInfo.archivedAt != null ||
             (Boolean(parentInfo.projectId) && parentInfo.projectId !== run.bbProjectId);
         } catch (lookupErr) {
-          // Only treat explicit "not found / deleted" errors as a dead parent; transient host/network
-          // errors must preserve parent binding and rethrow the original spawn error.
+          // Only treat explicit thread-level absence (thread_not_found / thread 404 / error naming the
+          // thread itself) as a dead parent; generic "Host/Project/Model not found" or transient socket
+          // errors MUST preserve parent binding and rethrow the original spawn error.
           const errObj = lookupErr as { status?: number; statusCode?: number; code?: string } | null;
           const msg = lookupErr instanceof Error ? lookupErr.message : String(lookupErr);
-          parentDead =
-            errObj?.status === 404 ||
-            errObj?.statusCode === 404 ||
-            errObj?.code === "not_found" ||
-            /not found|does not exist|no such thread|deleted/i.test(msg);
+          const isUnrelatedResourceNotFound =
+            /\b(?:host|project|environment|model|provider)\b[^\n]*(?:not found|does not exist|deleted)/i.test(
+              msg,
+            );
+          const isHttp404 = errObj?.status === 404 || errObj?.statusCode === 404;
+          const isExplicitThreadMissing =
+            errObj?.code === "thread_not_found" ||
+            (isHttp404 && !isUnrelatedResourceNotFound) ||
+            /\bthread\b[^\n]*(?:not found|does not exist|deleted)|(?:no such|unknown|missing)\s+thread/i.test(
+              msg,
+            ) ||
+            (msg.includes(bindParentId) && /(?:not found|does not exist|deleted)/i.test(msg));
+          parentDead = isExplicitThreadMissing && !isUnrelatedResourceNotFound;
         }
         if (!parentDead) throw spawnErr;
 
@@ -5664,6 +5738,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         stalledAt: null,
         updatedAt: now,
       });
+      store.setRunLastParentNoticeKey(run.id, null);
       store.updateRun({
         ...run,
         stage: "waves",
@@ -5749,6 +5824,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               }
             }
           }
+          store.setRunLastParentNoticeKey(run.id, null);
           store.updateRun({
             ...run,
             status: "running",
@@ -6893,6 +6969,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     },
 
     dispose(): void {
+      disposed = true;
+      for (const cancel of Array.from(activeRetryCancels)) {
+        cancel();
+      }
+      activeRetryCancels.clear();
       clearInterval(livenessTimer);
       unsubGateSignal();
       pendingSpawnNonces.clear();

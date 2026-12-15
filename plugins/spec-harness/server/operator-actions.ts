@@ -1430,7 +1430,14 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       const envId =
         input.environmentId?.trim() ||
         (await resolveCallerEnvironmentId(ctx.bb, ctx.threadId, bbProjectId));
-      const effectiveOriginThreadId = input.originThreadId?.trim() || ctx.threadId?.trim() || null;
+      const explicitOriginThreadId = input.originThreadId?.trim() || null;
+      const effectiveOriginThreadId = explicitOriginThreadId || ctx.threadId?.trim() || null;
+      const effectiveBindParentThread =
+        input.bindParentThread !== undefined
+          ? input.bindParentThread
+          : explicitOriginThreadId
+            ? true
+            : undefined;
       const detail = await ctx.runtime.startRun({
         bbProjectId,
         environmentId: envId,
@@ -1442,8 +1449,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : {}),
         ...(input.skipPlan !== undefined ? { skipPlan: input.skipPlan } : {}),
         ...(effectiveOriginThreadId ? { originThreadId: effectiveOriginThreadId } : {}),
-        ...(input.bindParentThread !== undefined
-          ? { bindParentThread: input.bindParentThread }
+        ...(effectiveBindParentThread !== undefined
+          ? { bindParentThread: effectiveBindParentThread }
           : {}),
         ...(input.preflight ? { preflight: input.preflight } : {}),
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),

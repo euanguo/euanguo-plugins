@@ -1827,6 +1827,25 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       undefined,
     );
 
+    // P2-4: Explicit `originThreadId` on spec_harness_call `run.start` binds even when global bindOriginParentThread=false
+    const explicitOriginToolRes = await callTool.execute(
+      {
+        action: "run.start",
+        params: {
+          changeId: "add-billing-alerts",
+          track: "lite",
+          originThreadId: userCtx.threadId,
+          autoDispatch: false,
+        },
+      },
+      userCtx,
+    );
+    assert.equal(
+      (JSON.parse(explicitOriginToolRes.content[0]?.text ?? "{}") as { originThreadId?: string })
+        .originThreadId,
+      userCtx.threadId,
+    );
+
     // P1-2 + P2-4: Even when global bindOriginParentThread=false, CLI `--parent-thread` + `--preflight` explicitly binds & grounds
     const cliExplicitParent = await cli.run(
       [

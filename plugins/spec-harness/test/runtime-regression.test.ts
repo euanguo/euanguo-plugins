@@ -409,7 +409,11 @@ function createMockEnv(options?: {
     },
   } as unknown as BbPluginApi;
 
-  const runtime = createSpecHarnessRuntime({ bb: mockBb, store });
+  const runtime = createSpecHarnessRuntime({
+    bb: mockBb,
+    store,
+    parentNoticeRetryDelayMs: 5,
+  });
   runtimeRef = runtime;
   return { db, store, runtime, calls };
 }
@@ -1858,14 +1862,17 @@ describe("runtime regression suite", () => {
       assert.match(String(firstSentInput?.[0]?.text ?? ""), /Wave DAG Plan Ready for Approval/);
 
       // Re-publishing same waiting_approval state must NOT duplicate parent notification
+      const firstPlanNoticeKey = env.store.getRun(run.id)?.lastParentNoticeKey;
+      assert.ok(firstPlanNoticeKey);
       await env.runtime.advanceRun(run.id, false);
       await env.runtime.flushParentNotifications();
       assert.equal(env.calls.sends.length, 1);
 
-      // P1-1: Rejecting plan and resubmitting a revised plan with the EXACT SAME topology MUST notify parent again!
+      // P1-1 + P2-1: Rejecting plan and resubmitting a revised plan with the EXACT SAME topology
+      // (even differing only in digits/paths) MUST produce a distinct SHA-256 noticeKey and notify parent again!
       const rejected = await env.runtime.rejectPlan({
         runId: run.id,
-        feedback: "Narrow allowedScope to src/a-only.ts",
+        feedback: "Narrow allowedScope to docs/2025/a.ts",
       });
       await env.runtime.flushParentNotifications();
       assert.equal(rejected.run.lastParentNoticeKey, null);
@@ -1875,16 +1882,16 @@ describe("runtime regression suite", () => {
         runId: run.id,
         callerThreadId: revisedPlanThreadId,
         plan: {
-          summary: "Revised single wave plan with narrower scope",
+          summary: "Fix 2 files in docs/2024",
           waves: [
             {
               waveKey: "w1",
-              title: "Implement feature (narrowed)",
+              title: "Implement feature",
               dependsOn: [],
               executionMode: "serial",
               maxConcurrency: 1,
-              taskItems: ["Do narrower work"],
-              allowedScope: ["src/a-only.ts"],
+              taskItems: ["Do work"],
+              allowedScope: ["docs/2024/a.ts"],
               exemplars: [],
               negativeCases: [],
               verifyCommands: ["npm test"],
@@ -1894,18 +1901,77 @@ describe("runtime regression suite", () => {
       });
       await env.runtime.flushParentNotifications();
       assert.equal(env.calls.sends.length, 2);
+      const key2024 = env.store.getRun(run.id)?.lastParentNoticeKey;
 
-      // P2-3: Transient send failure MUST NOT persist lastParentNoticeKey; subsequent event retries delivery!
-      // And P1-1: resumeRun -> re-blocked on the exact same reason MUST notify parent again!
+      const rejected2 = await env.runtime.rejectPlan({
+        runId: run.id,
+        feedback: "Update year 2025",
+      });
+      await env.runtime.flushParentNotifications();
+      const revisedPlanThreadId2 = rejected2.run.activeThreadId;
+      assert.ok(revisedPlanThreadId2);
+      await env.runtime.submitPlan({
+        runId: run.id,
+        callerThreadId: revisedPlanThreadId2,
+        plan: {
+          summary: "Fix 3 files in docs/2025",
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Implement feature",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["Do work"],
+              allowedScope: ["docs/2025/a.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: ["npm test"],
+            },
+          ],
+        },
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, 3);
+      const key2025 = env.store.getRun(run.id)?.lastParentNoticeKey;
+      assert.ok(key2024 && key2025 && key2024 !== key2025);
+
+      // P2-2: Single transient send failure on a quiet waiting_approval/blocked milestone auto-retries WITHOUT needing another event!
       const savedCascades = env.store.getSettings().cascades;
       env.store.saveSettings({
         ...env.store.getSettings(),
         cascades: { ...savedCascades, plan: [], worker: [] },
       });
-      env.calls.mockThreads.thr_retry_parent = {
+      env.calls.mockThreads.thr_auto_retry_parent = {
         status: "idle",
         projectId: "proj_sample0001",
         failSendRemaining: 1,
+      };
+      const autoRetryRun = seedActiveRun(env.store, {
+        id: "run_notify_auto_retry",
+        track: "standard",
+        stage: "plan",
+        status: "running",
+        activeThreadId: null,
+        originThreadId: "thr_auto_retry_parent",
+        lastParentNoticeKey: null,
+      });
+      const sendsBeforeAutoRetry = env.calls.sends.length;
+      await env.runtime.advanceRun(autoRetryRun.id, true);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, sendsBeforeAutoRetry + 1);
+      assert.ok(env.store.getRun(autoRetryRun.id)?.lastParentNoticeKey);
+
+      // P1-1 (blocked -> advanceRun -> same blocker MUST also reset key and re-notify!)
+      await env.runtime.advanceRun(autoRetryRun.id, true);
+      await env.runtime.flushParentNotifications();
+      assert.equal(env.calls.sends.length, sendsBeforeAutoRetry + 2);
+
+      // P2-3 + P1-1: Exhausting all 3 transient send failures leaves lastParentNoticeKey null; resumeRun retries cleanly
+      env.calls.mockThreads.thr_retry_parent = {
+        status: "idle",
+        projectId: "proj_sample0001",
+        failSendRemaining: 3,
       };
       const retryRun = seedActiveRun(env.store, {
         id: "run_notify_retry",
@@ -1917,7 +1983,6 @@ describe("runtime regression suite", () => {
         lastParentNoticeKey: null,
       });
       const sendsBeforeRetry = env.calls.sends.length;
-      // 1st block hits transient threads.send failure -> lastParentNoticeKey stays null
       await env.runtime.advanceRun(retryRun.id, true);
       await env.runtime.flushParentNotifications();
       assert.equal(env.store.getRun(retryRun.id)?.status, "blocked");
@@ -1938,12 +2003,12 @@ describe("runtime regression suite", () => {
         cascades: savedCascades,
       });
 
-      // P2-2: Transient threads.get failure during spawn error MUST preserve originThreadId (not misclassify as dead!)
+      // P2-2 / P2-3: Transient socket error AND generic "Host not found" during spawn error MUST preserve originThreadId
       env.calls.mockThreads.thr_transient_parent = {
         status: "idle",
         projectId: "proj_sample0001",
         failSpawnAsParent: true,
-        failGetError: "ECONNRESET transient host socket error",
+        failGetError: "Host not found",
       };
       const transientRun = seedActiveRun(env.store, {
         id: "run_transient_get",
