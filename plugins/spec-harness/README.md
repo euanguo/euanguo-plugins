@@ -20,7 +20,7 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 - **Fail-Closed Multi-Finding Ledger & Controlled Spec Amendments**:
   - Tracks multiple structured `P0` / `P1` / `P2` findings with anti-downgrade severity chains (`strongerSeverity`), explicit per-ID proof closure, and Fail-Closed blocking of milestone gates and archiving.
   - Supports controlled bidirectional spec amendment proposals (`spec_harness_propose_amendment`) so discovered premise changes are reviewed and synced instead of causing silent drift.
-- **Chat-First Invocation (`@Spec Harness` / `#` / `/spec-harness` / `⌘⇧H`)**: Start and drive the entire delivery flow directly inside any BB conversation via `@` / `#` mention autocomplete, composer `+` menu quick insertion (`" 我要开始走这个流程了。"`), `/spec-harness` skill, and operator tools — with strict Zero-Trust isolation preventing managed worker/reviewer threads from invoking operator controls.
+- **Chat-First Invocation (`@Spec Harness` / `#` / `/spec-harness` / `⌘⇧H`)**: Start and drive the entire delivery flow directly inside any BB conversation via `@` / `#` mention autocomplete, composer `+` menu / `⌘⇧H` clean pill insertion (auto-routing natural follow-up text to the right stage/action), `/spec-harness` skill, and operator tools — with strict Zero-Trust isolation preventing managed worker/reviewer threads from invoking operator controls.
 - **Zero-Flicker Cached Desktop & Mobile UI**: Unified `useSyncExternalStore` client cache with `localStorage` warm-start, TTL stale-while-revalidate, and `@bb-ui/delayed-loading`, paired with an Action-First 3-tab Workbench (`执行进度` / `审查与缺陷` / `记录与回滚`), Core-3 stage `ModelCascadeEditor` (expandable to all 7 stages), and touch-friendly narrow-viewport layouts.
 
 ## Install

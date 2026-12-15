@@ -57,9 +57,9 @@ export default definePluginApp((app) => {
       {
         provider: "spec-harness",
         id: "flow:standard",
-        label: "Spec Harness · 启动标准交付",
+        label: "Spec Harness",
       },
-      " 我要开始走这个流程了。",
+      " ",
     ]);
     composer.focus();
   };
@@ -80,8 +80,8 @@ export default definePluginApp((app) => {
     plusMenu: [
       {
         id: "start-spec-harness-flow",
-        label: "启动 Spec Harness 交付流程",
-        description: "插入 @Spec Harness 流程引用，对话直接驱动拆波、门禁与盲审",
+        label: "引用 Spec Harness 交付流程",
+        description: "插入 @Spec Harness 引用，后续正常对话自动路由到启动、审批、澄清或容灾环节",
         icon: SPEC_HARNESS_ICON_NAME,
         run: ({ composer }) => {
           insertFlowMention(composer);
@@ -97,9 +97,9 @@ export default definePluginApp((app) => {
             {
               provider: "spec-harness",
               id: "overview",
-              label: "Spec Harness · 查看状态",
+              label: "Spec Harness · 状态与待审",
             },
-            " 请帮我查看当前项目的 Spec Harness 进度和待审项。",
+            " ",
           ]);
           composer.focus();
         },

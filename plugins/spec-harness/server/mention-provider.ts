@@ -395,16 +395,14 @@ export function registerSpecHarnessMentionProvider(
       // decoded.kind === "flow"
       return {
         context: [
-          `[Spec Harness — Chat Delivery Invocation (Start ${decoded.track} Delivery Flow)]`,
-          `- Requested Track: ${decoded.track}`,
-          `- Default Auto-Approve Plan: ${settings.autoApprovePlan}`,
+          `[Spec Harness — Chat Delivery Router (Default Track: ${decoded.track})]`,
+          `- Default Track: ${decoded.track} | Default Auto-Approve Plan: ${settings.autoApprovePlan}`,
           "",
-          "Execution instructions:",
-          `1. The user explicitly wants to run their delivery through **Spec Harness** on the \`${decoded.track}\` track.`,
-          "2. Call `spec_harness_status` (without `runId`) first to inspect the current project's active runs, discovered OpenSpec changes, and effective project model cascades (resolved with per-project overrides).",
-          `3. If a matching OpenSpec change already exists (and is unambiguous, or named in the user's message), call \`spec_harness_start_run\` with ${JSON.stringify({ changeId: "<changeId>", track: decoded.track })} right away (if effective worker cascade in \`spec_harness_status\` is empty, offer or call \`spec_harness_configure\` with \`{"action":"seed_cascades"}\`).`,
-          "4. If NO OpenSpec change exists yet for the user's request, help draft the OpenSpec change under `openspec/changes/<changeId>/` (or confirm which existing change to run) and then launch it with `spec_harness_start_run`.",
-          "5. Throughout delivery, handle approvals, clarifications, model switches, and retries right inside this chat using `spec_harness_control` and `spec_harness_configure`.",
+          "Execution instructions (auto-route based on the user's message):",
+          "1. Call `spec_harness_status` (without `runId`) first to inspect the current project's active runs, pending approvals/clarifications/amendments, discovered OpenSpec changes, and effective project model cascades.",
+          "2. If the user's message is controlling or responding to an existing active run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, retrying a failed wave, or checking progress), route directly to `spec_harness_control` or `spec_harness_configure`.",
+          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match the existing OpenSpec change (or help draft one under \`openspec/changes/<changeId>/\` first if none exists) and start delivery via \`spec_harness_start_run\` with ${JSON.stringify({ changeId: "<changeId>", track: decoded.track })} (honoring any track/options stated by the user; if effective worker cascade is empty, offer or call \`spec_harness_configure\` with \`{"action":"seed_cascades"}\`).`,
+          "4. Do NOT implement the feature manually in this chat thread once the user invokes Spec Harness — let the deterministic Spec Harness state machine orchestrate planning, worktrees, gates, and blind review.",
         ].join("\n"),
       };
     },
