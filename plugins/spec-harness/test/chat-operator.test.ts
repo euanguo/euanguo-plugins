@@ -1275,5 +1275,137 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       pluginMetadata: { managed: true, runId: planRun.runId, stage: "plan" },
     });
     assert.ok(!String(planCfgOff.instructions ?? "").includes("Built-In Stage Playbook:"));
+
+    // P1-2 + P2-7: spec.read prioritizes proposal -> design -> tasks -> specs (never starves core docs),
+    // keeps content strictly within maxChars budget, and detailed/high-maxChars spec.read returns full structured JSON via spec_harness_call.
+    const bigProposal = `# Proposal\n${"P".repeat(2_800)}`;
+    const bigDesign = `# Design\n${"D".repeat(2_800)}`;
+    const bigTasks = `- [ ] 1. Task\n${"T".repeat(2_800)}`;
+    const giantSpec = `## ADDED Requirements\n${"S".repeat(20_000)}`;
+    await callTool.execute(
+      {
+        action: "spec.create",
+        params: {
+          changeId: "tool-io-big-spec",
+          proposal: bigProposal,
+          design: bigDesign,
+          tasks: bigTasks,
+          specFiles: { "specs/core/spec.md": giantSpec },
+        },
+      },
+      userCtx,
+    );
+    const conciseReadRes = await callTool.execute(
+      { action: "spec.read", params: { changeId: "tool-io-big-spec" } },
+      userCtx,
+    );
+    assert.equal(conciseReadRes.isError, undefined);
+    const conciseRead = JSON.parse(conciseReadRes.content[0]?.text ?? "{}") as {
+      truncated: boolean;
+      truncatedFiles?: string[];
+      files: { proposal: string; design: string; tasks: string; specs: Record<string, string> };
+    };
+    assert.equal(conciseRead.truncated, true);
+    assert.equal(conciseRead.files.proposal, bigProposal);
+    assert.equal(conciseRead.files.design, bigDesign);
+    assert.equal(conciseRead.files.tasks, bigTasks);
+    assert.ok(conciseRead.truncatedFiles?.includes("specs/core/spec.md"));
+    const totalConciseChars =
+      conciseRead.files.proposal.length +
+      conciseRead.files.design.length +
+      conciseRead.files.tasks.length +
+      Object.values(conciseRead.files.specs).reduce((acc, s) => acc + s.length, 0);
+    assert.ok(
+      totalConciseChars <= 12_000,
+      `spec.read concise content (${totalConciseChars}) must stay <= 12000 budget`,
+    );
+
+    const detailedReadRes = await callTool.execute(
+      { action: "spec.read", detail: "detailed", params: { changeId: "tool-io-big-spec" } },
+      userCtx,
+    );
+    assert.equal(detailedReadRes.isError, undefined);
+    const detailedReadText = detailedReadRes.content[0]?.text ?? "";
+    assert.ok(detailedReadText.length > 16_000, "detailed spec.read must not be truncated at 16 KiB");
+    const detailedRead = JSON.parse(detailedReadText) as {
+      truncated: boolean;
+      files: { specs: Record<string, string> };
+    };
+    assert.equal(detailedRead.truncated, false);
+    assert.equal(detailedRead.files.specs["specs/core/spec.md"], giantSpec);
+
+    // P2-10: Top-level `detail` consistently wins over conflicting `params.detail` in both execution & serialization
+    const conflictConciseRes = await callTool.execute(
+      { action: "dashboard", detail: "concise", params: { detail: "detailed" } },
+      userCtx,
+    );
+    const conflictConcise = JSON.parse(conflictConciseRes.content[0]?.text ?? "{}") as {
+      detail?: string;
+      settingsSummary?: unknown;
+      settings?: unknown;
+    };
+    assert.equal(conflictConcise.detail, "concise");
+    assert.ok(conflictConcise.settingsSummary);
+    assert.equal(conflictConcise.settings, undefined);
+
+    const conflictDetailedRes = await callTool.execute(
+      { action: "dashboard", detail: "detailed", params: { detail: "concise" } },
+      userCtx,
+    );
+    const conflictDetailed = JSON.parse(conflictDetailedRes.content[0]?.text ?? "{}") as {
+      settings?: unknown;
+      settingsSummary?: unknown;
+      runs: Array<{ run: { commitSha?: string | null } }>;
+    };
+    assert.ok(conflictDetailed.settings);
+    assert.equal(conflictDetailed.settingsSummary, undefined);
+    // Detailed serialization does NOT strip null fields
+    assert.equal(conflictDetailed.runs[0]?.run.commitSha, null);
+
+    // P1-3 end-to-end: Runtime Wave DAG overlap error inside `plan.approve` preserves `invalid_wave_dag` + `retryable: true`
+    host.db
+      .prepare(
+        "UPDATE sh_runs SET stage = 'plan', plan_status = 'draft', status = 'waiting_approval' WHERE id = ?",
+      )
+      .run(planRun.runId);
+    const badDagApprove = await callTool.execute(
+      {
+        action: "plan.approve",
+        params: {
+          runId: planRun.runId,
+          waves: [
+            {
+              waveKey: "w1a",
+              title: "Implement slice A",
+              executionMode: "parallel_slices",
+              dependsOn: [],
+              allowedScope: ["src/shared.ts"],
+            },
+            {
+              waveKey: "w1b",
+              title: "Implement slice B",
+              executionMode: "parallel_slices",
+              dependsOn: [],
+              allowedScope: ["src/shared.ts"],
+            },
+          ],
+        },
+      },
+      userCtx,
+    );
+    assert.equal(badDagApprove.isError, true);
+    const badDagJson = JSON.parse(badDagApprove.content[0]?.text ?? "{}") as {
+      error: { code: string; retryable: boolean; recoveryHint?: string };
+    };
+    assert.equal(badDagJson.error.code, "invalid_wave_dag");
+    assert.equal(badDagJson.error.retryable, true);
+    assert.match(badDagJson.error.recoveryHint ?? "", /disjoint allowedScope/i);
+
+    // P2-11: Dead `"catalog"` alias is removed from executeOperatorAction
+    const catalogErr = await cli.run(["call", "catalog", "--json"], {
+      cwd: "/work/acme-app",
+      projectId: "proj_sample0001",
+    });
+    assert.notEqual(catalogErr.exitCode, 0);
   });
 });

@@ -14,7 +14,7 @@ You own the execution architecture for this OpenSpec change. The quality of your
 
 #### 1. Iron Laws & Anti-Rationalization Gate
 
-> **1 WAVE OBJECT = 1 FRESH WORKER THREAD = 1 ISOLATED WORKTREE.** Violating the letter of a DAG invariant breaks parallel scheduling or triggers Host rejection.
+> **1 WAVE OBJECT = 1 FRESH WORKER THREAD** (each \`parallel_slices\` sibling runs in its own isolated Git worktree; \`serial\` and \`exclusive_singleton\` waves run sequentially on the integration checkout). Violating the letter of a DAG invariant breaks parallel scheduling or triggers Host rejection.
 
 | Shortcut / Rationalization | Enforced Spec Harness Reality |
 | :--- | :--- |

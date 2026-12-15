@@ -19,9 +19,11 @@ import {
   summarizeRunDetail,
 } from "../server/operator-actions.ts";
 import {
+  buildDiffReviewPrompt,
   buildManagedThreadInstructions,
   buildPlanPrompt,
   buildRemediationPrompt,
+  buildSpecReviewPrompt,
 } from "../server/prompts.ts";
 import {
   BUILT_IN_STAGE_PLAYBOOKS,
@@ -226,6 +228,33 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.match(planPrompt, /Callers & Shared State Writers: src\/router\.ts calls parseState/);
     assert.match(planPrompt, /Max Parallel Slices: 4/);
 
+    // P1-1: When enableBuiltInStagePlaybooks=false, plan/review prompts must NOT emit dangling Playbook pointers
+    // and MUST provide self-contained fallback rules/schemas.
+    const planPromptNoPlaybook = buildPlanPrompt({
+      run: makeSampleRun(),
+      existingWaves: [],
+      builtInPlaybookEnabled: false,
+    });
+    assert.ok(!planPromptNoPlaybook.includes("Playbook in your system instructions"));
+    assert.match(planPromptNoPlaybook, /### Wave DAG Design Rules/);
+    assert.match(planPromptNoPlaybook, /exclusive_singleton/);
+
+    const specReviewNoPlaybook = buildSpecReviewPrompt({
+      run: makeSampleRun({ stage: "spec_review" }),
+      builtInPlaybookEnabled: false,
+    });
+    assert.match(specReviewNoPlaybook, /closures: \[\{ findingId, proof \}\]/);
+
+    const diffReviewNoPlaybook = buildDiffReviewPrompt({
+      run: makeSampleRun({ stage: "review" }),
+      findings: [],
+      diffStat: "src/a.ts | 2 +-",
+      unifiedDiff: "+const x = 1;",
+      diffTruncated: false,
+      builtInPlaybookEnabled: false,
+    });
+    assert.match(diffReviewNoPlaybook, /closures: \[\{ findingId, proof \}\]/);
+
     const remPrompt = buildRemediationPrompt({
       run: makeSampleRun({ stage: "remediation", premiseStrikes: 1 }),
       wave: null,
@@ -257,10 +286,19 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       count: 0,
       blockedReason: null,
       changes: [],
+      openBlockingFindings: [],
       pendingAmendments: [],
+      slots: [],
+      compactedThreadIds: [],
+      attemptedCandidateIds: [],
+      cascades: { plan: [], worker: [] },
+      stageSkills: {},
       nested: {
         worktreePath: null,
         dependsOn: [],
+        allowedScope: [],
+        verifyCommands: [],
+        serviceTiers: [],
         results: [],
         title: "Wave 1",
       },
@@ -270,9 +308,23 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(compacted.passed, false);
     assert.equal(compacted.count, 0);
     assert.equal("blockedReason" in compacted, false);
+    // P2-6: Semantically meaningful empty collections & config maps MUST be preserved;
+    // only null fields & explicit telemetry noise arrays are stripped.
     assert.deepEqual(compacted.changes, []);
-    assert.equal("pendingAmendments" in compacted, false);
-    assert.deepEqual(compacted.nested, { results: [], title: "Wave 1" });
+    assert.deepEqual(compacted.openBlockingFindings, []);
+    assert.deepEqual(compacted.pendingAmendments, []);
+    assert.deepEqual(compacted.slots, []);
+    assert.deepEqual(compacted.cascades, { plan: [], worker: [] });
+    assert.deepEqual(compacted.stageSkills, {});
+    assert.equal("compactedThreadIds" in compacted, false);
+    assert.equal("attemptedCandidateIds" in compacted, false);
+    assert.deepEqual(compacted.nested, {
+      dependsOn: [],
+      allowedScope: [],
+      verifyCommands: [],
+      results: [],
+      title: "Wave 1",
+    });
 
     // Compact JSON has no pretty-print newlines/indentation waste
     const compactRes = buildToolResult({ runId: "run_1", status: "running", extra: null });
@@ -280,8 +332,27 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.ok(!compactText.includes("\n  "));
     assert.deepEqual(JSON.parse(compactText), { runId: "run_1", status: "running" });
 
-    // Hard character cap produces valid JSON truncation envelope strictly <= maxChars
-    const huge = { items: Array.from({ length: 400 }, (_, i) => ({ id: i, body: "x".repeat(80) })) };
+    // P2-5: Hard character cap holds strictly across tiny caps, long custom hints, quotes & surrogate pairs
+    const huge = {
+      items: Array.from({ length: 200 }, (_, i) => ({
+        id: i,
+        body: `quote\\"slash\\\\🚀🔥${"x".repeat(40)}`,
+      })),
+    };
+    for (const cap of [1, 10, 18, 24, 60, 100, 200, 512, 1_024]) {
+      const out = serializeToolText(huge, {
+        maxChars: cap,
+        hintOnTruncate: "H".repeat(300),
+      });
+      assert.ok(
+        out.length <= cap,
+        `serializeToolText exceeded cap=${cap}: got length=${out.length}`,
+      );
+      if (cap >= 18) {
+        const parsed = JSON.parse(out) as { truncated: boolean };
+        assert.equal(parsed.truncated, true, `cap=${cap} must emit valid truncated JSON`);
+      }
+    }
     const truncatedText = serializeToolText(huge, { maxChars: 1_024 });
     assert.ok(truncatedText.length <= 1_024);
     const parsedTrunc = JSON.parse(truncatedText) as {
@@ -296,7 +367,8 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.match(parsedTrunc.hint, /concise/i);
     assert.ok(parsedTrunc.preview.length > 50);
 
-    // Gate summaries drop 64-char SHA fingerprints & passed outputTail in concise mode unless tampered
+    // P2-8: Gate summaries drop 64-char SHA fingerprints & passed outputTail in concise mode,
+    // while detailed mode preserves full 8000-char outputTail AND `required` boolean.
     const cleanGate = makeCleanGate("milestone");
     const conciseGate = formatGateSummaryForAgent(cleanGate, "concise");
     assert.ok(conciseGate);
@@ -306,8 +378,33 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.ok(!conciseGateStr.includes("a".repeat(64)));
     assert.ok(!conciseGateStr.includes("all green verbose log"));
 
-    const detailedGate = formatGateSummaryForAgent(cleanGate, "detailed");
-    assert.ok(detailedGate && "beforeFingerprint" in detailedGate);
+    const firstResult = cleanGate.results[0];
+    assert.ok(firstResult);
+    const failedLongTail = `HEAD-${"E".repeat(6_500)}-TAIL`;
+    const failingGate: GateRunSummary = {
+      ...cleanGate,
+      passed: false,
+      results: [
+        {
+          ...firstResult,
+          passed: false,
+          exitCode: 1,
+          required: true,
+          outputTail: failedLongTail,
+        },
+      ],
+    };
+    const conciseFail = formatGateSummaryForAgent(failingGate, "concise") as {
+      results: Array<{ outputTail?: string }>;
+    };
+    assert.equal(conciseFail.results[0]?.outputTail?.length, 800);
+    const detailedGate = formatGateSummaryForAgent(failingGate, "detailed") as {
+      beforeFingerprint: unknown;
+      results: Array<{ outputTail: string; required: boolean }>;
+    };
+    assert.ok("beforeFingerprint" in detailedGate);
+    assert.equal(detailedGate.results[0]?.outputTail, failedLongTail);
+    assert.equal(detailedGate.results[0]?.required, true);
 
     // summarizeRunDetail omits duplicated activeWave in concise mode and provides nextHint
     const detail: RunDetail = {
@@ -389,6 +486,22 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(dagErr.code, "invalid_wave_dag");
     assert.equal(dagErr.retryable, true);
     assert.match(dagErr.recoveryHint ?? "", /disjoint allowedScope/i);
+
+    // P1-3: Generic "command_failed" wrapper MUST NOT short-circuit domain classifiers
+    const wrappedDagErr = classifyStructuredToolError(
+      new Error("Concurrent parallel_slices waves w1a and w1b have overlapping allowedScope: src/index.ts"),
+      { toolName: "spec_harness_call", code: "command_failed" },
+    );
+    assert.equal(wrappedDagErr.code, "invalid_wave_dag");
+    assert.equal(wrappedDagErr.retryable, true);
+    assert.match(wrappedDagErr.recoveryHint ?? "", /disjoint allowedScope/i);
+
+    const wrappedTamperErr = classifyStructuredToolError(
+      new Error("Workspace tree tampered during read-only review"),
+      { toolName: "spec_harness_call", code: "command_failed" },
+    );
+    assert.equal(wrappedTamperErr.code, "workspace_tampered");
+    assert.equal(wrappedTamperErr.retryable, false);
 
     const permErr = classifyStructuredToolError(
       new Error("Permission denied: restricted thread"),

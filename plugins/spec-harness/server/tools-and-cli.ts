@@ -88,6 +88,18 @@ export function registerSpecHarnessToolsAndCli(
         (params.params?.detail === "detailed" || params.params?.detail === "concise"
           ? params.params.detail
           : "concise");
+      let toolMaxChars: number | undefined;
+      if (params.action === "spec.read") {
+        const rawSpecCap = params.params?.maxChars;
+        const specContentBudget =
+          typeof rawSpecCap === "number" && Number.isFinite(rawSpecCap)
+            ? Math.min(64_000, Math.max(1_000, Math.floor(rawSpecCap)))
+            : requestedDetail === "detailed"
+              ? 64_000
+              : 12_000;
+        // Align outer JSON tool cap with spec.read's requested content budget (+4 KiB JSON envelope headroom)
+        toolMaxChars = Math.max(16_000, Math.min(72_000, specContentBudget + 4_096));
+      }
       try {
         const result = await executeOperatorAction({
           action: params.action,
@@ -101,7 +113,10 @@ export function registerSpecHarnessToolsAndCli(
             allowNoThread: false,
           },
         });
-        return buildToolResult(result, { detail: requestedDetail });
+        return buildToolResult(result, {
+          detail: requestedDetail,
+          ...(toolMaxChars !== undefined ? { maxChars: toolMaxChars } : {}),
+        });
       } catch (err) {
         if (err instanceof OperatorActionError) {
           return buildToolErrorResult(err, {

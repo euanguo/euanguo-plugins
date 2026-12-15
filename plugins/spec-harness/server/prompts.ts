@@ -97,8 +97,15 @@ export function buildSpecReviewPrompt(params: {
   readonly findings?: readonly FindingRecord[];
   readonly settledDecisions?: readonly SettledDecisionRecord[];
   readonly mountedSkills?: readonly MountedSkillDirective[];
+  readonly builtInPlaybookEnabled?: boolean;
 }): string {
-  const { run, findings = [], settledDecisions = [], mountedSkills = [] } = params;
+  const {
+    run,
+    findings = [],
+    settledDecisions = [],
+    mountedSkills = [],
+    builtInPlaybookEnabled = true,
+  } = params;
   const openFindings = findings.filter((f) => f.status === "open");
   const lines: string[] = [
     `[Spec Harness — Stage: Spec Review (Read-Only)]`,
@@ -135,7 +142,9 @@ export function buildSpecReviewPrompt(params: {
 
   lines.push(
     "",
-    "Submit your audit via `spec_harness_submit_review` (pass only if zero blocking P0/P1 spec gaps remain; cite `findingId` + `proof` in `closures` to close resolved findings).",
+    builtInPlaybookEnabled
+      ? "Submit your audit via `spec_harness_submit_review` (pass only if zero blocking P0/P1 spec gaps remain; cite `findingId` + `proof` in `closures` to close resolved findings)."
+      : "Submit your audit via `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (pass ONLY if zero blocking P0/P1 spec gaps remain; silence never closes an open finding).",
   );
   return lines.join("\n");
 }
@@ -181,6 +190,7 @@ export function buildPlanPrompt(params: {
   readonly settledDecisions?: readonly SettledDecisionRecord[];
   readonly operatorFeedback?: string | null;
   readonly mountedSkills?: readonly MountedSkillDirective[];
+  readonly builtInPlaybookEnabled?: boolean;
 }): string {
   const {
     run,
@@ -188,6 +198,7 @@ export function buildPlanPrompt(params: {
     settledDecisions = [],
     operatorFeedback,
     mountedSkills = [],
+    builtInPlaybookEnabled = true,
   } = params;
 
   const lines: string[] = [
@@ -243,7 +254,18 @@ export function buildPlanPrompt(params: {
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildMountedSkillsBlock(mountedSkills),
     "",
-    "Follow the Wave DAG Planning Playbook in your system instructions (1 wave object = 1 worker thread & 1 worktree; emit separate sibling `parallel_slices` waves with disjoint `allowedScope` to parallelize; cap <=4 concurrent slices; inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
+    ...(builtInPlaybookEnabled
+      ? [
+          "Follow the Wave DAG Planning Playbook in your system instructions (1 wave object = 1 fresh worker thread; emit separate sibling `parallel_slices` waves with disjoint non-empty `allowedScope` to run concurrently in isolated worktrees while `serial` / `exclusive_singleton` waves run sequentially on the integration checkout; cap <=4 concurrent slices; inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
+        ]
+      : [
+          "### Wave DAG Design Rules",
+          "1. **1 Wave Object = 1 Fresh Worker Thread**: Emit separate sibling `parallel_slices` waves with identical `dependsOn` and strictly disjoint, non-empty `allowedScope` (including BOTH source and test files) to execute concurrently in isolated Git worktrees (cap <=4 concurrent slices). Do NOT place multiple independent modules into a single wave expecting `maxConcurrency` to split it.",
+          "2. **Shared Foundations & Convergence (`serial`)**: Quarantine shared schemas/types, barrel files (`index.ts`), route/registry files, and cross-slice integration wiring in `serial` waves running on the integration checkout.",
+          "3. **Exclusive Singleton (`exclusive_singleton`)**: Use `exclusive_singleton` for DB migrations, lockfile updates, fixed-port dev servers, or browser/E2E suites.",
+          "4. **Acyclic & Verifiable**: Keep `dependsOn` strictly acyclic, map 100% of OpenSpec tasks to waves, and provide fast worktree-safe `verifyCommands`, `exemplars`, and `negativeCases` per wave.",
+          "5. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
+        ]),
     "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves }`.",
   );
 
@@ -375,6 +397,7 @@ export function buildDiffReviewPrompt(params: {
   readonly slotIndex?: number;
   readonly panelSize?: number;
   readonly mountedSkills?: readonly MountedSkillDirective[];
+  readonly builtInPlaybookEnabled?: boolean;
 }): string {
   const {
     run,
@@ -387,6 +410,7 @@ export function buildDiffReviewPrompt(params: {
     slotIndex = 0,
     panelSize = 1,
     mountedSkills = [],
+    builtInPlaybookEnabled = true,
   } = params;
   const openFindings = findings.filter((f) => f.status === "open");
   const panelHeader =
@@ -430,7 +454,9 @@ export function buildDiffReviewPrompt(params: {
     "```",
     "",
     "### Submission Protocol",
-    "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; re-raise unresolved prior findings with their `findingId` & `chainKey`, and close fixed ones via `closures` with concrete `proof`).",
+    builtInPlaybookEnabled
+      ? "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; re-raise unresolved prior findings with their `findingId` & `chainKey`, and close fixed ones via `closures` with concrete `proof`)."
+      : "Call `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; silence never closes an open finding).",
   );
 
   return lines.join("\n");

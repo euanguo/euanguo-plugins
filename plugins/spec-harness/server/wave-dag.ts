@@ -16,7 +16,7 @@ export const plannedWaveInputSchema = z.object({
     .max(48)
     .regex(/^[a-zA-Z0-9_-]+$/, "waveKey must contain only letters, digits, '-' or '_'")
     .describe(
-      "Unique short ID for this wave (e.g. 'w1', 'w1a', 'w1b', 'w2'). Each wave object spawns ONE worker thread in ONE isolated worktree.",
+      "Unique short ID for this wave (e.g. 'w1', 'w1a', 'w1b', 'w2'). Each wave object spawns ONE fresh worker thread (parallel_slices siblings each run in an isolated Git worktree; serial/exclusive_singleton waves run sequentially on the integration checkout).",
     ),
   title: z
     .string()

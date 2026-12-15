@@ -1064,6 +1064,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             slotIndex,
             panelSize: panel.members.length,
             mountedSkills,
+            builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
           });
           const threadTitle =
             panel.members.length > 1
@@ -1666,6 +1667,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         findings,
         settledDecisions,
         mountedSkills,
+        builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
       });
       threadTitle = `${titlePrefix} Spec Review`;
     } else if (run.stage === "preflight") {
@@ -1689,6 +1691,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         settledDecisions,
         operatorFeedback: feedback,
         mountedSkills,
+        builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
       });
       threadTitle = `${titlePrefix} Wave DAG Plan`;
     } else if (run.stage === "waves") {
@@ -4105,6 +4108,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               slotIndex: activeVote.slotIndex,
               panelSize: roundVotes.length,
               mountedSkills,
+              builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
             });
             const newThreadId = await spawnStageThread({
               run,

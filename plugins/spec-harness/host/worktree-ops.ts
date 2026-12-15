@@ -93,8 +93,19 @@ function resolveRealPathWithAncestor(targetPath: string): string {
   return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
 }
 
+function isSymlinkPath(targetPath: string): boolean {
+  try {
+    return lstatSync(targetPath).isSymbolicLink();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") return false;
+    return true;
+  }
+}
+
 function hasSymlinkComponentUnderRoot(rootDir: string, candidatePath: string): boolean {
   const resolvedRoot = path.resolve(rootDir);
+  if (isSymlinkPath(resolvedRoot)) return true;
   const resolvedCandidate = path.resolve(candidatePath);
   const rel = path.relative(resolvedRoot, resolvedCandidate);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return true;
@@ -102,13 +113,7 @@ function hasSymlinkComponentUnderRoot(rootDir: string, candidatePath: string): b
   for (const part of rel.split(path.sep)) {
     if (!part) continue;
     current = path.join(current, part);
-    try {
-      if (lstatSync(current).isSymbolicLink()) return true;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === "ENOENT") continue;
-      return true;
-    }
+    if (isSymlinkPath(current)) return true;
   }
   return false;
 }
@@ -122,22 +127,28 @@ function hasSymlinkComponentUnderRoot(rootDir: string, candidatePath: string): b
  * MUST live beside BB's reserved roots at `<daemonDataDir>/spec-harness-worktrees/`.
  * Plain scratch paths (such as unit test temp dirs) are returned unchanged.
  */
-export function deriveDaemonDataRoot(hostDataDir: string): string {
-  const resolved = path.resolve(hostDataDir);
-  const normalized = resolved.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const parts = normalized.split("/");
-  if (parts.length >= 4) {
-    const [pluginsSeg, pluginId, dataKind] = parts.slice(-3);
-    if (
-      pluginsSeg === "plugins" &&
-      pluginId &&
-      (dataKind === "host-data" || dataKind === "bridge-data")
-    ) {
-      const pluginsIdx = normalized.lastIndexOf("/plugins/");
-      if (pluginsIdx >= 0) {
-        return path.resolve(normalized.slice(0, pluginsIdx) || path.sep);
-      }
-    }
+export function deriveDaemonDataRoot(
+  hostDataDir: string,
+  pathApi: Pick<typeof path, "resolve" | "basename" | "dirname"> = path,
+): string {
+  const resolved = pathApi.resolve(hostDataDir);
+  const dataKind = pathApi.basename(resolved);
+  if (dataKind !== "host-data" && dataKind !== "bridge-data") {
+    return resolved;
+  }
+  const pluginDir = pathApi.dirname(resolved);
+  const pluginId = pathApi.basename(pluginDir);
+  const pluginsDir = pathApi.dirname(pluginDir);
+  const pluginsSeg = pathApi.basename(pluginsDir);
+  const daemonRoot = pathApi.dirname(pluginsDir);
+  if (
+    pluginsSeg === "plugins" &&
+    pluginId &&
+    pluginDir !== resolved &&
+    pluginsDir !== pluginDir &&
+    daemonRoot !== pluginsDir
+  ) {
+    return daemonRoot;
   }
   return resolved;
 }
@@ -177,10 +188,15 @@ function isInsideWorktreeRoot(root: string, candidatePath: string): boolean {
 }
 
 function isInsideManagedWorktreeRoot(hostDataDir: string, candidatePath: string): boolean {
-  return (
-    isInsideWorktreeRoot(getWorktreeRootDir(hostDataDir), candidatePath) ||
-    isInsideWorktreeRoot(getLegacyWorktreeRootDir(hostDataDir), candidatePath)
-  );
+  const primaryRoot = getWorktreeRootDir(hostDataDir);
+  if (isInsideWorktreeRoot(primaryRoot, candidatePath)) {
+    return true;
+  }
+  const legacyRoot = getLegacyWorktreeRootDir(hostDataDir);
+  if (isSymlinkPath(path.dirname(legacyRoot))) {
+    return false;
+  }
+  return isInsideWorktreeRoot(legacyRoot, candidatePath);
 }
 
 interface RegisteredWorktreeEntry {
@@ -812,6 +828,13 @@ export async function cleanupSliceWorktree(params: {
       };
     }
   } else if (existsSync(resolved)) {
+    if (isSymlinkPath(resolved)) {
+      return {
+        ok: false,
+        removed: false,
+        retainedReason: `Refusing to remove symlinked worktree path: ${resolved}`,
+      };
+    }
     rmSync(resolved, { recursive: true, force: true });
   }
 

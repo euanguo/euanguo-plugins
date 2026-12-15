@@ -70,8 +70,10 @@ import { BUILT_IN_STAGE_PLAYBOOKS } from "./stage-playbooks.ts";
 import {
   type StructuredToolErrorIssue,
   type ToolDetailMode,
+  classifyStructuredToolError,
   deriveRunNextHint,
   formatGateSummaryForAgent,
+  sliceUtf16Safe,
   summarizeFindingForAgent,
   toolDetailModeSchema,
 } from "./tool-io.ts";
@@ -1162,39 +1164,71 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         environmentId: envId,
         changeId,
       });
-      const wanted = input.files && input.files.length > 0 ? new Set(input.files) : null;
+      const order: ReadonlyArray<"proposal" | "design" | "tasks" | "specs"> =
+        input.files && input.files.length > 0
+          ? Array.from(new Set(input.files))
+          : ["proposal", "design", "tasks", "specs"];
       const budget = input.maxChars ?? ((input.detail ?? "concise") === "detailed" ? 64_000 : 12_000);
       let remaining = budget;
       let truncated = full.truncated;
-      const takeText = (text: string | null): string | null => {
+      const truncatedFiles: string[] = [];
+      const TRUNC_MARKER = "\n... [truncated]";
+      const SHORT_MARKER = "... [truncated]";
+      const takeText = (label: string, text: string | null): string | null => {
         if (text === null) return null;
-        if (remaining <= 0) {
-          truncated = true;
-          return "... [truncated]";
-        }
         if (text.length <= remaining) {
           remaining -= text.length;
           return text;
         }
-        const slice = `${text.slice(0, remaining)}\n... [truncated]`;
-        remaining = 0;
         truncated = true;
-        return slice;
+        truncatedFiles.push(label);
+        if (remaining >= TRUNC_MARKER.length + 1) {
+          const cut = sliceUtf16Safe(text, remaining - TRUNC_MARKER.length);
+          const result = `${cut}${TRUNC_MARKER}`;
+          remaining = Math.max(0, remaining - result.length);
+          return result;
+        }
+        if (remaining >= SHORT_MARKER.length) {
+          remaining -= SHORT_MARKER.length;
+          return SHORT_MARKER;
+        }
+        remaining = 0;
+        return "";
       };
+
+      let proposal: string | null = null;
+      let design: string | null = null;
+      let tasks: string | null = null;
       const filteredSpecs: Record<string, string> = {};
-      if (!wanted || wanted.has("specs")) {
-        for (const [specPath, specContent] of Object.entries(full.files.specs)) {
-          const taken = takeText(specContent);
-          if (taken !== null) filteredSpecs[specPath] = taken;
+
+      // Allocate budget in priority order (proposal -> design -> tasks -> specs,
+      // or the caller's explicit files[] order) so large delta specs never starve core docs.
+      for (const section of order) {
+        if (section === "proposal") {
+          proposal = takeText("proposal.md", full.files.proposal);
+        } else if (section === "design") {
+          design = takeText("design.md", full.files.design);
+        } else if (section === "tasks") {
+          tasks = takeText("tasks.md", full.files.tasks);
+        } else if (section === "specs") {
+          for (const specPath of Object.keys(full.files.specs).sort()) {
+            const specContent = full.files.specs[specPath] ?? null;
+            const taken = takeText(specPath, specContent);
+            if (taken !== null && taken.length > 0) {
+              filteredSpecs[specPath] = taken;
+            }
+          }
         }
       }
+
       return {
         ...full,
         truncated,
+        ...(truncatedFiles.length > 0 ? { truncatedFiles } : {}),
         files: {
-          proposal: !wanted || wanted.has("proposal") ? takeText(full.files.proposal) : null,
-          design: !wanted || wanted.has("design") ? takeText(full.files.design) : null,
-          tasks: !wanted || wanted.has("tasks") ? takeText(full.files.tasks) : null,
+          proposal,
+          design,
+          tasks,
           specs: filteredSpecs,
         },
       };
@@ -2615,13 +2649,12 @@ export async function executeOperatorAction(args: {
     args.params && typeof args.params === "object" && !Array.isArray(args.params)
       ? args.params
       : {};
-  const rawParams: Record<string, unknown> =
-    args.detail && baseParams.detail === undefined
-      ? { ...baseParams, detail: args.detail }
-      : baseParams;
+  const rawParams: Record<string, unknown> = args.detail
+    ? { ...baseParams, detail: args.detail }
+    : baseParams;
 
   // Built-in self-discovery: `help` and `schema` (read-only metadata)
-  if (actionName === "help" || actionName === "catalog") {
+  if (actionName === "help") {
     const categoryFilter =
       typeof rawParams.category === "string" ? rawParams.category.trim().toLowerCase() : "";
     const queryFilter =
@@ -2757,13 +2790,14 @@ export async function executeOperatorAction(args: {
     return await spec.run(parsed.data, args.ctx);
   } catch (err) {
     if (err instanceof OperatorActionError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    const code = /permission denied/i.test(message)
-      ? "permission_denied"
-      : /not found/i.test(message)
-        ? "not_found"
-        : "command_failed";
-    throw new OperatorActionError(message, code);
+    const classified = classifyStructuredToolError(err, { action: spec.name });
+    const code = classified.code === "tool_failed" ? "command_failed" : classified.code;
+    throw new OperatorActionError(
+      classified.message,
+      code,
+      classified.recoveryHint,
+      classified.issues,
+    );
   }
 }
 

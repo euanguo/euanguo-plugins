@@ -467,12 +467,21 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       // 1b. BB plugin private hostDataDir MUST lift slice worktrees to `<daemonDataDir>/spec-harness-worktrees`
       // so BB server does not reject threads.spawn with HTTP 409 ("inside bb-managed storage").
       assert.equal(
-        deriveDaemonDataRoot("/Users/example/.bb/plugins/spec-harness/host-data"),
+        deriveDaemonDataRoot("/Users/example/.bb/plugins/spec-harness/host-data", path.posix),
         "/Users/example/.bb",
       );
       assert.equal(
         getWorktreeRootDir("/Users/example/.bb/plugins/spec-harness/host-data"),
         "/Users/example/.bb/spec-harness-worktrees",
+      );
+      // P2-9: Windows drive root & pluginId literally named "plugins" MUST resolve cleanly without string slicing bugs
+      assert.equal(
+        deriveDaemonDataRoot("D:\\plugins\\spec-harness\\host-data", path.win32),
+        "D:\\",
+      );
+      assert.equal(
+        deriveDaemonDataRoot("/var/bb/plugins/plugins/host-data", path.posix),
+        "/var/bb",
       );
 
       // 2. Symlink planted under managed worktree root pointing outside MUST be rejected
@@ -492,6 +501,38 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         assert.equal(symBlocked.removed, false);
       } finally {
         rmSync(outsideDir, { recursive: true, force: true });
+      }
+
+      // 2b. P1-4: Replacing the managed worktree ROOT itself with a live OR dangling symlink MUST fail-closed
+      const rootSymDaemon = mkdtempSync(path.join(os.tmpdir(), "sh-wt-rootsym-"));
+      const victimDir = mkdtempSync(path.join(os.tmpdir(), "sh-wt-victim-"));
+      try {
+        const symHostData = path.join(rootSymDaemon, "plugins", "spec-harness", "host-data");
+        mkdirSync(symHostData, { recursive: true });
+        const expectedWtRoot = getWorktreeRootDir(symHostData);
+        const victimSlice = path.join(victimDir, "run_x", "w1");
+        mkdirSync(victimSlice, { recursive: true });
+        writeFileSync(path.join(victimSlice, "keep.txt"), "do-not-delete");
+        symlinkSync(victimDir, expectedWtRoot);
+
+        assert.throws(() => resolveSafeWorktreePath(symHostData, "run_x", "w1"), /escapes managed root/i);
+        const cleanRootSym = await cleanupSliceWorktree({
+          hostDataDir: symHostData,
+          cwd: repo,
+          worktreePath: path.join(expectedWtRoot, "run_x", "w1"),
+          force: true,
+        });
+        assert.equal(cleanRootSym.ok, false);
+        assert.equal(cleanRootSym.removed, false);
+        assert.equal(existsSync(path.join(victimSlice, "keep.txt")), true);
+
+        // Dangling symlink as worktree root MUST also fail-closed
+        rmSync(expectedWtRoot);
+        symlinkSync(path.join(victimDir, "does-not-exist"), expectedWtRoot);
+        assert.throws(() => resolveSafeWorktreePath(symHostData, "run_x", "w1"), /escapes managed root/i);
+      } finally {
+        rmSync(rootSymDaemon, { recursive: true, force: true });
+        rmSync(victimDir, { recursive: true, force: true });
       }
 
       // 3. Reusing a managed path checked out on an external branch MUST fail, and cleanup MUST never delete non-sh/* branches!

@@ -28,26 +28,29 @@ export interface StructuredToolErrorBody {
   readonly retryable: boolean;
 }
 
-const PRESERVED_TOP_LEVEL_ARRAYS = new Set([
-  "actions",
-  "activeCooldowns",
-  "activeRuns",
-  "availableOpenSpecChanges",
-  "changedFiles",
-  "changes",
-  "createdFiles",
-  "holdouts",
-  "issues",
-  "models",
-  "providers",
-  "results",
-  "runs",
-  "skills",
-  "violations",
-  "waves",
+const NOISE_EMPTY_ARRAY_KEYS = new Set([
+  "additionalPaths",
+  "attemptedCandidateIds",
+  "compactedThreadIds",
+  "customRules",
+  "disabledBuiltins",
+  "protectedGlobs",
+  "serviceTiers",
 ]);
 
-const PRESERVED_NESTED_ARRAYS = new Set(["models", "results", "issues"]);
+/**
+ * Slices a UTF-16 string to at most `maxLen` code units without splitting
+ * a surrogate pair at the boundary.
+ */
+export function sliceUtf16Safe(text: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (maxLen >= text.length) return text;
+  const last = text.charCodeAt(maxLen - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    return text.slice(0, maxLen - 1);
+  }
+  return text.slice(0, maxLen);
+}
 
 export function compactPayloadForAgent(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
@@ -61,33 +64,14 @@ export function compactPayloadForAgent(value: unknown, depth = 0): unknown {
   for (const [key, raw] of Object.entries(record)) {
     if (raw === undefined || raw === null) continue;
     if (Array.isArray(raw)) {
-      if (raw.length === 0) {
-        const keepEmpty =
-          depth === 0
-            ? PRESERVED_TOP_LEVEL_ARRAYS.has(key)
-            : PRESERVED_NESTED_ARRAYS.has(key);
-        if (!keepEmpty) continue;
-        out[key] = [];
+      if (raw.length === 0 && NOISE_EMPTY_ARRAY_KEYS.has(key)) {
         continue;
       }
       out[key] = raw.map((item) => compactPayloadForAgent(item, depth + 1));
       continue;
     }
     if (typeof raw === "object") {
-      const compacted = compactPayloadForAgent(raw, depth + 1);
-      if (
-        compacted !== null &&
-        typeof compacted === "object" &&
-        !Array.isArray(compacted) &&
-        Object.keys(compacted as Record<string, unknown>).length === 0 &&
-        key !== "example" &&
-        key !== "params" &&
-        key !== "specs" &&
-        key !== "configuredStageCounts"
-      ) {
-        continue;
-      }
-      out[key] = compacted;
+      out[key] = compactPayloadForAgent(raw, depth + 1);
       continue;
     }
     out[key] = raw;
@@ -104,7 +88,11 @@ export function serializeToolText(
     readonly compact?: boolean;
   },
 ): string {
-  const maxChars = Math.max(512, options?.maxChars ?? DEFAULT_TOOL_MAX_CHARS);
+  const rawCap = options?.maxChars ?? DEFAULT_TOOL_MAX_CHARS;
+  const maxChars = Math.max(
+    1,
+    Number.isFinite(rawCap) ? Math.floor(rawCap) : DEFAULT_TOOL_MAX_CHARS,
+  );
   const shouldCompact = options?.compact ?? (options?.detail ?? "concise") === "concise";
   let serialized: string;
   if (typeof payload === "string") {
@@ -125,23 +113,70 @@ export function serializeToolText(
     maxChars,
     hint,
   };
-  let lo = 0;
-  let hi = Math.min(serialized.length, maxChars);
-  let best = JSON.stringify({ ...baseEnvelope, preview: "" });
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const candidate = JSON.stringify({
-      ...baseEnvelope,
-      preview: serialized.slice(0, mid),
-    });
-    if (candidate.length <= maxChars) {
-      best = candidate;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
+  const emptyPreview = JSON.stringify({ ...baseEnvelope, preview: "" });
+  if (emptyPreview.length <= maxChars) {
+    let lo = 0;
+    let hi = Math.min(serialized.length, maxChars);
+    let best = emptyPreview;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = JSON.stringify({
+        ...baseEnvelope,
+        preview: sliceUtf16Safe(serialized, mid),
+      });
+      if (candidate.length <= maxChars) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
+    return best;
   }
-  return best;
+
+  const emptyHintEnv = JSON.stringify({
+    truncated: true,
+    originalChars: serialized.length,
+    maxChars,
+    hint: "",
+  });
+  if (emptyHintEnv.length <= maxChars) {
+    let lo = 0;
+    let hi = Math.min(hint.length, maxChars);
+    let best = emptyHintEnv;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = JSON.stringify({
+        truncated: true,
+        originalChars: serialized.length,
+        maxChars,
+        hint: sliceUtf16Safe(hint, mid),
+      });
+      if (candidate.length <= maxChars) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  const minimalMeta = JSON.stringify({
+    truncated: true,
+    originalChars: serialized.length,
+    maxChars,
+  });
+  if (minimalMeta.length <= maxChars) {
+    return minimalMeta;
+  }
+
+  const tinyJson = '{"truncated":true}';
+  if (tinyJson.length <= maxChars) {
+    return tinyJson;
+  }
+
+  return sliceUtf16Safe(serialized, maxChars);
 }
 
 export function buildToolResult(
@@ -170,19 +205,6 @@ export function formatGateSummaryForAgent(
   detail: ToolDetailMode,
 ): Record<string, unknown> | null {
   if (!gate) return null;
-  const tailCap = detail === "detailed" ? 2_000 : 800;
-  const results = gate.results.map((r) => ({
-    id: r.id,
-    name: r.name,
-    command: r.command,
-    passed: r.passed,
-    exitCode: r.exitCode,
-    durationMs: r.durationMs,
-    ...(r.timedOut ? { timedOut: true } : {}),
-    ...(!r.passed && r.outputTail
-      ? { outputTail: r.outputTail.slice(-tailCap) }
-      : {}),
-  }));
   if (detail === "detailed") {
     return {
       kind: gate.kind,
@@ -190,10 +212,31 @@ export function formatGateSummaryForAgent(
       treeTampered: gate.treeTampered,
       beforeFingerprint: gate.beforeFingerprint,
       afterFingerprint: gate.afterFingerprint,
-      results,
+      results: gate.results.map((r) => ({
+        id: r.id,
+        name: r.name,
+        command: r.command,
+        passed: r.passed,
+        exitCode: r.exitCode,
+        durationMs: r.durationMs,
+        timedOut: r.timedOut,
+        required: r.required,
+        outputTail: r.outputTail,
+      })),
       ranAt: gate.ranAt,
     };
   }
+  const results = gate.results.map((r) => ({
+    id: r.id,
+    name: r.name,
+    command: r.command,
+    passed: r.passed,
+    exitCode: r.exitCode,
+    durationMs: r.durationMs,
+    ...(r.required === false ? { required: false } : {}),
+    ...(r.timedOut ? { timedOut: true } : {}),
+    ...(!r.passed && r.outputTail ? { outputTail: r.outputTail.slice(-800) } : {}),
+  }));
   return {
     kind: gate.kind,
     passed: gate.passed,
@@ -289,7 +332,10 @@ export function classifyStructuredToolError(
   const explicitHint = context?.hint;
   const explicitIssues = context?.issues;
 
-  if (explicitCode) {
+  // Preserve specific explicit codes directly, but let generic "command_failed" wrappers
+  // pass through domain classifiers so invalid_wave_dag / workspace_tampered / invalid_stage_state
+  // keep their accurate retryable flags and recovery hints.
+  if (explicitCode && explicitCode !== "command_failed") {
     const retryable =
       explicitCode === "invalid_value" ||
       explicitCode === "invalid_params" ||
@@ -310,6 +356,7 @@ export function classifyStructuredToolError(
       code: "permission_denied",
       message: rawMessage,
       recoveryHint:
+        explicitHint ??
         "This thread does not have permission for that operation. Managed stage threads may only use their assigned stage tools and read-only spec_harness_status.",
       retryable: false,
     };
@@ -324,6 +371,7 @@ export function classifyStructuredToolError(
       code: "invalid_wave_dag",
       message: rawMessage,
       recoveryHint:
+        explicitHint ??
         "Ensure waveKeys are unique alphanumeric/dash/underscore IDs, dependsOn only references earlier waves with no cycles, and every concurrent parallel_slices sibling declares a non-empty disjoint allowedScope (move shared files to an earlier serial wave). Then retry spec_harness_submit_plan.",
       retryable: true,
     };
@@ -334,6 +382,7 @@ export function classifyStructuredToolError(
       code: "workspace_tampered",
       message: rawMessage,
       recoveryHint:
+        explicitHint ??
         "Read-only stages must not create, edit, or delete workspace files. Do not mutate the repository.",
       retryable: false,
     };
@@ -344,6 +393,7 @@ export function classifyStructuredToolError(
       code: "not_found",
       message: rawMessage,
       recoveryHint:
+        explicitHint ??
         "Call spec_harness_status to inspect bound or active runs and confirm the exact runId / target ID.",
       retryable: false,
     };
@@ -358,14 +408,16 @@ export function classifyStructuredToolError(
       code: "invalid_stage_state",
       message: rawMessage,
       recoveryHint:
+        explicitHint ??
         "Call spec_harness_status to check the run's current stage and status; stop if the stage has already advanced or paused.",
       retryable: false,
     };
   }
 
   return {
-    code: "tool_failed",
+    code: explicitCode ?? "tool_failed",
     message: rawMessage,
+    ...(explicitIssues && explicitIssues.length > 0 ? { issues: explicitIssues } : {}),
     ...(explicitHint ? { recoveryHint: explicitHint } : {}),
     retryable: false,
   };
