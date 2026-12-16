@@ -343,6 +343,12 @@ export default function register(bb: BbPluginApi): void {
         callerSource: "human_ui",
       });
     },
+    async updatePlanDraft(input) {
+      return runtime.updatePlanDraft({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
     async rejectPlan(input) {
       return runtime.rejectPlan(input);
     },

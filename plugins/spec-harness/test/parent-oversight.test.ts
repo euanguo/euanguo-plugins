@@ -564,18 +564,82 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
     }
   });
 
-  it("sends non-blocking advisory architectural digest on balanced preset, supports oversight.add_focus, and reflects oversight nodes in pipeline simulator", async () => {
+  it("stays silent on clean balanced waves, sends risk-signal-only advisory digest on risky waves, supports oversight.add_focus, and reflects oversight nodes in pipeline simulator", async () => {
     const env = createOversightTestEnv();
     try {
-      const run = seedStandardRun(env.store, "run_oversight_advisory");
+      // Part 1: Clean balanced run with ZERO risk signals stays 100% silent (no noisy advisory bubble)
+      const cleanRun = seedStandardRun(env.store, "run_oversight_clean");
       const now = Date.now();
+      env.store.replaceRunWaves(cleanRun.id, [
+        {
+          id: "w_clean_1",
+          runId: cleanRun.id,
+          seq: 1,
+          waveKey: "w1",
+          title: "Clean feature slice",
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          taskItems: ["Implement cleanly"],
+          allowedScope: ["src/service.ts"],
+          exemplars: [],
+          negativeCases: [],
+          verifyCommands: [],
+          status: "pending",
+          threadId: null,
+          checkpointId: null,
+          worktreePath: null,
+          branchName: null,
+          baseSha: null,
+          mergedSha: null,
+          mergeStatus: "none",
+          activeCandidateId: null,
+          activeProviderId: null,
+          activeModel: null,
+          attemptedCandidateIds: [],
+          lastActivityAt: null,
+          lastSideEffectHash: null,
+          stalledAt: null,
+          fastGate: null,
+          diffGuard: null,
+          summary: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
+
+      const cleanDispatched = await env.runtime.advanceRun(cleanRun.id, true);
+      assert.ok(cleanDispatched.run.activeThreadId);
+      const afterCleanWave = await env.runtime.submitWave({
+        runId: cleanRun.id,
+        callerThreadId: cleanDispatched.run.activeThreadId,
+        summary: "Implemented service feature cleanly within scope",
+      });
+      await env.runtime.flushParentNotifications();
+
+      assert.equal(afterCleanWave.run.stage, "review");
+      assert.equal(afterCleanWave.run.status, "waiting_agent", "Advisory mode must not pause pipeline");
+      const cleanAdvisoryMsg = env.calls.sends.find(
+        (s) =>
+          s.threadId === "thr_parent_chief" &&
+          JSON.stringify(s.input).includes("架构巡检简报") &&
+          JSON.stringify(s.input).includes(cleanRun.id),
+      );
+      assert.equal(
+        cleanAdvisoryMsg,
+        undefined,
+        "Clean zero-risk wave must NOT emit noisy advisory digest to parent chat",
+      );
+
+      // Part 2: Wave with a real risk signal (declared outOfScopeJustifications) DOES emit compact advisory digest
+      const run = seedStandardRun(env.store, "run_oversight_advisory");
       env.store.replaceRunWaves(run.id, [
         {
           id: "w_adv_1",
           runId: run.id,
           seq: 1,
           waveKey: "w1",
-          title: "Feature slice",
+          title: "Feature slice with cross-layer helper",
           dependsOn: [],
           executionMode: "serial",
           maxConcurrency: 1,
@@ -611,12 +675,17 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
       const workerThread = dispatched.run.activeThreadId;
       assert.ok(workerThread);
 
-      // Under default balanced preset (advisory), pipeline does NOT pause before Blind Review,
-      // AND parent receives a concise non-blocking architectural check-in digest!
       const afterWave = await env.runtime.submitWave({
         runId: run.id,
         callerThreadId: workerThread,
-        summary: "Implemented service feature",
+        summary: "Implemented service feature with shared repository helper",
+        outOfScopeJustifications: [
+          {
+            file: "src/db/repo.ts",
+            category: "db_repository",
+            reason: "Added typed repository query instead of bypassing DB layer",
+          },
+        ],
       });
       await env.runtime.flushParentNotifications();
 
@@ -625,9 +694,13 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
       const advisoryMsg = env.calls.sends.find(
         (s) =>
           s.threadId === "thr_parent_chief" &&
-          JSON.stringify(s.input).includes("架构巡检简报"),
+          JSON.stringify(s.input).includes("架构巡检简报") &&
+          JSON.stringify(s.input).includes(run.id),
       );
-      assert.ok(advisoryMsg, "Balanced advisory mode must emit compact architectural digest");
+      assert.ok(
+        advisoryMsg,
+        "Balanced advisory mode must emit compact architectural digest when a real risk signal exists",
+      );
 
       // Parent pins focus item mid-run via oversight.add_focus
       await executeOperatorAction({

@@ -19,8 +19,10 @@ import {
   modelStageSchema,
   p0WaiverPolicySchema,
   parallelIsolationModeSchema,
+  parentLeadAutonomyModeSchema,
   parentNotificationModeSchema,
   runOptionsOverrideSchema,
+  settledDecisionInputSchema,
   specStorageModeSchema,
   stripUndefinedFields,
   trackSchema,
@@ -800,6 +802,7 @@ export async function runStatusInspection(
     enableBuiltInStagePlaybooks: settings.enableBuiltInStagePlaybooks,
     bindOriginParentThread: settings.bindOriginParentThread,
     parentMilestoneNotifications: settings.parentMilestoneNotifications,
+    parentLeadAutonomy: settings.parentLeadAutonomy,
     parentProgressHeartbeatMin: settings.parentProgressHeartbeatMin,
     enableParallelWorktrees: settings.failover.enableParallelWorktrees,
     parallelIsolation: project?.parallelIsolationOverride ?? settings.failover.parallelIsolation,
@@ -941,6 +944,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           enableBuiltInStagePlaybooks: dash.settings.enableBuiltInStagePlaybooks,
           bindOriginParentThread: dash.settings.bindOriginParentThread,
           parentMilestoneNotifications: dash.settings.parentMilestoneNotifications,
+          parentLeadAutonomy: dash.settings.parentLeadAutonomy,
           parentProgressHeartbeatMin: dash.settings.parentProgressHeartbeatMin,
           parallelIsolation: dash.settings.failover.parallelIsolation,
           configuredStageCounts: Object.fromEntries(
@@ -983,6 +987,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         originParentBinding: {
           enabled: settings.bindOriginParentThread,
           notifications: settings.parentMilestoneNotifications,
+          leadAutonomy: settings.parentLeadAutonomy,
           progressHeartbeatMin: settings.parentProgressHeartbeatMin,
         },
         parallelIsolation: settings.failover.parallelIsolation,
@@ -1479,9 +1484,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "run",
     mutating: true,
     summary:
-      "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports unified dynamic entryMode='auto' with bounded ephemeralProfile, explicit tracks, and Express Handoff via skipPlan + pre-validated waves[]).",
+      "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports unified dynamic entryMode='auto' with bounded ephemeralProfile, parent-authored initialPlanDraft, Express Handoff via skipPlan + pre-validated waves[], initial settledDecisions[], and explicit tracks).",
     cliHint:
-      "bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile-stdin] [--parallel-isolation auto|in_place|worktree] [--options <json>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
+      "bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile-stdin] [--parallel-isolation auto|in_place|worktree] [--options <json>] [--auto-approve-plan] [--initial-plan-draft --waves-stdin | --skip-plan --waves-stdin] [--preflight-stdin] [--settled-decisions-stdin] [--parent-thread <id> | --no-bind-parent] --json",
     schema: z.object({
       changeId: z.string().min(1),
       track: trackSchema.optional(),
@@ -1489,6 +1494,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
       autoApprovePlan: z.boolean().optional(),
       skipPlan: z.boolean().optional(),
+      initialPlanDraft: z.boolean().optional(),
+      planSummary: z.string().trim().max(2000).optional(),
+      settledDecisions: z.array(settledDecisionInputSchema).max(30).optional(),
       originThreadId: z.string().min(1).optional(),
       bindParentThread: z.boolean().optional(),
       autoDispatch: z.boolean().optional(),
@@ -1509,7 +1517,12 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         'object? — Optional bounded ephemeral workflow profile { difficultyTier: "trivial_direct"|"focused"|"multi_module"|"high_risk_arch", difficultySignals: string[], rationale: string, recommendedDirectEdit?: boolean, profileOverrides?: { track?, parallelReviewers?, parallelIsolation?, maxWaveConcurrency?, maxReviewRounds?, efficiency? } }.',
       autoApprovePlan: "boolean? — Skip DAG approval pause after plan finishes when true.",
       skipPlan:
-        "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` (standard track only; requires >=1 wave in `waves[]`; forbidden on strict).",
+        "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` once the user has already approved the blueprint in chat (supported on `auto` including `high_risk_arch` with 7-key Safety Floor pinned, and `standard`; forbidden on explicit `strict`).",
+      initialPlanDraft:
+        "boolean? — Parent-authored draft mode: validate `waves[]` + `ephemeralProfile` on Host and pause cleanly at `stage: 'plan', planStatus: 'draft', status: 'waiting_approval'` for Touchpoint 2 user approval WITHOUT spawning a redundant `plan` child thread (and with No Self-Echo suppression when called from the parent thread). Supported on `auto` (all tiers) and `standard`; cannot combine with `skipPlan` or `autoApprovePlan: true`.",
+      planSummary: "string? — Concise blueprint summary stored on the run when passing `initialPlanDraft` or `skipPlan`.",
+      settledDecisions:
+        'Array<{ topic, decision, rationale?, decisionClass? }>? — Key Touchpoint 1 decisions locked into Settled Decisions from second 0 so workers and blind reviewers share all agreed boundaries immediately.',
       originThreadId:
         "string? — Explicit origin parent thread ID (defaults automatically to caller chat thread when bindOriginParentThread is enabled).",
       bindParentThread:
@@ -1518,7 +1531,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         "object? — Optional pre-run grounding { summary?, exemplars?, callers?, risks?, negativeCases? } passed from parent chat to workers.",
       title: "string? — Display title.",
       waves:
-        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", workerTier?: "standard"|"strong", shapeReason?: string, dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true or initialPlanDraft=true): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", workerTier?: "standard"|"strong", shapeReason?: string, dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
       optionsOverride:
         'object? — Per-run budget/concurrency/efficiency overrides without mutating global settings: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency?, efficiency?: EfficiencyPatch }.',
       bbProjectId: "string? — Defaults to current thread project.",
@@ -1551,7 +1564,13 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           ? { autoApprovePlan: input.autoApprovePlan }
           : {}),
         ...(input.skipPlan !== undefined ? { skipPlan: input.skipPlan } : {}),
+        ...(input.initialPlanDraft !== undefined
+          ? { initialPlanDraft: input.initialPlanDraft }
+          : {}),
+        ...(input.planSummary?.trim() ? { planSummary: input.planSummary.trim() } : {}),
+        ...(input.settledDecisions ? { settledDecisions: input.settledDecisions } : {}),
         ...(effectiveOriginThreadId ? { originThreadId: effectiveOriginThreadId } : {}),
+        ...(ctx.threadId ? { callerThreadId: ctx.threadId } : {}),
         ...(effectiveBindParentThread !== undefined
           ? { bindParentThread: effectiveBindParentThread }
           : {}),
@@ -1559,6 +1578,48 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
         ...(input.waves ? { waves: input.waves } : {}),
         ...(input.optionsOverride ? { optionsOverride: input.optionsOverride } : {}),
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "plan.update_draft",
+    category: "run",
+    mutating: true,
+    summary:
+      "Update a waiting Wave DAG plan draft in-place (waves, ephemeralProfile, summary, or preflight) WITHOUT spawning a planner child thread; preserves Touchpoint 2 waiting_approval state with No Self-Echo.",
+    cliHint:
+      "bb spec-harness plan update-draft [runId] [--summary <text>] [--waves-stdin] [--profile-stdin] [--preflight-stdin] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      summary: z.string().trim().min(1).max(2000).optional(),
+      waves: z.array(plannedWaveInputSchema).min(1).optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
+      preflight: planPreflightInputSchema.optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      summary: "string? — Updated concise Wave DAG summary.",
+      waves: "PlannedWaveInput[]? — Updated Wave DAG replacing the current draft (validated by Host).",
+      ephemeralProfile:
+        "EphemeralRunProfileInput? — Updated ephemeral workflow profile (clamped unconditionally against Host Safety Floor).",
+      preflight: "object? — Updated preflight grounding { summary?, exemplars?, callers?, risks?, negativeCases? }.",
+    },
+    example: {
+      runId: "run_abc123",
+      summary: "Merged w2a/w2b into one cohesive slice per user Touchpoint 2 feedback.",
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.updatePlanDraft({
+        runId,
+        ...(input.summary ? { summary: input.summary } : {}),
+        ...(input.waves ? { waves: input.waves } : {}),
+        ...(input.ephemeralProfile ? { ephemeralProfile: input.ephemeralProfile } : {}),
+        ...(input.preflight ? { preflight: input.preflight } : {}),
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+        ...(ctx.threadId ? { callerThreadId: ctx.threadId } : {}),
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
@@ -2128,6 +2189,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         runId,
         note: input.note?.trim() || undefined,
         callerSource: ctx.threadId ? "agent_tool" : "cli",
+        ...(ctx.threadId ? { callerThreadId: ctx.threadId } : {}),
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
@@ -2949,6 +3011,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       enableBuiltInStagePlaybooks: z.boolean().optional(),
       bindOriginParentThread: z.boolean().optional(),
       parentMilestoneNotifications: parentNotificationModeSchema.optional(),
+      parentLeadAutonomy: parentLeadAutonomyModeSchema.optional(),
       parentProgressHeartbeatMin: z.number().int().min(0).max(240).optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
@@ -2974,8 +3037,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         "boolean? — Bind spawned stage child threads under the originating main discussion thread (default true).",
       parentMilestoneNotifications:
         "'milestones' (default curated notices on waiting_approval/blocked/completed) | 'off' (tree hierarchy only) | 'raw_auto' (BB native auto parent notifications).",
+      parentLeadAutonomy:
+        "'autonomous' (default Tech Lead mode: resolves already-settled clarifications, mechanical scope amendments, P1 arbitrations, and first-line blocked recovery autonomously; escalates only P0 waivers, genuine new business decisions, or unrecoverable blockers) | 'conservative' (escalates all Spec Amendments to the user).",
       parentProgressHeartbeatMin:
-        "number? — Optional 1-line progress heartbeat interval in minutes during long silent runs (0 disables, default 30, max 240).",
+        "number? — Optional 1-line progress heartbeat interval in minutes during long silent runs (default 0 disabled for ultra-quiet chats, max 240).",
       autoDispatch: "boolean?",
       autoAdvanceOnIdle: "boolean?",
       autoCommitOnArchive: "boolean?",
@@ -3039,6 +3104,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : {}),
         ...(input.parentMilestoneNotifications !== undefined
           ? { parentMilestoneNotifications: input.parentMilestoneNotifications }
+          : {}),
+        ...(input.parentLeadAutonomy !== undefined
+          ? { parentLeadAutonomy: input.parentLeadAutonomy }
           : {}),
         ...(input.parentProgressHeartbeatMin !== undefined
           ? { parentProgressHeartbeatMin: input.parentProgressHeartbeatMin }

@@ -69,7 +69,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator tool covering all 60 backend capabilities (external-first OpenSpec CRUD, dynamic auto-entry runs & ephemeral workflow profiles, Wave DAG approvals, 2-strike diagnostic slice replanning, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
+      "Universal Spec Harness operator tool covering all 61 backend capabilities (external-first OpenSpec CRUD, dynamic auto-entry runs & ephemeral workflow profiles, parent-authored initialPlanDraft & in-place plan.update_draft, initial settledDecisions, Wave DAG approvals, 2-strike diagnostic slice replanning, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
     presentation: {
       label: {
         pending: "Running Spec Harness action",

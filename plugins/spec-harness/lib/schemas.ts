@@ -12,6 +12,10 @@ export const PARENT_NOTIFICATION_MODES = ["milestones", "off", "raw_auto"] as co
 export const parentNotificationModeSchema = z.enum(PARENT_NOTIFICATION_MODES);
 export type ParentNotificationMode = z.infer<typeof parentNotificationModeSchema>;
 
+export const PARENT_LEAD_AUTONOMY_MODES = ["autonomous", "conservative"] as const;
+export const parentLeadAutonomyModeSchema = z.enum(PARENT_LEAD_AUTONOMY_MODES);
+export type ParentLeadAutonomyMode = z.infer<typeof parentLeadAutonomyModeSchema>;
+
 export const PARALLEL_ISOLATION_MODES = ["auto", "in_place", "worktree"] as const;
 export const parallelIsolationModeSchema = z.enum(PARALLEL_ISOLATION_MODES);
 export type ParallelIsolationMode = z.infer<typeof parallelIsolationModeSchema>;
@@ -676,7 +680,8 @@ export const globalSettingsSchema = z.object({
   enableBuiltInStagePlaybooks: z.boolean().default(true),
   bindOriginParentThread: z.boolean().default(true),
   parentMilestoneNotifications: parentNotificationModeSchema.default("milestones"),
-  parentProgressHeartbeatMin: z.number().int().min(0).max(240).default(30),
+  parentLeadAutonomy: parentLeadAutonomyModeSchema.default("autonomous"),
+  parentProgressHeartbeatMin: z.number().int().min(0).max(240).default(0),
   specStorageMode: specStorageModeSchema.default("external"),
   externalSpecsBaseDir: z.string().nullable().default(null),
   p0WaiverPolicy: p0WaiverPolicySchema.default("human_ui_only"),
@@ -902,6 +907,14 @@ export const settledDecisionSchema = z.object({
   createdAt: z.number().int(),
 });
 export type SettledDecisionRecord = z.infer<typeof settledDecisionSchema>;
+
+export const settledDecisionInputSchema = z.object({
+  topic: z.string().trim().min(1).max(160),
+  decision: z.string().trim().min(1).max(1000),
+  rationale: z.string().trim().max(1000).optional(),
+  decisionClass: decisionClassSchema.optional(),
+});
+export type SettledDecisionInput = z.infer<typeof settledDecisionInputSchema>;
 
 export const REVIEW_LENSES = [
   "general",
@@ -1459,7 +1472,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   enableBuiltInStagePlaybooks: true,
   bindOriginParentThread: true,
   parentMilestoneNotifications: "milestones",
-  parentProgressHeartbeatMin: 30,
+  parentLeadAutonomy: "autonomous",
+  parentProgressHeartbeatMin: 0,
   specStorageMode: "external",
   externalSpecsBaseDir: null,
   p0WaiverPolicy: "human_ui_only",

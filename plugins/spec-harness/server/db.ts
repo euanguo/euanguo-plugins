@@ -2162,6 +2162,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .get(runId, kind) as { found?: number } | undefined;
       return row?.found === 1;
     },
+
+    countEventKind(runId: string, kind: string): number {
+      const row = db
+        .prepare("SELECT COUNT(*) AS cnt FROM sh_events WHERE run_id = ? AND kind = ?")
+        .get(runId, kind) as { cnt?: number } | undefined;
+      return Number(row?.cnt ?? 0);
+    },
   };
 }
 

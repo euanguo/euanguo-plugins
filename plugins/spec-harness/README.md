@@ -36,8 +36,8 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 bb spec-harness --help
 bb spec-harness status [runId] [--project <projectId>] [--json]
 bb spec-harness spec list|create|read|update|validate|archive ... [--json]
-bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile <json>] [--parallel-isolation auto|in_place|worktree] [--project <projectId>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <threadId> | --no-bind-parent]
-bb spec-harness plan approve|reject [runId] [--note <text> | --feedback <text>] [--profile <json>]
+bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile <json>] [--parallel-isolation auto|in_place|worktree] [--project <projectId>] [--auto-approve-plan] [--initial-plan-draft --waves-stdin | --skip-plan --waves-stdin] [--preflight-stdin] [--settled-decisions-stdin] [--parent-thread <threadId> | --no-bind-parent]
+bb spec-harness plan update-draft|approve|reject [runId] [--summary <text> | --note <text> | --feedback <text>] [--waves-stdin] [--profile <json>]
 bb spec-harness clarify answer|dismiss [runId] [--id <clarificationId>] --answer <text>
 bb spec-harness decision add [runId] --topic <topic> --decision <text>
 bb spec-harness amendment approve|reject [runId] [--id <amendmentId>] [--add-scope a,b] [--wave <waveKey>] [--note <text>]
@@ -53,11 +53,11 @@ bb spec-harness wave replan [runId] [--wave <waveKey|waveId>] --diagnosis <text>
 bb spec-harness switch|advance|pause|resume|gates|probe|rollback [runId] ...
 bb spec-harness run preview|options|delete [runId] [--efficiency-preset balanced|fast|strict_audit] ...
 bb spec-harness cascade list|seed|upsert|move|toggle|remove|copy|reset-override|reset-cooldown ...
-bb spec-harness settings get|set [--default-entry-mode auto|explicit] [--default-track lite|standard|strict] [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] [--review-arbitration-mode on_dispute|split_and_dispute|off] [--p0-waiver-policy human_ui_only|ui_or_explicit_chat] [--parallel-isolation auto|in_place|worktree] [--progress-heartbeat-min 30] [--bind-parent-thread true|false] [--parent-notifications milestones|off|raw_auto]
+bb spec-harness settings get|set [--default-entry-mode auto|explicit] [--default-track lite|standard|strict] [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] [--review-arbitration-mode on_dispute|split_and_dispute|off] [--p0-waiver-policy human_ui_only|ui_or_explicit_chat] [--parallel-isolation auto|in_place|worktree] [--parent-lead-autonomy autonomous|conservative] [--progress-heartbeat-min 0] [--bind-parent-thread true|false] [--parent-notifications milestones|off|raw_auto]
 bb spec-harness project info|update|detect-gates [--project <projectId>] [--default-entry-mode auto|explicit|inherit] [--efficiency-preset balanced|fast|strict_audit|inherit]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]
-bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 60 actions & nested JSON params (`call help` / `call schema`)
+bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 61 actions & nested JSON params (`call help` / `call schema`)
 bb spec-harness doctor
 ```
 

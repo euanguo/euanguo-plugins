@@ -385,7 +385,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid (?:replanned )?wave dag|splitIntoWaves/i.test(
+    /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid (?:replanned )?wave dag|updated draft wave dag is invalid|splitIntoWaves/i.test(
       rawMessage,
     )
   ) {
@@ -399,13 +399,17 @@ export function classifyStructuredToolError(
     };
   }
 
-  if (/skipPlan (?:is not allowed|is only supported|on .* requires)|invalid scope path|cannot expand wave scope|cannot add protected path|wave\.replan_slice requires/i.test(rawMessage)) {
+  if (
+    /skipPlan (?:is not allowed|is only supported|on .* requires)|initialPlanDraft(?:=true)? (?:is not allowed|requires)|cannot combine initialPlanDraft|plan\.update_draft requires|invalid scope path|cannot expand wave scope|cannot add protected path|wave\.replan_slice requires/i.test(
+      rawMessage,
+    )
+  ) {
     return {
       code: "invalid_value",
       message: rawMessage,
       recoveryHint:
         explicitHint ??
-        'Check parameter constraints: skipPlan=true requires standard track with >=1 wave; scope additions must be repo-relative non-protected paths not overlapping concurrent running waves.',
+        'Check parameter constraints: skipPlan=true / initialPlanDraft=true require entryMode="auto" or "standard" with >=1 valid wave (cannot combine initialPlanDraft with skipPlan or autoApprovePlan=true); plan.update_draft requires at least one draft field; scope additions must be repo-relative non-protected paths not overlapping concurrent running waves.',
       retryable: true,
     };
   }
@@ -433,7 +437,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|cannot (?:replan|split a) wave|completed run|already completed|already resolved|already "(?:fixed|waived)"|not awaiting p0 waiver|awaiting approval|pending finding|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
+    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject|update) plan|cannot (?:replan|split a) wave|completed run|already completed|already resolved|already "(?:fixed|waived)"|not awaiting p0 waiver|awaiting approval|pending finding|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
       rawMessage,
     )
   ) {

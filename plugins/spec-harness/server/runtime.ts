@@ -46,6 +46,7 @@ import {
   type ModelStage,
   type OpenSpecChangeInfo,
   type OutOfScopeJustification,
+  type ParentLeadAutonomyMode,
   type ParentOversightStatus,
   type ParallelIsolationMode,
   type PermissionMode,
@@ -60,6 +61,7 @@ import {
   type RunSummary,
   type RunWorkspacePreview,
   type ScopeJudgeStatus,
+  type SettledDecisionInput,
   type SettledDecisionRecord,
   type SpecLocation,
   type StageModelCascades,
@@ -581,6 +583,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   // In-flight deduplication and tracking for curated milestone notifications sent to origin parent threads.
   const inFlightParentNotices = new Set<string>();
   const sentAdvisoryNoticeKeys = new Set<string>();
+  const suppressCompletedEchoRunIds = new Set<string>();
   const pendingParentNotifications = new Set<Promise<void>>();
   const activeRetryCancels = new Set<() => void>();
   const parentNoticeRetryBaseMs = Math.max(0, deps.parentNoticeRetryDelayMs ?? 1_500);
@@ -934,6 +937,44 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return null;
   }
 
+  function computePlanDraftNoticeKey(
+    run: RunRecord,
+    waves: readonly WaveRecord[],
+  ): string {
+    const planContentSig = JSON.stringify({
+      summary: run.planSummary ?? "",
+      ephemeralProfile: run.ephemeralProfile
+        ? {
+            difficultyTier: run.ephemeralProfile.difficultyTier,
+            rationale: run.ephemeralProfile.rationale,
+            profileOverrides: run.ephemeralProfile.profileOverrides,
+            floorClamps: run.ephemeralProfile.floorClamps,
+          }
+        : null,
+      waves: waves.map((w) => ({
+        waveKey: w.waveKey,
+        title: w.title,
+        executionMode: w.executionMode,
+        isolationHint: w.isolationHint ?? "auto",
+        workerTier: w.workerTier ?? "standard",
+        shapeReason: w.shapeReason ?? null,
+        maxConcurrency: w.maxConcurrency,
+        dependsOn: w.dependsOn,
+        allowedScope: w.allowedScope,
+        taskItems: w.taskItems,
+        exemplars: w.exemplars,
+        negativeCases: w.negativeCases,
+        verifyCommands: w.verifyCommands,
+      })),
+    });
+    // True SHA-256 content hash (no premise digit/hex normalization) so numeric/path revisions never collide.
+    const planHash = createHash("sha256")
+      .update(planContentSig)
+      .digest("hex")
+      .slice(0, 16);
+    return `approval:plan:${planHash}`;
+  }
+
   function buildMilestoneParentNotice(run: RunRecord): {
     readonly noticeKey: string;
     readonly kind: "completed" | "waiting_approval" | "blocked";
@@ -941,6 +982,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly agentInstruction: string;
     readonly senderThreadId: string | null;
   } | null {
+    const settings = store.getSettings();
+    const leadAutonomy: ParentLeadAutonomyMode = settings.parentLeadAutonomy ?? "autonomous";
     const waves = store.listWaves(run.id);
     const findings = store.listFindings(run.id);
     const openBlockingCount = listBlockingFindings(findings).length;
@@ -972,7 +1015,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "completed",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive: Summarize this completed delivery concisely for the user (and ask if they want to inspect diffs or push). No further automated action is running.",
+          "Spec Harness agent directive (Touchpoint 3 — Final User Effect Inspection Report): Delivery is complete and no further automated action is running. Present a clear, user-facing acceptance report covering: (1) plain-language summary of delivered capabilities/modules, (2) concrete hands-on ways for the user to inspect or verify the live effect (exact commands, routes, or UI interactions), (3) verification backing (passed waves, gates, heterogeneous blind-review convergence, and any remaining P2/caveats), and (4) the local commit SHA (explicitly noting it is local-only and never pushed) — then ask whether the result looks good or if they want to refine or push.",
         senderThreadId: resolveNotificationSenderThreadId(run, waves),
       };
     }
@@ -1089,7 +1132,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           noticeKey: `approval:clarify:${ids}`,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive: Present this decision clearly to the user. Once they choose, submit via \`bb spec-harness clarify answer ${run.id} ${primary?.id ?? "<clarificationId>"} --answer "<choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", ... })\`. Do NOT implement repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive (Tech Lead Clarification Triage): First check this parent conversation's Touchpoint 1 discussion history and OpenSpec. (1) If the user ALREADY explicitly decided this question earlier in this thread, answer immediately via \`bb spec-harness clarify answer ${run.id} ${primary?.id ?? "<clarificationId>"} --answer "<settled choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", params: { runId: "${run.id}", clarificationId: "${primary?.id ?? "<clarificationId>"}", answer: "<settled choice>", lockAsSettledDecision: true } })\` citing the prior user decision — do NOT re-ask the user. (2) ONLY if this is a genuinely NEW, unaddressed product, UX, external API, or compatibility ambiguity, present the options clearly to the user and submit \`clarify.answer\` after they decide. Do NOT implement repository code manually in this parent thread.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -1120,7 +1163,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
           agentInstruction:
-            "Spec Harness agent directive: Summarize this proposed spec amendment (and any requested allowedScope expansion) for the user and await their decision, then call `amendment.approve` (optionally passing `applyScopeAdditions` / `targetWaveKey` to atomically expand the wave's allowedScope) or `amendment.reject`. Do NOT edit repository code manually in this parent thread.",
+            leadAutonomy === "autonomous"
+              ? "Spec Harness agent directive (Tech Lead Amendment Triage — parentLeadAutonomy=autonomous): Classify this proposed amendment against the user's settled requirements. (1) Mechanical / Scope-Alignment Amendment (100% consistent with approved requirements, no external behavior/contract change, no requirement cuts, and zero Tier-1 protectedGlobs edits — e.g., adding a missed consumer test file to allowedScope or correcting a stale symbol/path in tasks.md): audit briefly and autonomously call `amendment.approve` (passing `applyScopeAdditions` / `targetWaveKey` and an explicit audit `note`) or `amendment.reject` if invalid, without interrupting the user. (2) Material Requirement / Contract / Scope-Creep Amendment (alters user-visible behavior, compromises settled requirements, expands product scope, or touches protected gates): summarize the trade-off clearly for the user and await their explicit decision before calling `amendment.approve` or `amendment.reject`. Do NOT edit repository code manually in this parent thread."
+              : "Spec Harness agent directive (parentLeadAutonomy=conservative): Summarize this proposed spec amendment (and any requested allowedScope expansion) for the user and await their explicit decision, then call `amendment.approve` (optionally passing `applyScopeAdditions` / `targetWaveKey` to atomically expand the wave's allowedScope) or `amendment.reject`. Do NOT edit repository code manually in this parent thread.",
           senderThreadId: resolveNotificationSenderThreadId(
             run,
             waves,
@@ -1151,7 +1196,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             `[Spec Harness · 主线程最终交付终验待签收]`,
             ...digestLines,
           ].join("\n"),
-          agentInstruction: `Spec Harness agent directive (Chief Architect Final Delivery Sign-Off): Blind Review and verification gates have passed. Perform a lightweight final check against the original user requirements and audit checklist (inspect targeted files read-only ONLY if any summary/out-of-scope/type-escape signal looks suspicious; do NOT edit repository files directly). If every requirement was resolved cleanly via proper architecture (no bypassed layers, no mutated read-only check scripts, no unaddressed P0/P1 items), call \`oversight.approve_delivery\` with a brief sign-off \`note\` so Spec Harness archives and creates the local commit. If you find any genuine gap or dirty workaround, call \`oversight.request_remediation\` with concrete P0/P1 finding(s) to route back into remediation.`,
+          agentInstruction: `Spec Harness agent directive (Chief Architect Final Delivery Sign-Off): Blind Review and verification gates have passed. Perform a lightweight final check against the original user requirements and audit checklist (inspect targeted files read-only ONLY if any summary/out-of-scope/type-escape signal looks suspicious; do NOT edit repository files directly). If every requirement was resolved cleanly via proper architecture (no bypassed layers, no mutated read-only check scripts, no unaddressed P0/P1 items), call \`oversight.approve_delivery\` with a brief sign-off \`note\` so Spec Harness archives and creates the local commit. When \`oversight.approve_delivery\` returns \`status: "completed"\` (with \`commitSha\`), Host suppresses any duplicate completion echo — immediately deliver the final **Touchpoint 3 User Effect Inspection Report** in THIS SAME reply (plain-language summary of delivered capabilities, concrete commands/UI steps for the user to inspect the live effect, gate & blind-review summary + any residual P2 caveats, and the local \`commitSha\` noting it is local-only and never pushed; ask if they want to push or refine). If you find any genuine gap or dirty workaround instead, call \`oversight.request_remediation\` with concrete P0/P1 finding(s) to route back into remediation.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -1184,37 +1229,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       if (run.stage === "plan" && run.planStatus === "draft") {
-        const planContentSig = JSON.stringify({
-          summary: run.planSummary ?? "",
-          ephemeralProfile: run.ephemeralProfile
-            ? {
-                difficultyTier: run.ephemeralProfile.difficultyTier,
-                rationale: run.ephemeralProfile.rationale,
-                profileOverrides: run.ephemeralProfile.profileOverrides,
-                floorClamps: run.ephemeralProfile.floorClamps,
-              }
-            : null,
-          waves: waves.map((w) => ({
-            waveKey: w.waveKey,
-            title: w.title,
-            executionMode: w.executionMode,
-            isolationHint: w.isolationHint ?? "auto",
-            workerTier: w.workerTier ?? "standard",
-            shapeReason: w.shapeReason ?? null,
-            maxConcurrency: w.maxConcurrency,
-            dependsOn: w.dependsOn,
-            allowedScope: w.allowedScope,
-            taskItems: w.taskItems,
-            exemplars: w.exemplars,
-            negativeCases: w.negativeCases,
-            verifyCommands: w.verifyCommands,
-          })),
-        });
-        // True SHA-256 content hash (no premise digit/hex normalization) so numeric/path revisions never collide.
-        const planHash = createHash("sha256")
-          .update(planContentSig)
-          .digest("hex")
-          .slice(0, 16);
+        const planNoticeKey = computePlanDraftNoticeKey(run, waves);
+        const priorRejections = store.countEventKind(run.id, "plan.rejected");
+        const planRevisionRound = priorRejections + 1;
         const waveLines = waves
           .map(
             (w) =>
@@ -1227,17 +1244,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           : "";
         const visibleLines = [
           `[Spec Harness · Wave DAG 待审批]`,
-          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\`${run.entryMode === "auto" ? " (auto)" : ""} | Waves: ${waves.length}`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\`${run.entryMode === "auto" ? " (auto)" : ""} | Waves: ${waves.length}${priorRejections > 0 ? ` | Plan Revision: #${planRevisionRound}` : ""}`,
           epSummaryLine,
           run.planSummary ? `- Summary: ${run.planSummary}` : "",
           waveLines ? `- Planned DAG:\n${waveLines}` : "",
         ].filter(Boolean);
         return {
-          noticeKey: `approval:plan:${planHash}`,
+          noticeKey: planNoticeKey,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction:
-            "Spec Harness agent directive: Present this Wave DAG plan (and its proposed Ephemeral Workflow Profile + per-wave standard/strong tiering, if any) to the user for single-step approval. Once approved (or revised), call `plan.approve` (optionally passing an updated `ephemeralProfile` override) or `plan.reject` via `bb spec-harness` or `spec_harness_call`. Do NOT implement repository code manually in this parent thread.",
+          agentInstruction: `Spec Harness agent directive (Two-Step Tech Lead Pre-Audit -> Touchpoint 2 User Blueprint Approval | Plan Revision #${planRevisionRound}): Step 1 (Critical Pre-Audit BEFORE bothering the user): Audit this Wave DAG, ephemeral workflow profile, and per-wave standard/strong tiering against Touchpoint 1 settled requirements (check 100% requirement coverage, test files & compile-time callers in allowedScope, safe serial/parallel/isolation split, accurate workerTier, and no missing constraints). ${planRevisionRound <= 2 ? "If you spot glaring omissions or structural flaws, autonomously call `plan.reject` with surgical revision feedback BEFORE troubling the user (auto-rejection cap: 2 rounds)." : "You have already reached 2+ planner revisions — do NOT loop further with `plan.reject`; instead craft the clean revised `waves[]` yourself (optionally saving via `plan.update_draft` or applying on `plan.approve`)."} Step 2 (Touchpoint 2 Approval): Once the blueprint passes your audit, present a concise, human-readable Execution Blueprint (what each wave does, parallelism/isolation, model tiering, ephemeral rigor & safety floor, verification gates) plus your audit verdict, and ask the user to approve starting execution. Once approved, call \`plan.approve\` (passing updated \`waves[]\` / \`ephemeralProfile\` directly if tweaked). For draft tweaks without spawning a planner thread, use \`plan.update_draft\` rather than \`plan.reject\`. Do NOT implement repository code manually in this parent thread.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -1293,7 +1309,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "blocked",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive (Chief Architect Triage): Before proposing a blind retry (`wave.retry`), diagnose WHY the wave or gate failed: (1) If the slice brief was underspecified, mis-scoped, or hit 2-strike / complex-shape failure, prefer `wave.replan_slice` (with concrete `diagnosis`, rewritten brief / `workerTier: 'strong'` / or `splitIntoWaves` into 2-3 smaller slices). (2) If the worker introduced an architectural shortcut or gate bypass (mutating read-only check scripts, raw SQL bypassing repositories, unjustified `as unknown as`), record concrete defects via `oversight.request_remediation` or pin review checks via `oversight.add_focus`. (3) Otherwise summarize this blocker clearly and propose `wave.retry`, `wave.expand_scope`, `run.update_options`, `run.switch_model`, `run.rollback`, or `run.resume`. Prefer per-run `run.update_options` over mutating global settings. Do NOT bypass Spec Harness gates manually.",
+          "Spec Harness agent directive (Chief Architect First-Line Recovery vs Human Escalation): Diagnose WHY the wave or gate blocked before reacting. (1) Autonomous First-Line Technical Recovery (execute directly without waking the user when safe & non-destructive): if a slice brief was underspecified, mis-scoped, or hit 2-strike / complex-shape failure (and replanCount < 2), execute `wave.replan_slice` (concrete `diagnosis`, revised brief, `workerTier: 'strong'`, or `splitIntoWaves` into 2–3 slices); if a worker took an architectural shortcut or weakened gates, file concrete defects via `oversight.request_remediation` or pin checks via `oversight.add_focus`; if a model/provider is failing or rate-limited, call `run.switch_model`; if a wave merely missed a non-protected file, call `wave.expand_scope`; if a transient issue cleared, call `run.resume`. Prefer per-run `run.update_options` over mutating global settings. (2) Escalate to Human ONLY when: repeated autonomous recovery still fails, a hard budget cap is reached, destructive action is needed (`run.rollback`, `run.delete`, `wave.cleanup(force: true)`), dirty integration git state requires human choice (e.g., uncommitted tracked edits), or external credentials/host tooling are broken. Never bypass Spec Harness gates manually.",
         senderThreadId: resolveNotificationSenderThreadId(
           run,
           waves,
@@ -1316,7 +1332,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly agentInstruction: string;
     readonly senderThreadId: string | null;
   } | null {
-    const intervalMin = settings.parentProgressHeartbeatMin ?? 30;
+    const intervalMin = settings.parentProgressHeartbeatMin ?? 0;
     if (intervalMin <= 0) return null;
     if (run.status !== "running" && run.status !== "waiting_agent") return null;
     const lastBeat = run.lastParentProgressAt ?? run.startedAt;
@@ -1373,14 +1389,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           (v) => v.severity === "warn" && v.ruleId !== "out-of-scope-justified",
         ),
       ) ||
-      w.scopeJudgeStatus === "approved";
+      w.scopeJudgeStatus === "approved" ||
+      w.scopeJudgeStatus === "rejected" ||
+      (w.replanCount ?? 0) > 0;
 
+    // Risk-Signal-Only Advisory: stay 100% silent on clean runs with zero risk signals;
+    // only wake the parent thread for non-blocking architectural check-ins when a wave actually
+    // exhibited declared out-of-scope edits, Diff Guard warnings, scope judge review, or replanning.
     const isPreReviewTransition =
       reason === "stage.transition" &&
       run.reviewRound === 0 &&
       (run.stage === "review" || run.stage === "holdout_gate") &&
       waves.every((w) => w.status === "passed") &&
-      (run.track !== "lite" || waves.some(hasWaveRiskSignal));
+      waves.some(hasWaveRiskSignal);
 
     const riskyMergedWaves =
       reason === "wave.merged"
@@ -1461,6 +1482,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       advisory ??
       (isProgressTrigger ? buildProgressHeartbeatNotice(run, settings, Date.now()) : null);
     if (!built) return;
+    if (built.kind === "completed" && suppressCompletedEchoRunIds.has(runId)) {
+      store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+      store.appendEvent({
+        runId: run.id,
+        kind: "parent.notify_skipped",
+        stage: run.stage,
+        message: `Suppressed self-echo completed notification for origin parent thread ${run.originThreadId} (already returned synchronously via oversight.approve_delivery).`,
+        payload: { originThreadId: run.originThreadId, noticeKey: built.noticeKey, reason: "self_echo_suppressed" },
+      });
+      return;
+    }
     if (built.kind !== "progress" && built.kind !== "advisory" && run.lastParentNoticeKey === built.noticeKey) {
       return;
     }
@@ -1497,6 +1529,31 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               if (built.kind !== "progress" && built.kind !== "advisory") {
                 store.setRunLastParentNoticeKey(run.id, built.noticeKey);
               }
+              await withRunLock(run.id, async () => {
+                const latestRun = store.getRun(run.id);
+                if (
+                  latestRun &&
+                  latestRun.status === "waiting_approval" &&
+                  hasPendingParentOversight(latestRun)
+                ) {
+                  const ts = Date.now();
+                  store.updateRun({
+                    ...latestRun,
+                    blockedReason:
+                      "Origin parent thread was archived or deleted; approve or request remediation directly in Spec Harness Workbench or CLI.",
+                    updatedAt: ts,
+                  });
+                  try {
+                    bb.realtime.publish(SPEC_HARNESS_RUN_CHANNEL, {
+                      runId: run.id,
+                      reason: "parent.notify_skipped",
+                      updatedAt: ts,
+                    });
+                  } catch {
+                    // Ignore realtime errors during teardown
+                  }
+                }
+              });
               store.appendEvent({
                 runId: run.id,
                 kind: "parent.notify_skipped",
@@ -4238,6 +4295,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         project?.efficiencyOverride,
         run.optionsOverride?.efficiency,
       );
+      const antiGoodhartForRemediation =
+        project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
       prompt = buildRemediationPrompt({
         run,
         wave: activeWave,
@@ -4247,6 +4306,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         lastDiffGuard: activeWave?.diffGuard ?? null,
         mountedSkills,
         arbitrationEnabled: effRemediation.reviewArbitrationMode !== "off",
+        scopeEnforcementMode: antiGoodhartForRemediation.scopeEnforcementMode ?? "flexible",
       });
       threadTitle = `${titlePrefix} Remediation #${run.reviewRound + 1}`;
     } else if (run.stage === "simplify") {
@@ -5632,7 +5692,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly autoDispatch?: boolean;
     readonly autoApprovePlan?: boolean;
     readonly skipPlan?: boolean;
+    readonly initialPlanDraft?: boolean;
+    readonly planSummary?: string;
+    readonly settledDecisions?: readonly SettledDecisionInput[];
     readonly originThreadId?: string | null;
+    readonly callerThreadId?: string | null;
     readonly bindParentThread?: boolean;
     readonly optionsOverride?: RunOptionsOverride;
     readonly preflight?: {
@@ -5751,15 +5815,36 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const autoApprovePlan = input.autoApprovePlan ?? settings.autoApprovePlan;
     const hasPlanStage = trackHasStage(track, "plan");
     const requestedSkipPlan = Boolean(input.skipPlan);
+    const requestedInitialPlanDraft = Boolean(input.initialPlanDraft);
 
-    if (requestedSkipPlan && track === "strict") {
+    if (requestedInitialPlanDraft && requestedSkipPlan) {
       throw new Error(
-        'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.',
+        "Cannot combine initialPlanDraft=true with skipPlan=true. Use initialPlanDraft=true to pause for Touchpoint 2 approval, or skipPlan=true when the user already approved the Wave DAG.",
+      );
+    }
+    if (requestedInitialPlanDraft && input.autoApprovePlan === true) {
+      throw new Error(
+        "Cannot combine initialPlanDraft=true with autoApprovePlan=true. Use skipPlan=true to start waves immediately.",
+      );
+    }
+    if (requestedSkipPlan && track === "strict" && entryMode !== "auto") {
+      throw new Error(
+        'skipPlan is not allowed on explicit "strict" track (explicit strict enforces spec_review + plan). Use entryMode="auto" or "standard" with pre-validated waves[], or "lite" for fast execution.',
+      );
+    }
+    if (requestedInitialPlanDraft && track === "strict" && entryMode !== "auto") {
+      throw new Error(
+        'initialPlanDraft is not allowed on explicit "strict" track (explicit strict requires independent spec_review first). Use entryMode="auto" or explicit "standard".',
       );
     }
     if (requestedSkipPlan && track === "lite" && entryMode !== "auto") {
       throw new Error(
-        'skipPlan is only supported on "standard" track ("lite" already skips planning and starts directly at "waves"). Omit skipPlan on "lite".',
+        'skipPlan is only supported on "auto" or "standard" runs ("lite" already starts directly at "waves"). Omit skipPlan on explicit "lite".',
+      );
+    }
+    if (requestedInitialPlanDraft && track === "lite" && entryMode !== "auto") {
+      throw new Error(
+        'initialPlanDraft is not allowed on explicit "lite" track (explicit "lite" skips planning and starts directly at "waves"). Use entryMode="auto" or explicit "standard".',
       );
     }
 
@@ -5820,14 +5905,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       validatedCustomWaves = dagValidation.orderedWaves;
     }
 
-    if (requestedSkipPlan && hasPlanStage && !validatedCustomWaves) {
+    if (requestedSkipPlan && (hasPlanStage || entryMode === "auto") && !validatedCustomWaves) {
       throw new Error(
-        `skipPlan on "${track}" track requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before dispatching workers.`,
+        `skipPlan on "${entryMode === "auto" ? `auto/${track}` : track}" requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before dispatching workers.`,
+      );
+    }
+    if (requestedInitialPlanDraft && !validatedCustomWaves) {
+      throw new Error(
+        "initialPlanDraft=true requires at least 1 pre-planned wave in waves[] so Host can validate the Wave DAG before waiting for Touchpoint 2 approval.",
       );
     }
 
-    const expressSkipPlan = requestedSkipPlan && hasPlanStage && Boolean(validatedCustomWaves);
-    const initialStage = expressSkipPlan ? "waves" : getInitialStage(track);
+    const expressSkipPlan =
+      requestedSkipPlan && (hasPlanStage || entryMode === "auto") && Boolean(validatedCustomWaves);
+    const isInitialPlanDraft = requestedInitialPlanDraft && Boolean(validatedCustomWaves);
+    const initialStage = expressSkipPlan
+      ? "waves"
+      : isInitialPlanDraft
+        ? "plan"
+        : getInitialStage(track);
+    const skippedStrictPrePlan =
+      track === "strict" && (expressSkipPlan || isInitialPlanDraft);
+    const initialSkippedStages = skippedStrictPrePlan
+      ? (["spec_review", ...(!initialPreflight ? ["preflight"] : [])] as RunRecord["skippedStages"])
+      : undefined;
     const shouldBindParent = input.bindParentThread ?? settings.bindOriginParentThread;
     const validatedOriginThreadId =
       shouldBindParent && input.originThreadId
@@ -5854,9 +5955,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       track,
       entryMode,
       ephemeralProfile: initialEphemeralProfile,
+      ...(initialSkippedStages ? { skippedStages: initialSkippedStages } : {}),
       handoffCount: 0,
       stage: initialStage,
-      status: "running",
+      status: isInitialPlanDraft ? "waiting_approval" : "running",
       baseSha,
       baseBranch,
       currentWaveIndex: 0,
@@ -5877,20 +5979,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       tokensUsed: 0,
       attemptedCandidateIds: [],
       compactedThreadIds: [],
-      autoApprovePlan,
-      planStatus: expressSkipPlan ? "approved" : hasPlanStage ? "none" : "skipped",
+      autoApprovePlan: isInitialPlanDraft ? false : autoApprovePlan,
+      planStatus: expressSkipPlan
+        ? "approved"
+        : isInitialPlanDraft
+          ? "draft"
+          : hasPlanStage
+            ? "none"
+            : "skipped",
       planSummary: expressSkipPlan
-        ? `Express handoff: ${validatedCustomWaves?.length ?? 0} pre-validated wave(s) supplied at run start (plan stage skipped).`
-        : null,
+        ? input.planSummary?.trim() ||
+          `Express handoff: ${validatedCustomWaves?.length ?? 0} pre-validated wave(s) supplied at run start (plan stage skipped).`
+        : isInitialPlanDraft
+          ? input.planSummary?.trim() ||
+            `Parent-authored Wave DAG draft (${validatedCustomWaves?.length ?? 0} pre-validated wave(s)) awaiting Touchpoint 2 approval.`
+          : null,
       maxWaveConcurrency: effectiveFailoverAtStart.maxWaveConcurrency,
       effectiveConcurrency: effectiveFailoverAtStart.maxWaveConcurrency,
       preflight: initialPreflight,
       holdoutGate: null,
       milestoneGate: null,
       commitSha: null,
-      blockedReason: null,
+      blockedReason: isInitialPlanDraft
+        ? "Wave DAG draft is ready for Touchpoint 2 approval before wave execution begins."
+        : null,
       activeDurationMs: 0,
-      activeSince: now,
+      activeSince: isInitialPlanDraft ? null : now,
       optionsOverride: effectiveOptionsOverride,
       wipCommitCount: 0,
       startedAt: now,
@@ -5916,6 +6030,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         },
       ];
 
+    const insertedWaves: WaveRecord[] = [];
     waveDefs.forEach((def, idx) => {
       const wave: WaveRecord = {
         id: `wave_${randomUUID().slice(0, 8)}`,
@@ -5954,7 +6069,66 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         updatedAt: now,
       };
       store.upsertWave(wave);
+      insertedWaves.push(wave);
     });
+
+    const initialDecisions = (input.settledDecisions ?? [])
+      .map((d) => ({
+        topic: d.topic.trim(),
+        decision: d.decision.trim(),
+        rationale: d.rationale?.trim() ?? "",
+        decisionClass: d.decisionClass ?? ("user-directed" as const),
+      }))
+      .filter((d) => d.topic.length > 0 && d.decision.length > 0);
+    for (const d of initialDecisions) {
+      store.insertSettledDecision({
+        id: `dec_${randomUUID().slice(0, 8)}`,
+        runId,
+        topic: d.topic,
+        decision: d.decision,
+        rationale: d.rationale,
+        source: "operator",
+        sourceId: null,
+        decisionClass: d.decisionClass,
+        createdAt: now,
+      });
+    }
+    if (initialDecisions.length > 0) {
+      store.appendEvent({
+        runId,
+        kind: "decision.settled",
+        stage: initialStage,
+        message: `Pinned ${initialDecisions.length} initial Settled Decision(s) from Touchpoint 1 discussion at run start.`,
+        payload: { count: initialDecisions.length, topics: initialDecisions.map((d) => d.topic) },
+      });
+    }
+
+    if (skippedStrictPrePlan) {
+      store.appendEvent({
+        runId,
+        kind: "spec_review.skipped",
+        stage: initialStage,
+        message: expressSkipPlan
+          ? 'Dynamic auto high_risk_arch run started via parent Express Handoff; pre-plan spec_review did not run (7-key Safety Floor pinned).'
+          : 'Dynamic auto high_risk_arch run started with parent-authored Wave DAG draft; pre-plan spec_review did not run (7-key Safety Floor pinned).',
+        payload: {
+          reason: expressSkipPlan ? "auto_parent_express_handoff" : "auto_parent_initial_draft",
+          track,
+        },
+      });
+    }
+
+    // No Self-Echo: when the originating parent thread synchronously creates an initialPlanDraft,
+    // it receives the validated RunDetail directly in its tool response — suppress queueing a redundant
+    // `[Spec Harness · Wave DAG 待审批]` echo back into the active parent thread.
+    if (
+      isInitialPlanDraft &&
+      validatedOriginThreadId &&
+      input.callerThreadId &&
+      input.callerThreadId === validatedOriginThreadId
+    ) {
+      store.setRunLastParentNoticeKey(runId, computePlanDraftNoticeKey(run, insertedWaves));
+    }
 
     store.appendEvent({
       runId,
@@ -5962,17 +6136,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       stage: initialStage,
       message: expressSkipPlan
         ? `Started ${track} track run for OpenSpec change "${input.changeId}" via Express Handoff (${waveDefs.length} pre-validated wave(s), plan stage skipped).`
-        : `Started ${track} track run for OpenSpec change "${input.changeId}" (${waveDefs.length} wave(s)).`,
+        : isInitialPlanDraft
+          ? `Created ${track} track run for OpenSpec change "${input.changeId}" with parent-authored Wave DAG draft (${waveDefs.length} pre-validated wave(s), awaiting Touchpoint 2 approval).`
+          : `Started ${track} track run for OpenSpec change "${input.changeId}" (${waveDefs.length} wave(s)).`,
       payload: {
         track,
         changeId: input.changeId,
         baseSha,
         ...(expressSkipPlan ? { skipPlan: true, waveCount: waveDefs.length } : {}),
+        ...(isInitialPlanDraft ? { initialPlanDraft: true, waveCount: waveDefs.length } : {}),
       },
     });
     publishRunUpdate(runId, "run.started");
 
-    if (input.autoDispatch !== false) {
+    if (!isInitialPlanDraft && input.autoDispatch !== false) {
       await withRunLock(runId, () => driveRunLocked(runId));
     }
     return getRunDetail(runId);
@@ -6357,6 +6534,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
         store.replaceRunWaves(run.id, buildWavesFromPlan(nextRun, validation.orderedWaves, now));
       }
+      store.setRunLastParentNoticeKey(run.id, null);
       store.updateRun({
         ...nextRun,
         planStatus: "approved",
@@ -6379,6 +6557,202 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         message: `Operator approved Wave DAG plan${input.note?.trim() ? `: ${input.note.trim()}` : ""}.`,
       });
       await applyTransitionLocked(run.id, { type: "plan_approved" });
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function updatePlanDraft(input: {
+    readonly runId: string;
+    readonly summary?: string;
+    readonly waves?: readonly PlannedWaveInput[];
+    readonly ephemeralProfile?: EphemeralRunProfileInput;
+    readonly preflight?: {
+      readonly summary?: string;
+      readonly exemplars?: readonly string[];
+      readonly callers?: readonly string[];
+      readonly risks?: readonly string[];
+      readonly negativeCases?: readonly string[];
+    };
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    readonly callerThreadId?: string | null;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.stage !== "plan") {
+        throw new Error(`Cannot update plan draft while run ${run.id} is in stage "${run.stage}".`);
+      }
+      if (run.planStatus !== "draft" || run.status !== "waiting_approval") {
+        throw new Error(
+          `Cannot update plan draft: run ${run.id} has planStatus="${run.planStatus}" and status="${run.status}" (expected draft + waiting_approval).`,
+        );
+      }
+      const hasWaves = Boolean(input.waves && input.waves.length > 0);
+      const hasSummary = Boolean(input.summary?.trim());
+      const hasProfile = Boolean(input.ephemeralProfile);
+      const hasPreflight = Boolean(input.preflight);
+      if (!hasWaves && !hasSummary && !hasProfile && !hasPreflight) {
+        throw new Error(
+          "plan.update_draft requires at least one of waves, ephemeralProfile, summary, or preflight.",
+        );
+      }
+
+      const now = Date.now();
+      let nextRun: RunRecord = { ...run };
+      let upgradedToStrict = false;
+      const draftSettings = store.getSettings();
+      const draftProject = store.getProject(run.projectKey);
+      const baseFailover = resolveEffectiveFailover(draftSettings.failover, draftProject, null);
+      const baseEfficiency = resolveEffectiveEfficiency(
+        draftSettings.efficiency,
+        draftProject?.efficiencyOverride,
+        null,
+      );
+
+      if (input.preflight) {
+        const p = input.preflight;
+        const exemplars = (p.exemplars ?? []).map((s) => s.trim()).filter(Boolean);
+        const callers = (p.callers ?? []).map((s) => s.trim()).filter(Boolean);
+        const risks = (p.risks ?? []).map((s) => s.trim()).filter(Boolean);
+        const negativeCases = (p.negativeCases ?? []).map((s) => s.trim()).filter(Boolean);
+        const summary = p.summary?.trim() || run.preflight?.summary || `Draft preflight grounding for ${run.changeId}.`;
+        nextRun = {
+          ...nextRun,
+          preflight: {
+            summary,
+            exemplars: exemplars.length > 0 ? exemplars : (run.preflight?.exemplars ?? []),
+            callers: callers.length > 0 ? callers : (run.preflight?.callers ?? []),
+            risks: risks.length > 0 ? risks : (run.preflight?.risks ?? []),
+            negativeCases:
+              negativeCases.length > 0 ? negativeCases : (run.preflight?.negativeCases ?? []),
+            recordedAt: now,
+          },
+        };
+      }
+
+      if (input.ephemeralProfile) {
+        const profileSource: EphemeralRunProfile["source"] =
+          input.callerSource === "human_ui" ? "operator_override" : "parent_chat";
+        const sanitized = sanitizeAndClampEphemeralProfile({
+          input: input.ephemeralProfile,
+          source: profileSource,
+          entryMode: run.entryMode ?? "explicit",
+          currentTrack: run.track,
+          existingOptionsOverride: run.optionsOverride,
+          existingProfile: run.ephemeralProfile,
+          effectiveFailover: baseFailover,
+          effectiveEfficiency: baseEfficiency,
+          allowTrackChange: true,
+          now,
+        });
+        upgradedToStrict =
+          run.track !== "strict" &&
+          sanitized.nextTrack === "strict" &&
+          !store.hasEventKind(run.id, "spec_review.skipped");
+        const nextMaxConc =
+          sanitized.mergedOptionsOverride?.maxWaveConcurrency ?? run.maxWaveConcurrency;
+        nextRun = {
+          ...nextRun,
+          track: sanitized.nextTrack,
+          ephemeralProfile: sanitized.profile,
+          optionsOverride: sanitized.mergedOptionsOverride,
+          ...(upgradedToStrict
+            ? {
+                skippedStages: Array.from(
+                  new Set([
+                    ...(run.skippedStages ?? []),
+                    "spec_review" as const,
+                    ...(!nextRun.preflight ? (["preflight"] as const) : []),
+                  ]),
+                ),
+              }
+            : {}),
+          maxWaveConcurrency: nextMaxConc,
+          effectiveConcurrency: Math.max(1, Math.min(run.effectiveConcurrency, nextMaxConc)),
+        };
+      } else if (
+        nextRun.track === "strict" ||
+        nextRun.ephemeralProfile?.difficultyTier === "high_risk_arch"
+      ) {
+        const pinned = clampRunOptionsAgainstSafetyFloor({
+          track: nextRun.track,
+          entryMode: nextRun.entryMode ?? "explicit",
+          currentTrack: nextRun.track,
+          difficultyTier: nextRun.ephemeralProfile?.difficultyTier ?? null,
+          optionsOverride: nextRun.optionsOverride,
+          effectiveFailover: baseFailover,
+          effectiveEfficiency: baseEfficiency,
+        });
+        nextRun = {
+          ...nextRun,
+          optionsOverride: pinned.optionsOverride,
+        };
+      }
+
+      if (hasSummary && input.summary) {
+        nextRun = {
+          ...nextRun,
+          planSummary: input.summary.trim(),
+        };
+      }
+
+      let finalWaves = store.listWaves(run.id);
+      if (hasWaves && input.waves) {
+        const validation = validateWaveDag(input.waves);
+        if (!validation.ok) {
+          throw new Error(`Updated draft Wave DAG is invalid: ${validation.errors.join(" | ")}`);
+        }
+        finalWaves = buildWavesFromPlan(nextRun, validation.orderedWaves, now);
+        store.replaceRunWaves(run.id, finalWaves);
+      } else if (nextRun.preflight) {
+        finalWaves = finalWaves.map((w) => {
+          if (w.exemplars.length > 0 && w.negativeCases.length > 0) return w;
+          const updatedWave: WaveRecord = {
+            ...w,
+            exemplars: w.exemplars.length > 0 ? w.exemplars : [...(nextRun.preflight?.exemplars ?? [])],
+            negativeCases:
+              w.negativeCases.length > 0
+                ? w.negativeCases
+                : [...(nextRun.preflight?.negativeCases ?? [])],
+            updatedAt: now,
+          };
+          store.upsertWave(updatedWave);
+          return updatedWave;
+        });
+      }
+
+      const selfEcho =
+        Boolean(run.originThreadId && input.callerThreadId && input.callerThreadId === run.originThreadId);
+      const nextNoticeKey = selfEcho ? computePlanDraftNoticeKey(nextRun, finalWaves) : null;
+      store.updateRun({
+        ...nextRun,
+        updatedAt: now,
+      });
+      store.setRunLastParentNoticeKey(run.id, nextNoticeKey);
+
+      if (upgradedToStrict) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "spec_review.skipped",
+          stage: "plan",
+          message:
+            'Dynamic workflow upgraded track to "strict" during Plan draft update; pre-plan spec_review did not run.',
+          payload: { reason: "dynamic_auto_upgraded_at_plan_draft_update", fromTrack: run.track },
+        });
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "plan.draft_updated",
+        stage: "plan",
+        message: `Updated Wave DAG draft in-place without spawning planner (${finalWaves.length} wave(s)).`,
+        payload: {
+          waveCount: finalWaves.length,
+          updatedWaves: hasWaves,
+          updatedProfile: hasProfile,
+          callerSource: input.callerSource ?? "agent_tool",
+        },
+      });
+      publishRunUpdate(run.id, "plan.draft_updated");
     });
     return getRunDetail(input.runId);
   }
@@ -12058,6 +12432,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     recordPreflight,
     submitPlan,
     approvePlan,
+    updatePlanDraft,
     rejectPlan,
     submitWave,
     submitReview,
@@ -13593,6 +13968,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly runId: string;
       readonly note?: string;
       readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+      readonly callerThreadId?: string | null;
     }): Promise<RunDetail> {
       await withRunLock(input.runId, async () => {
         const run = store.getRun(input.runId);
@@ -13634,7 +14010,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           },
         });
         publishRunUpdate(run.id, "oversight.delivery_approved");
-        await driveRunLocked(run.id, { forceDispatch: true });
+        const suppressSelfCompletedEcho = Boolean(
+          run.originThreadId &&
+            input.callerThreadId &&
+            input.callerThreadId === run.originThreadId,
+        );
+        try {
+          if (suppressSelfCompletedEcho) {
+            suppressCompletedEchoRunIds.add(run.id);
+          }
+          await driveRunLocked(run.id, { forceDispatch: true });
+        } finally {
+          suppressCompletedEchoRunIds.delete(run.id);
+        }
       });
       return getRunDetail(input.runId);
     },

@@ -490,11 +490,12 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
   });
 
   it("enforces strict action enum, complete Zod .describe() metadata on nested schemas, and structured recoverable errors", () => {
-    // Strict action enum covers help, schema, and all 60 operator actions
+    // Strict action enum covers help, schema, and all 61 operator actions
     const actionEnum = z.enum(OPERATOR_CALL_ACTION_NAMES);
     assert.equal(actionEnum.safeParse("help").success, true);
     assert.equal(actionEnum.safeParse("schema").success, true);
     assert.equal(actionEnum.safeParse("spec.create").success, true);
+    assert.equal(actionEnum.safeParse("plan.update_draft").success, true);
     assert.equal(actionEnum.safeParse("plan.approve").success, true);
     assert.equal(actionEnum.safeParse("wave.expand_scope").success, true);
     assert.equal(actionEnum.safeParse("wave.replan_slice").success, true);
@@ -507,7 +508,7 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(actionEnum.safeParse("oversight.approve_delivery").success, true);
     assert.equal(actionEnum.safeParse("oversight.request_remediation").success, true);
     assert.equal(actionEnum.safeParse("run.approve_plan").success, false);
-    assert.equal(OPERATOR_CALL_ACTION_NAMES.length, 62);
+    assert.equal(OPERATOR_CALL_ACTION_NAMES.length, 63);
 
     // All nested stage tool schemas carry rich .describe() annotations
     for (const [key, field] of Object.entries(plannedWaveInputSchema.shape)) {

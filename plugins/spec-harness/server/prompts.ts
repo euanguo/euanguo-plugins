@@ -365,7 +365,7 @@ export function buildPlanPrompt(params: {
     "",
     ...(builtInPlaybookEnabled
       ? [
-          "Follow the Wave DAG Planning Playbook in your system instructions (target 3–6 cohesive waves, coalesce consecutive serial edits to the same hotspot files, choose `isolationHint: 'in_place'` vs `'worktree'` intentionally for `parallel_slices`, assign per-wave `workerTier: 'standard' | 'strong'` strictly by task shape, verify real enum/symbol literals in source code, keep intermediate waves compatible with repo-wide Fast Gates, and inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
+          "Follow the Wave DAG Planning Playbook in your system instructions (target 3–6 cohesive waves, coalesce consecutive serial edits to the same hotspot files, choose `isolationHint: 'in_place'` vs `'worktree'` intentionally for `parallel_slices`, assign per-wave `workerTier: 'standard' | 'strong'` strictly by task shape, verify real enum/symbol literals in source code, keep intermediate waves compatible with repo-wide Fast Gates, and inspect codebase facts directly before ever calling `spec_harness_ask_clarification`). Your submitted draft will be critically pre-audited by the parent lead thread against the user's settled discussion requirements before human approval — ensure 100% traceability to OpenSpec & Settled Decisions.",
         ]
       : [
           "### Wave DAG Design Rules",
@@ -1002,6 +1002,7 @@ export function buildRemediationPrompt(params: {
   readonly lastDiffGuard: AntiGoodhartReport | null;
   readonly mountedSkills?: readonly MountedSkillDirective[];
   readonly arbitrationEnabled?: boolean;
+  readonly scopeEnforcementMode?: ScopeEnforcementMode;
 }): string {
   const {
     run,
@@ -1012,6 +1013,7 @@ export function buildRemediationPrompt(params: {
     lastDiffGuard,
     mountedSkills = [],
     arbitrationEnabled = true,
+    scopeEnforcementMode = "flexible",
   } = params;
   const blocking = listBlockingFindings(findings);
   const lines: string[] = [
@@ -1076,7 +1078,12 @@ export function buildRemediationPrompt(params: {
   }
 
   if (wave && wave.allowedScope.length > 0) {
-    lines.push("", `Allowed Wave Scope: ${wave.allowedScope.join(", ")}`);
+    lines.push(
+      "",
+      scopeEnforcementMode === "flexible"
+        ? `Nominal Allowed Wave Scope (3-Tier Flexible Scope — declare justified non-protected cross-layer edits in \`outOfScopeJustifications\`): ${wave.allowedScope.join(", ")}`
+        : `Allowed Wave Scope (Strict): ${wave.allowedScope.join(", ")}`,
+    );
   }
 
   lines.push(

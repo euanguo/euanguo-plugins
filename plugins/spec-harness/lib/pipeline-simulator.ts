@@ -197,16 +197,16 @@ export function buildSimulatedFlow(params: {
   if (hasParentMilestoneCheckpoint || hasParentMilestoneAdvisory) {
     nodes.push({
       id: "parent_milestone",
-      label: hasParentMilestoneCheckpoint ? "主线程架构复核" : "主线程轻量巡检",
+      label: hasParentMilestoneCheckpoint ? "主线程架构复核" : "主线程按风险巡检",
       sublabel: hasParentMilestoneCheckpoint
         ? "波次完工停靠 · 核大方向"
-        : "零阻塞简报 · 按需注焦点",
+        : "零风险静默 · 有信号才巡检",
       tone: hasParentMilestoneCheckpoint ? "warning" : "active",
       lane: "spine",
-      badge: hasParentMilestoneCheckpoint ? "复核闸口" : "零阻塞",
+      badge: hasParentMilestoneCheckpoint ? "复核闸口" : "按风险触发",
       explanation: hasParentMilestoneCheckpoint
         ? "全波次完工后暂停并向主线程推送精简架构摘要（越界清单+告警），主线程放行并注入盲审焦点，或直接打回整改。"
-        : "波次合入或出现越界/类型逃逸告警时，向主线程推送精简简报不中断流水线；主线程可随时追加盲审必查项或直接叫停整改。",
+        : "顺畅无风险波次全程静默不打扰；仅当波次出现越界申报、Diff Guard 警告、Scope Judge 或重规划信号时，零阻塞推送精简简报供主线程追加盲审焦点或叫停整改。",
       controlledBy: "主线程里程碑架构复核策略",
     });
   }

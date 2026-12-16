@@ -48,6 +48,8 @@ import {
   type ParallelIsolationMode,
   PARENT_DELIVERY_SIGNOFF_MODES,
   type ParentDeliverySignOffMode,
+  PARENT_LEAD_AUTONOMY_MODES,
+  type ParentLeadAutonomyMode,
   PARENT_MILESTONE_REVIEW_MODES,
   type ParentMilestoneReviewMode,
   PARENT_NOTIFICATION_MODES,
@@ -801,7 +803,7 @@ export function HarnessSettingsSection() {
                   <SettingsRow>
                     <SettingsWithControl
                       label="主线程里程碑架构复核"
-                      description="让发起对话的强模型主线程轻量把控大方向与越界质量（仅发精简摘要，不倒全量 Diff）"
+                      description="按风险信号轻量巡检大方向与越界质量（顺畅执行零风险时全程静默，仅在越界申报、警告或重规划时唤醒）"
                     >
                       <Select
                         value={eff.parentMilestoneReviewMode ?? "advisory"}
@@ -818,7 +820,7 @@ export function HarnessSettingsSection() {
                           {PARENT_MILESTONE_REVIEW_MODES.map((mode) => (
                             <SelectItem key={mode} value={mode}>
                               {mode === "advisory"
-                                ? "零阻塞轻量巡检（推荐）"
+                                ? "零阻塞按风险巡检（推荐）"
                                 : mode === "checkpoint"
                                   ? "盲审前硬暂停复核闸口"
                                   : "关闭中段巡检"}
@@ -1034,18 +1036,47 @@ export function HarnessSettingsSection() {
                   </Select>
                 </SettingsWithControl>
               </SettingsRow>
+              <SettingsRow>
+                <SettingsWithControl
+                  label="执行期主线程自主度"
+                  description="推荐自主消化：已定澄清自动答、机械范围补漏直接批、技术阻塞先一线自愈；P0 豁免/契约变更/连续失败仍严守人类红线"
+                >
+                  <Select
+                    value={draft.parentLeadAutonomy ?? "autonomous"}
+                    onValueChange={(value) =>
+                      patchDraft({
+                        ...draft,
+                        parentLeadAutonomy: value as ParentLeadAutonomyMode,
+                      })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {PARENT_LEAD_AUTONOMY_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "autonomous"
+                            ? "强主线程自主消化（推荐）"
+                            : "保守模式（所有修订均问我）"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
               {draft.parentMilestoneNotifications === "milestones" ? (
                 <SettingsRow>
                   <SettingsWithControl
                     label="长任务进度心跳间隔 (分钟)"
-                    description="长时间无人值守运行且有实质推进时每隔该时长发 1 行心跳（填 0 关闭，默认 30）"
+                    description="默认 0 关闭（顺畅执行全程安静）；需要定时报平安时可设为 15–60 分钟"
                   >
                     <Input
                       type="number"
                       min={0}
                       max={240}
                       className="w-full sm:w-28"
-                      value={draft.parentProgressHeartbeatMin ?? 30}
+                      value={draft.parentProgressHeartbeatMin ?? 0}
                       onChange={(e) =>
                         patchDraft({
                           ...draft,

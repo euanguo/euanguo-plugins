@@ -14,6 +14,7 @@ import {
   P0_WAIVER_POLICIES,
   PARALLEL_ISOLATION_MODES,
   PARENT_DELIVERY_SIGNOFF_MODES,
+  PARENT_LEAD_AUTONOMY_MODES,
   PARENT_MILESTONE_REVIEW_MODES,
   PARENT_NOTIFICATION_MODES,
   PERMISSION_MODES,
@@ -760,7 +761,20 @@ export function registerSpecHarnessCli(
             "auto-approve-plan": { type: "boolean", description: "Auto-approve generated Wave DAG plan" },
             "skip-plan": {
               type: "boolean",
-              description: "Express Handoff: skip plan stage and jump straight to waves (standard track with --waves)",
+              description: "Express Handoff: skip plan stage and jump straight to waves once user approved the blueprint (auto or standard with --waves)",
+            },
+            "initial-plan-draft": {
+              type: "boolean",
+              description: "Validate parent-authored --waves into a plan:draft awaiting Touchpoint 2 approval without spawning a planner child thread",
+            },
+            "plan-summary": {
+              type: "string",
+              description: "Concise blueprint summary stored with --initial-plan-draft or --skip-plan",
+            },
+            "settled-decisions": {
+              type: "string",
+              stdin: true,
+              description: "JSON array of initial Touchpoint 1 Settled Decisions [{ topic, decision, rationale?, decisionClass? }] (supports --settled-decisions-stdin)",
             },
             "parent-thread": {
               type: "string",
@@ -818,6 +832,24 @@ export function registerSpecHarnessCli(
                 );
               }
             }
+            let parsedSettledDecisions: unknown;
+            if (input.options["settled-decisions"] !== undefined) {
+              try {
+                const decoded = JSON.parse(input.options["settled-decisions"]);
+                if (!Array.isArray(decoded)) {
+                  throw new Error("Expected JSON array");
+                }
+                parsedSettledDecisions = decoded;
+              } catch (err) {
+                throw new PluginCliError(
+                  `Invalid --settled-decisions JSON: ${err instanceof Error ? err.message : String(err)}`,
+                  {
+                    code: "invalid_value",
+                    hint: "Pass a valid JSON array of { topic, decision, rationale? } objects (or use --settled-decisions-stdin).",
+                  },
+                );
+              }
+            }
             const parsedPreflight =
               input.options.preflight !== undefined
                 ? parseJsonObjectOption(input.options.preflight, "preflight")
@@ -851,6 +883,11 @@ export function registerSpecHarnessCli(
                 ...(input.options.title ? { title: input.options.title } : {}),
                 ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
                 ...(input.options["skip-plan"] ? { skipPlan: true } : {}),
+                ...(input.options["initial-plan-draft"] ? { initialPlanDraft: true } : {}),
+                ...(input.options["plan-summary"] ? { planSummary: input.options["plan-summary"] } : {}),
+                ...(parsedSettledDecisions !== undefined
+                  ? { settledDecisions: parsedSettledDecisions }
+                  : {}),
                 ...(input.options["parent-thread"]
                   ? {
                       originThreadId: input.options["parent-thread"],
@@ -875,6 +912,11 @@ export function registerSpecHarnessCli(
           options: {
             run: { type: "string", description: "Explicit run ID" },
             note: { type: "string", description: "Optional approval note" },
+            waves: {
+              type: "string",
+              stdin: true,
+              description: "Optional JSON array of revised waves replacing the draft upon approval (supports --waves-stdin)",
+            },
             profile: {
               type: "string",
               stdin: true,
@@ -883,6 +925,19 @@ export function registerSpecHarnessCli(
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
+            let parsedWaves: unknown;
+            if (input.options.waves !== undefined) {
+              try {
+                const decoded = JSON.parse(input.options.waves);
+                if (!Array.isArray(decoded)) throw new Error("Expected JSON array");
+                parsedWaves = decoded;
+              } catch (err) {
+                throw new PluginCliError(
+                  `Invalid --waves JSON: ${err instanceof Error ? err.message : String(err)}`,
+                  { code: "invalid_value" },
+                );
+              }
+            }
             const parsedProfile =
               input.options.profile !== undefined
                 ? parseJsonObjectOption(input.options.profile, "profile")
@@ -894,11 +949,75 @@ export function registerSpecHarnessCli(
                   ? { runId: input.options.run ?? input.positionals.runId }
                   : {}),
                 ...(input.options.note ? { note: input.options.note } : {}),
+                ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),
                 ...(parsedProfile !== undefined ? { ephemeralProfile: parsedProfile } : {}),
               },
               ctx,
               asJson: input.options.json,
               formatText: (res) => formatRunSummaryLine(res, "Approved plan for"),
+            });
+          },
+        }),
+
+        "plan update-draft": cliCommand({
+          summary: "Update a waiting Wave DAG plan draft in-place without spawning a planner child thread",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            summary: { type: "string", description: "Updated Wave DAG summary" },
+            waves: {
+              type: "string",
+              stdin: true,
+              description: "JSON array of updated waves (supports --waves-stdin)",
+            },
+            profile: {
+              type: "string",
+              stdin: true,
+              description: "Updated JSON ephemeralProfile object (supports --profile-stdin)",
+            },
+            preflight: {
+              type: "string",
+              stdin: true,
+              description: "Updated JSON preflight grounding object (supports --preflight-stdin)",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            let parsedWaves: unknown;
+            if (input.options.waves !== undefined) {
+              try {
+                const decoded = JSON.parse(input.options.waves);
+                if (!Array.isArray(decoded)) throw new Error("Expected JSON array");
+                parsedWaves = decoded;
+              } catch (err) {
+                throw new PluginCliError(
+                  `Invalid --waves JSON: ${err instanceof Error ? err.message : String(err)}`,
+                  { code: "invalid_value" },
+                );
+              }
+            }
+            const parsedProfile =
+              input.options.profile !== undefined
+                ? parseJsonObjectOption(input.options.profile, "profile")
+                : undefined;
+            const parsedPreflight =
+              input.options.preflight !== undefined
+                ? parseJsonObjectOption(input.options.preflight, "preflight")
+                : undefined;
+            return runCliAction({
+              action: "plan.update_draft",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.summary ? { summary: input.options.summary } : {}),
+                ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),
+                ...(parsedProfile !== undefined ? { ephemeralProfile: parsedProfile } : {}),
+                ...(parsedPreflight !== undefined ? { preflight: parsedPreflight } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Updated plan draft for"),
             });
           },
         }),
@@ -2170,11 +2289,16 @@ export function registerSpecHarnessCli(
               values: PARENT_NOTIFICATION_MODES,
               description: "Parent thread notification mode: milestones (default curated) | off | raw_auto",
             },
+            "parent-lead-autonomy": {
+              type: "enum",
+              values: PARENT_LEAD_AUTONOMY_MODES,
+              description: "Parent Tech Lead execution autonomy: autonomous (default) | conservative",
+            },
             "progress-heartbeat-min": {
               type: "integer",
               min: 0,
               max: 240,
-              description: "1-line parent progress heartbeat interval in minutes (0 disables, default 30)",
+              description: "1-line parent progress heartbeat interval in minutes (default 0 disabled, max 240)",
             },
             "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
             "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },
@@ -2274,6 +2398,9 @@ export function registerSpecHarnessCli(
                 : {}),
               ...(input.options["parent-notifications"]
                 ? { parentMilestoneNotifications: input.options["parent-notifications"] }
+                : {}),
+              ...(input.options["parent-lead-autonomy"]
+                ? { parentLeadAutonomy: input.options["parent-lead-autonomy"] }
                 : {}),
               ...(input.options["progress-heartbeat-min"] !== undefined
                 ? { parentProgressHeartbeatMin: input.options["progress-heartbeat-min"] }

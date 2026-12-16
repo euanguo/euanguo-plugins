@@ -23,6 +23,7 @@ import {
   runDetailSchema,
   runOptionsOverrideSchema,
   runWorkspacePreviewSchema,
+  settledDecisionInputSchema,
   specLocationSchema,
   stageModelCascadesSchema,
   stageSkillsSchema,
@@ -31,6 +32,31 @@ import {
   waveExecutionModeSchema,
   waveWorkerTierSchema,
 } from "./schemas.ts";
+
+const rpcPlannedWaveItemSchema = z.object({
+  waveKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(48)
+    .regex(
+      /^[a-zA-Z0-9_-]+$/,
+      "waveKey must contain only letters, digits, '-' or '_'",
+    )
+    .optional(),
+  title: z.string().min(1),
+  dependsOn: z.array(z.string()).default([]),
+  executionMode: waveExecutionModeSchema.default("serial"),
+  isolationHint: parallelIsolationModeSchema.optional(),
+  maxConcurrency: z.number().int().min(1).max(4).default(1),
+  taskItems: z.array(z.string()).default([]),
+  allowedScope: z.array(z.string()).default([]),
+  exemplars: z.array(z.string()).default([]),
+  negativeCases: z.array(z.string()).default([]),
+  verifyCommands: z.array(z.string()).default([]),
+  workerTier: waveWorkerTierSchema.optional(),
+  shapeReason: z.string().trim().max(240).optional(),
+});
 
 export const specHarnessRpcContract = defineRpcContract({
   getDashboard: {
@@ -178,38 +204,14 @@ export const specHarnessRpcContract = defineRpcContract({
       autoDispatch: z.boolean().optional(),
       autoApprovePlan: z.boolean().optional(),
       skipPlan: z.boolean().optional(),
+      initialPlanDraft: z.boolean().optional(),
+      planSummary: z.string().trim().max(2000).optional(),
+      settledDecisions: z.array(settledDecisionInputSchema).max(30).optional(),
       originThreadId: z.string().nullable().optional(),
       bindParentThread: z.boolean().optional(),
       optionsOverride: runOptionsOverrideSchema.optional(),
       preflight: planPreflightInputSchema.optional(),
-      waves: z
-        .array(
-          z.object({
-            waveKey: z
-              .string()
-              .trim()
-              .min(1)
-              .max(48)
-              .regex(
-                /^[a-zA-Z0-9_-]+$/,
-                "waveKey must contain only letters, digits, '-' or '_'",
-              )
-              .optional(),
-            title: z.string().min(1),
-            dependsOn: z.array(z.string()).default([]),
-            executionMode: waveExecutionModeSchema.default("serial"),
-            isolationHint: parallelIsolationModeSchema.optional(),
-            maxConcurrency: z.number().int().min(1).max(4).default(1),
-            taskItems: z.array(z.string()).default([]),
-            allowedScope: z.array(z.string()).default([]),
-            exemplars: z.array(z.string()).default([]),
-            negativeCases: z.array(z.string()).default([]),
-            verifyCommands: z.array(z.string()).default([]),
-            workerTier: waveWorkerTierSchema.optional(),
-            shapeReason: z.string().trim().max(240).optional(),
-          }),
-        )
-        .optional(),
+      waves: z.array(rpcPlannedWaveItemSchema).optional(),
     }),
     output: runDetailSchema,
   },
@@ -281,24 +283,29 @@ export const specHarnessRpcContract = defineRpcContract({
       note: z.string().optional(),
       waves: z
         .array(
-          z.object({
-            waveKey: z.string().min(1),
-            title: z.string().min(1),
-            dependsOn: z.array(z.string()).default([]),
-            executionMode: waveExecutionModeSchema.default("serial"),
-            isolationHint: parallelIsolationModeSchema.optional(),
-            maxConcurrency: z.number().int().min(1).max(4).default(1),
-            taskItems: z.array(z.string()).default([]),
-            allowedScope: z.array(z.string()).default([]),
-            exemplars: z.array(z.string()).default([]),
-            negativeCases: z.array(z.string()).default([]),
-            verifyCommands: z.array(z.string()).default([]),
-            workerTier: waveWorkerTierSchema.optional(),
-            shapeReason: z.string().trim().max(240).optional(),
+          rpcPlannedWaveItemSchema.extend({
+            waveKey: z.string().trim().min(1).max(48),
           }),
         )
         .optional(),
       ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
+    }),
+    output: runDetailSchema,
+  },
+  updatePlanDraft: {
+    input: z.object({
+      runId: z.string().min(1),
+      summary: z.string().trim().min(1).max(2000).optional(),
+      waves: z
+        .array(
+          rpcPlannedWaveItemSchema.extend({
+            waveKey: z.string().trim().min(1).max(48),
+          }),
+        )
+        .min(1)
+        .optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
+      preflight: planPreflightInputSchema.optional(),
     }),
     output: runDetailSchema,
   },
