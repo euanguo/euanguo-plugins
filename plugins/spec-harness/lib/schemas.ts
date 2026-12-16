@@ -12,6 +12,14 @@ export const PARENT_NOTIFICATION_MODES = ["milestones", "off", "raw_auto"] as co
 export const parentNotificationModeSchema = z.enum(PARENT_NOTIFICATION_MODES);
 export type ParentNotificationMode = z.infer<typeof parentNotificationModeSchema>;
 
+export const PARALLEL_ISOLATION_MODES = ["auto", "in_place", "worktree"] as const;
+export const parallelIsolationModeSchema = z.enum(PARALLEL_ISOLATION_MODES);
+export type ParallelIsolationMode = z.infer<typeof parallelIsolationModeSchema>;
+
+export const WAVE_ISOLATION_MODES = ["serial", "in_place", "worktree"] as const;
+export const waveIsolationModeSchema = z.enum(WAVE_ISOLATION_MODES);
+export type WaveIsolationMode = z.infer<typeof waveIsolationModeSchema>;
+
 export const SPEC_LOCATIONS = [
   "external_managed",
   "external_custom",
@@ -310,6 +318,7 @@ export const failoverPolicySchema = z.object({
   heterogeneousReview: z.boolean().default(true),
   parallelReviewers: z.number().int().min(1).max(3).default(2),
   enableParallelWorktrees: z.boolean().default(true),
+  parallelIsolation: parallelIsolationModeSchema.default("auto"),
   maxWaveConcurrency: z.number().int().min(1).max(4).default(4),
   waveStuckTimeoutSec: z.number().int().min(60).max(3600).default(600),
   handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).default(8_000),
@@ -325,6 +334,7 @@ export const globalSettingsSchema = z.object({
   enableBuiltInStagePlaybooks: z.boolean().default(true),
   bindOriginParentThread: z.boolean().default(true),
   parentMilestoneNotifications: parentNotificationModeSchema.default("milestones"),
+  parentProgressHeartbeatMin: z.number().int().min(0).max(240).default(30),
   specStorageMode: specStorageModeSchema.default("external"),
   externalSpecsBaseDir: z.string().nullable().default(null),
   cascades: stageModelCascadesSchema.default({
@@ -359,6 +369,7 @@ export const globalSettingsSchema = z.object({
     heterogeneousReview: true,
     parallelReviewers: 2,
     enableParallelWorktrees: true,
+    parallelIsolation: "auto",
     maxWaveConcurrency: 4,
     waveStuckTimeoutSec: 600,
     handoffTranscriptMaxChars: 8_000,
@@ -383,6 +394,7 @@ export const projectConfigSchema = z.object({
   workspacePath: z.string().nullable().default(null),
   hostId: z.string().nullable().default(null),
   defaultTrack: trackSchema.nullable().default(null),
+  parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
   openspecRoot: z.string().nullable().default(null),
   fastGates: z.array(gateCommandSchema).default([]),
   milestoneGates: z.array(gateCommandSchema).default([]),
@@ -445,6 +457,8 @@ export const amendmentRecordSchema = z.object({
   reason: z.string(),
   proposedChange: z.string(),
   impact: z.string().default(""),
+  scopeAdditions: z.array(z.string()).default([]).optional(),
+  targetWaveKey: z.string().nullable().optional(),
   status: amendmentStatusSchema,
   decisionNote: z.string().nullable(),
   createdAt: z.number().int(),
@@ -598,6 +612,8 @@ export const waveRecordSchema = z.object({
   title: z.string(),
   dependsOn: z.array(z.string()).default([]),
   executionMode: waveExecutionModeSchema.default("serial"),
+  isolationHint: parallelIsolationModeSchema.optional(),
+  isolationMode: waveIsolationModeSchema.nullable().optional(),
   maxConcurrency: z.number().int().min(1).max(4).default(1),
   taskItems: z.array(z.string()).default([]),
   allowedScope: z.array(z.string()).default([]),
@@ -677,6 +693,18 @@ export const planPreflightInputSchema = z
   );
 export type PlanPreflightInput = z.infer<typeof planPreflightInputSchema>;
 
+export const runOptionsOverrideSchema = z.object({
+  maxTokens: z.number().int().min(10_000).max(100_000_000).optional(),
+  maxDurationMin: z.number().int().min(5).max(1_440).optional(),
+  maxReviewRounds: z.number().int().min(1).max(20).optional(),
+  maxPremiseStrikes: z.number().int().min(1).max(10).optional(),
+  parallelReviewers: z.number().int().min(1).max(3).optional(),
+  enableParallelWorktrees: z.boolean().optional(),
+  parallelIsolation: parallelIsolationModeSchema.optional(),
+  maxWaveConcurrency: z.number().int().min(1).max(4).optional(),
+});
+export type RunOptionsOverride = z.infer<typeof runOptionsOverrideSchema>;
+
 export const runRecordSchema = z.object({
   id: z.string(),
   projectKey: z.string(),
@@ -697,6 +725,7 @@ export const runRecordSchema = z.object({
   activeThreadId: z.string().nullable(),
   originThreadId: z.string().nullable().default(null),
   lastParentNoticeKey: z.string().nullable().default(null),
+  lastParentProgressAt: z.number().int().nullable().optional(),
   activeModelStage: modelStageSchema.nullable(),
   activeCandidateId: z.string().nullable(),
   activeProviderId: z.string().nullable(),
@@ -720,6 +749,10 @@ export const runRecordSchema = z.object({
   milestoneGate: gateRunSummarySchema.nullable().default(null),
   commitSha: z.string().nullable().default(null),
   blockedReason: z.string().nullable().default(null),
+  activeDurationMs: z.number().int().nonnegative().optional(),
+  activeSince: z.number().int().nullable().optional(),
+  optionsOverride: runOptionsOverrideSchema.nullable().optional(),
+  wipCommitCount: z.number().int().nonnegative().optional(),
   startedAt: z.number().int(),
   updatedAt: z.number().int(),
   completedAt: z.number().int().nullable().default(null),
@@ -871,6 +904,7 @@ export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
   heterogeneousReview: true,
   parallelReviewers: 2,
   enableParallelWorktrees: true,
+  parallelIsolation: "auto",
   maxWaveConcurrency: 4,
   waveStuckTimeoutSec: 600,
   handoffTranscriptMaxChars: 8_000,
@@ -913,6 +947,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   enableBuiltInStagePlaybooks: true,
   bindOriginParentThread: true,
   parentMilestoneNotifications: "milestones",
+  parentProgressHeartbeatMin: 30,
   specStorageMode: "external",
   externalSpecsBaseDir: null,
   cascades: DEFAULT_STAGE_MODEL_CASCADES,

@@ -377,13 +377,13 @@ export function classifyStructuredToolError(
     };
   }
 
-  if (/skipPlan (?:is not allowed|is only supported|on .* requires)/i.test(rawMessage)) {
+  if (/skipPlan (?:is not allowed|is only supported|on .* requires)|invalid scope path|cannot expand wave scope|cannot add protected path/i.test(rawMessage)) {
     return {
       code: "invalid_value",
       message: rawMessage,
       recoveryHint:
         explicitHint ??
-        'Use skipPlan=true only on "standard" track with >=1 valid wave in waves[], or omit skipPlan on "lite" (which already skips planning).',
+        'Check parameter constraints: skipPlan=true requires standard track with >=1 wave; scope additions must be repo-relative non-protected paths not overlapping concurrent running waves.',
       retryable: true,
     };
   }

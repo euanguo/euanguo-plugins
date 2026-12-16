@@ -39,6 +39,8 @@ import {
   type GateCommand,
   type HoldoutSlot,
   type ModelHealthRecord,
+  PARALLEL_ISOLATION_MODES,
+  type ParallelIsolationMode,
   type ProjectConfig,
   TRACKS,
   type Track,
@@ -793,6 +795,43 @@ export function ProjectConfigDrawer({
                               {TRACKS.map((t) => (
                                 <SelectItem key={t} value={t}>
                                   {TRACK_LABELS[t]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </SettingsWithControl>
+                      </SettingsRow>
+                      <SettingsRow>
+                        <SettingsWithControl
+                          label="本项目并行波次隔离策略"
+                          description="留空则继承全局策略；推荐重型依赖仓库或跨目录重构优先选择 auto / in_place"
+                        >
+                          <Select
+                            value={info.project.parallelIsolationOverride ?? "__inherit__"}
+                            onValueChange={(v) =>
+                              void runMutation("proj-isolation", () =>
+                                rpc.call("updateProjectConfig", {
+                                  projectKey: info.project.projectKey,
+                                  parallelIsolationOverride:
+                                    v === "__inherit__"
+                                      ? null
+                                      : (v as ParallelIsolationMode),
+                                }),
+                              )
+                            }
+                          >
+                            <SelectTrigger className="w-full sm:w-52">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent data-bb-plugin="spec-harness">
+                              <SelectItem value="__inherit__">继承全局默认</SelectItem>
+                              {PARALLEL_ISOLATION_MODES.map((m) => (
+                                <SelectItem key={m} value={m}>
+                                  {m === "auto"
+                                    ? "auto（智能按需）"
+                                    : m === "in_place"
+                                      ? "in_place（同目录并行）"
+                                      : "worktree（强制隔离）"}
                                 </SelectItem>
                               ))}
                             </SelectContent>

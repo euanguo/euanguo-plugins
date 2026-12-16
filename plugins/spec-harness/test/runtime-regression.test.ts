@@ -21,6 +21,7 @@ interface RecordedCalls {
   readonly stops: Array<Record<string, unknown>>;
   readonly hostCalls: Array<{ readonly method: string; readonly input: Record<string, unknown> }>;
   fingerprintHash: string;
+  dirtyCount: number;
   mockThreadStatus: "idle" | "active" | "error";
   spawnNonceVerifiedInsideSpawn: boolean;
   nextFastGatePassed: boolean;
@@ -68,6 +69,7 @@ function createMockEnv(options?: {
     stops: [],
     hostCalls: [],
     fingerprintHash: "fp_hash_initial",
+    dirtyCount: 0,
     mockThreadStatus: "idle",
     spawnNonceVerifiedInsideSpawn: false,
     nextFastGatePassed: true,
@@ -95,7 +97,7 @@ function createMockEnv(options?: {
                 isGit: true,
                 branch: "main",
                 headSha: "abc1234",
-                dirtyCount: 0,
+                dirtyCount: calls.dirtyCount,
                 statusHash: calls.fingerprintHash,
                 diffHash: calls.fingerprintHash,
                 combinedHash: calls.fingerprintHash,
@@ -154,7 +156,16 @@ function createMockEnv(options?: {
               return { passed: true, output: "ok" };
             }
             if (method === "localCommit") {
-              return { ok: true, commitSha: "deadbeef1234", error: null };
+              calls.dirtyCount = 0;
+              return {
+                ok: true,
+                commitSha: "deadbeef1234",
+                squashed: Boolean(input.squashToBaseSha),
+                error: null,
+              };
+            }
+            if (method === "restoreScopedFiles") {
+              return { ok: true, restoredCount: 1, error: null };
             }
             if (method === "createCheckpoint") {
               return {
@@ -1225,6 +1236,7 @@ describe("runtime regression suite", () => {
         failover: {
           ...DEFAULT_GLOBAL_SETTINGS.failover,
           enableParallelWorktrees: true,
+          parallelIsolation: "worktree",
           maxWaveConcurrency: 4,
           parallelReviewers: 1,
         },
@@ -1858,8 +1870,14 @@ describe("runtime regression suite", () => {
       await env.runtime.flushParentNotifications();
       assert.equal(env.calls.sends.length, 1);
       assert.equal(env.calls.sends[0]?.threadId, "thr_origin_main");
-      const firstSentInput = env.calls.sends[0]?.input as Array<{ text?: string }> | undefined;
-      assert.match(String(firstSentInput?.[0]?.text ?? ""), /Wave DAG Plan Ready for Approval/);
+      assert.equal(env.calls.sends[0]?.senderThreadId, planThreadId);
+      assert.equal(env.calls.sends[0]?.originPluginId, "spec-harness");
+      const firstSentInput = env.calls.sends[0]?.input as
+        | Array<{ text?: string; visibility?: string }>
+        | undefined;
+      assert.match(String(firstSentInput?.[0]?.text ?? ""), /Wave DAG 待审批/);
+      assert.equal(firstSentInput?.[1]?.visibility, "agent-only");
+      assert.match(String(firstSentInput?.[1]?.text ?? ""), /plan\.approve/);
 
       // Re-publishing same waiting_approval state must NOT duplicate parent notification
       const firstPlanNoticeKey = env.store.getRun(run.id)?.lastParentNoticeKey;
@@ -2079,6 +2097,398 @@ describe("runtime regression suite", () => {
       const rawSpawn = env.calls.spawns[env.calls.spawns.length - 1];
       assert.equal(rawSpawn?.parentThreadId, "thr_raw_parent");
       assert.equal(rawSpawn?.parentNotifications, "auto");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("P0-1: parallel blind review Slot 0 idle after submit NEVER fail-closes while Slot 1 runs, and re-dispatch clears stale votes", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelReviewers: 2,
+          heterogeneousReview: false,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [
+            { id: "rev_a", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "rev_b", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+      const run = seedActiveRun(env.store, {
+        id: "run_p01_panel",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 0,
+        activeThreadId: null,
+      });
+
+      // Pre-seed a stale vote row for round 1 to prove fresh dispatch clears stale round votes
+      env.store.upsertReviewVote({
+        id: "vote_stale",
+        runId: run.id,
+        reviewRound: 1,
+        slotIndex: 0,
+        threadId: "thr_stale_old",
+        candidateId: "rev_a",
+        providerId: "pi",
+        model: "deepseek-v4",
+        vendorFamily: "deepseek",
+        lens: "spec-and-edge",
+        status: "submitted",
+        verdict: "fail",
+        summary: "stale",
+        findingsCount: 1,
+        error: null,
+        createdAt: Date.now() - 10_000,
+        completedAt: Date.now() - 9_000,
+      });
+
+      const dispatched = await env.runtime.advanceRun(run.id, true);
+      const votes = dispatched.reviewVotes.filter((v) => v.reviewRound === 1);
+      assert.equal(votes.length, 2);
+      assert.equal(votes.some((v) => v.id === "vote_stale"), false);
+      const slot0 = votes.find((v) => v.slotIndex === 0);
+      const slot1 = votes.find((v) => v.slotIndex === 1);
+      assert.ok(slot0 && slot1);
+
+      // Slot 0 submits PASS while Slot 1 is still running -> activeThreadId must advance to Slot 1!
+      const afterSlot0 = await env.runtime.submitReview({
+        runId: run.id,
+        callerThreadId: slot0.threadId,
+        verdict: { verdict: "pass", summary: "Slot 0 clean", findings: [], closures: [] },
+      });
+      assert.equal(afterSlot0.run.stage, "review");
+      assert.equal(afterSlot0.run.status, "waiting_agent");
+      assert.equal(afterSlot0.run.activeThreadId, slot1.threadId);
+
+      // Slot 0 now emits thread.idle with non-JSON text -> MUST be ignored idempotently (NO fail-closed remediation)!
+      await env.runtime.handleThreadIdle({
+        threadId: slot0.threadId,
+        lastAssistantText: "Done submitting my review.",
+      });
+      const midState = env.store.getRun(run.id);
+      assert.equal(midState?.stage, "review");
+      assert.equal(midState?.status, "waiting_agent");
+      assert.equal(midState?.activeThreadId, slot1.threadId);
+
+      // Slot 1 submits PASS -> panel finalizes cleanly and advances to milestone_gate!
+      const afterSlot1 = await env.runtime.submitReview({
+        runId: run.id,
+        callerThreadId: slot1.threadId,
+        verdict: { verdict: "pass", summary: "Slot 1 clean", findings: [], closures: [] },
+      });
+      assert.equal(afterSlot1.run.stage, "completed");
+      assert.equal(afterSlot1.run.status, "completed");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("P0-2 & in_place: auto runs post-foundation parallel slices in-place with 1x Frontier Barrier gate; explicit worktree mode auto-commits WIP and squashes on archive", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoCommitOnArchive: true,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          parallelIsolation: "auto",
+          maxWaveConcurrency: 4,
+          parallelReviewers: 1,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_codex", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-codex", enabled: true },
+          ],
+          diff_review: [{ id: "r_g", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true }],
+        },
+      });
+
+      // Part A: in_place parallel under auto after passed serial w1
+      const inPlaceRun = seedActiveRun(env.store, {
+        id: "run_inplace_demo",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        maxWaveConcurrency: 4,
+        effectiveConcurrency: 4,
+      });
+      const now = Date.now();
+      const baseW = {
+        runId: inPlaceRun.id,
+        taskItems: ["Implement slice"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        threadId: null,
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: null,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      env.store.replaceRunWaves(inPlaceRun.id, [
+        { ...baseW, id: "w_ip_1", seq: 1, waveKey: "w1", title: "Foundation", dependsOn: [], executionMode: "serial", maxConcurrency: 1, allowedScope: ["src/shared/**"], status: "passed" },
+        { ...baseW, id: "w_ip_2a", seq: 2, waveKey: "w2a", title: "Slice A", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending" },
+        { ...baseW, id: "w_ip_2b", seq: 3, waveKey: "w2b", title: "Slice B", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending" },
+      ]);
+
+      const d1 = await env.runtime.advanceRun(inPlaceRun.id, true);
+      const w2a = d1.waves.find((w) => w.waveKey === "w2a");
+      const w2b = d1.waves.find((w) => w.waveKey === "w2b");
+      assert.equal(w2a?.isolationMode, "in_place");
+      assert.equal(w2b?.isolationMode, "in_place");
+      assert.equal(w2a?.worktreePath, null);
+      assert.equal(w2b?.worktreePath, null);
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "createSliceWorktree").length,
+        0,
+      );
+
+      // Submit w2a -> runs slice-scoped scanAntiGoodhart, does NOT run full fast gate yet (waiting on w2b at Frontier Barrier!)
+      assert.ok(w2a?.threadId && w2b?.threadId);
+      const gatesBeforeW2a = env.calls.hostCalls.filter((c) => c.method === "runGates").length;
+      const after2a = await env.runtime.submitWave({
+        runId: inPlaceRun.id,
+        callerThreadId: w2a.threadId,
+        summary: "Slice A done",
+      });
+      assert.equal(after2a.waves.find((w) => w.waveKey === "w2a")?.status, "passed");
+      assert.equal(after2a.run.stage, "waves");
+      assert.equal(env.calls.hostCalls.filter((c) => c.method === "runGates").length, gatesBeforeW2a);
+      const sliceScans = env.calls.hostCalls.filter(
+        (c) => c.method === "scanAntiGoodhart" && Array.isArray(c.input.scopeFilter),
+      );
+      assert.equal(sliceScans.length, 1);
+
+      // Submit w2b -> Frontier Barrier runs 1x Host Fast Gate + Diff Guard and advances to review!
+      const after2b = await env.runtime.submitWave({
+        runId: inPlaceRun.id,
+        callerThreadId: w2b.threadId,
+        summary: "Slice B done",
+      });
+      assert.equal(after2b.run.stage, "review");
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "runGates").length,
+        gatesBeforeW2a + 1,
+      );
+
+      // Part B: Explicit worktree mode on dirty prior foundation wave -> auto WIP localCommit + archive squashToBaseSha!
+      env.calls.dirtyCount = 3;
+      const wtRun = seedActiveRun(env.store, {
+        id: "run_wt_wip_squash",
+        track: "lite",
+        stage: "waves",
+        status: "running",
+        baseSha: "base_sha_0001",
+        activeThreadId: null,
+        maxWaveConcurrency: 2,
+        effectiveConcurrency: 2,
+        optionsOverride: { parallelIsolation: "worktree" },
+      });
+      env.store.replaceRunWaves(wtRun.id, [
+        { ...baseW, runId: wtRun.id, id: "w_wt_1", seq: 1, waveKey: "w1", title: "Foundation", dependsOn: [], executionMode: "serial", maxConcurrency: 1, allowedScope: ["src/shared/**"], status: "passed" },
+        { ...baseW, runId: wtRun.id, id: "w_wt_2a", seq: 2, waveKey: "w2a", title: "WT A", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending" },
+        { ...baseW, runId: wtRun.id, id: "w_wt_2b", seq: 3, waveKey: "w2b", title: "WT B", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending" },
+      ]);
+      const wtDispatched = await env.runtime.advanceRun(wtRun.id, true);
+      assert.equal(wtDispatched.run.wipCommitCount, 1);
+      assert.ok(
+        env.calls.hostCalls.some(
+          (c) => c.method === "localCommit" && String(c.input.message ?? "").includes("wip foundation"),
+        ),
+      );
+      const wtA = wtDispatched.waves.find((w) => w.waveKey === "w2a");
+      const wtB = wtDispatched.waves.find((w) => w.waveKey === "w2b");
+      assert.ok(wtA?.threadId && wtB?.threadId && wtA.worktreePath && wtB.worktreePath);
+      await env.runtime.submitWave({ runId: wtRun.id, callerThreadId: wtA.threadId, summary: "A" });
+      const wtReview = await env.runtime.submitWave({ runId: wtRun.id, callerThreadId: wtB.threadId, summary: "B" });
+      assert.equal(wtReview.run.stage, "review");
+      const revThread = wtReview.run.activeThreadId;
+      assert.ok(revThread);
+      const wtDone = await env.runtime.submitReview({
+        runId: wtRun.id,
+        callerThreadId: revThread,
+        verdict: { verdict: "pass", summary: "ok", findings: [], closures: [] },
+      });
+      assert.equal(wtDone.run.stage, "completed");
+      assert.ok(
+        env.calls.hostCalls.some(
+          (c) => c.method === "localCommit" && c.input.squashToBaseSha === "base_sha_0001",
+        ),
+      );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("P0-3, P1-4 & P1-3: atomic Amendment scopeAdditions, sibling overlap guard, run.update_options isolation, and progress heartbeat", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        bindOriginParentThread: true,
+        parentMilestoneNotifications: "milestones",
+        parentProgressHeartbeatMin: 1,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelIsolation: "in_place",
+          maxWaveConcurrency: 2,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      env.calls.mockThreads.thr_parent_hb = { status: "idle", projectId: "proj_sample0001" };
+
+      const run = seedActiveRun(env.store, {
+        id: "run_p03_p14",
+        track: "standard",
+        stage: "waves",
+        status: "waiting_agent",
+        originThreadId: "thr_parent_hb",
+        activeThreadId: "thr_w1",
+        lastParentProgressAt: Date.now() - 120_000,
+      });
+      const now = Date.now();
+      const baseW = {
+        runId: run.id,
+        taskItems: ["Work"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: "w_pi",
+        activeProviderId: "pi",
+        activeModel: "deepseek-v4",
+        attemptedCandidateIds: [],
+        lastActivityAt: now,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      env.store.replaceRunWaves(run.id, [
+        { ...baseW, id: "wave_a", seq: 1, waveKey: "w1", title: "Slice A", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "running", threadId: "thr_w1" },
+        { ...baseW, id: "wave_b", seq: 2, waveKey: "w2", title: "Slice B", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "running", threadId: "thr_w2" },
+      ]);
+      env.calls.mockThreads.thr_w1 = { status: "idle", projectId: "proj_sample0001" };
+
+      // 1. Worker w1 proposes amendment requesting structured scopeAdditions -> operator approval atomically updates w1.allowedScope!
+      const amd = await env.runtime.proposeAmendment({
+        runId: run.id,
+        callerThreadId: "thr_w1",
+        targetFile: "tasks.md",
+        reason: "Stale protocol test assertion needs update",
+        proposedChange: "Include src/protocol.test.ts in w1",
+        scopeAdditions: ["src/protocol.test.ts"],
+      });
+      assert.deepEqual(amd.scopeAdditions, ["src/protocol.test.ts"]);
+      assert.equal(amd.targetWaveKey, "w1");
+      await env.runtime.flushParentNotifications();
+
+      const approved = await env.runtime.decideAmendment({
+        runId: run.id,
+        amendmentId: amd.id,
+        status: "approved",
+        note: "Approved scope unlock",
+      });
+      const updatedW1 = approved.waves.find((w) => w.waveKey === "w1");
+      assert.ok(updatedW1?.allowedScope.includes("src/protocol.test.ts"));
+      assert.ok(approved.events.some((e) => e.kind === "wave.scope_expanded"));
+      // Worker w1 was woken with expanded scope message
+      assert.ok(env.calls.sends.some((s) => s.threadId === "thr_w1"));
+
+      // 2. wave.expand_scope MUST reject overlap with concurrent running sibling wave w2 (`src/b/**`) and protected globs
+      await assert.rejects(
+        () =>
+          env.runtime.expandWaveScope({
+            runId: run.id,
+            waveKey: "w1",
+            paths: ["src/b/file.ts"],
+          }),
+        /overlaps active concurrent wave/i,
+      );
+      await assert.rejects(
+        () =>
+          env.runtime.expandWaveScope({
+            runId: run.id,
+            waveKey: "w1",
+            paths: ["../escape.ts"],
+          }),
+        /Invalid scope path/i,
+      );
+
+      // 3. run.update_options overrides per-run settings without mutating global settings
+      const beforeGlobalDuration = env.store.getSettings().budget.maxDurationMin;
+      const updatedOpts = await env.runtime.updateRunOptions({
+        runId: run.id,
+        options: { maxDurationMin: 240, parallelReviewers: 1, parallelIsolation: "worktree" },
+      });
+      assert.equal(updatedOpts.run.optionsOverride?.maxDurationMin, 240);
+      assert.equal(updatedOpts.run.optionsOverride?.parallelReviewers, 1);
+      assert.equal(env.store.getSettings().budget.maxDurationMin, beforeGlobalDuration);
+
+      // 4. Progress heartbeat fires once on real progress event when >= parentProgressHeartbeatMin elapsed
+      const parentSendsBefore = env.calls.sends.filter((s) => s.threadId === "thr_parent_hb").length;
+      const expanded = await env.runtime.expandWaveScope({
+        runId: run.id,
+        waveKey: "w1",
+        paths: ["src/extra.ts"],
+        reason: "Heartbeat check",
+      });
+      assert.ok(expanded.waves.find((w) => w.waveKey === "w1")?.allowedScope.includes("src/extra.ts"));
+      // Simulate >= parentProgressHeartbeatMin elapsed since last parent notice/heartbeat
+      env.store.setRunLastParentProgressAt(run.id, Date.now() - 120_000);
+      await env.runtime.submitWave({
+        runId: run.id,
+        callerThreadId: "thr_w1",
+        summary: "Slice A finished",
+      });
+      await env.runtime.flushParentNotifications();
+      const parentSendsAfter = env.calls.sends.filter((s) => s.threadId === "thr_parent_hb");
+      assert.equal(parentSendsAfter.length, parentSendsBefore + 1);
+      const hbPayload = parentSendsAfter[parentSendsAfter.length - 1];
+      assert.equal(hbPayload?.originPluginId, "spec-harness");
+      const hbInput = hbPayload?.input as Array<{ text?: string; visibility?: string }> | undefined;
+      assert.match(String(hbInput?.[0]?.text ?? ""), /进度心跳/);
+      assert.equal(hbInput?.[1]?.visibility, "agent-only");
     } finally {
       env.runtime.dispose();
       env.db.close();

@@ -27,6 +27,7 @@ import {
   createCheckpoint,
   localCommitOnly,
   readWorkspaceDiff,
+  restoreScopedFiles,
   rollbackCheckpoint,
 } from "../host/git-ops.ts";
 import { listOpenSpecChangesLocal } from "../host/openspec-bridge.ts";
@@ -569,6 +570,94 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(hostDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("P0-2 & in_place host primitives: localCommitOnly squashes intermediate WIP commits cleanly, restoreScopedFiles is surgical, and Anti-Goodhart supports scopeFilter", async () => {
+    const repo = initTempGitRepo();
+    try {
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+
+      // 1. Simulate 2 intermediate WIP/merge commits then archive squash back to baseSha
+      mkdirSync(path.join(repo, "src", "a"), { recursive: true });
+      mkdirSync(path.join(repo, "src", "b"), { recursive: true });
+      writeFileSync(path.join(repo, "src", "a", "mod.ts"), "export const a = 1;\n", "utf8");
+      const wip1 = await localCommitOnly({ cwd: repo, message: "chore(spec-harness): wip w1" });
+      assert.equal(wip1.ok, true);
+      assert.equal(wip1.squashed, false);
+
+      writeFileSync(path.join(repo, "src", "b", "mod.ts"), "export const b = 2;\n", "utf8");
+      const wip2 = await localCommitOnly({ cwd: repo, message: "chore(spec-harness): wip w2" });
+      assert.equal(wip2.ok, true);
+
+      writeFileSync(path.join(repo, "app.txt"), "final\n", "utf8");
+      const squashed = await localCommitOnly({
+        cwd: repo,
+        message: "feat(spec-harness): complete change",
+        squashToBaseSha: baseSha,
+      });
+      assert.equal(squashed.ok, true);
+      assert.equal(squashed.squashed, true);
+      const commitsAhead = Number(
+        execFileSync("git", ["rev-list", "--count", `${baseSha}..HEAD`], {
+          cwd: repo,
+          encoding: "utf8",
+        }).trim(),
+      );
+      assert.equal(commitsAhead, 1);
+      assert.equal(readFileSync(path.join(repo, "src", "a", "mod.ts"), "utf8"), "export const a = 1;\n");
+      assert.equal(readFileSync(path.join(repo, "src", "b", "mod.ts"), "utf8"), "export const b = 2;\n");
+
+      // 2. restoreScopedFiles reverts ONLY allowedScope files, preserving sibling edits and pre-existing untracked files
+      writeFileSync(path.join(repo, "src", "a", "mod.ts"), "export const a = 999;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "a", "new-untracked.ts"), "temp\n", "utf8");
+      writeFileSync(path.join(repo, "src", "a", "keep-preexisting.ts"), "user-draft\n", "utf8");
+      writeFileSync(path.join(repo, "src", "b", "mod.ts"), "export const b = 222;\n", "utf8");
+
+      const restored = await restoreScopedFiles({
+        cwd: repo,
+        allowedScope: ["src/a/**"],
+        preserveUntrackedFiles: ["src/a/keep-preexisting.ts"],
+      });
+      assert.equal(restored.ok, true);
+      assert.equal(readFileSync(path.join(repo, "src", "a", "mod.ts"), "utf8"), "export const a = 1;\n");
+      assert.equal(existsSync(path.join(repo, "src", "a", "new-untracked.ts")), false);
+      assert.equal(existsSync(path.join(repo, "src", "a", "keep-preexisting.ts")), true);
+      // Sibling slice edit MUST remain untouched!
+      assert.equal(readFileSync(path.join(repo, "src", "b", "mod.ts"), "utf8"), "export const b = 222;\n");
+
+      // 3. Anti-Goodhart scopeFilter checks ONLY the slice's own files and ignores concurrent sibling dirty edits
+      const fakeDiff = [
+        "diff --git a/src/a/a.test.ts b/src/a/a.test.ts",
+        "--- a/src/a/a.test.ts",
+        "+++ b/src/a/a.test.ts",
+        "@@ -1 +1 @@",
+        "+test.skip('cheating', () => {});",
+        "diff --git a/src/b/other.ts b/src/b/other.ts",
+        "--- a/src/b/other.ts",
+        "+++ b/src/b/other.ts",
+        "@@ -1 +1 @@",
+        "+export const sibling = true;",
+      ].join("\n");
+      const sliceGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: fakeDiff,
+        changedFiles: ["src/a/a.test.ts", "src/b/other.ts"],
+        deletedFiles: [],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+        allowedScope: ["src/a/**"],
+        scopeFilter: ["src/a/**"],
+      });
+      assert.equal(sliceGuard.passed, false);
+      assert.ok(sliceGuard.violations.some((v) => v.ruleId === "test-skip-added"));
+      assert.equal(
+        sliceGuard.violations.some((v) => v.ruleId === "out-of-scope"),
+        false,
+      );
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 });

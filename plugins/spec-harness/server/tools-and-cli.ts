@@ -61,7 +61,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator tool covering all 50 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments, findings, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
+      "Universal Spec Harness operator tool covering all 52 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments with atomic scope expansion, per-run options override, findings, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
     presentation: {
       label: {
         pending: "Running Spec Harness action",
@@ -233,7 +233,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_plan",
     description:
-      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings each run in an isolated Git worktree; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding when `preflight` was merged into single-pass planning (e.g. `standard` track).",
+      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings run concurrently in-place in the shared workspace or in isolated Git worktrees according to parallelIsolation/isolationHint; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding when `preflight` was merged into single-pass planning (e.g. `standard` track).",
     parameters: z.object({
       runId: z
         .string()
@@ -422,7 +422,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_propose_amendment",
     description:
-      "Propose a controlled Spec Amendment when an OpenSpec file contains a stale premise, invalid file:line, or conflicting requirement. Pauses the run until the operator approves or rejects.",
+      "Propose a controlled Spec Amendment when an OpenSpec file contains a stale premise, invalid file:line, conflicting requirement, or missing file in your wave's allowedScope. Pass `scopeAdditions` so operator approval atomically expands your wave's allowedScope. Pauses the run until the operator approves or rejects.",
     parameters: z.object({
       runId: z
         .string()
@@ -435,15 +435,29 @@ export function registerSpecHarnessToolsAndCli(
       reason: z
         .string()
         .min(4)
-        .describe("Concrete factual contradiction observed between OpenSpec and codebase reality."),
+        .describe("Concrete factual contradiction or missing scope dependency observed in codebase reality."),
       proposedChange: z
         .string()
         .min(4)
-        .describe("Exact proposed update to the OpenSpec file."),
+        .describe("Exact proposed update to the OpenSpec file (and wave scope if applicable)."),
       impact: z
         .string()
         .default("")
         .describe("Impact on downstream waves, external contracts, or acceptance criteria."),
+      scopeAdditions: z
+        .array(z.string().min(1))
+        .max(20)
+        .optional()
+        .describe(
+          "Optional repo-relative file paths or globs to atomically add to your wave's allowedScope upon approval (never '..' or protected paths).",
+        ),
+      targetWaveKey: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Optional waveKey (e.g. 'w1') to receive scopeAdditions; defaults automatically to your active wave.",
+        ),
     }),
     async execute(params, ctx) {
       try {
@@ -455,11 +469,21 @@ export function registerSpecHarnessToolsAndCli(
           reason: params.reason,
           proposedChange: params.proposedChange,
           impact: params.impact,
+          ...(params.scopeAdditions && params.scopeAdditions.length > 0
+            ? { scopeAdditions: params.scopeAdditions }
+            : {}),
+          ...(params.targetWaveKey ? { targetWaveKey: params.targetWaveKey } : {}),
         });
         return buildToolResult({
           ok: true,
           amendmentId: created.id,
           status: created.status,
+          ...(created.scopeAdditions && created.scopeAdditions.length > 0
+            ? {
+                scopeAdditions: created.scopeAdditions,
+                targetWaveKey: created.targetWaveKey,
+              }
+            : {}),
           message:
             "Spec amendment recorded and awaiting operator approval. Stop editing until approved.",
         });

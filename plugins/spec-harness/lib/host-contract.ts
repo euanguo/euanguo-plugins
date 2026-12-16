@@ -219,11 +219,27 @@ export const specHarnessHostContract = defineRpcContract({
     input: z.object({
       cwd: z.string().min(1),
       message: z.string().min(1),
+      squashToBaseSha: z.string().nullable().optional(),
     }),
     output: z.object({
       ok: z.boolean(),
       commitSha: z.string().nullable(),
       nothingToCommit: z.boolean().default(false),
+      squashed: z.boolean().default(false),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  restoreScopedFiles: {
+    input: z.object({
+      cwd: z.string().min(1),
+      baseRef: z.string().nullable().optional(),
+      allowedScope: z.array(z.string().min(1)).min(1),
+      preserveUntrackedFiles: z.array(z.string()).default([]),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      restoredFiles: z.array(z.string()),
+      removedUntrackedFiles: z.array(z.string()),
       error: z.string().nullable().default(null),
     }),
   },
@@ -242,6 +258,7 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       baseSha: z.string().nullable().optional(),
       allowedScope: z.array(z.string()).default([]),
+      scopeFilter: z.array(z.string()).optional(),
       config: antiGoodhartConfigSchema,
     }),
     output: antiGoodhartReportSchema,

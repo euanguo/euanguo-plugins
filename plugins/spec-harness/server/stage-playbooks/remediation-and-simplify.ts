@@ -45,7 +45,7 @@ A Host gate, Anti-Goodhart Diff Guard, or independent blind review flagged one o
    - Place the regression test at the **correct real seam** (the real caller chain where the bug occurs — never a shallow mock that skips the failing interaction).
    - Watch the new regression test fail for the exact bug reason.
    - Apply the minimal **structural** fix (climb the prevention ladder: make the invalid state unrepresentable via schema/type/invariant where possible, not a brittle special-case patch) strictly within allowed scope.
-   - If the root cause is an actual contradiction inside OpenSpec itself, call \`spec_harness_propose_amendment\` instead of hacking around it.
+   - If the root cause is an actual contradiction inside OpenSpec itself or genuinely requires editing a file outside your wave's \`allowedScope\`, call \`spec_harness_propose_amendment\` (including \`scopeAdditions: ["path/to/file.ts"]\` when scope expansion is needed) instead of hacking around it.
    - Watch the regression test turn green.
 5. **Verify Original Repro, Full Blast Radius & Clean Up**:
    - Re-run the original un-minimised repro + every previously failed Host gate command + project typecheck/lint/test suite fresh.

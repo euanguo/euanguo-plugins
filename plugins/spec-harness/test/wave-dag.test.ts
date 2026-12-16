@@ -149,52 +149,52 @@ describe("wave-dag", () => {
     assert.equal(ambiguous, null);
   });
 
+  const makeWaveRecord = (
+    seq: number,
+    waveKey: string,
+    overrides: Partial<WaveRecord> = {},
+  ): WaveRecord => ({
+    id: `wave_${waveKey}`,
+    runId: "run_dag_1",
+    seq,
+    waveKey,
+    title: `Wave ${waveKey}`,
+    dependsOn: [],
+    executionMode: "serial",
+    maxConcurrency: 1,
+    taskItems: [],
+    allowedScope: [],
+    exemplars: [],
+    negativeCases: [],
+    verifyCommands: [],
+    status: "pending",
+    threadId: null,
+    checkpointId: null,
+    worktreePath: null,
+    branchName: null,
+    baseSha: null,
+    mergedSha: null,
+    mergeStatus: "none",
+    activeCandidateId: null,
+    activeProviderId: null,
+    activeModel: null,
+    attemptedCandidateIds: [],
+    lastActivityAt: null,
+    lastSideEffectHash: null,
+    stalledAt: null,
+    fastGate: null,
+    diffGuard: null,
+    summary: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  });
+
   it("computes Dynamic Frontier DAG batches, respects scope/serial exclusivity, and steps down concurrency on 429", () => {
     assert.equal(stepDownConcurrencyOn429(4), 2);
     assert.equal(stepDownConcurrencyOn429(3), 2);
     assert.equal(stepDownConcurrencyOn429(2), 1);
     assert.equal(stepDownConcurrencyOn429(1), 1);
-
-    const makeWaveRecord = (
-      seq: number,
-      waveKey: string,
-      overrides: Partial<WaveRecord> = {},
-    ): WaveRecord => ({
-      id: `wave_${waveKey}`,
-      runId: "run_dag_1",
-      seq,
-      waveKey,
-      title: `Wave ${waveKey}`,
-      dependsOn: [],
-      executionMode: "serial",
-      maxConcurrency: 1,
-      taskItems: [],
-      allowedScope: [],
-      exemplars: [],
-      negativeCases: [],
-      verifyCommands: [],
-      status: "pending",
-      threadId: null,
-      checkpointId: null,
-      worktreePath: null,
-      branchName: null,
-      baseSha: null,
-      mergedSha: null,
-      mergeStatus: "none",
-      activeCandidateId: null,
-      activeProviderId: null,
-      activeModel: null,
-      attemptedCandidateIds: [],
-      lastActivityAt: null,
-      lastSideEffectHash: null,
-      stalledAt: null,
-      fastGate: null,
-      diffGuard: null,
-      summary: null,
-      createdAt: 1,
-      updatedAt: 1,
-      ...overrides,
-    });
 
     const w1 = makeWaveRecord(1, "w1", { status: "passed", allowedScope: ["src/core/**"] });
     const w2 = makeWaveRecord(2, "w2", {
@@ -260,5 +260,88 @@ describe("wave-dag", () => {
       fRetry.readyToDispatch.map((w) => w.waveKey),
       ["w2"],
     );
+  });
+
+  it("supports parallelIsolation auto/in_place/worktree modes, per-wave isolationHint, and Frontier Barrier for in_place slices", () => {
+    const w1Clean = makeWaveRecord(1, "w1", {
+      executionMode: "serial",
+      status: "passed",
+      allowedScope: ["src/shared/**"],
+    });
+    const w2 = makeWaveRecord(2, "w2", {
+      dependsOn: ["w1"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/api/**"],
+    });
+    const w3 = makeWaveRecord(3, "w3", {
+      dependsOn: ["w1"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/ui/**"],
+    });
+    const w4 = makeWaveRecord(4, "w4", {
+      dependsOn: ["w2"],
+      executionMode: "parallel_slices",
+      maxConcurrency: 3,
+      allowedScope: ["src/docs/**"],
+    });
+
+    // 1. auto after passed serial foundation -> chooses in_place parallel (zero worktree overhead)
+    const fAutoAfterSerial = computeReadyWaveFrontier({
+      waves: [w1Clean, w2, w3, w4],
+      effectiveConcurrency: 4,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+    });
+    assert.equal(fAutoAfterSerial.useInPlaceParallel, true);
+    assert.equal(fAutoAfterSerial.useWorktree, false);
+    assert.deepEqual(
+      fAutoAfterSerial.readyToDispatch.map((w) => w.waveKey),
+      ["w2", "w3"],
+    );
+
+    // 2. Frontier Barrier: while w3 is still running in_place, w4 waits (no partial-frontier mixing)
+    const fBarrier = computeReadyWaveFrontier({
+      waves: [
+        w1Clean,
+        { ...w2, status: "passed", isolationMode: "in_place" },
+        { ...w3, status: "running", isolationMode: "in_place" },
+        w4,
+      ],
+      effectiveConcurrency: 4,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+    });
+    assert.equal(fBarrier.useInPlaceParallel, true);
+    assert.deepEqual(fBarrier.readyToDispatch, []);
+
+    // 3. Explicit in_place works even when enableParallelWorktrees=false
+    const fExplicitInPlace = computeReadyWaveFrontier({
+      waves: [
+        makeWaveRecord(1, "w1a", { executionMode: "parallel_slices", allowedScope: ["src/a/**"] }),
+        makeWaveRecord(2, "w1b", { executionMode: "parallel_slices", allowedScope: ["src/b/**"] }),
+      ],
+      effectiveConcurrency: 2,
+      enableParallelWorktrees: false,
+      parallelIsolation: "in_place",
+    });
+    assert.equal(fExplicitInPlace.useInPlaceParallel, true);
+    assert.equal(fExplicitInPlace.useWorktree, false);
+    assert.equal(fExplicitInPlace.readyToDispatch.length, 2);
+
+    // 4. Per-wave isolationHint="worktree" overrides auto heuristic
+    const fHintWorktree = computeReadyWaveFrontier({
+      waves: [
+        w1Clean,
+        { ...w2, isolationHint: "worktree" },
+        w3,
+      ],
+      effectiveConcurrency: 2,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+    });
+    assert.equal(fHintWorktree.useWorktree, true);
+    assert.equal(fHintWorktree.useInPlaceParallel, false);
   });
 });

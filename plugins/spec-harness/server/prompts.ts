@@ -1,7 +1,9 @@
 import type {
   AntiGoodhartReport,
   FindingRecord,
+  GateCommand,
   GateRunSummary,
+  ParallelIsolationMode,
   ReviewLens,
   RunRecord,
   SettledDecisionRecord,
@@ -191,6 +193,8 @@ export function buildPlanPrompt(params: {
   readonly operatorFeedback?: string | null;
   readonly mountedSkills?: readonly MountedSkillDirective[];
   readonly builtInPlaybookEnabled?: boolean;
+  readonly fastGates?: readonly GateCommand[];
+  readonly parallelIsolation?: ParallelIsolationMode;
 }): string {
   const {
     run,
@@ -199,16 +203,30 @@ export function buildPlanPrompt(params: {
     operatorFeedback,
     mountedSkills = [],
     builtInPlaybookEnabled = true,
+    fastGates = [],
+    parallelIsolation = "auto",
   } = params;
 
+  const enabledFastGates = fastGates.filter((g) => g.enabled);
   const lines: string[] = [
     `[Spec Harness — Stage: Wave DAG Planning (Read-Only)]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Max Parallel Slices: ${run.maxWaveConcurrency}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Max Parallel Slices: ${run.maxWaveConcurrency} | Parallel Isolation Policy: ${parallelIsolation}`,
     ``,
     `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
     ...buildSpecLocationBlock(run),
   ];
+
+  if (enabledFastGates.length > 0) {
+    lines.push(
+      "",
+      "### Host Fast Gates (Automatically Executed After Each Wave / Frontier)",
+      "Host automatically runs the following checks after every serial wave or parallel frontier barrier — keep EVERY wave compatible with these repo-wide checks (e.g., if `typecheck` or dead-export checks like `knip` are listed, include affected compile-time callers or dead-export cleanup inside the SAME wave's `allowedScope`), and do NOT tell intermediate workers to duplicate heavy full-repo commands in `verifyCommands`:",
+      ...enabledFastGates.map(
+        (g) => `- ${sanitizePromptInline(g.name)}: \`${sanitizePromptInline(g.command)}\`${g.required ? " [required]" : " [optional]"}`,
+      ),
+    );
+  }
 
   if (operatorFeedback) {
     lines.push(
@@ -266,14 +284,14 @@ export function buildPlanPrompt(params: {
     "",
     ...(builtInPlaybookEnabled
       ? [
-          "Follow the Wave DAG Planning Playbook in your system instructions (1 wave object = 1 fresh worker thread; emit separate sibling `parallel_slices` waves with disjoint non-empty `allowedScope` to run concurrently in isolated worktrees while `serial` / `exclusive_singleton` waves run sequentially on the integration checkout; cap <=4 concurrent slices; inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
+          "Follow the Wave DAG Planning Playbook in your system instructions (target 3–6 cohesive waves, coalesce consecutive serial edits to the same hotspot files, choose `isolationHint: 'in_place'` vs `'worktree'` intentionally for `parallel_slices`, verify real enum/symbol literals in source code, keep intermediate waves compatible with repo-wide Fast Gates, and inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
         ]
       : [
           "### Wave DAG Design Rules",
-          "1. **1 Wave Object = 1 Fresh Worker Thread**: Emit separate sibling `parallel_slices` waves with identical `dependsOn` and strictly disjoint, non-empty `allowedScope` (including BOTH source and test files) to execute concurrently in isolated Git worktrees (cap <=4 concurrent slices). Do NOT place multiple independent modules into a single wave expecting `maxConcurrency` to split it.",
-          "2. **Shared Foundations & Convergence (`serial`)**: Quarantine shared schemas/types, barrel files (`index.ts`), route/registry files, and cross-slice integration wiring in `serial` waves running on the integration checkout.",
-          "3. **Exclusive Singleton (`exclusive_singleton`)**: Use `exclusive_singleton` for DB schema migrations, lockfile updates, fixed-port dev servers, or browser/E2E suites.",
-          "4. **Acyclic & Verifiable**: Keep `dependsOn` strictly acyclic, map 100% of OpenSpec tasks to waves, and provide fast worktree-safe `verifyCommands`, `exemplars`, and `negativeCases` per wave.",
+          "1. **1 Wave Object = 1 Fresh Worker Thread (Target 3–6 Cohesive Waves)**: Emit separate sibling `parallel_slices` waves with identical `dependsOn` and strictly disjoint, non-empty `allowedScope` (including BOTH source and test files; cap <=4 concurrent slices). Coalesce consecutive serial edits to the same hotspot files into 1–2 waves instead of paying N× cold-start/gate overhead.",
+          "2. **Parallel Isolation Choice (`isolationHint`)**: Parallel slices do NOT require Git worktrees — set `isolationHint: 'in_place'` when slices edit disjoint files and verify via fast slice-scoped tests (zero worktree overhead, 1× Host Fast Gate at barrier; ideal for monorepos/heavy deps/post-serial layers); set `isolationHint: 'worktree'` only when slices need independent repo-wide builds or strong filesystem isolation.",
+          "3. **Shared Foundations & Exclusive Singletons**: Quarantine shared schemas/types, barrels, and convergence wiring in `serial` waves; use `exclusive_singleton` for DB migrations, lockfile updates, shared build artifacts, or browser/E2E suites.",
+          "4. **Symbol Grounding & Gate Compatibility**: Verify every existing prop/enum literal/testID in real source files; include compile-time callers or dead-export cleanups in the same wave whenever Host Fast Gates enforce repo-wide `typecheck` or zero dead exports.",
           "5. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
         ]),
     "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves, preflight? }`.",
@@ -287,12 +305,24 @@ export function buildWaveWorkerPrompt(params: {
   readonly wave: WaveRecord;
   readonly settledDecisions?: readonly SettledDecisionRecord[];
   readonly mountedSkills?: readonly MountedSkillDirective[];
+  readonly fastGates?: readonly GateCommand[];
+  readonly inPlaceParallel?: boolean;
+  readonly siblingWaveKeys?: readonly string[];
 }): string {
-  const { run, wave, settledDecisions = [], mountedSkills = [] } = params;
+  const {
+    run,
+    wave,
+    settledDecisions = [],
+    mountedSkills = [],
+    fastGates = [],
+    inPlaceParallel = wave.isolationMode === "in_place",
+    siblingWaveKeys = [],
+  } = params;
+  const enabledFastGates = fastGates.filter((g) => g.enabled);
   const sections: string[] = [
     `[Spec Harness — Stage: Wave #${wave.seq} (${wave.waveKey || `w${wave.seq}`}) Implementation]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
-    `Wave Title: ${wave.title} | Mode: ${wave.executionMode}`,
+    `Wave Title: ${wave.title} | Mode: ${wave.executionMode}${wave.isolationMode ? ` (${wave.isolationMode})` : ""}`,
   ];
 
   if (wave.dependsOn.length > 0) {
@@ -308,6 +338,16 @@ export function buildWaveWorkerPrompt(params: {
       "- Edit ONLY files inside this isolated worktree within your declared Allowed File Scope.",
       "- Do NOT touch the main integration checkout and NEVER run `git push`.",
       "- When you call `spec_harness_submit_wave`, Host will commit your slice, reverse-merge the latest integration tip, merge into integration, and run Fast Gate + Anti-Goodhart Diff Guard sequentially. If a merge conflict occurs, Host will return the conflict file list to this thread so you can resolve it inside your worktree.",
+    );
+  } else if (inPlaceParallel) {
+    sections.push(
+      "",
+      "### Shared-Directory Parallel Slice (In-Place — Zero Worktree)",
+      `- Active Concurrent Siblings: ${siblingWaveKeys.length > 0 ? siblingWaveKeys.join(", ") : "other disjoint parallel_slices waves"}`,
+      "- Multiple workers are editing strictly disjoint files inside this SAME repository checkout right now.",
+      "- **STRICT FILE BOUNDARY**: Edit ONLY files inside your declared Allowed File Scope below. Never touch sibling files or shared build artifacts.",
+      "- **NEVER RUN GIT WRITE COMMANDS**: Never run `git add`, `git commit`, `git checkout`, `git reset`, `git clean`, or `git stash` (Host owns Git and will run surgical per-slice recovery if needed).",
+      "- **SCOPED TESTS ONLY**: Run ONLY your slice's targeted unit/behavior tests (`verifyCommands` / files in your scope). Do NOT run repo-wide `typecheck`, full-repo uncached `lint`, or shared build outputs mid-slice (siblings may have mid-edit files); Host will automatically run the repo-wide Fast Gate + full Diff Guard ONCE when all concurrent slices reach the Frontier Barrier.",
     );
   }
 
@@ -326,6 +366,16 @@ export function buildWaveWorkerPrompt(params: {
       "",
       "### Targeted Verification Commands",
       ...wave.verifyCommands.map((c) => `- \`${c}\``),
+    );
+  }
+  if (enabledFastGates.length > 0) {
+    sections.push(
+      "",
+      "### Host-Managed Fast Gates (Do NOT Duplicate Manually)",
+      `Host will automatically run these checks ${inPlaceParallel ? "once at the Frontier Barrier after all parallel slices finish" : "immediately after you call `spec_harness_submit_wave`"} — focus your local verification on your slice's targeted unit/behavior tests and avoid redundantly running heavy full-repo uncached lint/test suites inside intermediate waves:`,
+      ...enabledFastGates.map(
+        (g) => `- ${sanitizePromptInline(g.name)}: \`${sanitizePromptInline(g.command)}\``,
+      ),
     );
   }
   const exemplars =
@@ -348,7 +398,7 @@ export function buildWaveWorkerPrompt(params: {
     "",
     "### Non-Negotiable Harness Invariants",
     "1. Never add `.skip` / `.only` / `xit`, never delete existing tests, never weaken coverage/lint/type thresholds (Anti-Goodhart Diff Guard runs on Host).",
-    "2. Never run `git push` or silently bypass OpenSpec requirements. Do NOT introduce unrequested behavior rules outside the spec; if the spec conflicts with reality, call `spec_harness_propose_amendment` and wait for approval.",
+    "2. Never run `git push` or silently bypass OpenSpec requirements. Do NOT introduce unrequested behavior rules outside the spec; if the spec conflicts with reality or a legitimate file outside `allowedScope` must be edited, call `spec_harness_propose_amendment` WITH structured `scopeAdditions: [\"path/to/file\"]` and `targetWaveKey` so Host atomically expands your wave scope upon approval.",
     "3. Prefer real-seam tests over mock-only tests when verifying cross-module behavior.",
     "4. When your wave edits and local checks are complete, call `spec_harness_submit_wave` with a factual summary of changed files and tests written. Host will independently run Fast Gates and Diff Guard.",
   );

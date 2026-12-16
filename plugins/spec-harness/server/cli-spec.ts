@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import {
   MODEL_STAGES,
+  PARALLEL_ISOLATION_MODES,
   PARENT_NOTIFICATION_MODES,
   PERMISSION_MODES,
   SPEC_STORAGE_MODES,
@@ -125,7 +126,7 @@ export function registerSpecHarnessCli(
         call: cliCommand({
           summary: "Invoke any Spec Harness operator action (or `help` / `schema`) with JSON params",
           description:
-            "Universal single-source dispatcher covering all 50 backend capabilities. Run `bb spec-harness call help` to discover actions, or `bb spec-harness call schema --params '{\"action\":\"spec.create\"}'` for exact parameters and examples.",
+            "Universal single-source dispatcher covering all 52 backend capabilities. Run `bb spec-harness call help` to discover actions, or `bb spec-harness call schema --params '{\"action\":\"spec.create\"}'` for exact parameters and examples.",
           positionals: [
             {
               name: "action",
@@ -594,6 +595,16 @@ export function registerSpecHarnessCli(
               stdin: true,
               description: "Optional JSON preflight grounding object { summary?, exemplars?, callers?, risks?, negativeCases? } (supports --preflight-stdin)",
             },
+            "parallel-isolation": {
+              type: "enum",
+              values: PARALLEL_ISOLATION_MODES,
+              description: "Per-run parallel wave isolation override: auto | in_place | worktree",
+            },
+            options: {
+              type: "string",
+              stdin: true,
+              description: "Optional JSON runOptionsOverride object (maxDurationMin, parallelReviewers, parallelIsolation, maxWaveConcurrency, etc.)",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -626,6 +637,19 @@ export function registerSpecHarnessCli(
               input.options.preflight !== undefined
                 ? parseJsonObjectOption(input.options.preflight, "preflight")
                 : undefined;
+            const parsedOptions =
+              input.options.options !== undefined
+                ? parseJsonObjectOption(input.options.options, "options")
+                : undefined;
+            const mergedOptionsOverride =
+              parsedOptions || input.options["parallel-isolation"]
+                ? {
+                    ...(parsedOptions ?? {}),
+                    ...(input.options["parallel-isolation"]
+                      ? { parallelIsolation: input.options["parallel-isolation"] }
+                      : {}),
+                  }
+                : undefined;
             return runCliAction({
               action: "run.start",
               params: {
@@ -645,6 +669,7 @@ export function registerSpecHarnessCli(
                 ...(input.options["no-bind-parent"] ? { bindParentThread: false } : {}),
                 ...(parsedWaves !== undefined ? { waves: parsedWaves } : {}),
                 ...(parsedPreflight !== undefined ? { preflight: parsedPreflight } : {}),
+                ...(mergedOptionsOverride ? { optionsOverride: mergedOptionsOverride } : {}),
               },
               ctx,
               asJson: input.options.json,
@@ -800,12 +825,19 @@ export function registerSpecHarnessCli(
         }),
 
         "amendment approve": cliCommand({
-          summary: "Approve a pending spec amendment",
+          summary: "Approve a pending spec amendment (optionally expanding wave allowedScope atomically)",
           positionals: [{ name: "runId", description: "Run ID", required: false }],
           options: {
             run: { type: "string", description: "Explicit run ID" },
             id: { type: "string", description: "Amendment ID (auto-selected when single pending)" },
             note: { type: "string", description: "Optional approval note" },
+            "add-scope": {
+              type: "string",
+              repeatable: true,
+              split: ",",
+              description: "Optional repo-relative paths/globs to add to wave allowedScope",
+            },
+            wave: { type: "string", description: "Optional target waveKey when expanding scope" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -817,6 +849,10 @@ export function registerSpecHarnessCli(
                   : {}),
                 ...(input.options.id ? { amendmentId: input.options.id } : {}),
                 ...(input.options.note ? { note: input.options.note } : {}),
+                ...(input.options["add-scope"].length > 0
+                  ? { applyScopeAdditions: input.options["add-scope"] }
+                  : {}),
+                ...(input.options.wave ? { targetWaveKey: input.options.wave } : {}),
               },
               ctx,
               asJson: input.options.json,
@@ -954,6 +990,118 @@ export function registerSpecHarnessCli(
                   ? `Cleaned worktree for wave ${r.waveId}.`
                   : `Retained worktree for wave ${r.waveId}: ${r.retainedReason ?? "unknown"}`;
               },
+            });
+          },
+        }),
+
+        "wave expand-scope": cliCommand({
+          summary: "Atomically append repo-relative paths/globs to a wave's allowedScope",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            wave: { type: "string", description: "Target waveKey (e.g. w1) or waveId; omit for active wave" },
+            paths: {
+              type: "string",
+              required: true,
+              repeatable: true,
+              split: ",",
+              description: "Repo-relative file paths/globs (comma-separated or repeated)",
+            },
+            reason: { type: "string", description: "Audit rationale for expanding scope" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const waveTarget = input.options.wave?.trim();
+            const isWaveId = Boolean(waveTarget?.startsWith("wave_"));
+            return runCliAction({
+              action: "wave.expand_scope",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(waveTarget
+                  ? isWaveId
+                    ? { waveId: waveTarget }
+                    : { waveKey: waveTarget }
+                  : {}),
+                paths: input.options.paths,
+                ...(input.options.reason ? { reason: input.options.reason } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Expanded wave scope on"),
+            });
+          },
+        }),
+
+        "run options": cliCommand({
+          summary: "Update per-run budget, review panel size, or parallel isolation overrides without mutating global settings",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            "max-duration-min": { type: "integer", min: 5, max: 1440, description: "Per-run active execution duration limit (minutes)" },
+            "max-tokens": { type: "integer", min: 10000, max: 100000000, description: "Per-run token budget override" },
+            "max-review-rounds": { type: "integer", min: 1, max: 20, description: "Per-run max review rounds" },
+            "max-premise-strikes": { type: "integer", min: 1, max: 10, description: "Per-run 2-Strike circuit breaker threshold" },
+            "parallel-reviewers": { type: "integer", min: 1, max: 3, description: "Per-run blind review panel size (1-3)" },
+            "parallel-isolation": {
+              type: "enum",
+              values: PARALLEL_ISOLATION_MODES,
+              description: "Per-run parallel isolation mode: auto | in_place | worktree",
+            },
+            "max-wave-concurrency": { type: "integer", min: 1, max: 4, description: "Per-run max concurrent parallel slices (1-4)" },
+            "enable-parallel-worktrees": {
+              type: "enum",
+              values: ["true", "false"],
+              description: "Enable or disable parallel worktrees for this run",
+            },
+            params: { type: "string", stdin: true, description: "Additional runOptionsOverride JSON object" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const extra = parseJsonObjectOption(input.options.params, "params");
+            const options: Record<string, unknown> = {
+              ...extra,
+              ...(input.options["max-duration-min"] !== undefined
+                ? { maxDurationMin: input.options["max-duration-min"] }
+                : {}),
+              ...(input.options["max-tokens"] !== undefined
+                ? { maxTokens: input.options["max-tokens"] }
+                : {}),
+              ...(input.options["max-review-rounds"] !== undefined
+                ? { maxReviewRounds: input.options["max-review-rounds"] }
+                : {}),
+              ...(input.options["max-premise-strikes"] !== undefined
+                ? { maxPremiseStrikes: input.options["max-premise-strikes"] }
+                : {}),
+              ...(input.options["parallel-reviewers"] !== undefined
+                ? { parallelReviewers: input.options["parallel-reviewers"] }
+                : {}),
+              ...(input.options["parallel-isolation"]
+                ? { parallelIsolation: input.options["parallel-isolation"] }
+                : {}),
+              ...(input.options["max-wave-concurrency"] !== undefined
+                ? { maxWaveConcurrency: input.options["max-wave-concurrency"] }
+                : {}),
+              ...(input.options["enable-parallel-worktrees"] !== undefined
+                ? {
+                    enableParallelWorktrees: parseBoolEnum(
+                      input.options["enable-parallel-worktrees"],
+                    ),
+                  }
+                : {}),
+            };
+            return runCliAction({
+              action: "run.update_options",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                options,
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Updated run options on"),
             });
           },
         }),
@@ -1466,10 +1614,26 @@ export function registerSpecHarnessCli(
               values: PARENT_NOTIFICATION_MODES,
               description: "Parent thread notification mode: milestones (default curated) | off | raw_auto",
             },
+            "progress-heartbeat-min": {
+              type: "integer",
+              min: 0,
+              max: 240,
+              description: "1-line parent progress heartbeat interval in minutes (0 disables, default 30)",
+            },
             "auto-dispatch": { type: "enum", values: ["true", "false"], description: "Auto-dispatch next stage" },
             "auto-commit": { type: "enum", values: ["true", "false"], description: "Auto local commit on archive" },
             "parallel-reviewers": { type: "integer", min: 1, max: 3, description: "Parallel blind reviewers (1-3)" },
-            "max-wave-concurrency": { type: "integer", min: 1, max: 4, description: "Max parallel worktrees (1-4)" },
+            "parallel-isolation": {
+              type: "enum",
+              values: PARALLEL_ISOLATION_MODES,
+              description: "Parallel slice isolation mode: auto (default) | in_place | worktree",
+            },
+            "enable-parallel-worktrees": {
+              type: "enum",
+              values: ["true", "false"],
+              description: "Allow isolated Git worktree execution for parallel slices",
+            },
+            "max-wave-concurrency": { type: "integer", min: 1, max: 4, description: "Max parallel slices (1-4)" },
             params: { type: "string", stdin: true, description: "Additional settings patch JSON object" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
@@ -1483,6 +1647,16 @@ export function registerSpecHarnessCli(
               ...extraFailover,
               ...(input.options["parallel-reviewers"] !== undefined
                 ? { parallelReviewers: input.options["parallel-reviewers"] }
+                : {}),
+              ...(input.options["parallel-isolation"]
+                ? { parallelIsolation: input.options["parallel-isolation"] }
+                : {}),
+              ...(input.options["enable-parallel-worktrees"] !== undefined
+                ? {
+                    enableParallelWorktrees: parseBoolEnum(
+                      input.options["enable-parallel-worktrees"],
+                    ),
+                  }
                 : {}),
               ...(input.options["max-wave-concurrency"] !== undefined
                 ? { maxWaveConcurrency: input.options["max-wave-concurrency"] }
@@ -1513,6 +1687,9 @@ export function registerSpecHarnessCli(
                 : {}),
               ...(input.options["parent-notifications"]
                 ? { parentMilestoneNotifications: input.options["parent-notifications"] }
+                : {}),
+              ...(input.options["progress-heartbeat-min"] !== undefined
+                ? { parentProgressHeartbeatMin: input.options["progress-heartbeat-min"] }
                 : {}),
               ...(input.options["auto-dispatch"] !== undefined
                 ? { autoDispatch: parseBoolEnum(input.options["auto-dispatch"]) }
@@ -1562,6 +1739,11 @@ export function registerSpecHarnessCli(
               type: "string",
               description: "External path, 'external', 'repo', or '' to reset to auto",
             },
+            "parallel-isolation": {
+              type: "enum",
+              values: [...PARALLEL_ISOLATION_MODES, "inherit"],
+              description: "Project parallel isolation override: auto | in_place | worktree | inherit",
+            },
             params: { type: "string", stdin: true, description: "Additional project.update JSON fields (e.g. fastGates, milestoneGates)" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
@@ -1581,6 +1763,14 @@ export function registerSpecHarnessCli(
                 : {}),
               ...(input.options["openspec-root"] !== undefined
                 ? { openspecRoot: input.options["openspec-root"].trim() || null }
+                : {}),
+              ...(input.options["parallel-isolation"]
+                ? {
+                    parallelIsolationOverride:
+                      input.options["parallel-isolation"] === "inherit"
+                        ? null
+                        : input.options["parallel-isolation"],
+                  }
                 : {}),
             };
             return runCliAction({

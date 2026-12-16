@@ -1,8 +1,10 @@
 import { z } from "zod";
 import {
+  type ParallelIsolationMode,
   type PlanPreflightInput,
   type WaveExecutionMode,
   type WaveRecord,
+  parallelIsolationModeSchema,
   planPreflightInputSchema,
   waveExecutionModeSchema,
 } from "../lib/schemas.ts";
@@ -36,7 +38,12 @@ export const plannedWaveInputSchema = z.object({
   executionMode: waveExecutionModeSchema
     .default("serial")
     .describe(
-      "'serial' (default, runs on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves in isolated Git worktrees — emit separate sibling waves with disjoint non-empty allowedScope), or 'exclusive_singleton' (exclusive lock for DB migrations, E2E browsers, or fixed-port harnesses).",
+      "'serial' (default, runs sequentially on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves — either in-place in the shared workspace with disjoint allowedScope or in isolated Git worktrees depending on isolationHint/project policy), or 'exclusive_singleton' (exclusive lock for DB migrations, E2E browsers, or fixed-port harnesses).",
+    ),
+  isolationHint: parallelIsolationModeSchema
+    .optional()
+    .describe(
+      "Optional parallel isolation preference for parallel_slices waves: 'in_place' (zero-worktree concurrent edits in shared directory, scoped unit tests only, 1x Host Fast Gate at frontier barrier — preferred for monorepos/heavy deps/post-serial layers), 'worktree' (isolated Git worktree per slice for independent repo-wide builds), or 'auto' (default).",
     ),
   maxConcurrency: z
     .number()
@@ -389,6 +396,7 @@ export interface WaveFrontierResult {
   readonly runningWaves: WaveRecord[];
   readonly readyToDispatch: WaveRecord[];
   readonly useWorktree: boolean;
+  readonly useInPlaceParallel: boolean;
   readonly allPassed: boolean;
   readonly hasFailedWaves: boolean;
 }
@@ -418,8 +426,14 @@ export function computeReadyWaveFrontier(params: {
   readonly waves: readonly WaveRecord[];
   readonly effectiveConcurrency: number;
   readonly enableParallelWorktrees: boolean;
+  readonly parallelIsolation?: ParallelIsolationMode;
 }): WaveFrontierResult {
-  const { waves, effectiveConcurrency, enableParallelWorktrees } = params;
+  const {
+    waves,
+    effectiveConcurrency,
+    enableParallelWorktrees,
+    parallelIsolation = "worktree",
+  } = params;
   const runningWaves = waves.filter((w) => w.status === "running");
   const passedKeys = new Set(
     waves
@@ -434,6 +448,7 @@ export function computeReadyWaveFrontier(params: {
       runningWaves,
       readyToDispatch: [],
       useWorktree: false,
+      useInPlaceParallel: false,
       allPassed: true,
       hasFailedWaves,
     };
@@ -441,7 +456,21 @@ export function computeReadyWaveFrontier(params: {
 
   const maxConc = Math.max(1, Math.min(MAX_WAVE_CONCURRENCY, Math.floor(effectiveConcurrency)));
 
-  // Any running serial/singleton wave or non-worktree wave holds exclusive integration checkout access.
+  // Active in-place parallel frontier waits for all running siblings to finish at the Frontier Barrier
+  // before running 1x integration Fast Gate + Diff Guard and unlocking downstream waves.
+  const runningInPlaceParallel = runningWaves.some((w) => w.isolationMode === "in_place");
+  if (runningInPlaceParallel) {
+    return {
+      runningWaves,
+      readyToDispatch: [],
+      useWorktree: false,
+      useInPlaceParallel: true,
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  // Any running serial/singleton wave or non-worktree exclusive wave holds exclusive integration checkout access.
   const exclusiveRunning = runningWaves.some(
     (w) =>
       w.executionMode !== "parallel_slices" ||
@@ -453,6 +482,7 @@ export function computeReadyWaveFrontier(params: {
       runningWaves,
       readyToDispatch: [],
       useWorktree: false,
+      useInPlaceParallel: false,
       allPassed: false,
       hasFailedWaves,
     };
@@ -468,6 +498,7 @@ export function computeReadyWaveFrontier(params: {
       runningWaves,
       readyToDispatch: [],
       useWorktree: runningWaves.length > 0,
+      useInPlaceParallel: false,
       allPassed: false,
       hasFailedWaves,
     };
@@ -481,6 +512,7 @@ export function computeReadyWaveFrontier(params: {
         runningWaves,
         readyToDispatch: [],
         useWorktree: true,
+        useInPlaceParallel: false,
         allPassed: false,
         hasFailedWaves,
       };
@@ -500,18 +532,35 @@ export function computeReadyWaveFrontier(params: {
       runningWaves,
       readyToDispatch: picked,
       useWorktree: true,
+      useInPlaceParallel: false,
       allPassed: false,
       hasFailedWaves,
     };
   }
 
   // Zero waves currently running:
-  if (!enableParallelWorktrees || maxConc <= 1) {
+  if (maxConc <= 1) {
     const first = pendingReady[0];
     return {
       runningWaves,
       readyToDispatch: first ? [first] : [],
       useWorktree: Boolean(first?.worktreePath),
+      useInPlaceParallel: false,
+      allPassed: false,
+      hasFailedWaves,
+    };
+  }
+
+  const canRunInPlace = parallelIsolation === "in_place";
+  const canRunWorktree = enableParallelWorktrees && parallelIsolation !== "in_place";
+
+  if (!canRunInPlace && !canRunWorktree) {
+    const first = pendingReady[0];
+    return {
+      runningWaves,
+      readyToDispatch: first ? [first] : [],
+      useWorktree: Boolean(first?.worktreePath),
+      useInPlaceParallel: false,
       allPassed: false,
       hasFailedWaves,
     };
@@ -530,13 +579,34 @@ export function computeReadyWaveFrontier(params: {
       picked.push(candidate);
     }
     if (picked.length >= 2) {
-      return {
-        runningWaves,
-        readyToDispatch: picked,
-        useWorktree: true,
-        allPassed: false,
-        hasFailedWaves,
-      };
+      const anyHintsWorktree = picked.some((w) => w.isolationHint === "worktree");
+      const anyHintsInPlace = picked.some((w) => w.isolationHint === "in_place");
+      const hasPriorPassedWaves = passedKeys.size > 0;
+      const chooseInPlace =
+        parallelIsolation === "in_place" ||
+        (parallelIsolation === "auto" &&
+          !anyHintsWorktree &&
+          (anyHintsInPlace || hasPriorPassedWaves || !enableParallelWorktrees));
+      if (chooseInPlace) {
+        return {
+          runningWaves,
+          readyToDispatch: picked,
+          useWorktree: false,
+          useInPlaceParallel: true,
+          allPassed: false,
+          hasFailedWaves,
+        };
+      }
+      if (enableParallelWorktrees) {
+        return {
+          runningWaves,
+          readyToDispatch: picked,
+          useWorktree: true,
+          useInPlaceParallel: false,
+          allPassed: false,
+          hasFailedWaves,
+        };
+      }
     }
   }
 
@@ -547,6 +617,7 @@ export function computeReadyWaveFrontier(params: {
     runningWaves,
     readyToDispatch: first ? [first] : [],
     useWorktree: Boolean(first?.worktreePath),
+    useInPlaceParallel: false,
     allPassed: false,
     hasFailedWaves,
   };

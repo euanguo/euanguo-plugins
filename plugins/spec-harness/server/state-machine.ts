@@ -77,8 +77,23 @@ export interface BudgetCheckResult {
   readonly reason: string | null;
 }
 
+export function computeActiveDurationMs(
+  run: Pick<RunRecord, "startedAt"> &
+    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince">>,
+  now: number,
+): number {
+  const base = Math.max(0, run.activeDurationMs ?? 0);
+  const status = run.status;
+  const isActive =
+    status === undefined || status === "running" || status === "waiting_agent";
+  if (!isActive) return base;
+  const since = run.activeSince ?? run.startedAt;
+  return base + Math.max(0, now - since);
+}
+
 export function evaluateBudget(
-  run: Pick<RunRecord, "tokensUsed" | "startedAt" | "reviewRound" | "premiseStrikes">,
+  run: Pick<RunRecord, "tokensUsed" | "startedAt" | "reviewRound" | "premiseStrikes"> &
+    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince">>,
   budget: BudgetConfig,
   now: number,
 ): BudgetCheckResult {
@@ -88,11 +103,11 @@ export function evaluateBudget(
       reason: `Token budget exceeded (${run.tokensUsed.toLocaleString()} / ${budget.maxTokens.toLocaleString()}).`,
     };
   }
-  const elapsedMin = Math.floor(Math.max(0, now - run.startedAt) / 60_000);
+  const elapsedMin = Math.floor(computeActiveDurationMs(run, now) / 60_000);
   if (elapsedMin >= budget.maxDurationMin) {
     return {
       exceeded: true,
-      reason: `Duration ceiling reached (${elapsedMin}m / ${budget.maxDurationMin}m).`,
+      reason: `Duration ceiling reached (${elapsedMin}m / ${budget.maxDurationMin}m active).`,
     };
   }
   if (run.reviewRound > budget.maxReviewRounds) {
@@ -251,17 +266,63 @@ export function evaluateTransition(params: {
     };
   }
 
-  const budgetCheck = evaluateBudget(run, budget, now);
-  if (budgetCheck.exceeded) {
-    return {
-      ...base,
-      nextStage: run.stage,
-      nextStatus: "blocked",
-      blockedReason: budgetCheck.reason,
-      auditMessage: `Budget/circuit breaker halted run: ${budgetCheck.reason}`,
-    };
+  // Evaluate the completed stage transition FIRST so already-earned passing verdicts
+  // (e.g. a passed review or gate) are NEVER discarded by a duration/token ceiling.
+  // Budget enforcement pauses BEFORE dispatching the next stage while preserving nextStage/nextReviewRound.
+  const outcome = evaluateStageTransition({
+    run,
+    waves,
+    findings,
+    budget,
+    event,
+    base,
+  });
+
+  if (
+    outcome.nextStatus === "running" &&
+    outcome.nextStage !== "completed" &&
+    outcome.nextStage !== "archive_commit"
+  ) {
+    const budgetCheck = evaluateBudget(
+      {
+        tokensUsed: run.tokensUsed,
+        startedAt: run.startedAt,
+        status: run.status,
+        activeDurationMs: run.activeDurationMs,
+        activeSince: run.activeSince,
+        reviewRound: outcome.nextReviewRound,
+        premiseStrikes: outcome.nextPremiseStrikes,
+      },
+      budget,
+      now,
+    );
+    if (budgetCheck.exceeded) {
+      return {
+        ...outcome,
+        nextStatus: "blocked",
+        blockedReason: budgetCheck.reason,
+        auditMessage: `${outcome.auditMessage} Halted before ${outcome.nextStage}: ${budgetCheck.reason}`,
+      };
+    }
   }
 
+  return outcome;
+}
+
+function evaluateStageTransition(params: {
+  readonly run: RunRecord;
+  readonly waves: readonly WaveRecord[];
+  readonly findings: readonly FindingRecord[];
+  readonly budget: BudgetConfig;
+  readonly event: TransitionEvent;
+  readonly base: {
+    readonly nextWaveIndex: number;
+    readonly nextReviewRound: number;
+    readonly nextPremiseStrikes: number;
+    readonly nextPremiseHash: string | null;
+  };
+}): TransitionDecision {
+  const { run, waves, findings, budget, event, base } = params;
   switch (event.type) {
     case "spec_review_passed": {
       if (run.stage !== "spec_review") {

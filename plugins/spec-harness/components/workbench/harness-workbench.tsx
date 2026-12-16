@@ -1140,6 +1140,14 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           <pre className="max-h-36 max-w-full overflow-auto rounded bg-muted/60 p-2.5 font-mono text-xs leading-relaxed">
                             {a.proposedChange}
                           </pre>
+                          {a.scopeAdditions && a.scopeAdditions.length > 0 ? (
+                            <div className="sh-wrap-safe rounded-md border border-border/80 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                              <span className="font-medium text-foreground">
+                                批准后自动扩充范围 ({a.targetWaveKey ?? "当前波次"}):
+                              </span>{" "}
+                              <span className="font-mono">{a.scopeAdditions.join(", ")}</span>
+                            </div>
+                          ) : null}
                           <div className="flex flex-wrap gap-2">
                             <Button
                               type="button"

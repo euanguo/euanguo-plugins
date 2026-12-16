@@ -11,6 +11,7 @@ import {
   type WaveRecord,
 } from "../lib/schemas.ts";
 import {
+  computeActiveDurationMs,
   computePremiseHash,
   evaluateBudget,
   evaluateTransition,
@@ -469,5 +470,50 @@ describe("state-machine", () => {
     });
     assert.equal(dec.nextStage, "plan");
     assert.equal(dec.nextStatus, "running");
+  });
+
+  it("P1-1: never discards passed review when budget ceiling hits and excludes paused/approval idle time from activeDurationMs", () => {
+    const start = 1_700_000_000_000;
+    // 1. Run waited 5 hours paused/waiting_approval, only 15 min active -> must NOT exceed 120m budget!
+    const pausedRun = makeRun({
+      startedAt: start,
+      activeDurationMs: 15 * 60_000,
+      activeSince: null,
+      status: "waiting_approval",
+    });
+    assert.equal(computeActiveDurationMs(pausedRun, start + 5 * 3_600_000), 15 * 60_000);
+    assert.equal(
+      evaluateBudget(
+        pausedRun,
+        { ...DEFAULT_BUDGET_CONFIG, maxDurationMin: 120 },
+        start + 5 * 3_600_000,
+      ).exceeded,
+      false,
+    );
+
+    // 2. Active execution exceeds 120m right as review_finished(passed=true) arrives ->
+    // MUST preserve nextStage="milestone_gate" and nextReviewRound (never discard passed review back to "review")!
+    const overRun = makeRun({
+      track: "standard",
+      stage: "review",
+      status: "waiting_agent",
+      reviewRound: 1,
+      startedAt: start,
+      activeDurationMs: 125 * 60_000,
+      activeSince: start + 125 * 60_000,
+    });
+    const decision = evaluateTransition({
+      run: overRun,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxDurationMin: 120 },
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now: start + 126 * 60_000,
+    });
+    assert.equal(decision.nextStage, "milestone_gate");
+    assert.equal(decision.nextReviewRound, 2);
+    assert.equal(decision.nextStatus, "blocked");
+    assert.match(decision.blockedReason ?? "", /Duration ceiling reached.*active/i);
   });
 });

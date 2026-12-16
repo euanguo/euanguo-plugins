@@ -156,19 +156,30 @@ export function evaluateAntiGoodhartDiff(params: {
   readonly changedFiles: readonly string[];
   readonly deletedFiles: readonly string[];
   readonly allowedScope?: readonly string[];
+  /** When set (e.g. pre-barrier check of one in-place parallel slice), inspect ONLY files matching this filter and defer global out-of-scope enforcement to the Frontier Barrier. */
+  readonly scopeFilter?: readonly string[];
   readonly truncated?: boolean;
   readonly config: AntiGoodhartConfig;
   readonly now?: number;
 }): AntiGoodhartReport {
   const {
     unifiedDiff,
-    changedFiles,
-    deletedFiles,
+    changedFiles: rawChangedFiles,
+    deletedFiles: rawDeletedFiles,
     allowedScope = [],
+    scopeFilter,
     truncated = false,
     config,
     now = Date.now(),
   } = params;
+
+  const hasScopeFilter = Boolean(scopeFilter && scopeFilter.length > 0);
+  const changedFiles = hasScopeFilter && scopeFilter
+    ? rawChangedFiles.filter((file) => matchesAnyGlob(file, scopeFilter))
+    : rawChangedFiles;
+  const deletedFiles = hasScopeFilter && scopeFilter
+    ? rawDeletedFiles.filter((file) => matchesAnyGlob(file, scopeFilter))
+    : rawDeletedFiles;
 
   if (!config.enabled) {
     return {
@@ -192,7 +203,10 @@ export function evaluateAntiGoodhartDiff(params: {
       excerpt: "diff truncated",
     });
   }
-  const parsedFiles = parseUnifiedDiff(unifiedDiff);
+  const allParsedFiles = parseUnifiedDiff(unifiedDiff);
+  const parsedFiles = hasScopeFilter && scopeFilter
+    ? allParsedFiles.filter((pf) => matchesAnyGlob(pf.file, scopeFilter))
+    : allParsedFiles;
 
   // 1. Protected path guard
   if (!disabled.has("protected-path") && config.protectedGlobs.length > 0) {
@@ -210,8 +224,8 @@ export function evaluateAntiGoodhartDiff(params: {
     }
   }
 
-  // 2. Out-of-scope guard (when wave explicitly declared allowedScope)
-  if (!disabled.has("out-of-scope") && allowedScope.length > 0) {
+  // 2. Out-of-scope guard (when wave explicitly declared allowedScope; deferred to Frontier Barrier when scopeFilter isolates one concurrent in-place slice)
+  if (!hasScopeFilter && !disabled.has("out-of-scope") && allowedScope.length > 0) {
     for (const file of changedFiles) {
       if (!matchesAnyGlob(file, allowedScope)) {
         violations.push({

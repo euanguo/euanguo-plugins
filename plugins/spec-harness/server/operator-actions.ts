@@ -10,7 +10,9 @@ import {
   holdoutSlotSchema,
   modelCandidateSchema,
   modelStageSchema,
+  parallelIsolationModeSchema,
   parentNotificationModeSchema,
+  runOptionsOverrideSchema,
   specStorageModeSchema,
   trackSchema,
 } from "../lib/schemas.ts";
@@ -42,6 +44,7 @@ const failoverPatchSchema = z.object({
   heterogeneousReview: z.boolean().optional(),
   parallelReviewers: z.number().int().min(1).max(3).optional(),
   enableParallelWorktrees: z.boolean().optional(),
+  parallelIsolation: parallelIsolationModeSchema.optional(),
   maxWaveConcurrency: z.number().int().min(1).max(4).optional(),
   waveStuckTimeoutSec: z.number().int().min(60).max(3600).optional(),
   handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).optional(),
@@ -335,6 +338,8 @@ export function summarizeRunDetail(
       waveKey: w.waveKey,
       title: w.title,
       executionMode: w.executionMode,
+      ...(w.isolationHint ? { isolationHint: w.isolationHint } : {}),
+      ...(w.isolationMode ? { isolationMode: w.isolationMode } : {}),
       dependsOn: w.dependsOn,
       allowedScope: w.allowedScope,
       status: w.status,
@@ -383,6 +388,11 @@ export function summarizeRunDetail(
       : null,
     effectiveConcurrency: detail.run.effectiveConcurrency,
     maxWaveConcurrency: detail.run.maxWaveConcurrency,
+    activeDurationMs: detail.run.activeDurationMs ?? 0,
+    ...(detail.run.optionsOverride && Object.keys(detail.run.optionsOverride).length > 0
+      ? { optionsOverride: detail.run.optionsOverride }
+      : {}),
+    ...(detail.run.wipCommitCount ? { wipCommitCount: detail.run.wipCommitCount } : {}),
     blockedReason: detail.run.blockedReason,
     activeWaveKey,
     ...(mode === "detailed" ? { activeWave: activeWaveRecord } : {}),
@@ -719,7 +729,9 @@ export async function runStatusInspection(
     enableBuiltInStagePlaybooks: settings.enableBuiltInStagePlaybooks,
     bindOriginParentThread: settings.bindOriginParentThread,
     parentMilestoneNotifications: settings.parentMilestoneNotifications,
+    parentProgressHeartbeatMin: settings.parentProgressHeartbeatMin,
     enableParallelWorktrees: settings.failover.enableParallelWorktrees,
+    parallelIsolation: project?.parallelIsolationOverride ?? settings.failover.parallelIsolation,
     maxWaveConcurrency: settings.failover.maxWaveConcurrency,
     configuredStageCounts,
     effectiveCascades: effectiveCascadeSummary,
@@ -856,6 +868,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           enableBuiltInStagePlaybooks: dash.settings.enableBuiltInStagePlaybooks,
           bindOriginParentThread: dash.settings.bindOriginParentThread,
           parentMilestoneNotifications: dash.settings.parentMilestoneNotifications,
+          parentProgressHeartbeatMin: dash.settings.parentProgressHeartbeatMin,
+          parallelIsolation: dash.settings.failover.parallelIsolation,
           configuredStageCounts: Object.fromEntries(
             MODEL_STAGES.map((st) => [
               st,
@@ -896,7 +910,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         originParentBinding: {
           enabled: settings.bindOriginParentThread,
           notifications: settings.parentMilestoneNotifications,
+          progressHeartbeatMin: settings.parentProgressHeartbeatMin,
         },
+        parallelIsolation: settings.failover.parallelIsolation,
         providers: catalog.providers.map((p) => ({
           providerId: p.providerId,
           available: p.available,
@@ -1402,6 +1418,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       title: z.string().min(1).optional(),
       preflight: planPreflightInputSchema.optional(),
       waves: z.array(plannedWaveInputSchema).optional(),
+      optionsOverride: runOptionsOverrideSchema.optional(),
       bbProjectId: z.string().min(1).optional(),
       environmentId: z.string().min(1).optional(),
     }),
@@ -1419,7 +1436,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         "object? — Optional pre-run grounding { summary?, exemplars?, callers?, risks?, negativeCases? } passed from parent chat to workers.",
       title: "string? — Display title.",
       waves:
-        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+      optionsOverride:
+        'object? — Per-run budget/concurrency overrides without mutating global settings: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency? }.',
       bbProjectId: "string? — Defaults to current thread project.",
       environmentId: "string? — Defaults to current thread environment/worktree.",
     },
@@ -1455,6 +1474,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.preflight ? { preflight: input.preflight } : {}),
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
         ...(input.waves ? { waves: input.waves } : {}),
+        ...(input.optionsOverride ? { optionsOverride: input.optionsOverride } : {}),
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
@@ -1645,19 +1665,30 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "amendment.approve",
     category: "run",
     mutating: true,
-    summary: "Approve a pending spec amendment and resume the waiting worker.",
-    cliHint: "bb spec-harness amendment approve [runId] [--id <amdId>] [--note <text>] --json",
+    summary:
+      "Approve a pending spec amendment, atomically applying any proposed/operator wave allowedScope additions, and resume the waiting worker.",
+    cliHint:
+      "bb spec-harness amendment approve [runId] [--id <amdId>] [--add-scope path1,path2] [--wave <waveKey>] [--note <text>] --json",
     schema: z.object({
       runId: z.string().optional(),
       amendmentId: z.string().optional(),
       note: z.string().optional(),
+      applyScopeAdditions: z.array(z.string().min(1)).optional(),
+      targetWaveKey: z.string().min(1).optional(),
     }),
     paramsDoc: {
       runId: "string? — Run ID.",
       amendmentId: "string? — Auto-selected if strictly one pending amendment exists.",
       note: "string? — Optional approval note.",
+      applyScopeAdditions:
+        "string[]? — Optional extra repo-relative paths/globs to atomically merge into the wave's allowedScope (combined with the amendment's own scopeAdditions).",
+      targetWaveKey:
+        "string? — Optional waveKey override when applying scope additions (defaults to the proposing wave).",
     },
-    example: { note: "Approved updated API contract" },
+    example: {
+      note: "Approved updated API contract and stale test file update",
+      applyScopeAdditions: ["src/editor/protocol.test.ts"],
+    },
     run: async (input, ctx) => {
       const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
       let targetId = input.amendmentId?.trim();
@@ -1678,6 +1709,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         amendmentId: targetId,
         status: "approved",
         note: input.note?.trim() || undefined,
+        ...(input.applyScopeAdditions && input.applyScopeAdditions.length > 0
+          ? { applyScopeAdditions: input.applyScopeAdditions }
+          : {}),
+        ...(input.targetWaveKey?.trim() ? { targetWaveKey: input.targetWaveKey.trim() } : {}),
       });
       return { ok: true, amendmentId: targetId, ...summarizeRunDetail(detail) };
     },
@@ -2040,6 +2075,70 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     },
   }),
 
+  defineAction({
+    name: "wave.expand_scope",
+    category: "run",
+    mutating: true,
+    summary:
+      "Atomically expand a wave's allowedScope (validating path safety, protected globs, and zero overlap with concurrent running waves) without restarting the run.",
+    cliHint:
+      "bb spec-harness wave expand-scope [runId] --wave <waveKey|waveId> --paths path1,path2 [--reason <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      waveId: z.string().min(1).optional(),
+      waveKey: z.string().min(1).optional(),
+      paths: z.array(z.string().min(1)).min(1).max(20),
+      reason: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      waveId: "string? — Target wave ID.",
+      waveKey: "string? — Target waveKey (e.g. 'w1'); omit both waveId and waveKey to target the current active wave.",
+      paths: "string[] (required) — Repo-relative file paths or globs to append to allowedScope.",
+      reason: "string? — Optional audit rationale.",
+    },
+    example: { waveKey: "w1", paths: ["src/editor/protocol.test.ts"], reason: "Stale type assertion in consumer test" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.expandWaveScope({
+        runId,
+        waveId: input.waveId?.trim() || undefined,
+        waveKey: input.waveKey?.trim() || undefined,
+        paths: input.paths,
+        reason: input.reason?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "run.update_options",
+    category: "run",
+    mutating: true,
+    summary:
+      "Update per-run budget, review panel size, or parallel isolation overrides on a single run without mutating global settings.",
+    cliHint:
+      "bb spec-harness run options [runId] [--max-duration-min 180] [--parallel-reviewers 1] [--parallel-isolation in_place] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      options: runOptionsOverrideSchema,
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      options:
+        'object (required) — Partial run-scoped overrides: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency? }.',
+    },
+    example: { options: { maxDurationMin: 180, parallelIsolation: "in_place" } },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.updateRunOptions({
+        runId,
+        options: input.options,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
   // ─── 4. Model Cascades & Cooldowns ─────────────────────────────────────────
   defineAction({
     name: "cascade.list",
@@ -2390,6 +2489,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       enableBuiltInStagePlaybooks: z.boolean().optional(),
       bindOriginParentThread: z.boolean().optional(),
       parentMilestoneNotifications: parentNotificationModeSchema.optional(),
+      parentProgressHeartbeatMin: z.number().int().min(0).max(240).optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
       budget: budgetPatchSchema.optional(),
@@ -2408,6 +2508,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         "boolean? — Bind spawned stage child threads under the originating main discussion thread (default true).",
       parentMilestoneNotifications:
         "'milestones' (default curated notices on waiting_approval/blocked/completed) | 'off' (tree hierarchy only) | 'raw_auto' (BB native auto parent notifications).",
+      parentProgressHeartbeatMin:
+        "number? — Optional 1-line progress heartbeat interval in minutes during long silent runs (0 disables, default 30, max 240).",
       autoDispatch: "boolean?",
       autoAdvanceOnIdle: "boolean?",
       autoCommitOnArchive: "boolean?",
@@ -2445,6 +2547,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.parentMilestoneNotifications !== undefined
           ? { parentMilestoneNotifications: input.parentMilestoneNotifications }
           : {}),
+        ...(input.parentProgressHeartbeatMin !== undefined
+          ? { parentProgressHeartbeatMin: input.parentProgressHeartbeatMin }
+          : {}),
         ...(input.specStorageMode !== undefined
           ? { specStorageMode: input.specStorageMode }
           : {}),
@@ -2478,6 +2583,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       bbProjectId: z.string().optional(),
       defaultTrack: trackSchema.nullable().optional(),
       openspecRoot: z.string().nullable().optional(),
+      parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
       fastGates: z.array(gateCommandSchema).optional(),
       milestoneGates: z.array(gateCommandSchema).optional(),
       antiGoodhartOverride: antiGoodhartConfigSchema.nullable().optional(),
@@ -2490,6 +2596,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       bbProjectId: "string? — BB project ID (defaults to current thread project).",
       defaultTrack: "lite | standard | strict | null?",
       openspecRoot: "string | null? — Absolute external path, 'external', 'repo', or null (auto).",
+      parallelIsolationOverride:
+        "auto | in_place | worktree | null? — Project-level override for parallel wave isolation mode (null inherits global).",
       fastGates: "GateCommand[]? — Replace project fast gates.",
       milestoneGates: "GateCommand[]? — Replace project milestone gates.",
       antiGoodhartOverride: "AntiGoodhartConfig | null?",
@@ -2505,6 +2613,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         projectKey: project.projectKey,
         defaultTrack: input.defaultTrack,
         openspecRoot: input.openspecRoot,
+        parallelIsolationOverride: input.parallelIsolationOverride,
         fastGates: input.fastGates,
         milestoneGates: input.milestoneGates,
         antiGoodhartOverride: input.antiGoodhartOverride,

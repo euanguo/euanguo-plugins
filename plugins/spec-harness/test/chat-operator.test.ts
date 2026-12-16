@@ -1908,5 +1908,98 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
         .originThreadId,
       undefined,
     );
+
+    // P0-3 & P1-4 CLI + Tool + Zero-Trust coverage for wave.expand_scope, run.update_options & settings flags
+    const cliOptionsRes = await cli.run(
+      [
+        "run",
+        "options",
+        cliExplicitParsed.runId,
+        "--max-duration-min",
+        "240",
+        "--parallel-reviewers",
+        "1",
+        "--parallel-isolation",
+        "in_place",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliOptionsRes.exitCode, 0);
+    const cliOptionsJson = JSON.parse(cliOptionsRes.stdout) as {
+      optionsOverride?: { maxDurationMin?: number; parallelReviewers?: number; parallelIsolation?: string };
+    };
+    assert.equal(cliOptionsJson.optionsOverride?.maxDurationMin, 240);
+    assert.equal(cliOptionsJson.optionsOverride?.parallelReviewers, 1);
+    assert.equal(cliOptionsJson.optionsOverride?.parallelIsolation, "in_place");
+
+    const cliExpandRes = await cli.run(
+      [
+        "wave",
+        "expand-scope",
+        cliExplicitParsed.runId,
+        "--wave",
+        "w1a",
+        "--paths",
+        "src/stale-consumer.test.ts,src/extra.ts",
+        "--reason",
+        "Consumer test update",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliExpandRes.exitCode, 0);
+    const cliExpandJson = JSON.parse(cliExpandRes.stdout) as {
+      waves: Array<{ waveKey: string; allowedScope: string[] }>;
+    };
+    const w1AfterExpand = cliExpandJson.waves.find((w) => w.waveKey === "w1a");
+    assert.ok(w1AfterExpand?.allowedScope.includes("src/stale-consumer.test.ts"));
+    assert.ok(w1AfterExpand?.allowedScope.includes("src/extra.ts"));
+
+    // Managed thread MUST be denied wave.expand_scope and run.update_options (Zero-Trust)
+    const managedCtx = {
+      threadId: planRun.activeThreadId,
+      projectId: "proj_sample0001",
+      signal: ac.signal,
+    };
+    const deniedExpand = await callTool.execute(
+      {
+        action: "wave.expand_scope",
+        params: { runId: cliExplicitParsed.runId, waveKey: "w1", paths: ["src/hack.ts"] },
+      },
+      managedCtx,
+    );
+    assert.equal(deniedExpand.isError, true);
+    assert.match(deniedExpand.content[0]?.text ?? "", /permission_denied|Permission denied/i);
+
+    const deniedOpts = await callTool.execute(
+      {
+        action: "run.update_options",
+        params: { runId: cliExplicitParsed.runId, options: { maxDurationMin: 1440 } },
+      },
+      managedCtx,
+    );
+    assert.equal(deniedOpts.isError, true);
+    assert.match(deniedOpts.content[0]?.text ?? "", /permission_denied|Permission denied/i);
+
+    // Settings CLI flags for parallel-isolation & progress-heartbeat-min
+    const cliSettingsRes = await cli.run(
+      [
+        "settings",
+        "set",
+        "--parallel-isolation",
+        "in_place",
+        "--progress-heartbeat-min",
+        "15",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliSettingsRes.exitCode, 0);
+    const cliSettingsJson = JSON.parse(cliSettingsRes.stdout) as {
+      settings: { parentProgressHeartbeatMin: number; failover: { parallelIsolation: string } };
+    };
+    assert.equal(cliSettingsJson.settings.parentProgressHeartbeatMin, 15);
+    assert.equal(cliSettingsJson.settings.failover.parallelIsolation, "in_place");
   });
 });

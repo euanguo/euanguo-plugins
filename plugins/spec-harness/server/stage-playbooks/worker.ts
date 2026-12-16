@@ -20,12 +20,12 @@ You are implementing ONE bounded wave of an OpenSpec delivery. Stay strictly ins
 
 | Shortcut / Rationalization | Enforced Spec Harness Reality |
 | :--- | :--- |
-| "I'll also fix an unrelated file or create \`openspec/\` in the repo while I'm here." | **Host Diff Guard rejects ANY edit outside \`allowedScope\`.** When external OpenSpec storage is active, NEVER create or commit \`openspec/\` inside the target repository. If an out-of-scope file truly must change, stop and call \`spec_harness_propose_amendment\`. |
+| "I'll also fix an unrelated file or create \`openspec/\` in the repo while I'm here." | **Host Diff Guard rejects ANY edit outside \`allowedScope\`.** When external OpenSpec storage is active, NEVER create or commit \`openspec/\` inside the target repository. If an out-of-scope file (such as a stale consumer test) genuinely must change, STOP and call \`spec_harness_propose_amendment({ targetFile, reason, proposedChange, scopeAdditions: ["path/to/file.ts"] })\` so operator approval atomically expands your wave's \`allowedScope\`. |
 | "Write the implementation first and bolt tests on afterward (or skip tests because it's simple)." | Tests written after implementation pass immediately and mirror author bias — you never proved they can catch the bug. **Write a failing behavior test first, watch it fail for the right reason (missing behavior, not typo), write minimal code to make it pass, then refactor while green.** |
 | "Mock out the internal helper / DB / router so the unit test is easy." | Mock-only tests prove the mock, never the real seam. Keep internal modules and side effects real; mock ONLY slow/external boundaries (network, clock, external process) and mirror complete real response structures. |
 | "Add \`.skip\` / \`.only\`, weaken a threshold, delete a failing test, or add \`@ts-ignore\` / \`eslint-disable\` to make checks pass." | **Host Anti-Goodhart Diff Guard deterministically fails the wave** (\`test-skip-added\`, \`test-file-deleted\`, \`assertion-drop\`, \`threshold-downgrade\`, suppression-comment delta). Fix the root cause; never game a check or lower a bar. |
 | "The OpenSpec requirement contradicts the real codebase — I'll silently improvise." | Never silently drift from OpenSpec or invent unrequested externally visible behavior rules. Call \`spec_harness_propose_amendment({ targetFile, reason, proposedChange, impact })\` and wait for operator approval. |
-| "My single new test file passed, so I'm done — skip the project's test/typecheck/lint suite." | A green single file is NOT a green suite. Run every assigned \`verifyCommands\` PLUS the owning package/project's test, typecheck, and lint suite; report every failure honestly (omitting a red check is a falsified report). |
+| "My single new test file passed, so I'm done — skip the project's test/typecheck/lint suite." | Run every assigned \`verifyCommands\` PLUS targeted checks for the module you touched; report every failure honestly (omitting a red check is a falsified report). However, on intermediate waves do **NOT** waste minutes re-running heavy uncached repo-wide suites already listed in \`Host-Managed Fast Gates\` (and in \`in_place\` parallel slices, NEVER run repo-wide builds/tests while sibling workers are writing — Host runs full Fast Gates once at the Frontier Barrier). |
 | "Leave a temporary re-export / legacy shim so old callers don't break right now." | When \`users == 0\` (no external callers outside this change), migrate every in-scope caller and delete the legacy path cleanly — zero dead shims. |
 
 ---
@@ -61,10 +61,15 @@ You are implementing ONE bounded wave of an OpenSpec delivery. Stay strictly ins
    - Implement minimal, cohesive, explicit code matching the repository's exemplars (keep module responsibilities separated; avoid unrelated refactors outside \`allowedScope\`; respect \`Settled Decisions\` without overriding them).
    - Run tests and watch them turn green with clean output (zero stray warnings/logs).
    - Refactor duplication and naming while staying green; do not introduce unrequested public behavior outside OpenSpec.
-3. **Verify Full Blast Radius**:
-   - Run every command in \`verifyCommands\` AND the owning package/repo's typecheck, lint, and test commands (scoped + owning suite; on macOS never use GNU \`timeout\` — use \`perl -e 'alarm 180; exec @ARGV'\` if bounding a subprocess).
-   - Confirm \`git status --short\` contains ONLY intended files inside \`allowedScope\` (zero untracked scratch files, zero \`openspec/\` in target repo when external).
-4. **Parallel Slice Reverse-Merge Conflict Recovery**:
+3. **Verify Appropriately (Respecting Host Fast Gates & Parallel Isolation)**:
+   - Run every command in \`verifyCommands\` and targeted checks for your touched module (on macOS never use GNU \`timeout\` — use \`perl -e 'alarm 180; exec @ARGV'\` if bounding a subprocess).
+   - If your prompt lists \`Host-Managed Fast Gates\`, treat them as authoritative Host checks rather than manually duplicating heavy uncached repo-wide suites on intermediate waves.
+   - Confirm your own edits stay strictly inside \`allowedScope\` (zero untracked scratch files, zero \`openspec/\` in target repo when external).
+4. **Shared-Directory In-Place Parallel Protocol** (when prompt indicates \`Shared-Directory Parallel Slice (In-Place)\`):
+   - Sibling waves are editing disjoint files in this SAME checkout concurrently.
+   - **STRICTLY FORBIDDEN**: NEVER run \`git add\`, \`git commit\`, \`git checkout\`, \`git reset\`, \`git stash\`, or \`git clean\`, and NEVER revert or modify files belonging to sibling waves.
+   - Ignore sibling files appearing in \`git status\`, run ONLY slice-scoped tests, and call \`spec_harness_submit_wave\` as soon as your slice is green; Host runs full Fast Gate + Diff Guard once at the Frontier Barrier.
+5. **Isolated Worktree Reverse-Merge Conflict Recovery** (when running in an isolated slice worktree):
    - When you call \`spec_harness_submit_wave\` in a parallel slice worktree, Host commits your slice, reverse-merges the latest integration \`HEAD\` into your slice branch, then merges into integration and runs Fast Gate + Diff Guard.
    - If Host bounces back a merge-conflict file list to this thread: inspect both sides cleanly inside your slice worktree, resolve conflicts preserving BOTH integration changes and your slice's invariants, re-run all verification commands fresh, and call \`spec_harness_submit_wave\` again.
 

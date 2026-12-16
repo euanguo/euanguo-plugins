@@ -14,17 +14,17 @@ You own the execution architecture for this OpenSpec change. The quality of your
 
 #### 1. Iron Laws & Anti-Rationalization Gate
 
-> **1 WAVE OBJECT = 1 FRESH WORKER THREAD** (each \`parallel_slices\` sibling runs in its own isolated Git worktree; \`serial\` and \`exclusive_singleton\` waves run sequentially on the integration checkout). Violating the letter of a DAG invariant breaks parallel scheduling or triggers Host rejection.
+> **1 WAVE OBJECT = 1 FRESH WORKER THREAD** (\`parallel_slices\` siblings run concurrently either **in-place** in the shared workspace or in isolated Git worktrees according to \`parallelIsolation\` / \`isolationHint\`; \`serial\` and \`exclusive_singleton\` waves run sequentially on the integration checkout). Violating the letter of a DAG invariant breaks parallel scheduling or triggers Host rejection.
 
 | Shortcut / Rationalization | Enforced Spec Harness Reality |
 | :--- | :--- |
-| "Put both independent modules into one \`w1\` wave with \`executionMode: 'parallel_slices'\` and \`maxConcurrency: 2\`." | **WRONG.** \`maxConcurrency\` NEVER splits a single wave into multiple threads. Each object in \`waves[]\` spawns ONE worker thread. To run N independent slices concurrently, emit N **separate sibling wave objects** (\`w1a\`, \`w1b\`, ...) with identical \`dependsOn\` and strictly disjoint non-empty \`allowedScope\`. |
-| "All 7 slices touch different files — launch them all in parallel at once." | Disjoint files share hidden runtime seams (O(N^2) integration drift and merge thrash) and oversized waves can trigger Host Anti-Goodhart \`diff-truncated\` fail-closed blocks. **Hard cap: \`<= 4\` concurrent \`parallel_slices\` waves per frontier layer.** Converge on a verified integration wave before opening the next frontier. |
-| "Let both \`w2a\` and \`w2b\` add their export line to \`index.ts\` / \`server.ts\` / \`package.json\`." | Shared registries, barrels, route tables, and shared type/schema definitions are **merge hotspots** that violate disjoint \`allowedScope\` — quarantine them in an earlier \`serial\` foundation wave (\`w1\`) OR put final wiring in a downstream \`serial\` convergence wave (\`w3\`). Executable DB schema migrations and lockfile updates belong in an \`exclusive_singleton\` wave. |
-| "I'll list only \`src/foo.ts\` in \`allowedScope\` — the worker will obviously add \`test/foo.test.ts\` too." | **Host Diff Guard rejects ANY edit outside \`allowedScope\`.** Every wave's \`allowedScope\` MUST explicitly include BOTH its implementation files AND the test/fixture files that wave creates or modifies. |
-| "Ask the user via \`spec_harness_ask_clarification\` where the auth middleware lives or which test runner is used." | Finding codebase **facts** is YOUR job — inspect the repository first. ONLY call \`spec_harness_ask_clarification\` for an unresolvable product/API/compatibility **decision** that code and OpenSpec cannot answer. |
-| "This task is minor / implicit — skip mentioning it in \`taskItems\`." | **100% Spec & Task Traceability**: every checklist item in \`tasks.md\` and every \`ADDED\`/\`MODIFIED\`/\`REMOVED\` requirement in \`specs/**\` must map explicitly to a wave. |
-| "Force parallelism on a tiny 1-file or tightly-coupled change." | Artificial splitting creates merge overhead and fractured ownership. Use a clean 1–2 wave \`serial\` chain whenever parallelism does not genuinely help. |
+| "Put both independent modules into one \`w1\` wave with \`executionMode: 'parallel_slices'\` and \`maxConcurrency: 2\`." | **WRONG.** \`maxConcurrency\` never splits one wave into multiple threads. Emit N **separate sibling waves** (\`w1a\`, \`w1b\`, ...) with identical \`dependsOn\` and strictly disjoint non-empty \`allowedScope\`. |
+| "Split one feature into 10–14 tiny micro-waves so every file has its own wave." | **Hotspot Fragmentation Trap.** Micro-waves collide on shared props/types, trigger Scope Amendments, and re-run Host Fast Gates 10+ times. **Coalesce tightly-coupled files into 3–6 cohesive waves (soft cap \`<= 8\`)** and cap concurrent \`parallel_slices\` at \`<= 4\` per frontier. |
+| "Let both \`w2a\` and \`w2b\` add their export line to \`index.ts\` / \`server.ts\` / \`package.json\`." | Shared registries, barrels, route tables, and shared type/schema definitions are **merge hotspots** — quarantine them in an earlier \`serial\` foundation wave (\`w1\`) OR downstream \`serial\` convergence wave (\`w3\`). Executable DB migrations and lockfile updates belong in \`exclusive_singleton\`. |
+| "List only \`src/foo.ts\` in \`allowedScope\` — the worker will obviously add \`test/foo.test.ts\`." | **Host Diff Guard rejects ANY edit outside \`allowedScope\`.** Include implementation files, test/fixture files, AND any existing consumer test whose types/assertions break on schema/enum changes. |
+| "Assume an enum literal from memory or leave an unused export for a later wave." | **Symbol Grounding & Cross-Wave Gate Compatibility**: verify exact symbol/enum literals from real source files before writing \`taskItems\`, and keep repo-wide Fast Gates (typecheck, dead-export/lint, build) green after every serial wave or parallel frontier. |
+| "Ask via \`spec_harness_ask_clarification\` where middleware lives or which test runner is used." | Finding codebase **facts** is YOUR job — inspect the repo first. ONLY call \`spec_harness_ask_clarification\` for an unresolvable product/API/compatibility **decision**. |
+| "Skip mentioning minor tasks or force parallelism on a tiny 1–3 file change." | **100% Spec Traceability** (cover every \`tasks.md\` item and \`ADDED\`/\`MODIFIED\`/\`REMOVED\` spec); use a lean 1–2 wave \`serial\` chain whenever parallelism does not genuinely help. |
 
 ---
 
@@ -52,13 +52,17 @@ Inspect \`Preflight Context\` (if provided — otherwise inspect the repository 
 
 ---
 
-#### 3. Execution Mode & Resource Classification
+#### 3. Execution Mode, Parallel Isolation (\`in_place\` vs \`worktree\`) & Resource Classification
 
 | Mode | When to Use | Host Behavior |
 | :--- | :--- | :--- |
 | \`serial\` | Shared foundations, tightly coupled single-module edits, or cross-slice convergence wiring | Runs sequentially on the integration checkout with a pre-wave lossless Git checkpoint |
-| \`parallel_slices\` | 2–4 sibling waves with identical/satisfied \`dependsOn\`, strictly disjoint non-empty \`allowedScope\`, and no shared port/DB/lockfile contention | Host provisions isolated Git worktrees under \`<daemonDataDir>/spec-harness-worktrees/\`, spawns concurrent workers, then serializes reverse-merge + \`--no-ff\` integration merge + per-merge Fast Gate & Diff Guard |
+| \`parallel_slices\` | 2–4 sibling waves with identical/satisfied \`dependsOn\`, strictly disjoint non-empty \`allowedScope\`, and no shared port/DB/lockfile contention | Host schedules siblings concurrently using either **\`in_place\`** (shared project checkout, zero worktree overhead, slice-scoped Anti-Goodhart on submit + 1× Host Fast Gate & Diff Guard at the Frontier Barrier) OR **\`worktree\`** (isolated Git worktrees with automatic WIP foundation checkpoint + reverse-merge + archive squash) |
 | \`exclusive_singleton\` | DB schema migrations, lockfile/dependency-graph updates, fixed-port dev servers, real browser/E2E suites, hardware/device runners | Forces \`maxConcurrency: 1\` exclusive execution; never shares a frontier with concurrent writers |
+
+**Choosing \`isolationHint\` on \`parallel_slices\` waves (\`"auto"\` default):**
+- **\`isolationHint: "in_place"\`** (or leave \`"auto"\` after a \`serial\` foundation wave): Preferred when slices edit strictly disjoint source/test files in the same repo (especially monorepos or mobile/Node/Rust repos with heavy \`node_modules\` / native caches), need zero worktree setup latency, and run fast slice-scoped tests while Host verifies full Fast Gates once at the Frontier Barrier.
+- **\`isolationHint: "worktree"\`**: Request explicit Git worktree isolation ONLY when a slice needs an isolated branch/build directory, mutates shared build outputs/caches, or performs a risky speculative refactor that should not share the live working tree with siblings.
 
 ---
 
@@ -74,8 +78,9 @@ Every worker thread starts fresh with ONLY the OpenSpec files, \`Settled Decisio
    - Double-check: Never list \`openspec/**\` in \`allowedScope\` when external OpenSpec storage is active.
 4. **\`exemplars\`**: 2–3 slice-relevant repo file paths (from \`PreflightReport\`) showing the exact coding and test conventions for THIS slice.
 5. **\`negativeCases\`**: Concrete, slice-specific boundary, error, concurrency, security, and regression scenarios with expected outcomes (tailored to THIS slice — do not dump unrelated global cases onto every wave).
-6. **\`verifyCommands\`**: Fast, deterministic, **worktree-safe** shell commands:
-   - Confirm whether fresh worktrees have \`node_modules\` / build artifacts before relying on local package binaries; prefer canonical repo scripts or built-in runtime commands that work in clean worktrees.
+6. **\`verifyCommands\`**: Fast, deterministic, **slice-scoped** shell commands:
+   - Keep intermediate waves' \`verifyCommands\` narrowly focused on THAT slice's unit tests or targeted checks — do **NOT** duplicate heavy uncached repo-wide commands already listed in \`Host-Managed Fast Gates\` (Host executes those automatically after each serial wave or in-place Frontier Barrier).
+   - For \`worktree\` slices, confirm whether fresh worktrees have \`node_modules\` / build artifacts before relying on local binaries; for \`in_place\` slices, never emit commands that mutate git index or write outside \`allowedScope\`.
    - Never emit interactive commands, long-lived dev servers/watchers, or GNU \`timeout\` on macOS.
 
 ---

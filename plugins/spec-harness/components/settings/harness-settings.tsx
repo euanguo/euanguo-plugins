@@ -27,6 +27,8 @@ import {
   ANTI_GOODHART_RULE_IDS,
   type AntiGoodhartRuleId,
   type GlobalSettings,
+  PARALLEL_ISOLATION_MODES,
+  type ParallelIsolationMode,
   PARENT_NOTIFICATION_MODES,
   type ParentNotificationMode,
   SPEC_STORAGE_MODES,
@@ -389,51 +391,113 @@ export function HarnessSettingsSection() {
           </SettingsRow>
 
           {draft.bindOriginParentThread ? (
-            <SettingsRow>
-              <SettingsWithControl
-                label="父线程回流通知策略"
-                description="推荐使用精准里程碑模式：中间波次静默流转不打扰主线程强模型，仅在待审批、异常阻塞与最终交付完成时回推摘要"
-              >
-                <Select
-                  value={draft.parentMilestoneNotifications}
-                  onValueChange={(value) =>
-                    patchDraft({
-                      ...draft,
-                      parentMilestoneNotifications: value as ParentNotificationMode,
-                    })
-                  }
+            <>
+              <SettingsRow>
+                <SettingsWithControl
+                  label="父线程回流通知策略"
+                  description="使用 BB 原生线程间通信（senderThreadId + agent-only 指令隔离）回传；推荐精准里程碑模式，仅在待审批、阻塞与完成时唤醒主线程"
                 >
-                  <SelectTrigger className="w-full sm:w-64">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {PARENT_NOTIFICATION_MODES.map((mode) => (
-                      <SelectItem key={mode} value={mode}>
-                        {mode === "milestones"
-                          ? "精准里程碑回推（推荐）"
-                          : mode === "off"
-                            ? "仅挂父子层级，不唤醒主线程"
-                            : "透传全部子线程原生通知 (raw_auto)"}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </SettingsWithControl>
-            </SettingsRow>
+                  <Select
+                    value={draft.parentMilestoneNotifications}
+                    onValueChange={(value) =>
+                      patchDraft({
+                        ...draft,
+                        parentMilestoneNotifications: value as ParentNotificationMode,
+                      })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {PARENT_NOTIFICATION_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "milestones"
+                            ? "精准里程碑回推（推荐）"
+                            : mode === "off"
+                              ? "仅挂父子层级，不唤醒主线程"
+                              : "透传全部子线程原生通知 (raw_auto)"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+              {draft.parentMilestoneNotifications === "milestones" ? (
+                <SettingsRow>
+                  <SettingsWithControl
+                    label="长任务静默进度心跳间隔 (分钟)"
+                    description="长时无人值守运行且推进产生实质进度时，每隔该时长发 1 行紧凑进度心跳（填 0 关闭，默认 30 分钟）"
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={240}
+                      className="w-full sm:w-28"
+                      value={draft.parentProgressHeartbeatMin ?? 30}
+                      onChange={(e) =>
+                        patchDraft({
+                          ...draft,
+                          parentProgressHeartbeatMin: Math.max(
+                            0,
+                            Math.min(240, Number(e.target.value) || 0),
+                          ),
+                        })
+                      }
+                    />
+                  </SettingsWithControl>
+                </SettingsRow>
+              ) : null}
+            </>
           ) : null}
         </SettingsRowList>
       </SettingsSection>
 
-      {/* Section 3: Failover, Parallel Worktrees & Heterogeneous Review */}
+      {/* Section 3: Failover, Parallel Isolation & Heterogeneous Review */}
       <SettingsSection
-        title="并行 Worktree、容灾切换与盲审异构防碰撞"
-        description="控制隔离 Worktree 并行波次写并发、副作用探活、同供应商切换与盲审防自审碰撞。"
+        title="并行波次隔离、容灾切换与盲审异构防碰撞"
+        description="控制并行波次执行模式（同目录无重叠并行 vs 隔离 Worktree）、写并发上限、副作用探活与盲审防自审碰撞。"
       >
         <SettingsRowList>
           <SettingsRow>
             <SettingsWithControl
-              label="启用 Worktree 隔离并行波次写入"
-              description="当 Wave DAG 存在 >=2 个范围互不重叠的 parallel_slices 波次时，在隔离 Worktree 中并发派发并串行回并验门禁"
+              label="并行波次隔离策略 (parallelIsolation)"
+              description="auto 自动判断：前置串行基座已改文件时默认同目录零拷贝并行（并在边界统一跑 1 次门禁）；干净分支或波次显式要求隔离时使用 Worktree"
+            >
+              <Select
+                value={draft.failover.parallelIsolation ?? "auto"}
+                onValueChange={(v) =>
+                  patchDraft({
+                    ...draft,
+                    failover: {
+                      ...draft.failover,
+                      parallelIsolation: v as ParallelIsolationMode,
+                    },
+                  })
+                }
+              >
+                <SelectTrigger className="w-full sm:w-64">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent data-bb-plugin="spec-harness">
+                  {PARALLEL_ISOLATION_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {mode === "auto"
+                        ? "auto — 智能按需选择（推荐）"
+                        : mode === "in_place"
+                          ? "in_place — 始终同目录无重叠并行"
+                          : "worktree — 始终隔离 Worktree（含自动 WIP 压缩）"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingsWithControl>
+          </SettingsRow>
+
+          <SettingsRow>
+            <SettingsWithControl
+              label="允许创建隔离 Git Worktree 执行并行波次"
+              description="关闭后 auto 模式将强制回落到同目录并行或串行，不创建任何临时 worktree"
             >
               <Switch
                 checked={draft.failover.enableParallelWorktrees ?? true}
@@ -453,11 +517,14 @@ export function HarnessSettingsSection() {
           <SettingsRow>
             <SettingsWithControl
               label="并行波次最大写并发数 (1–4)"
-              description="同一时间最多并发运行的隔离 Worktree 切片数；遇到 429 限流将自动动态退避 (4 → 2 → 1)"
+              description="同一时间最多并发运行的无重叠并行切片数（同目录或 Worktree 均生效）；遇 429 限流将自动动态退避 (4 → 2 → 1)"
             >
               <Select
                 value={String(draft.failover.maxWaveConcurrency ?? 4)}
-                disabled={!(draft.failover.enableParallelWorktrees ?? true)}
+                disabled={
+                  (draft.failover.parallelIsolation ?? "auto") === "worktree" &&
+                  !(draft.failover.enableParallelWorktrees ?? true)
+                }
                 onValueChange={(v) =>
                   patchDraft({
                     ...draft,

@@ -294,6 +294,8 @@ export default function register(bb: BbPluginApi): void {
         amendmentId: input.amendmentId,
         status: "approved",
         note: input.note,
+        applyScopeAdditions: input.applyScopeAdditions,
+        targetWaveKey: input.targetWaveKey,
       });
     },
     async rejectAmendment(input) {
@@ -387,6 +389,12 @@ export default function register(bb: BbPluginApi): void {
     },
     async retryFailedWave(input) {
       return runtime.retryFailedWave(input);
+    },
+    async expandWaveScope(input) {
+      return runtime.expandWaveScope(input);
+    },
+    async updateRunOptions(input) {
+      return runtime.updateRunOptions(input);
     },
   });
 

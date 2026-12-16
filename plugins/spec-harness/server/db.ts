@@ -17,12 +17,14 @@ import {
   type GlobalSettings,
   type ModelHealthRecord,
   type ModelStage,
+  type ParallelIsolationMode,
   type PlanStatus,
   type PreflightReport,
   type ProjectConfig,
   type ReviewLens,
   type ReviewVoteRecord,
   type ReviewVoteStatus,
+  type RunOptionsOverride,
   type RunRecord,
   type RunStage,
   type RunStatus,
@@ -31,6 +33,7 @@ import {
   type SettledDecisionSource,
   type TreeFingerprint,
   type WaveExecutionMode,
+  type WaveIsolationMode,
   type WaveMergeStatus,
   type WaveRecord,
   type WaveStatus,
@@ -293,6 +296,15 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_runs ADD COLUMN spec_location TEXT`,
   `ALTER TABLE sh_runs ADD COLUMN origin_thread_id TEXT`,
   `ALTER TABLE sh_runs ADD COLUMN last_parent_notice_key TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN last_parent_progress_at INTEGER`,
+  `ALTER TABLE sh_runs ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_runs ADD COLUMN active_since INTEGER`,
+  `ALTER TABLE sh_runs ADD COLUMN options_override_json TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN wip_commit_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_waves ADD COLUMN isolation_hint TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN isolation_mode TEXT`,
+  `ALTER TABLE sh_amendments ADD COLUMN scope_additions_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_amendments ADD COLUMN target_wave_key TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -324,6 +336,7 @@ interface RawRunRow {
   active_thread_id: string | null;
   origin_thread_id?: string | null;
   last_parent_notice_key?: string | null;
+  last_parent_progress_at?: number | null;
   active_model_stage: ModelStage | null;
   active_candidate_id: string | null;
   active_provider_id: string | null;
@@ -347,6 +360,10 @@ interface RawRunRow {
   milestone_gate_json: string | null;
   commit_sha: string | null;
   blocked_reason: string | null;
+  active_duration_ms?: number | null;
+  active_since?: number | null;
+  options_override_json?: string | null;
+  wip_commit_count?: number | null;
   started_at: number;
   updated_at: number;
   completed_at: number | null;
@@ -373,6 +390,7 @@ function mapRunRow(row: RawRunRow): RunRecord {
     activeThreadId: row.active_thread_id,
     originThreadId: row.origin_thread_id ?? null,
     lastParentNoticeKey: row.last_parent_notice_key ?? null,
+    lastParentProgressAt: row.last_parent_progress_at ?? null,
     activeModelStage: row.active_model_stage,
     activeCandidateId: row.active_candidate_id,
     activeProviderId: row.active_provider_id,
@@ -396,6 +414,10 @@ function mapRunRow(row: RawRunRow): RunRecord {
     milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
     commitSha: row.commit_sha,
     blockedReason: row.blocked_reason,
+    activeDurationMs: row.active_duration_ms ?? 0,
+    activeSince: row.active_since ?? null,
+    optionsOverride: safeParseJson<RunOptionsOverride | null>(row.options_override_json, null),
+    wipCommitCount: row.wip_commit_count ?? 0,
     startedAt: row.started_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at,
@@ -410,6 +432,8 @@ interface RawWaveRow {
   title: string;
   depends_on_json?: string;
   execution_mode?: WaveExecutionMode;
+  isolation_hint?: ParallelIsolationMode | null;
+  isolation_mode?: WaveIsolationMode | null;
   max_concurrency?: number;
   task_items_json: string;
   allowed_scope_json: string;
@@ -447,6 +471,8 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     title: row.title,
     dependsOn: safeParseJson<string[]>(row.depends_on_json, []),
     executionMode: row.execution_mode ?? "serial",
+    ...(row.isolation_hint ? { isolationHint: row.isolation_hint } : {}),
+    isolationMode: row.isolation_mode ?? null,
     maxConcurrency: row.max_concurrency ?? 1,
     taskItems: safeParseJson<string[]>(row.task_items_json, []),
     allowedScope: safeParseJson<string[]>(row.allowed_scope_json, []),
@@ -524,6 +550,8 @@ interface RawAmendmentRow {
   reason: string;
   proposed_change: string;
   impact: string;
+  scope_additions_json?: string | null;
+  target_wave_key?: string | null;
   status: AmendmentStatus;
   decision_note: string | null;
   created_at: number;
@@ -539,6 +567,8 @@ function mapAmendmentRow(row: RawAmendmentRow): AmendmentRecord {
     reason: row.reason,
     proposedChange: row.proposed_change,
     impact: row.impact,
+    scopeAdditions: safeParseJson<string[]>(row.scope_additions_json, []),
+    targetWaveKey: row.target_wave_key ?? null,
     status: row.status,
     decisionNote: row.decision_note,
     createdAt: row.created_at,
@@ -811,11 +841,20 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     },
 
     insertRun(run: RunRecord): void {
+      const isActive = run.status === "running" || run.status === "waiting_agent";
+      const initialActiveDurationMs = Math.max(0, run.activeDurationMs ?? 0);
+      const initialActiveSince =
+        run.activeSince !== undefined
+          ? run.activeSince
+          : isActive
+            ? run.startedAt
+            : null;
       db.prepare(
         `INSERT INTO sh_runs (
            id, project_key, project_name, bb_project_id, environment_id, environment_path,
            host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, current_wave_index,
-           active_thread_id, origin_thread_id, last_parent_notice_key, active_model_stage, active_candidate_id, active_provider_id,
+           active_thread_id, origin_thread_id, last_parent_notice_key, last_parent_progress_at,
+           active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
            review_round, premise_strikes, last_premise_hash, tokens_used,
            attempted_candidates_json, compacted_threads_json,
@@ -823,9 +862,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            max_wave_concurrency, effective_concurrency,
            preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
+           active_duration_ms, active_since, options_override_json, wip_commit_count,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -847,6 +887,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.activeThreadId,
         run.originThreadId ?? null,
         run.lastParentNoticeKey ?? null,
+        run.lastParentProgressAt ?? null,
         run.activeModelStage,
         run.activeCandidateId,
         run.activeProviderId,
@@ -870,6 +911,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
         run.commitSha,
         run.blockedReason,
+        initialActiveDurationMs,
+        initialActiveSince,
+        run.optionsOverride ? JSON.stringify(run.optionsOverride) : null,
+        run.wipCommitCount ?? 0,
         run.startedAt,
         run.updatedAt,
         run.completedAt,
@@ -877,6 +922,53 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     },
 
     updateRun(run: RunRecord): void {
+      const prev = db
+        .prepare(
+          "SELECT status, active_duration_ms, active_since, started_at, options_override_json, wip_commit_count FROM sh_runs WHERE id = ?",
+        )
+        .get(run.id) as
+        | {
+            status: RunStatus;
+            active_duration_ms?: number | null;
+            active_since?: number | null;
+            started_at: number;
+            options_override_json?: string | null;
+            wip_commit_count?: number | null;
+          }
+        | undefined;
+      const nowTs = run.updatedAt || Date.now();
+      const prevActive = prev
+        ? prev.status === "running" || prev.status === "waiting_agent"
+        : false;
+      const nextActive = run.status === "running" || run.status === "waiting_agent";
+      let nextActiveDurationMs = Math.max(0, prev?.active_duration_ms ?? run.activeDurationMs ?? 0);
+      let nextActiveSince: number | null = prev?.active_since ?? null;
+      if (prev) {
+        if (prevActive && !nextActive) {
+          const since = prev.active_since ?? prev.started_at;
+          nextActiveDurationMs += Math.max(0, nowTs - since);
+          nextActiveSince = null;
+        } else if (!prevActive && nextActive) {
+          nextActiveSince = nowTs;
+        } else if (prevActive && nextActive) {
+          nextActiveSince = prev.active_since ?? prev.started_at;
+        } else {
+          nextActiveSince = null;
+        }
+      } else {
+        nextActiveSince = nextActive ? nowTs : null;
+      }
+      const nextOptionsOverrideJson =
+        run.optionsOverride !== undefined
+          ? run.optionsOverride
+            ? JSON.stringify(run.optionsOverride)
+            : null
+          : (prev?.options_override_json ?? null);
+      const nextWipCommitCount =
+        run.wipCommitCount !== undefined
+          ? Math.max(0, run.wipCommitCount)
+          : Math.max(0, prev?.wip_commit_count ?? 0);
+
       db.prepare(
         `UPDATE sh_runs SET
            openspec_root = ?,
@@ -909,6 +1001,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            milestone_gate_json = ?,
            commit_sha = ?,
            blocked_reason = ?,
+           active_duration_ms = ?,
+           active_since = ?,
+           options_override_json = ?,
+           wip_commit_count = ?,
            updated_at = ?,
            completed_at = ?
          WHERE id = ?`,
@@ -943,6 +1039,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
         run.commitSha,
         run.blockedReason,
+        nextActiveDurationMs,
+        nextActiveSince,
+        nextOptionsOverrideJson,
+        nextWipCommitCount,
         run.updatedAt,
         run.completedAt,
         run.id,
@@ -1006,6 +1106,40 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         noticeKey,
         runId,
       );
+    },
+
+    setRunLastParentProgressAt(runId: string, ts: number | null): void {
+      db.prepare("UPDATE sh_runs SET last_parent_progress_at = ? WHERE id = ?").run(ts, runId);
+    },
+
+    getLatestRunThread(runId: string): RunThreadRecord | null {
+      const r = db
+        .prepare(
+          `SELECT thread_id, run_id, stage, provider_id, model, created_at
+           FROM sh_run_threads
+           WHERE run_id = ?
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(runId) as
+        | {
+            thread_id: string;
+            run_id: string;
+            stage: RunStage;
+            provider_id: string;
+            model: string;
+            created_at: number;
+          }
+        | undefined;
+      return r
+        ? {
+            threadId: r.thread_id,
+            runId: r.run_id,
+            stage: r.stage,
+            providerId: r.provider_id,
+            model: r.model,
+            createdAt: r.created_at,
+          }
+        : null;
     },
 
     clearRunOriginThread(runId: string): void {
@@ -1181,7 +1315,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     upsertWave(wave: WaveRecord): void {
       db.prepare(
         `INSERT INTO sh_waves (
-           id, run_id, seq, wave_key, title, depends_on_json, execution_mode, max_concurrency,
+           id, run_id, seq, wave_key, title, depends_on_json, execution_mode,
+           isolation_hint, isolation_mode, max_concurrency,
            task_items_json, allowed_scope_json,
            exemplars_json, negative_cases_json, verify_commands_json,
            status, thread_id, checkpoint_id,
@@ -1189,13 +1324,15 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
            last_activity_at, last_side_effect_hash, stalled_at,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
            title = excluded.title,
            depends_on_json = excluded.depends_on_json,
            execution_mode = excluded.execution_mode,
+           isolation_hint = excluded.isolation_hint,
+           isolation_mode = excluded.isolation_mode,
            max_concurrency = excluded.max_concurrency,
            task_items_json = excluded.task_items_json,
            allowed_scope_json = excluded.allowed_scope_json,
@@ -1229,6 +1366,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.title,
         JSON.stringify(wave.dependsOn ?? []),
         wave.executionMode ?? "serial",
+        wave.isolationHint ?? null,
+        wave.isolationMode ?? null,
         wave.maxConcurrency ?? 1,
         JSON.stringify(wave.taskItems),
         JSON.stringify(wave.allowedScope),
@@ -1371,8 +1510,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       db.prepare(
         `INSERT INTO sh_amendments (
            id, run_id, wave_id, target_file, reason, proposed_change, impact,
+           scope_additions_json, target_wave_key,
            status, decision_note, created_at, decided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         amendment.id,
         amendment.runId,
@@ -1381,6 +1521,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         amendment.reason,
         amendment.proposedChange,
         amendment.impact,
+        JSON.stringify(amendment.scopeAdditions ?? []),
+        amendment.targetWaveKey ?? null,
         amendment.status,
         amendment.decisionNote,
         amendment.createdAt,
@@ -1559,6 +1701,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         )
         .all(runId) as RawReviewVoteRow[];
       return rows.map(mapReviewVoteRow);
+    },
+
+    deleteReviewVotesForRound(runId: string, reviewRound: number): number {
+      const res = db
+        .prepare("DELETE FROM sh_review_votes WHERE run_id = ? AND review_round = ?")
+        .run(runId, reviewRound);
+      return Number(res.changes ?? 0);
     },
 
     listReviewVotesForRound(

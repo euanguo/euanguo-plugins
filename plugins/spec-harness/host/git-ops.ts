@@ -1,9 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { TreeFingerprint } from "../lib/schemas.ts";
+import { matchesAnyGlob } from "./anti-goodhart.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -407,14 +418,19 @@ export async function readWorkspaceDiff(params: {
 
 /**
  * Performs a strictly LOCAL git commit. Never touches remotes or executes `git push`.
+ * When `squashToBaseSha` is provided and is a valid ancestor of HEAD (e.g. collapsing
+ * intermediate wave WIP commits + slice merges at archive_commit), atomically soft-resets
+ * to `squashToBaseSha` and creates a single clean local commit — restoring HEAD if commit fails.
  */
 export async function localCommitOnly(params: {
   readonly cwd: string;
   readonly message: string;
+  readonly squashToBaseSha?: string | null;
 }): Promise<{
   readonly ok: boolean;
   readonly commitSha: string | null;
   readonly nothingToCommit: boolean;
+  readonly squashed: boolean;
   readonly error: string | null;
 }> {
   const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1"]);
@@ -423,35 +439,116 @@ export async function localCommitOnly(params: {
       ok: false,
       commitSha: null,
       nothingToCommit: false,
+      squashed: false,
       error: statusRes.stderr,
     };
   }
-  if (!statusRes.stdout.trim()) {
-    const head = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+
+  const preHeadRes = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+  const preHead = preHeadRes.ok ? preHeadRes.stdout.trim() : null;
+  const targetBase = params.squashToBaseSha?.trim() || null;
+
+  let shouldSquash = false;
+  if (targetBase) {
+    if (!/^[0-9a-f]{7,40}$/i.test(targetBase)) {
+      return {
+        ok: false,
+        commitSha: preHead,
+        nothingToCommit: false,
+        squashed: false,
+        error: `Invalid squashToBaseSha: ${targetBase}`,
+      };
+    }
+    if (preHead && preHead !== targetBase) {
+      const ancestorCheck = await runGit(params.cwd, [
+        "merge-base",
+        "--is-ancestor",
+        targetBase,
+        "HEAD",
+      ]);
+      if (!ancestorCheck.ok) {
+        return {
+          ok: false,
+          commitSha: preHead,
+          nothingToCommit: false,
+          squashed: false,
+          error: `Refusing to squash: baseSha ${targetBase} is not an ancestor of HEAD.`,
+        };
+      }
+      shouldSquash = true;
+    }
+  }
+
+  if (!shouldSquash && !statusRes.stdout.trim()) {
     return {
       ok: true,
-      commitSha: head.ok ? head.stdout.trim() : null,
+      commitSha: preHead,
       nothingToCommit: true,
+      squashed: false,
       error: null,
     };
   }
 
+  if (shouldSquash && targetBase) {
+    const softReset = await runGit(params.cwd, ["reset", "--soft", targetBase]);
+    if (!softReset.ok) {
+      return {
+        ok: false,
+        commitSha: preHead,
+        nothingToCommit: false,
+        squashed: false,
+        error: `git reset --soft ${targetBase} failed: ${softReset.stderr}`,
+      };
+    }
+  }
+
+  const restorePreHeadIfSquashed = async (): Promise<void> => {
+    if (shouldSquash && preHead) {
+      await runGit(params.cwd, ["reset", "--soft", preHead]);
+    }
+  };
+
   const addRes = await runGit(params.cwd, ["add", "-A"]);
   if (!addRes.ok) {
+    await restorePreHeadIfSquashed();
     return {
       ok: false,
-      commitSha: null,
+      commitSha: preHead,
       nothingToCommit: false,
+      squashed: false,
       error: `git add -A failed: ${addRes.stderr}`,
+    };
+  }
+
+  const stagedStatus = await runGit(params.cwd, ["diff", "--cached", "--name-only"]);
+  if (stagedStatus.ok && !stagedStatus.stdout.trim()) {
+    if (shouldSquash) {
+      const headAfter = await runGit(params.cwd, ["rev-parse", "HEAD"]);
+      return {
+        ok: true,
+        commitSha: headAfter.ok ? headAfter.stdout.trim() : targetBase,
+        nothingToCommit: true,
+        squashed: true,
+        error: null,
+      };
+    }
+    return {
+      ok: true,
+      commitSha: preHead,
+      nothingToCommit: true,
+      squashed: false,
+      error: null,
     };
   }
 
   const commitRes = await runGit(params.cwd, ["commit", "-m", params.message]);
   if (!commitRes.ok) {
+    await restorePreHeadIfSquashed();
     return {
       ok: false,
-      commitSha: null,
+      commitSha: preHead,
       nothingToCommit: false,
+      squashed: false,
       error: `git commit failed: ${commitRes.stderr || commitRes.stdout}`,
     };
   }
@@ -461,6 +558,115 @@ export async function localCommitOnly(params: {
     ok: true,
     commitSha: head.ok ? head.stdout.trim() : null,
     nothingToCommit: false,
+    squashed: shouldSquash,
+    error: null,
+  };
+}
+
+/**
+ * Surgically restores ONLY files matching `allowedScope` back to `baseRef` (default HEAD)
+ * and removes newly created untracked files inside `allowedScope` (preserving pre-existing
+ * untracked files and NEVER touching sibling slices' files in shared-directory parallel mode).
+ */
+export async function restoreScopedFiles(params: {
+  readonly cwd: string;
+  readonly baseRef?: string | null;
+  readonly allowedScope: readonly string[];
+  readonly preserveUntrackedFiles?: readonly string[];
+}): Promise<{
+  readonly ok: boolean;
+  readonly restoredFiles: string[];
+  readonly removedUntrackedFiles: string[];
+  readonly error: string | null;
+}> {
+  const scope = params.allowedScope.map((s) => s.trim()).filter(Boolean);
+  if (scope.length === 0) {
+    return {
+      ok: false,
+      restoredFiles: [],
+      removedUntrackedFiles: [],
+      error: "Refusing surgical restore with empty allowedScope.",
+    };
+  }
+  const ref = params.baseRef?.trim() || "HEAD";
+  if (ref.startsWith("-")) {
+    return {
+      ok: false,
+      restoredFiles: [],
+      removedUntrackedFiles: [],
+      error: `Invalid baseRef: ${ref}`,
+    };
+  }
+
+  const [dirtyTrackedRes, stagedTrackedRes, untrackedRes] = await Promise.all([
+    runGit(params.cwd, ["diff", "--name-only", ref]),
+    runGit(params.cwd, ["diff", "--cached", "--name-only"]),
+    runGit(params.cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
+  if (!dirtyTrackedRes.ok) {
+    return {
+      ok: false,
+      restoredFiles: [],
+      removedUntrackedFiles: [],
+      error: `Failed to inspect tracked diffs against ${ref}: ${dirtyTrackedRes.stderr}`,
+    };
+  }
+
+  const trackedSet = new Set<string>();
+  for (const raw of [dirtyTrackedRes.stdout, stagedTrackedRes.stdout]) {
+    for (const line of raw.split(/\r?\n/)) {
+      const clean = line.trim();
+      if (clean && matchesAnyGlob(clean, scope)) {
+        trackedSet.add(clean);
+      }
+    }
+  }
+
+  const restoredFiles: string[] = [];
+  const trackedList = Array.from(trackedSet).sort();
+  if (trackedList.length > 0) {
+    const checkoutRes = await runGit(params.cwd, ["checkout", ref, "--", ...trackedList]);
+    if (!checkoutRes.ok) {
+      return {
+        ok: false,
+        restoredFiles: [],
+        removedUntrackedFiles: [],
+        error: `Scoped git checkout failed: ${checkoutRes.stderr}`,
+      };
+    }
+    restoredFiles.push(...trackedList);
+  }
+
+  const preserve = new Set(
+    (params.preserveUntrackedFiles ?? []).map((p) => p.replace(/\\/g, "/")),
+  );
+  const removedUntrackedFiles: string[] = [];
+  if (untrackedRes.ok) {
+    const repoRootReal = realpathSync(path.resolve(params.cwd));
+    for (const line of untrackedRes.stdout.split(/\r?\n/)) {
+      const rel = line.trim();
+      if (!rel) continue;
+      const norm = rel.replace(/\\/g, "/");
+      if (preserve.has(norm) || !matchesAnyGlob(norm, scope)) continue;
+      const absTarget = path.resolve(repoRootReal, rel);
+      if (absTarget === repoRootReal || !absTarget.startsWith(`${repoRootReal}${path.sep}`)) {
+        continue;
+      }
+      try {
+        const st = lstatSync(absTarget);
+        if (st.isSymbolicLink()) continue;
+        rmSync(absTarget, { recursive: true, force: true });
+        removedUntrackedFiles.push(norm);
+      } catch {
+        // Ignore already-deleted paths
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    restoredFiles,
+    removedUntrackedFiles,
     error: null,
   };
 }

@@ -14,6 +14,7 @@ import {
   inspectGitWorkspace,
   localCommitOnly,
   readWorkspaceDiff,
+  restoreScopedFiles,
   rollbackCheckpoint,
 } from "./host/git-ops.ts";
 import {
@@ -167,6 +168,15 @@ export default experimental_defineHostEntry({
       return localCommitOnly({
         cwd: input.cwd,
         message: input.message,
+        squashToBaseSha: input.squashToBaseSha,
+      });
+    },
+    async restoreScopedFiles(input) {
+      return restoreScopedFiles({
+        cwd: input.cwd,
+        baseRef: input.baseRef,
+        allowedScope: input.allowedScope,
+        preserveUntrackedFiles: input.preserveUntrackedFiles,
       });
     },
     async runGates(input, context) {
@@ -198,6 +208,7 @@ export default experimental_defineHostEntry({
         changedFiles: diff.changedFiles,
         deletedFiles: diff.deletedFiles,
         allowedScope: input.allowedScope,
+        scopeFilter: input.scopeFilter,
         truncated: diff.truncated,
         config: input.config,
       });
