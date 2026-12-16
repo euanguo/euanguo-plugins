@@ -672,7 +672,7 @@ export const planPreflightInputSchema = z
       .string()
       .trim()
       .optional()
-      .describe("Optional concise grounding summary covering blast radius and worktree verify commands."),
+      .describe("Optional concise grounding summary covering blast radius and isolation-safe verify commands."),
     exemplars: z
       .array(z.string().trim().min(1))
       .default([])

@@ -76,7 +76,7 @@ export const plannedWaveInputSchema = z.object({
   verifyCommands: z
     .array(z.string().trim().min(1))
     .default([])
-    .describe("Fast, worktree-safe shell commands to verify this wave locally."),
+    .describe("Fast, isolation-safe shell commands to verify this wave locally."),
 });
 export type PlannedWaveInput = z.infer<typeof plannedWaveInputSchema>;
 

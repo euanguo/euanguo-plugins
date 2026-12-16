@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -844,6 +845,33 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       rmSync(path.join(repo, "src", "a", "large.ts"));
       rmSync(path.join(repo, "src", "b", "other.ts"));
 
+      // 1e. P2-R3-2: Legacy pre-58403b6 `file:<sha256>` untrackedHashes format stays backward-compatible!
+      const legacySha = createHash("sha256")
+        .update(readFileSync(path.join(repo, "src", "shared", "untouched.txt")))
+        .digest("hex");
+      const legacyUntrackedHashes = { "src/shared/untouched.txt": `file:${legacySha}` };
+      const legacyDiff = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: legacyUntrackedHashes,
+      });
+      assert.equal(legacyDiff.changedFiles.includes("src/shared/untouched.txt"), false);
+      const legacyPaths = await listChangedPathsSinceBase({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: legacyUntrackedHashes,
+      });
+      assert.equal(legacyPaths.changedFiles.includes("src/shared/untouched.txt"), false);
+      // Modifying the file STILL detects the change against legacy hash!
+      writeFileSync(path.join(repo, "src", "shared", "untouched.txt"), "modified-after-upgrade\n", "utf8");
+      const legacyDiffMod = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: legacyUntrackedHashes,
+      });
+      assert.ok(legacyDiffMod.changedFiles.includes("src/shared/untouched.txt"));
+      writeFileSync(path.join(repo, "src", "shared", "untouched.txt"), "keep-me\n", "utf8");
+
       // 2. P2-2: Huge sibling diff in src/b/** MUST NOT trigger false diff-truncated on scopeFilter=["src/a/**"]
       writeFileSync(path.join(repo, "src", "b", "huge.ts"), `${"x".repeat(40_000)}\n`, "utf8");
       const scopedSmall = await readWorkspaceDiff({
@@ -977,6 +1005,96 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         runId: "run_legacy_ok",
       });
       assert.equal(otherTrailerBlocked.ok, false);
+
+      // 4c. P2-R3-1: Prefix-collision trailer (`run_abc` vs `Spec-Harness-Run: run_abcdef`) and
+      // anchorless legacy commit MUST both be strictly rejected!
+      execFileSync("git", ["reset", "--hard", baseSha], { cwd: repo });
+      writeFileSync(path.join(repo, "src", "a", "pref.ts"), "export const p = 1;\n", "utf8");
+      execFileSync("git", ["add", "src/a/pref.ts"], { cwd: repo });
+      execFileSync(
+        "git",
+        ["commit", "-m", "chore(spec-harness): slice w1 snapshot\n\nSpec-Harness-Run: run_abcdef"],
+        { cwd: repo },
+      );
+      const prefixCollision = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_abc",
+      });
+      assert.equal(prefixCollision.ok, false);
+      // Anchorless legacy untagged commit (no [run:<id>] or Spec-Harness-Run trailer anywhere in range) -> rejected!
+      execFileSync("git", ["reset", "--hard", baseSha], { cwd: repo });
+      writeFileSync(path.join(repo, "src", "a", "unanchored.ts"), "export const u = 1;\n", "utf8");
+      execFileSync("git", ["add", "src/a/unanchored.ts"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "feat(spec-harness): merge slice w2a"], { cwd: repo });
+      const anchorlessLegacy = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_abc",
+      });
+      assert.equal(anchorlessLegacy.ok, false);
+      assert.match(anchorlessLegacy.error ?? "", /no runId-bound provenance anchor/i);
+
+      // 4d. P1-R3-4: Git renaming a test file (`git mv`) MUST NOT trigger false `test-file-deleted`,
+      // while moving a file from outside allowedScope still fails `out-of-scope`, and true `git rm` still fails `test-file-deleted`!
+      execFileSync("git", ["reset", "--hard", baseSha], { cwd: repo });
+      mkdirSync(path.join(repo, "tests"), { recursive: true });
+      writeFileSync(path.join(repo, "tests", "a.test.ts"), "export const t = 1;\n", "utf8");
+      execFileSync("git", ["add", "tests/a.test.ts"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "add test a"], { cwd: repo });
+      const renameBaseSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+      execFileSync("git", ["mv", "tests/a.test.ts", "tests/b.test.ts"], { cwd: repo });
+      const renameDiff = await readWorkspaceDiff({ cwd: repo, baseSha: renameBaseSha });
+      assert.deepEqual(renameDiff.deletedFiles, []);
+      assert.ok(renameDiff.changedFiles.includes("tests/a.test.ts"));
+      assert.ok(renameDiff.changedFiles.includes("tests/b.test.ts"));
+      const renameGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: renameDiff.unifiedDiff,
+        changedFiles: renameDiff.changedFiles,
+        deletedFiles: renameDiff.deletedFiles,
+        allowedScope: ["tests/**"],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(renameGuard.passed, true);
+      // Moving a file from OUTSIDE allowedScope into tests/** MUST still fail out-of-scope!
+      execFileSync("git", ["mv", "src/shared/core.ts", "tests/moved-core.ts"], { cwd: repo });
+      const outScopeRename = await readWorkspaceDiff({ cwd: repo, baseSha: renameBaseSha });
+      const outScopeRenameGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: outScopeRename.unifiedDiff,
+        changedFiles: outScopeRename.changedFiles,
+        deletedFiles: outScopeRename.deletedFiles,
+        allowedScope: ["tests/**"],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(outScopeRenameGuard.passed, false);
+      assert.ok(
+        outScopeRenameGuard.violations.some(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/core.ts",
+        ),
+      );
+      // True deletion (`git rm`) MUST still trigger `test-file-deleted`!
+      execFileSync("git", ["reset", "--hard", renameBaseSha], { cwd: repo });
+      execFileSync("git", ["rm", "tests/a.test.ts"], { cwd: repo });
+      const trueDelDiff = await readWorkspaceDiff({ cwd: repo, baseSha: renameBaseSha });
+      assert.ok(trueDelDiff.deletedFiles.includes("tests/a.test.ts"));
+      const trueDelGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: trueDelDiff.unifiedDiff,
+        changedFiles: trueDelDiff.changedFiles,
+        deletedFiles: trueDelDiff.deletedFiles,
+        allowedScope: ["tests/**"],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(trueDelGuard.passed, false);
+      assert.ok(
+        trueDelGuard.violations.some(
+          (v) => v.ruleId === "test-file-deleted" && v.file === "tests/a.test.ts",
+        ),
+      );
 
       // 5. P1-8: Idempotent archive retry returns passed=true & alreadyArchived=true when already archived
       const extHost = mkdtempSync(path.join(os.tmpdir(), "sh-r1-spec-"));

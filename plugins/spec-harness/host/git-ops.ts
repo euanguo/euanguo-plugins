@@ -117,6 +117,28 @@ function hashUntrackedFileSafe(
   }
 }
 
+function untrackedHashMatches(expectedHash: string, currentHash: string | null): boolean {
+  if (currentHash === null) return false;
+  if (currentHash === expectedHash) return true;
+  // P2-R3-2: Backward compatibility with pre-58403b6 checkpoints storing `file:<sha256>`
+  // without the byte-size segment (`file:<size>:<sha256>`).
+  if (expectedHash.startsWith("file:") && currentHash.startsWith("file:")) {
+    const expParts = expectedHash.split(":");
+    const curParts = currentHash.split(":");
+    if (expParts.length === 2 && curParts.length === 3 && expParts[1] === curParts[2]) {
+      return true;
+    }
+    if (expParts.length === 3 && curParts.length === 2 && expParts[2] === curParts[1]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function formatHarnessRunTrailer(runId: string): string {
   return `Spec-Harness-Run: ${runId}`;
 }
@@ -124,38 +146,44 @@ export function formatHarnessRunTrailer(runId: string): string {
 export function appendHarnessRunTrailer(message: string, runId?: string | null): string {
   const cleanId = runId?.trim();
   if (!cleanId) return message;
-  const trailer = formatHarnessRunTrailer(cleanId);
-  if (message.includes(trailer)) return message;
-  return `${message.trimEnd()}\n\n${trailer}`;
+  const exactRe = new RegExp(`^Spec-Harness-Run:\\s*${escapeRegExp(cleanId)}\\s*$`, "m");
+  if (exactRe.test(message)) return message;
+  return `${message.trimEnd()}\n\n${formatHarnessRunTrailer(cleanId)}`;
 }
 
 /**
- * Verifies commit provenance before squashing/unwinding `baseSha..HEAD`.
- * Accepts commits stamped with `Spec-Harness-Run: <runId>`, and preserves backward compatibility
- * for pre-trailer runs whose intermediate commits match exact Spec Harness single-line subjects
- * (while rejecting any commit stamped by a different run or any external user commit).
+ * Classifies a commit in `baseSha..HEAD` for squash/unwind provenance verification (P1-9 / P2-R2-3 / P2-R3-1).
+ * - `"exact"`: carries exact line-anchored `Spec-Harness-Run: <runId>` trailer OR legacy `[run:<runId>]` WIP anchor.
+ * - `"legacy_untagged"`: pre-trailer single-line Harness merge/slice subject (migration compatibility heuristic only).
+ * - `"foreign"`: carries another run's trailer/`[run:...]` tag, or any non-Harness user commit.
  */
-function isHarnessOwnedCommit(body: string, runId: string): boolean {
-  const trailer = formatHarnessRunTrailer(runId);
-  if (body.includes(trailer)) return true;
-  if (/^Spec-Harness-Run:\s*\S+/m.test(body)) return false;
+function classifyCommitProvenance(
+  body: string,
+  runId: string,
+): "exact" | "legacy_untagged" | "foreign" {
+  const exactTrailerRe = new RegExp(`^Spec-Harness-Run:\\s*${escapeRegExp(runId)}\\s*$`, "m");
+  if (exactTrailerRe.test(body)) return "exact";
+  // Reject ANY commit stamped with a different runId trailer (including prefix collisions like run_abc vs run_abcdef).
+  if (/^Spec-Harness-Run:\s*\S+/m.test(body)) return "foreign";
   const trimmed = body.trim();
   if (
     trimmed ===
     `chore(spec-harness): wip foundation checkpoint before parallel worktrees [run:${runId}]`
   ) {
-    return true;
+    return "exact";
   }
+  // Reject any commit referencing a different [run:<otherId>] anchor.
+  if (/\[run:[^\]]+\]/i.test(trimmed)) return "foreign";
   if (/^chore\(spec-harness\): slice [a-zA-Z0-9_-]{1,48} snapshot$/.test(trimmed)) {
-    return true;
+    return "legacy_untagged";
   }
   if (/^merge\(spec-harness\): reverse-merge integration [0-9a-f]{7,40}$/i.test(trimmed)) {
-    return true;
+    return "legacy_untagged";
   }
   if (/^feat\(spec-harness\): merge slice [a-zA-Z0-9_-]{1,48}$/.test(trimmed)) {
-    return true;
+    return "legacy_untagged";
   }
-  return false;
+  return "foreign";
 }
 
 export async function inspectGitWorkspace(cwd: string): Promise<{
@@ -305,9 +333,10 @@ export async function listChangedPathsSinceBase(params: {
       }
     }
     if (isRenameOrCopy && oldPath) {
+      // P1-R3-4: Include rename/copy source in changedFiles (for out-of-scope & frozen-hash checks),
+      // but NEVER mark a rename/copy source as deletedFiles (prevents false `test-file-deleted` on `git mv`).
       const normOld = oldPath.replace(/\\/g, "/");
       changedFiles.add(normOld);
-      deletedFiles.add(normOld);
     }
   }
 
@@ -319,7 +348,8 @@ export async function listChangedPathsSinceBase(params: {
     currentUntrackedSet.add(norm);
     if (ignoreUntracked && Object.hasOwn(ignoreUntracked, norm)) {
       const currentHash = hashUntrackedFileSafe(repoRootReal, rawRel);
-      if (currentHash !== null && currentHash === ignoreUntracked[norm]) {
+      const expectedHash = ignoreUntracked[norm];
+      if (expectedHash !== undefined && untrackedHashMatches(expectedHash, currentHash)) {
         continue;
       }
     }
@@ -348,7 +378,7 @@ export async function listChangedPathsSinceBase(params: {
         deletedFiles.add(preNorm);
       } else {
         const currentHash = hashUntrackedFileSafe(repoRootReal, preNorm);
-        if (currentHash === null || currentHash !== preHash) {
+        if (!untrackedHashMatches(preHash, currentHash)) {
           changedFiles.add(preNorm);
         }
       }
@@ -636,10 +666,11 @@ export async function readWorkspaceDiff(params: {
       }
     }
     if (isRenameOrCopy && oldPath) {
+      // P1-R3-4: Include rename/copy source in changedFiles (for out-of-scope checks) without
+      // polluting deletedFiles so renaming a test file (`git mv`) never triggers `test-file-deleted`.
       const normOld = oldPath.replace(/\\/g, "/");
       if (!hasScopeFilter || matchesAnyGlob(normOld, scopeFilter)) {
         changedFiles.add(normOld);
-        deletedFiles.add(normOld);
         matchedTrackedFiles.push(oldPath);
       }
     }
@@ -657,7 +688,8 @@ export async function readWorkspaceDiff(params: {
     }
     if (ignoreUntracked && Object.hasOwn(ignoreUntracked, norm)) {
       const currentHash = hashUntrackedFileSafe(repoRootReal, rawRel);
-      if (currentHash !== null && currentHash === ignoreUntracked[norm]) {
+      const expectedHash = ignoreUntracked[norm];
+      if (expectedHash !== undefined && untrackedHashMatches(expectedHash, currentHash)) {
         // Untracked file existed before the frontier and has not been modified since.
         continue;
       }
@@ -694,7 +726,7 @@ export async function readWorkspaceDiff(params: {
         deletedFiles.add(preNorm);
       } else {
         const currentHash = hashUntrackedFileSafe(repoRootReal, preNorm);
-        if (currentHash === null || currentHash !== preHash) {
+        if (!untrackedHashMatches(preHash, currentHash)) {
           changedFiles.add(preNorm);
         }
       }
@@ -858,9 +890,9 @@ async function validateSquashPreconditions(params: {
     };
   }
 
-  // Provenance check (P1-9 + P2-R2-3): verify EVERY commit in targetBase..HEAD carries this
-  // run's Spec-Harness trailer (or matches legacy pre-trailer Harness subjects) so external user
-  // commits are NEVER silently folded or rewritten while upgraded runs remain archiveable.
+  // Provenance check (P1-9 + P2-R2-3 + P2-R3-1): verify EVERY commit in targetBase..HEAD
+  // carries an exact line-anchored `Spec-Harness-Run: <runId>` trailer (with narrow pre-trailer
+  // migration heuristic for legacy runs anchored by `[run:<runId>]` or trailerless legacy ranges).
   const runId = params.runId?.trim() || null;
   if (runId) {
     const logRes = await runGit(params.cwd, [
@@ -876,22 +908,39 @@ async function validateSquashPreconditions(params: {
         error: `Failed to verify commit provenance between ${targetBase}..HEAD: ${logRes.stderr}`,
       };
     }
-    const entries = logRes.stdout
+    const parsedCommits = logRes.stdout
       .split("\x1e")
       .map((e) => e.trim())
-      .filter(Boolean);
-    for (const entry of entries) {
-      const sepIdx = entry.indexOf("\0");
-      const sha = sepIdx >= 0 ? entry.slice(0, sepIdx).trim() : entry.slice(0, 12);
-      const body = sepIdx >= 0 ? entry.slice(sepIdx + 1) : "";
-      if (!isHarnessOwnedCommit(body, runId)) {
+      .filter(Boolean)
+      .map((entry) => {
+        const sepIdx = entry.indexOf("\0");
+        const sha = sepIdx >= 0 ? entry.slice(0, sepIdx).trim() : entry.slice(0, 12);
+        const body = sepIdx >= 0 ? entry.slice(sepIdx + 1) : "";
+        return { sha, body, kind: classifyCommitProvenance(body, runId) };
+      });
+    const hasRunBoundAnchor = parsedCommits.some((c) => c.kind === "exact");
+    const hasLegacyUntagged = parsedCommits.some((c) => c.kind === "legacy_untagged");
+    for (const c of parsedCommits) {
+      if (c.kind === "foreign") {
         return {
           ok: false,
           preHead,
           needsSquash: false,
-          error: `Refusing to squash: commit ${sha.slice(0, 10)} between ${targetBase.slice(0, 8)}..HEAD was not created by Spec Harness run ${runId}. Resolve manually or commit without squash.`,
+          error: `Refusing to squash: commit ${c.sha.slice(0, 10)} between ${targetBase.slice(0, 8)}..HEAD was not created by Spec Harness run ${runId}. Resolve manually or commit without squash.`,
         };
       }
+    }
+    // P2-R3-1: Require at least one runId-bound anchor (`Spec-Harness-Run: <runId>` or
+    // legacy `[run:<runId>]` WIP foundation commit) whenever legacy untagged slice/merge
+    // commits appear in the range so arbitrary unrelated subjects cannot be folded.
+    if (hasLegacyUntagged && !hasRunBoundAnchor) {
+      const firstLegacy = parsedCommits.find((c) => c.kind === "legacy_untagged");
+      return {
+        ok: false,
+        preHead,
+        needsSquash: false,
+        error: `Refusing to squash: legacy commit ${firstLegacy?.sha.slice(0, 10) ?? "HEAD"} between ${targetBase.slice(0, 8)}..HEAD has no runId-bound provenance anchor for Spec Harness run ${runId}. Resolve manually or commit without squash.`,
+      };
     }
   }
 

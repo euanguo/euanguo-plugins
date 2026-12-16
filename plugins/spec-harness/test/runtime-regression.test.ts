@@ -30,6 +30,7 @@ interface RecordedCalls {
   nextRestoreScopedOk: boolean;
   nextScanAntiGoodhartPassed: boolean;
   nextLocalCommitOk: boolean;
+  failNextCaptureScopedHashes: boolean;
   scopedHashValue: string;
   sideEffectHashByWorktree: Record<string, string>;
   mockThreads: Record<
@@ -82,6 +83,7 @@ function createMockEnv(options?: {
     nextRestoreScopedOk: true,
     nextScanAntiGoodhartPassed: true,
     nextLocalCommitOk: true,
+    failNextCaptureScopedHashes: false,
     scopedHashValue: "scoped_hash_v1",
     sideEffectHashByWorktree: {},
     mockThreads: {},
@@ -113,6 +115,9 @@ function createMockEnv(options?: {
               };
             }
             if (method === "captureScopedFileHashes") {
+              if (calls.failNextCaptureScopedHashes) {
+                throw new Error("Host RPC timeout during captureScopedFileHashes");
+              }
               const scopeFilter = Array.isArray(input.scopeFilter)
                 ? input.scopeFilter.map(String)
                 : [];
@@ -3121,6 +3126,213 @@ describe("runtime regression suite", () => {
       );
       const retryArchCall = env.calls.hostCalls.filter((c) => c.method === "archiveOpenSpec")[archCallsBeforeRetry];
       assert.equal(retryArchCall?.input.allowAlreadyArchived, true);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("Round-3 runtime regressions (P0-R3-1, P1-R3-1, P1-R3-2, P1-R3-3): serial retry preserves checkpointId, remediation clears frozen sibling hashes, restore-failed blocked run recovers cleanly on resume, and postSubmitFileHashes capture fails closed", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          parallelIsolation: "auto",
+          parallelReviewers: 1,
+          maxWaveConcurrency: 4,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_cx", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-cx", enabled: true },
+          ],
+          remediation: [{ id: "rem_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "r_g", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true }],
+        },
+      });
+      const now = Date.now();
+      const baseW = {
+        taskItems: ["Implement"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: now,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        postSubmitFileHashes: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // 1. P0-R3-1: Retrying a failed serial wave MUST preserve original checkpointId (never create a new dirty checkpoint!)
+      const serRetryRun = seedActiveRun(env.store, {
+        id: "run_r3_serial_retry",
+        track: "lite",
+        stage: "waves",
+        status: "blocked",
+        specLocation: "external_managed",
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_orig_ser",
+        runId: serRetryRun.id,
+        waveId: "w_r3_ser",
+        headSha: "orig_head_sha",
+        stashTreeSha: "orig_stash_sha",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(serRetryRun.id, [
+        { ...baseW, runId: serRetryRun.id, id: "w_r3_ser", seq: 1, waveKey: "w1", title: "Serial W1", dependsOn: [], executionMode: "serial", isolationMode: "serial", maxConcurrency: 1, allowedScope: ["src/w1/**"], status: "failed", threadId: null, checkpointId: "cp_orig_ser" },
+      ]);
+      const cpCallsBefore = env.calls.hostCalls.filter((c) => c.method === "createCheckpoint").length;
+      const retriedSer = await env.runtime.retryFailedWave({ runId: serRetryRun.id, waveId: "w_r3_ser" });
+      assert.equal(retriedSer.waves[0]?.checkpointId, "cp_orig_ser");
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "createCheckpoint").length,
+        cpCallsBefore,
+      );
+      const serThreadId = retriedSer.waves[0]?.threadId;
+      assert.ok(serThreadId);
+      const scansBeforeSerSubmit = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      await env.runtime.submitWave({ runId: serRetryRun.id, callerThreadId: serThreadId, summary: "fixed" });
+      const serScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeSerSubmit];
+      assert.equal(serScan?.input.baseSha, "orig_stash_sha");
+      assert.deepEqual(serScan?.input.allowedScope, ["src/w1/**"]);
+
+      // 2. P1-R3-1: in_place Barrier fast_gate failure -> remediation clears postSubmitFileHashes -> remediation diff_guard does NOT pass stale frozenSiblingScopes!
+      const remRun = seedActiveRun(env.store, {
+        id: "run_r3_inplace_rem",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(remRun.id, [
+        { ...baseW, runId: remRun.id, id: "w_rem_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: remRun.id, id: "w_rem_b", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const remDisp = await env.runtime.advanceRun(remRun.id, true);
+      const remWA = remDisp.waves.find((w) => w.waveKey === "w2a");
+      const remWB = remDisp.waves.find((w) => w.waveKey === "w2b");
+      assert.ok(remWA?.threadId && remWB?.threadId);
+      await env.runtime.submitWave({ runId: remRun.id, callerThreadId: remWA.threadId, summary: "A done" });
+      // Fail Barrier fast_gate -> routes to remediation!
+      env.calls.nextFastGatePassed = false;
+      const inRem = await env.runtime.submitWave({ runId: remRun.id, callerThreadId: remWB.threadId, summary: "B done" });
+      assert.equal(inRem.run.stage, "remediation");
+      assert.equal(inRem.run.status, "waiting_agent");
+      // Remediation dispatch MUST have cleared postSubmitFileHashes on both slices!
+      assert.equal(inRem.waves.every((w) => w.postSubmitFileHashes == null), true);
+      // Submit remediation with green fast_gate -> diff_guard MUST NOT pass stale frozenSiblingScopes!
+      env.calls.nextFastGatePassed = true;
+      const scansBeforeRemSubmit = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      const afterRem = await env.runtime.submitWave({
+        runId: remRun.id,
+        callerThreadId: inRem.run.activeThreadId ?? undefined,
+        summary: "remediated failing test",
+      });
+      assert.equal(afterRem.run.stage, "review");
+      const remDiffScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeRemSubmit];
+      assert.equal(remDiffScan?.input.frozenSiblingScopes, undefined);
+
+      // 3. P1-R3-2: Failed restore on paused resume blocks run without deadlocking; subsequent resumeRun after cleanup recovers and dispatches fresh thread!
+      const recoverRun = seedActiveRun(env.store, {
+        id: "run_r3_restore_recover",
+        track: "standard",
+        stage: "waves",
+        status: "paused",
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_rec_ip",
+        runId: recoverRun.id,
+        waveId: "w_rec_a",
+        headSha: "rec_head",
+        stashTreeSha: "rec_stash",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(recoverRun.id, [
+        { ...baseW, runId: recoverRun.id, id: "w_rec_a", seq: 1, waveKey: "w2a", title: "Paused IP", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "running", threadId: "thr_old_stopped", checkpointId: "cp_rec_ip" },
+      ]);
+      env.calls.nextRestoreScopedOk = false;
+      const blockedOnRestore = await env.runtime.resumeRun(recoverRun.id);
+      assert.equal(blockedOnRestore.run.status, "blocked");
+      assert.equal(blockedOnRestore.waves[0]?.status, "running");
+      // Operator cleans workspace -> restore now succeeds -> resumeRun recovers & dispatches NEW thread while preserving checkpointId!
+      env.calls.nextRestoreScopedOk = true;
+      const recovered = await env.runtime.resumeRun(recoverRun.id);
+      assert.equal(recovered.run.status, "waiting_agent");
+      assert.equal(recovered.waves[0]?.status, "running");
+      assert.notEqual(recovered.waves[0]?.threadId, "thr_old_stopped");
+      assert.equal(recovered.waves[0]?.checkpointId, "cp_rec_ip");
+
+      // 4. P1-R3-3: captureScopedFileHashes failure during in_place submitWave FAILS CLOSED (never marks passed);
+      // and missing postSubmitFileHashes on an already-passed sibling blocks the next sibling Fail-Closed!
+      const freezeFailRun = seedActiveRun(env.store, {
+        id: "run_r3_freeze_fail_closed",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(freezeFailRun.id, [
+        { ...baseW, runId: freezeFailRun.id, id: "w_ff_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: freezeFailRun.id, id: "w_ff_b", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const ffDisp = await env.runtime.advanceRun(freezeFailRun.id, true);
+      const ffA = ffDisp.waves.find((w) => w.waveKey === "w2a");
+      const ffB = ffDisp.waves.find((w) => w.waveKey === "w2b");
+      assert.ok(ffA?.threadId && ffB?.threadId);
+      env.calls.failNextCaptureScopedHashes = true;
+      const afterFreezeFail = await env.runtime.submitWave({
+        runId: freezeFailRun.id,
+        callerThreadId: ffA.threadId,
+        summary: "A done but freeze fails",
+      });
+      env.calls.failNextCaptureScopedHashes = false;
+      assert.equal(afterFreezeFail.waves.find((w) => w.waveKey === "w2a")?.status, "failed");
+      assert.ok(afterFreezeFail.events.some((e) => e.kind === "wave.post_submit_freeze_failed"));
+
+      // Simulate corrupted DB where w2a is marked passed with postSubmitFileHashes=null -> submitting w2b MUST Fail-Closed with sibling-freeze-missing!
+      const corruptedA = afterFreezeFail.waves.find((w) => w.waveKey === "w2a");
+      assert.ok(corruptedA);
+      env.store.upsertWave({ ...corruptedA, status: "passed", postSubmitFileHashes: null });
+      const afterMissingFreeze = await env.runtime.submitWave({
+        runId: freezeFailRun.id,
+        callerThreadId: ffB.threadId,
+        summary: "B submits with missing sibling freeze",
+      });
+      assert.equal(afterMissingFreeze.waves.find((w) => w.waveKey === "w2b")?.status, "failed");
+      assert.ok(
+        afterMissingFreeze.waves
+          .find((w) => w.waveKey === "w2b")
+          ?.diffGuard?.violations.some((v) => v.ruleId === "sibling-freeze-missing"),
+      );
     } finally {
       env.runtime.dispose();
       env.db.close();

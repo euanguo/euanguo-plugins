@@ -2116,44 +2116,55 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
         // Capture ONE pre-frontier lossless checkpoint so whole-frontier rollback stays safe
         // and pre-existing untracked files are preserved if surgical restoreScopedFiles is needed.
-        let frontierCheckpointId: string | null = null;
-        let frontierBaseSha = run.baseSha;
-        try {
-          const cp = await hostClient.call(
-            "createCheckpoint",
-            { cwd: run.environmentPath },
-            { hostId: run.hostId, timeoutMs: 30_000 },
-          );
-          if (cp.ok && cp.headSha) {
-            const cpRecord: CheckpointRecord = {
-              id: `cp_${randomUUID().slice(0, 8)}`,
-              runId: run.id,
-              waveId: frontier.readyToDispatch[0]?.id ?? null,
-              headSha: cp.headSha,
-              stashTreeSha: cp.stashTreeSha,
-              branchName: cp.branchName,
-              untrackedFiles: cp.untrackedFiles ?? [],
-              untrackedHashes: cp.untrackedHashes ?? {},
-              createdAt: Date.now(),
-              restoredAt: null,
-            };
-            store.insertCheckpoint(cpRecord);
-            frontierCheckpointId = cpRecord.id;
-            frontierBaseSha = cp.stashTreeSha ?? cp.headSha;
+        // P0-R3-1: If all waves in this frontier already share an existing pre-frontier checkpoint
+        // (e.g. after pause/resume or retry), reuse it so stray out-of-scope edits are never absorbed into a new baseline!
+        const firstExistingCpId = frontier.readyToDispatch[0]?.checkpointId ?? null;
+        const sharedExistingCp =
+          firstExistingCpId &&
+          frontier.readyToDispatch.every((w) => w.checkpointId === firstExistingCpId)
+            ? store.getCheckpoint(firstExistingCpId)
+            : null;
+        let frontierCheckpointId: string | null = sharedExistingCp?.id ?? null;
+        let frontierBaseSha =
+          sharedExistingCp?.stashTreeSha ?? sharedExistingCp?.headSha ?? run.baseSha;
+        if (!sharedExistingCp) {
+          try {
+            const cp = await hostClient.call(
+              "createCheckpoint",
+              { cwd: run.environmentPath },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            if (cp.ok && cp.headSha) {
+              const cpRecord: CheckpointRecord = {
+                id: `cp_${randomUUID().slice(0, 8)}`,
+                runId: run.id,
+                waveId: frontier.readyToDispatch[0]?.id ?? null,
+                headSha: cp.headSha,
+                stashTreeSha: cp.stashTreeSha,
+                branchName: cp.branchName,
+                untrackedFiles: cp.untrackedFiles ?? [],
+                untrackedHashes: cp.untrackedHashes ?? {},
+                createdAt: Date.now(),
+                restoredAt: null,
+              };
+              store.insertCheckpoint(cpRecord);
+              frontierCheckpointId = cpRecord.id;
+              frontierBaseSha = cp.stashTreeSha ?? cp.headSha;
+              store.appendEvent({
+                runId: run.id,
+                kind: "checkpoint.created",
+                stage: "waves",
+                message: `Captured pre-frontier Git checkpoint ${cpRecord.id} (${cp.headSha.slice(0, 8)}) for ${frontier.readyToDispatch.length} in-place parallel slice(s).`,
+              });
+            }
+          } catch (err) {
             store.appendEvent({
               runId: run.id,
-              kind: "checkpoint.created",
+              kind: "checkpoint.warning",
               stage: "waves",
-              message: `Captured pre-frontier Git checkpoint ${cpRecord.id} (${cp.headSha.slice(0, 8)}) for ${frontier.readyToDispatch.length} in-place parallel slice(s).`,
+              message: `Pre-frontier checkpoint skipped: ${err instanceof Error ? err.message : String(err)}`,
             });
           }
-        } catch (err) {
-          store.appendEvent({
-            runId: run.id,
-            kind: "checkpoint.warning",
-            stage: "waves",
-            message: `Pre-frontier checkpoint skipped: ${err instanceof Error ? err.message : String(err)}`,
-          });
         }
 
         const now = Date.now();
@@ -2855,6 +2866,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       });
       threadTitle = `${titlePrefix} Wave #${wave.seq}: ${wave.title}`;
     } else if (run.stage === "remediation") {
+      // P1-R3-1: Remediation is an explicitly authorized Host recovery stage that may edit
+      // files across previously submitted slices; clear any frozen in-place postSubmitFileHashes
+      // so post-remediation diff_guard never misclassifies legitimate fixes as sibling tampering.
+      for (const w of waves) {
+        if (w.postSubmitFileHashes != null) {
+          store.upsertWave({ ...w, postSubmitFileHashes: null, updatedAt: Date.now() });
+        }
+      }
       const lastGateFailure =
         run.milestoneGate && (!run.milestoneGate.passed || run.milestoneGate.treeTampered)
           ? run.milestoneGate
@@ -2872,6 +2891,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       });
       threadTitle = `${titlePrefix} Remediation #${run.reviewRound + 1}`;
     } else if (run.stage === "simplify") {
+      for (const w of waves) {
+        if (w.postSubmitFileHashes != null) {
+          store.upsertWave({ ...w, postSubmitFileHashes: null, updatedAt: Date.now() });
+        }
+      }
       const diff = await hostClient.call(
         "readDiff",
         {
@@ -3087,15 +3111,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       let ignoreUntrackedHashes: Record<string, string> | undefined;
       let effectiveAllowedScope: string[] = [];
 
-      // P0-1 & P0-R2-1 Root Fix:
-      // 1) For an in_place parallel frontier barrier, diff strictly against the pre-frontier
-      //    snapshot (`stashTreeSha ?? headSha` + `untrackedHashes`), allow ONLY the current
-      //    frontier's passed slices (plus activeWave when re-checking after barrier remediation),
-      //    and verify frozen post-submit hashes of passed siblings on normal barrier entry.
-      // 2) For a serial wave (including serial retries of failed slices) with its own pre-wave
-      //    checkpoint while `activeWave.status !== "passed"`, diff strictly against that wave's
-      //    checkpoint baseline and allow ONLY `activeWave.allowedScope` — NEVER re-opening
-      //    historical passed waves' files!
+      // P0-1, P0-R2-1, P0-R3-1 & P1-R3-1:
+      // 1) Post-wave remediation (all waves already passed AND review/holdout/milestone has run):
+      //    diff against run.baseSha across all passed waves' union allowedScope, with NO frozenSiblingScopes.
+      // 2) Active in_place Frontier Barrier: diff strictly against pre-frontier snapshot, verify any
+      //    still-active frozenSiblingScopes ONCE at the barrier, then consume/clear postSubmitFileHashes
+      //    so downstream remediation can legitimately repair files without false `sibling-scope-tampered`.
+      // 3) Single serial wave (or serial retry of a failed slice) with preserved pre-wave checkpoint:
+      //    diff strictly against that wave's original checkpoint baseline + its own allowedScope (plus
+      //    any already-passed same-checkpoint in-place siblings verified via frozenSiblingScopes).
+      const isPostWaveRemediation =
+        waves.length > 0 &&
+        waves.every((w) => w.status === "passed") &&
+        (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
       let frozenSiblingScopes:
         | Array<{
             readonly waveKey: string;
@@ -3103,7 +3131,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             readonly expectedHashes: Record<string, string>;
           }>
         | undefined;
-      if (activeWave?.isolationMode === "in_place") {
+      let clearFrozenHashesAfterScan: WaveRecord[] = [];
+      let clearFrozenHashesOnlyOnPass = false;
+
+      if (!isPostWaveRemediation && activeWave?.isolationMode === "in_place") {
         const frontierCp = activeWave.checkpointId
           ? store.getCheckpoint(activeWave.checkpointId)
           : null;
@@ -3133,8 +3164,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ]),
             )
           : [];
-        // On normal Frontier Barrier entry (all slices in frontier passed; not post-failure remediation),
-        // also assert no earlier passed sibling's post-submit files were mutated before the barrier.
         if (activeWave.status === "passed") {
           const frozen = scopedFrontier
             .filter(
@@ -3152,25 +3181,52 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             frozenSiblingScopes = frozen;
           }
         }
+        clearFrozenHashesAfterScan = scopedFrontier.filter((w) => w.postSubmitFileHashes != null);
       } else if (
+        !isPostWaveRemediation &&
         activeWave &&
         activeWave.status !== "passed" &&
-        activeWave.checkpointId &&
-        !waves.every((w) => w.status === "passed")
+        activeWave.checkpointId
       ) {
         const waveCp = store.getCheckpoint(activeWave.checkpointId);
         if (waveCp) {
           scanBaseSha = waveCp.stashTreeSha ?? waveCp.headSha;
           ignoreUntrackedHashes = waveCp.untrackedHashes;
-          effectiveAllowedScope =
-            activeWave.allowedScope.length > 0
-              ? Array.from(
-                  new Set([
-                    ...activeWave.allowedScope,
-                    ...(allowInRepoOpenSpec ? ["openspec/**"] : []),
-                  ]),
-                )
-              : [];
+          // If this wave is a serial retry of a slice that shared a frontier checkpoint with
+          // already-passed in-place siblings, include those passed siblings' scopes ONLY with
+          // their frozen post-submit hashes enforced so neither sibling files nor out-of-frontier
+          // stray edits can slip through!
+          const sameCpPassedSiblings = waves.filter(
+            (w) =>
+              w.id !== activeWave.id &&
+              w.isolationMode === "in_place" &&
+              w.checkpointId === activeWave.checkpointId &&
+              w.status === "passed",
+          );
+          const relevantWaves = [activeWave, ...sameCpPassedSiblings];
+          const allRelevantScoped = relevantWaves.every((w) => w.allowedScope.length > 0);
+          effectiveAllowedScope = allRelevantScoped
+            ? Array.from(
+                new Set([
+                  ...relevantWaves.flatMap((w) => w.allowedScope),
+                  ...(allowInRepoOpenSpec ? ["openspec/**"] : []),
+                ]),
+              )
+            : [];
+          const frozen = sameCpPassedSiblings
+            .filter((w) => w.allowedScope.length > 0 && w.postSubmitFileHashes != null)
+            .map((w) => ({
+              waveKey: w.waveKey || `w${w.seq}`,
+              allowedScope: w.allowedScope,
+              expectedHashes: w.postSubmitFileHashes ?? {},
+            }));
+          if (frozen.length > 0) {
+            frozenSiblingScopes = frozen;
+            clearFrozenHashesAfterScan = sameCpPassedSiblings.filter(
+              (w) => w.postSubmitFileHashes != null,
+            );
+            clearFrozenHashesOnlyOnPass = true;
+          }
         } else {
           const activatedWaves = waves.filter(
             (w, idx) =>
@@ -3190,7 +3246,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             : [];
         }
       } else {
-        // Post-review remediation (all waves already passed) or legacy unscoped wave:
+        // Post-wave remediation (all waves already passed) or legacy unscoped wave:
         // Merge allowedScope across passed/current non-failed waves only — NEVER include `failed` waves!
         const activatedWaves = waves.filter(
           (w, idx) =>
@@ -3222,12 +3278,29 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         },
         { hostId: run.hostId, timeoutMs: 60_000 },
       );
+      const scanTs = Date.now();
+      // P1-R3-1: Consume frozen postSubmitFileHashes once Barrier diff_guard runs (or once serial
+      // retry of a shared-checkpoint slice passes) so later remediation edits are never falsely blocked.
+      if (clearFrozenHashesAfterScan.length > 0 && (!clearFrozenHashesOnlyOnPass || report.passed)) {
+        for (const w of clearFrozenHashesAfterScan) {
+          if (w.id === activeWave?.id) continue;
+          store.upsertWave({
+            ...w,
+            postSubmitFileHashes: null,
+            updatedAt: scanTs,
+          });
+        }
+      }
       if (activeWave) {
+        const shouldClearActiveFrozen =
+          clearFrozenHashesAfterScan.some((w) => w.id === activeWave.id) &&
+          (!clearFrozenHashesOnlyOnPass || report.passed);
         store.upsertWave({
           ...activeWave,
           diffGuard: report,
           status: report.passed ? "passed" : "failed",
-          updatedAt: Date.now(),
+          ...(shouldClearActiveFrozen ? { postSubmitFileHashes: null } : {}),
+          updatedAt: scanTs,
         });
       }
       store.appendEvent({
@@ -4557,14 +4630,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ]),
             )
           : undefined;
-        const frozenSiblingScopes = sameFrontierWaves
-          .filter(
-            (w) =>
-              w.id !== callerWave.id &&
-              w.status === "passed" &&
-              w.allowedScope.length > 0 &&
-              w.postSubmitFileHashes != null,
-          )
+        const passedSiblings = sameFrontierWaves.filter(
+          (w) => w.id !== callerWave.id && w.status === "passed" && w.allowedScope.length > 0,
+        );
+        // P1-R3-3 Fail-Closed: Never silently skip sibling tamper verification if an already-passed
+        // in-place sibling is missing its frozen postSubmitFileHashes snapshot.
+        const missingFreezeSiblings = passedSiblings.filter((w) => w.postSubmitFileHashes == null);
+        const frozenSiblingScopes = passedSiblings
+          .filter((w) => w.postSubmitFileHashes != null)
           .map((w) => ({
             waveKey: w.waveKey || `w${w.seq}`,
             allowedScope: w.allowedScope,
@@ -4576,7 +4649,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           violations: [],
           ranAt: now,
         };
-        if (callerWave.allowedScope.length > 0) {
+        if (missingFreezeSiblings.length > 0) {
+          sliceDiffGuard = {
+            passed: false,
+            scannedFiles: 0,
+            violations: missingFreezeSiblings.map((w) => ({
+              ruleId: "sibling-freeze-missing",
+              severity: "error",
+              file: "(workspace)",
+              line: null,
+              message: `Fail-Closed: already-passed in-place sibling "${w.waveKey || `w${w.seq}`}" is missing its frozen postSubmitFileHashes snapshot; cannot verify sibling immutability.`,
+              excerpt: w.waveKey || `w${w.seq}`,
+            })),
+            ranAt: now,
+          };
+        } else if (callerWave.allowedScope.length > 0) {
           try {
             sliceDiffGuard = await hostClient.call(
               "scanAntiGoodhart",
@@ -4676,8 +4763,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           return;
         }
 
-        // P0-R2-1: Freeze post-submit file hashes for this passed in-place slice so any
-        // subsequent modification/deletion of its files by remaining siblings is caught immediately.
+        // P0-R2-1 & P1-R3-3 Fail-Closed: Freeze post-submit file hashes for this passed in-place
+        // slice; if Host fails to capture the snapshot, DO NOT mark the slice passed (fail closed!).
         let postSubmitFileHashes: Record<string, string> | null = null;
         if (callerWave.allowedScope.length > 0) {
           try {
@@ -4693,9 +4780,57 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               },
               { hostId: run.hostId, timeoutMs: 20_000 },
             );
+            if (!snapped || typeof snapped.fileHashes !== "object" || snapped.fileHashes === null) {
+              throw new Error("Host returned invalid captureScopedFileHashes payload.");
+            }
             postSubmitFileHashes = snapped.fileHashes;
-          } catch {
-            postSubmitFileHashes = null;
+          } catch (err) {
+            const freezeErr = err instanceof Error ? err.message : String(err);
+            const reason = `Fail-Closed: in-place slice ${waveKey} passed content guard, but capturing postSubmitFileHashes failed (${freezeErr}). Slice NOT marked passed; retry once Host is healthy.`;
+            store.upsertWave({
+              ...callerWave,
+              status: "failed",
+              diffGuard: sliceDiffGuard,
+              postSubmitFileHashes: null,
+              summary: input.summary,
+              lastActivityAt: now,
+              stalledAt: null,
+              updatedAt: now,
+            });
+            store.appendEvent({
+              runId: run.id,
+              kind: "wave.post_submit_freeze_failed",
+              stage: "waves",
+              message: reason,
+              payload: { waveId: callerWave.id, waveKey, error: freezeErr },
+            });
+            const latestWaves = store.listWaves(run.id);
+            const remainingRunning = latestWaves.filter((w) => w.status === "running");
+            if (remainingRunning.length > 0) {
+              const nextPrimary = remainingRunning[0];
+              if (nextPrimary && run.activeThreadId === callerWave.threadId) {
+                run = {
+                  ...run,
+                  activeThreadId: nextPrimary.threadId ?? run.activeThreadId,
+                  activeCandidateId: nextPrimary.activeCandidateId ?? run.activeCandidateId,
+                  activeProviderId: nextPrimary.activeProviderId ?? run.activeProviderId,
+                  activeModel: nextPrimary.activeModel ?? run.activeModel,
+                  updatedAt: now,
+                };
+                store.updateRun(run);
+              }
+            } else {
+              run = {
+                ...run,
+                status: "blocked",
+                activeThreadId: null,
+                blockedReason: reason,
+                updatedAt: now,
+              };
+              store.updateRun(run);
+            }
+            publishRunUpdate(run.id, "wave.post_submit_freeze_failed");
+            return;
           }
         }
 
@@ -5350,6 +5485,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               `amendment resume for un-wakeable in-place wave ${proposingWave.waveKey || `w${proposingWave.seq}`}`,
             );
             if (!restoreRes.ok) {
+              await stopActiveRunThreadsLocked(run);
               const reason = `Amendment ${input.amendmentId} ${input.status}, but failed to restore un-wakeable in-place wave ${proposingWave.waveKey || `w${proposingWave.seq}`} scoped files (${restoreRes.error ?? "unknown error"}). Clean workspace manually before resuming.`;
               store.updateRun({
                 ...run,
@@ -5362,13 +5498,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               return;
             }
           }
+          // P0-R3-1: Preserve original checkpointId so retrying never absorbs stray edits into a new baseline.
           store.upsertWave({
             ...proposingWave,
             status: "pending",
             threadId: null,
             stalledAt: null,
             ...(proposingWave.isolationMode === "in_place" && !proposingWave.worktreePath
-              ? { isolationMode: null, checkpointId: null, postSubmitFileHashes: null }
+              ? { isolationMode: null, postSubmitFileHashes: null }
               : {}),
             updatedAt: Date.now(),
           });
@@ -5415,6 +5552,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 `amendment resume for un-wakeable sibling wave ${sibling.waveKey || `w${sibling.seq}`}`,
               );
               if (!restoreRes.ok) {
+                await stopActiveRunThreadsLocked(run);
                 const reason = `Amendment ${input.amendmentId} ${input.status}, but failed to restore un-wakeable sibling wave ${sibling.waveKey || `w${sibling.seq}`} scoped files (${restoreRes.error ?? "unknown error"}). Clean workspace manually before resuming.`;
                 store.updateRun({
                   ...run,
@@ -5427,13 +5565,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 return;
               }
             }
+            // P0-R3-1: Preserve original checkpointId so retrying never absorbs stray edits into a new baseline.
             store.upsertWave({
               ...sibling,
               status: "pending",
               threadId: null,
               stalledAt: null,
               ...(sibling.isolationMode === "in_place" && !sibling.worktreePath
-                ? { isolationMode: null, checkpointId: null, postSubmitFileHashes: null }
+                ? { isolationMode: null, postSubmitFileHashes: null }
                 : {}),
               updatedAt: Date.now(),
             });
@@ -7379,11 +7518,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           return;
         }
       }
+      // P0-R3-1: ALWAYS preserve wave.checkpointId across retries (serial, in_place, AND worktree)
+      // so dispatch NEVER creates a new baseline checkpoint on top of dirty/violating edits!
       store.upsertWave({
         ...wave,
         status: "pending",
         isolationMode: null,
-        checkpointId: wave.worktreePath ? wave.checkpointId : null,
+        checkpointId: wave.checkpointId,
         postSubmitFileHashes: null,
         mergeStatus: "none",
         threadId: null,
@@ -7429,6 +7570,62 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   }, 60_000);
   if (typeof livenessTimer.unref === "function") {
     livenessTimer.unref();
+  }
+
+  /**
+   * P1-R3-2 & P0-R3-1: Shared recovery helper for `advanceRun` and `resumeRun` when resuming
+   * from `paused` OR `blocked` during `waves`. Any interrupted `running` wave (e.g., stopped on
+   * pause, or stranded after a failed scoped restore) is safely restored (Fail-Closed on restore
+   * failure) and reset to `pending` while preserving its original `checkpointId` and `worktreePath`
+   * so operator retry after manual cleanup ALWAYS unblocks cleanly without deadlocking.
+   */
+  async function resetInterruptedRunningWavesForResumeLocked(
+    run: RunRecord,
+    now: number,
+    actionVerb: "advance" | "resume",
+  ): Promise<boolean> {
+    if (run.stage !== "waves" || (run.status !== "paused" && run.status !== "blocked")) {
+      return true;
+    }
+    const runningWaves = store.listWaves(run.id).filter((w) => w.status === "running");
+    if (runningWaves.length === 0) return true;
+    const wavesToReset: WaveRecord[] = [];
+    for (const w of runningWaves) {
+      if (w.isolationMode === "in_place" && !w.worktreePath) {
+        const restoreRes = await restoreInPlaceWaveFilesLocked(
+          run,
+          w,
+          `${actionVerb} from ${run.status} for in-place wave ${w.waveKey || `w${w.seq}`}`,
+        );
+        if (!restoreRes.ok) {
+          const reason = `Cannot ${actionVerb} ${run.status} run: failed to restore in-place wave ${w.waveKey || `w${w.seq}`} scoped files (${restoreRes.error ?? "unknown error"}). Clean workspace manually before resuming.`;
+          store.updateRun({
+            ...run,
+            status: "blocked",
+            activeThreadId: null,
+            blockedReason: reason,
+            updatedAt: now,
+          });
+          publishRunUpdate(run.id, "wave.scope_restore_failed");
+          return false;
+        }
+      }
+      wavesToReset.push(w);
+    }
+    for (const w of wavesToReset) {
+      store.upsertWave({
+        ...w,
+        status: "pending",
+        threadId: null,
+        stalledAt: null,
+        // Preserve original checkpointId (P0-R3-1) and worktreePath; clear in_place mode/hashes.
+        ...(w.isolationMode === "in_place" && !w.worktreePath
+          ? { isolationMode: null, postSubmitFileHashes: null }
+          : {}),
+        updatedAt: now,
+      });
+    }
+    return true;
   }
 
   return {
@@ -7589,45 +7786,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (!run) throw new Error(`Run not found: ${runId}`);
         if (run.status === "paused" || run.status === "blocked") {
           const now = Date.now();
-          if (run.stage === "waves" && run.status === "paused") {
-            const wavesToReset: WaveRecord[] = [];
-            for (const w of store.listWaves(run.id)) {
-              if (w.status === "running") {
-                if (w.isolationMode === "in_place" && !w.worktreePath) {
-                  const restoreRes = await restoreInPlaceWaveFilesLocked(
-                    run,
-                    w,
-                    `advance from pause for in-place wave ${w.waveKey || `w${w.seq}`}`,
-                  );
-                  if (!restoreRes.ok) {
-                    const reason = `Cannot advance paused run: failed to restore in-place wave ${w.waveKey || `w${w.seq}`} scoped files (${restoreRes.error ?? "unknown error"}). Clean workspace manually before resuming.`;
-                    store.updateRun({
-                      ...run,
-                      status: "blocked",
-                      activeThreadId: null,
-                      blockedReason: reason,
-                      updatedAt: now,
-                    });
-                    publishRunUpdate(run.id, "wave.scope_restore_failed");
-                    return;
-                  }
-                }
-                wavesToReset.push(w);
-              }
-            }
-            for (const w of wavesToReset) {
-              store.upsertWave({
-                ...w,
-                status: "pending",
-                threadId: null,
-                stalledAt: null,
-                ...(w.isolationMode === "in_place" && !w.worktreePath
-                  ? { isolationMode: null, checkpointId: null, postSubmitFileHashes: null }
-                  : {}),
-                updatedAt: now,
-              });
-            }
-          }
+          const resetOk = await resetInterruptedRunningWavesForResumeLocked(run, now, "advance");
+          if (!resetOk) return;
           store.setRunLastParentNoticeKey(run.id, null);
           store.updateRun({
             ...run,
@@ -7684,47 +7844,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           throw new Error(`Cannot resume completed run: ${runId}`);
         }
         const now = Date.now();
-        // When resuming from Pause Safely during waves, return stopped running waves back to pending
-        // while keeping their preserved worktreePath/branchName intact so dispatch reuses them.
-        if (run.stage === "waves" && run.status === "paused") {
-          const wavesToReset: WaveRecord[] = [];
-          for (const w of store.listWaves(run.id)) {
-            if (w.status === "running") {
-              if (w.isolationMode === "in_place" && !w.worktreePath) {
-                const restoreRes = await restoreInPlaceWaveFilesLocked(
-                  run,
-                  w,
-                  `resume from pause for in-place wave ${w.waveKey || `w${w.seq}`}`,
-                );
-                if (!restoreRes.ok) {
-                  const reason = `Cannot resume paused run: failed to restore in-place wave ${w.waveKey || `w${w.seq}`} scoped files (${restoreRes.error ?? "unknown error"}). Clean workspace manually before resuming.`;
-                  store.updateRun({
-                    ...run,
-                    status: "blocked",
-                    activeThreadId: null,
-                    blockedReason: reason,
-                    updatedAt: now,
-                  });
-                  publishRunUpdate(run.id, "wave.scope_restore_failed");
-                  return;
-                }
-              }
-              wavesToReset.push(w);
-            }
-          }
-          for (const w of wavesToReset) {
-            store.upsertWave({
-              ...w,
-              status: "pending",
-              threadId: null,
-              stalledAt: null,
-              ...(w.isolationMode === "in_place" && !w.worktreePath
-                ? { isolationMode: null, checkpointId: null, postSubmitFileHashes: null }
-                : {}),
-              updatedAt: now,
-            });
-          }
-        }
+        // When resuming from Pause Safely or a restore-blocked failure during waves, recover and
+        // reset interrupted running waves back to pending while keeping checkpointId & worktreePath.
+        const resetOk = await resetInterruptedRunningWavesForResumeLocked(run, now, "resume");
+        if (!resetOk) return;
         store.setRunLastParentNoticeKey(run.id, null);
         store.updateRun({
           ...run,
