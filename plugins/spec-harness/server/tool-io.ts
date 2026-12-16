@@ -253,6 +253,8 @@ export function deriveRunNextHint(params: {
   readonly openBlockingCount: number;
   readonly pendingAmendmentsCount: number;
   readonly pendingClarificationsCount: number;
+  readonly pendingArbitrationsCount?: number;
+  readonly pendingP0WaiversCount?: number;
 }): string {
   const {
     run,
@@ -260,9 +262,17 @@ export function deriveRunNextHint(params: {
     openBlockingCount,
     pendingAmendmentsCount,
     pendingClarificationsCount,
+    pendingArbitrationsCount = 0,
+    pendingP0WaiversCount = 0,
   } = params;
   if (run.status === "completed") {
     return "Delivery completed and archived.";
+  }
+  if (pendingP0WaiversCount > 0) {
+    return `${pendingP0WaiversCount} P0 waiver request(s) awaiting human confirmation in Spec Harness Workbench / Thread Sidebar (finding.approve_p0_waiver / finding.reject_p0_waiver).`;
+  }
+  if (pendingArbitrationsCount > 0) {
+    return `${pendingArbitrationsCount} disputed finding(s) awaiting single-round arbitration — decide via finding.uphold or finding.waive.`;
   }
   if (pendingClarificationsCount > 0) {
     return `${pendingClarificationsCount} pending clarification(s) — answer via clarify.answer or dismiss via clarify.dismiss.`;
@@ -348,7 +358,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /permission denied|unauthorized caller|cannot run from inside|may only inspect|forbidden/i.test(
+    /permission denied|unauthorized caller|cannot run from inside|may only inspect|forbidden|cannot weaken p0waiverpolicy/i.test(
       rawMessage,
     )
   ) {
@@ -461,5 +471,16 @@ export function summarizeFindingForAgent(f: FindingRecord, detail: ToolDetailMod
     detail: f.detail,
     ...(f.fix ? { fix: f.fix } : {}),
     status: f.status,
+    ...(f.disputeStatus && f.disputeStatus !== "none"
+      ? {
+          disputeStatus: f.disputeStatus,
+          disputeCount: f.disputeCount,
+          ...(f.disputeCategory ? { disputeCategory: f.disputeCategory } : {}),
+          ...(f.disputeEvidence ? { disputeEvidence: f.disputeEvidence } : {}),
+          ...(f.disputeRebuttal ? { disputeRebuttal: f.disputeRebuttal } : {}),
+        }
+      : {}),
+    ...(f.arbitrationNote ? { arbitrationNote: f.arbitrationNote } : {}),
+    ...(f.pendingWaiverReason ? { pendingWaiverReason: f.pendingWaiverReason } : {}),
   };
 }

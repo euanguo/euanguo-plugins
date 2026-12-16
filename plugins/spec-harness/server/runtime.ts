@@ -26,6 +26,7 @@ import {
   type EfficiencyConfig,
   type EfficiencyPatch,
   type FailoverPolicy,
+  type FindingDisputeCategory,
   type FindingRecord,
   type GateRunSummary,
   type GlobalSettings,
@@ -71,6 +72,7 @@ import {
   type StructuredReviewVerdict,
   applyReviewVerdict,
   hasBlockingFindings,
+  isBlockingSeverity,
   listBlockingFindings,
   parseReviewVerdictText,
 } from "./findings.ts";
@@ -654,6 +656,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const pendingAmendments = store
       .listAmendments(run.id)
       .filter((a) => a.status === "pending");
+    const pendingP0Waivers = findings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+    );
+    const pendingArbitrations = findings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "disputed",
+    );
 
     if (run.status === "completed") {
       const noticeKey = `completed:${run.commitSha ?? run.completedAt ?? "done"}`;
@@ -676,6 +684,88 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     if (run.status === "waiting_approval") {
+      if (pendingP0Waivers.length > 0) {
+        const ids = pendingP0Waivers
+          .map((f) => f.id)
+          .sort()
+          .join(",");
+        const sigHash = createHash("sha256")
+          .update(
+            pendingP0Waivers
+              .map((f) => `${f.id}:${f.pendingWaiverReason ?? ""}:${f.pendingWaiverAt ?? 0}`)
+              .join("|"),
+          )
+          .digest("hex")
+          .slice(0, 12);
+        const primary = pendingP0Waivers[0];
+        const visibleLines = [
+          `[Spec Harness · P0 豁免待人类确认 (${pendingP0Waivers.length})]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+          primary
+            ? `- Finding \`${primary.id}\` (P0/${primary.dimension}${primary.file ? ` @ ${primary.file}${primary.line ? `:${primary.line}` : ""}` : ""}): ${primary.title}`
+            : "",
+          primary?.detail ? `- Reviewer Defect: ${primary.detail.slice(0, 500)}` : "",
+          primary?.disputeEvidence
+            ? `- Counter-Evidence: ${primary.disputeEvidence.slice(0, 400)}`
+            : "",
+          primary?.pendingWaiverReason
+            ? `- Proposed Waiver Reason: ${primary.pendingWaiverReason}`
+            : "",
+        ].filter(Boolean);
+        return {
+          noticeKey: `approval:p0_waiver:${ids}:${sigHash}`,
+          kind: "waiting_approval",
+          visibleText: visibleLines.join("\n"),
+          agentInstruction:
+            "Spec Harness agent directive: P0 waiver guardrail is active (`human_ui_only`). Summarize the P0 defect, counter-evidence, and your recommendation clearly for the user, and direct them to click Approve or Reject in the Spec Harness Workbench or Thread Sidebar. Do NOT attempt to bypass or weaken p0WaiverPolicy.",
+          senderThreadId: resolveNotificationSenderThreadId(run, waves),
+        };
+      }
+
+      if (pendingArbitrations.length > 0) {
+        const ids = pendingArbitrations
+          .map((f) => f.id)
+          .sort()
+          .join(",");
+        const sigHash = createHash("sha256")
+          .update(
+            pendingArbitrations
+              .map(
+                (f) =>
+                  `${f.id}:${f.disputeCategory ?? ""}:${f.disputedAt ?? 0}:${f.disputeEvidence ?? ""}`,
+              )
+              .join("|"),
+          )
+          .digest("hex")
+          .slice(0, 12);
+        const primary = pendingArbitrations[0];
+        const isSplit = primary?.disputeCategory === "panel_split";
+        const visibleLines = [
+          isSplit
+            ? `[Spec Harness · 异构双审分歧，待单轮仲裁 (${pendingArbitrations.length})]`
+            : `[Spec Harness · Review 误报申诉，待单轮仲裁 (${pendingArbitrations.length})]`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
+          primary
+            ? `- Finding \`${primary.id}\` (${primary.severity}/${primary.dimension}${primary.file ? ` @ ${primary.file}${primary.line ? `:${primary.line}` : ""}` : ""}): ${primary.title}`
+            : "",
+          primary?.detail ? `- Reviewer Claim: ${primary.detail.slice(0, 500)}` : "",
+          primary?.disputeCategory ? `- Dispute Category: \`${primary.disputeCategory}\`` : "",
+          primary?.disputeRebuttal ? `- Rebuttal: ${primary.disputeRebuttal.slice(0, 400)}` : "",
+          primary?.disputeEvidence ? `- Evidence: ${primary.disputeEvidence.slice(0, 600)}` : "",
+        ].filter(Boolean);
+        return {
+          noticeKey: `approval:arbitration:${ids}:${sigHash}`,
+          kind: "waiting_approval",
+          visibleText: visibleLines.join("\n"),
+          agentInstruction: `Spec Harness agent directive: Act as single-round arbitrator using original user intent, Settled Decisions, and real codebase evidence. For each disputed finding: call \`finding.uphold\` (with concrete fix guidance) if the reviewer is right, OR \`finding.waive\` (with evidence-backed rationale) if it is a confirmed false positive / settled design trade-off. Note: waiving P0 under \`human_ui_only\` automatically creates a human confirmation gate rather than taking immediate effect. Do NOT edit repository code manually in this parent thread.`,
+          senderThreadId: resolveNotificationSenderThreadId(
+            run,
+            waves,
+            primary?.disputeByThreadId,
+          ),
+        };
+      }
+
       if (pendingClarifications.length > 0) {
         const ids = pendingClarifications
           .map((c) => c.id)
@@ -1419,6 +1509,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const pendingClarifications = store
       .listClarifications(run.id)
       .filter((c) => c.status === "pending").length;
+    const pendingArbitrations = findings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "disputed",
+    ).length;
+    const pendingP0Waivers = findings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+    ).length;
     const awaitingPlanApproval =
       run.stage === "plan" &&
       run.planStatus === "draft" &&
@@ -1441,6 +1537,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       openTotalFindings: openFindings.length,
       pendingAmendments,
       pendingClarifications,
+      pendingArbitrations,
+      pendingP0Waivers,
       awaitingPlanApproval,
       wavesCompleted,
       wavesTotal: waves.length,
@@ -1507,6 +1605,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       effectiveCascades: resolveEffectiveCascades(settings.cascades, project),
       effectiveStageSkills: resolveEffectiveStageSkills(settings.stageSkills, project),
       budget: resolveEffectiveBudget(settings.budget, run.optionsOverride),
+      effectiveEfficiency: resolveEffectiveEfficiency(
+        settings.efficiency,
+        project.efficiencyOverride,
+        run.optionsOverride?.efficiency,
+      ),
+      p0WaiverPolicy: settings.p0WaiverPolicy ?? "human_ui_only",
     };
   }
 
@@ -1523,7 +1627,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ) {
         return acc + 1;
       }
-      return acc + item.pendingAmendments + item.pendingClarifications;
+      return (
+        acc +
+        item.pendingAmendments +
+        item.pendingClarifications +
+        (item.pendingArbitrations ?? 0) +
+        (item.pendingP0Waivers ?? 0)
+      );
     }, 0);
 
     const projectKeyByBbId = new Map<string, string>();
@@ -3413,6 +3523,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           : run.holdoutGate && (!run.holdoutGate.passed || run.holdoutGate.treeTampered)
             ? run.holdoutGate
             : activeWave?.fastGate ?? null;
+      const effRemediation = resolveEffectiveEfficiency(
+        settings.efficiency,
+        project?.efficiencyOverride,
+        run.optionsOverride?.efficiency,
+      );
       prompt = buildRemediationPrompt({
         run,
         wave: activeWave,
@@ -3421,6 +3536,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         lastGateFailure,
         lastDiffGuard: activeWave?.diffGuard ?? null,
         mountedSkills,
+        arbitrationEnabled: effRemediation.reviewArbitrationMode !== "off",
       });
       threadTitle = `${titlePrefix} Remediation #${run.reviewRound + 1}`;
     } else if (run.stage === "simplify") {
@@ -3558,6 +3674,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const stageChanged = decision.nextStage !== run.stage;
     const detachPlanThread =
       event.type === "plan_submitted" && !event.autoApprove;
+    const preserveReviewFingerprint =
+      event.type === "review_finished" &&
+      !event.treeTampered &&
+      decision.nextStage === "remediation";
     run = {
       ...run,
       stage: decision.nextStage,
@@ -3573,7 +3693,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             activeModelStage: null,
             activeCandidateId: null,
             attemptedCandidateIds: [],
-            reviewPreFingerprint: null,
+            ...(preserveReviewFingerprint ? {} : { reviewPreFingerprint: null }),
           }
         : {}),
       ...(decision.nextStage === "completed" ? { completedAt: now } : {}),
@@ -5997,12 +6117,87 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       },
     });
 
+    const settingsForSplit = store.getSettings();
+    const projectForSplit = store.getProject(run.projectKey);
+    const effForSplit = resolveEffectiveEfficiency(
+      settingsForSplit.efficiency,
+      projectForSplit?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    const hasPassVote = votes.some((v) => v.payload?.verdict === "pass");
+    const hasFailVote = votes.some((v) => v.payload?.verdict === "fail");
+    if (
+      effForSplit.reviewArbitrationMode === "split_and_dispute" &&
+      votes.length > 1 &&
+      aggregated.allSubmitted &&
+      aggregated.gapErrors.length === 0 &&
+      !treeTampered &&
+      !aggregated.effectivePassed &&
+      hasPassVote &&
+      hasFailVote
+    ) {
+      const latestFindings = store.listFindings(run.id);
+      const splittable = latestFindings.filter(
+        (f) =>
+          f.status === "open" &&
+          isBlockingSeverity(f.severity) &&
+          (f.disputeStatus ?? "none") === "none" &&
+          (f.disputeCount ?? 0) === 0,
+      );
+      if (splittable.length > 0) {
+        const nowSplit = Date.now();
+        const splitEvidence = votes
+          .map((v) => {
+            const label = `Reviewer #${v.vote.slotIndex + 1} (${v.vote.providerId}/${v.vote.model}, ${v.vote.lens})`;
+            const summary = (v.payload?.summary ?? v.vote.summary ?? "").trim().slice(0, 400);
+            return `${label}: ${(v.payload?.verdict ?? "unknown").toUpperCase()} — ${summary || "(no summary)"}`;
+          })
+          .join("\n")
+          .slice(0, 2000);
+        store.upsertFindings(
+          splittable.map((f) => ({
+            ...f,
+            disputeStatus: "disputed" as const,
+            disputeCount: 1,
+            disputeCategory: "panel_split" as const,
+            disputeEvidence: splitEvidence,
+            disputeRebuttal:
+              "Heterogeneous blind review panel returned a split verdict (PASS vs FAIL); routed to single-round arbitration.",
+            disputeByThreadId: null,
+            disputedAt: nowSplit,
+            updatedAt: nowSplit,
+          })),
+        );
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          reviewRound: targetRound,
+          status: "waiting_approval",
+          activeThreadId: null,
+          blockedReason: `Split blind-review panel (PASS vs FAIL) on ${splittable.length} blocking finding(s) awaits single-round arbitration.`,
+          updatedAt: nowSplit,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "review.split_arbitration",
+          stage: "review",
+          message: `Split review panel (PASS vs FAIL) routed ${splittable.length} blocking finding(s) to single-round arbitration.`,
+          payload: {
+            reviewRound: targetRound,
+            findingIds: splittable.map((f) => f.id),
+          },
+        });
+        publishRunUpdate(run.id, "review.split_arbitration");
+        return;
+      }
+    }
+
     const diffMetrics =
       aggregated.effectivePassed && !treeTampered
         ? await computeSimplifyDiffMetrics(
             run,
-            store.getSettings(),
-            store.getProject(run.projectKey),
+            settingsForSplit,
+            projectForSplit,
           )
         : null;
 
@@ -6290,10 +6485,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const stillPendingClarifications = store
       .listClarifications(run.id)
       .some((c) => c.status === "pending");
+    const stillPendingFindingArbitrations = store
+      .listFindings(run.id)
+      .some(
+        (f) =>
+          f.status === "open" &&
+          (f.disputeStatus === "disputed" || f.disputeStatus === "pending_p0_waiver"),
+      );
     const waitingOnPlanDraft = run.stage === "plan" && run.planStatus === "draft";
     if (
       stillPendingAmendments ||
       stillPendingClarifications ||
+      stillPendingFindingArbitrations ||
       waitingOnPlanDraft ||
       run.status !== "waiting_approval"
     ) {
@@ -6349,6 +6552,523 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     });
     await driveRunLocked(run.id, { forceDispatch: true });
     return "needs_dispatch";
+  }
+
+  function hasPendingFindingApproval(runId: string): boolean {
+    return store
+      .listFindings(runId)
+      .some(
+        (f) =>
+          f.status === "open" &&
+          (f.disputeStatus === "disputed" || f.disputeStatus === "pending_p0_waiver"),
+      );
+  }
+
+  function recordWaiverSettledDecision(params: {
+    readonly runId: string;
+    readonly finding: FindingRecord;
+    readonly reason: string;
+    readonly callerSource: "human_ui" | "agent_tool" | "cli";
+    readonly now: number;
+  }): void {
+    const existing = store.listSettledDecisions(params.runId);
+    if (existing.some((d) => d.sourceId === params.finding.id)) {
+      return;
+    }
+    const loc = params.finding.file
+      ? `${params.finding.file}${params.finding.line ? `:${params.finding.line}` : ""}`
+      : params.finding.dimension;
+    store.insertSettledDecision({
+      id: `dec_${randomUUID().slice(0, 8)}`,
+      runId: params.runId,
+      topic: `Waived ${params.finding.severity} finding (${loc}): ${params.finding.title.slice(0, 120)}`,
+      decision:
+        "Waived — do not re-raise this settled design trade-off or false positive unless a new independent defect is introduced.",
+      rationale: params.reason,
+      source: "arbitration",
+      sourceId: params.finding.id,
+      decisionClass:
+        params.callerSource === "human_ui" || params.callerSource === "cli"
+          ? "user-directed"
+          : "user-approved",
+      createdAt: params.now,
+    });
+  }
+
+  async function maybeAdvanceAfterFindingArbitrationLocked(
+    runId: string,
+    now: number,
+    resumeMessage: string,
+  ): Promise<void> {
+    const run = store.getRun(runId);
+    if (run?.status !== "waiting_approval") return;
+
+    const allFindings = store.listFindings(runId);
+    const pendingP0 = allFindings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+    );
+    const pendingDisputes = allFindings.filter(
+      (f) => f.status === "open" && f.disputeStatus === "disputed",
+    );
+    const pendingAmendments = store
+      .listAmendments(runId)
+      .filter((a) => a.status === "pending");
+    const pendingClarifications = store
+      .listClarifications(runId)
+      .filter((c) => c.status === "pending");
+    const waitingOnPlanDraft = run.stage === "plan" && run.planStatus === "draft";
+
+    if (
+      pendingP0.length > 0 ||
+      pendingDisputes.length > 0 ||
+      pendingAmendments.length > 0 ||
+      pendingClarifications.length > 0 ||
+      waitingOnPlanDraft
+    ) {
+      return;
+    }
+
+    const openBlocking = listBlockingFindings(allFindings);
+    const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
+
+    if (run.stage === "review") {
+      store.setRunLastParentNoticeKey(run.id, null);
+      if (openBlocking.length === 0) {
+        let treeTampered = false;
+        if (run.reviewPreFingerprint) {
+          try {
+            const after = await hostClient.call(
+              "captureTreeFingerprint",
+              { cwd: run.environmentPath },
+              { hostId: run.hostId, timeoutMs: 20_000 },
+            );
+            if (after.combinedHash !== run.reviewPreFingerprint.combinedHash) {
+              treeTampered = true;
+            }
+          } catch {
+            treeTampered = true;
+          }
+        }
+        const diffMetrics = !treeTampered
+          ? await computeSimplifyDiffMetrics(run, settings, project)
+          : null;
+        await applyTransitionLocked(
+          run.id,
+          {
+            type: "review_finished",
+            passed: !treeTampered,
+            treeTampered,
+            alreadyCountedRound: true,
+          },
+          { diffMetrics },
+        );
+      } else {
+        await applyTransitionLocked(run.id, {
+          type: "review_finished",
+          passed: false,
+          treeTampered: false,
+          alreadyCountedRound: true,
+        });
+      }
+      return;
+    }
+
+    if (run.stage === "remediation") {
+      const waves = store.listWaves(run.id);
+      const hasGateOrGuardFailure =
+        Boolean(run.milestoneGate && (!run.milestoneGate.passed || run.milestoneGate.treeTampered)) ||
+        Boolean(run.holdoutGate && (!run.holdoutGate.passed || run.holdoutGate.treeTampered)) ||
+        waves.some(
+          (w) =>
+            Boolean(w.fastGate && (!w.fastGate.passed || w.fastGate.treeTampered)) ||
+            Boolean(w.diffGuard && !w.diffGuard.passed),
+        );
+      if (openBlocking.length === 0 && !hasGateOrGuardFailure && run.reviewPreFingerprint) {
+        let treeUnchanged = false;
+        try {
+          const after = await hostClient.call(
+            "captureTreeFingerprint",
+            { cwd: run.environmentPath },
+            { hostId: run.hostId, timeoutMs: 20_000 },
+          );
+          treeUnchanged = after.combinedHash === run.reviewPreFingerprint.combinedHash;
+        } catch {
+          treeUnchanged = false;
+        }
+        if (treeUnchanged) {
+          store.setRunLastParentNoticeKey(run.id, null);
+          const diffMetrics = await computeSimplifyDiffMetrics(run, settings, project);
+          await applyTransitionLocked(
+            run.id,
+            {
+              type: "review_finished",
+              passed: true,
+              treeTampered: false,
+              alreadyCountedRound: true,
+              fromArbitratedRemediation: true,
+            },
+            { diffMetrics },
+          );
+          return;
+        }
+      }
+    }
+
+    store.setRunLastParentNoticeKey(run.id, null);
+    await wakeActiveThreadOrDriveLocked(run, resumeMessage, now, run.activeThreadId);
+  }
+
+  async function disputeFinding(input: {
+    readonly runId: string;
+    readonly callerThreadId?: string;
+    readonly findingId: string;
+    readonly category: Exclude<FindingDisputeCategory, "panel_split">;
+    readonly evidence: string;
+    readonly rebuttal: string;
+  }): Promise<FindingRecord> {
+    let updated!: FindingRecord;
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot dispute finding on completed run: ${run.id}`);
+      }
+      assertActiveCaller(run, input.callerThreadId, ["remediation"]);
+
+      const settings = store.getSettings();
+      const project = store.getProject(run.projectKey);
+      const eff = resolveEffectiveEfficiency(
+        settings.efficiency,
+        project?.efficiencyOverride,
+        run.optionsOverride?.efficiency,
+      );
+      if (eff.reviewArbitrationMode === "off") {
+        throw new Error(
+          `Review arbitration is disabled for run ${run.id} (reviewArbitrationMode=off). Implement the fix directly or propose a spec amendment.`,
+        );
+      }
+
+      const findings = store.listFindings(run.id);
+      const found = findings.find((f) => f.id === input.findingId.trim());
+      if (!found) {
+        throw new Error(`Finding not found: ${input.findingId}`);
+      }
+      if (found.status !== "open") {
+        throw new Error(
+          `Finding ${found.id} is already "${found.status}" and cannot be disputed.`,
+        );
+      }
+      if (!isBlockingSeverity(found.severity)) {
+        throw new Error(
+          `Only blocking P0/P1 findings can be disputed (${found.id} is ${found.severity}).`,
+        );
+      }
+      if (
+        (found.disputeCount ?? 0) >= 1 ||
+        found.disputeStatus === "disputed" ||
+        found.disputeStatus === "upheld" ||
+        found.disputeStatus === "pending_p0_waiver"
+      ) {
+        throw new Error(
+          `Finding ${found.id} has already been disputed or arbitrated (max 1 dispute per finding). Implement the required fix directly.`,
+        );
+      }
+
+      const cleanEvidence = input.evidence.trim();
+      const cleanRebuttal = input.rebuttal.trim();
+      if (cleanEvidence.length < 12) {
+        throw new Error(
+          "spec_harness_dispute_finding requires substantive `evidence` (>= 12 chars citing file:line, test output, or Settled Decision).",
+        );
+      }
+      if (cleanRebuttal.length < 8) {
+        throw new Error(
+          "spec_harness_dispute_finding requires a concrete `rebuttal` (>= 8 chars).",
+        );
+      }
+
+      const now = Date.now();
+      updated = {
+        ...found,
+        disputeStatus: "disputed",
+        disputeCount: (found.disputeCount ?? 0) + 1,
+        disputeCategory: input.category,
+        disputeEvidence: cleanEvidence,
+        disputeRebuttal: cleanRebuttal,
+        disputeByThreadId: input.callerThreadId ?? run.activeThreadId ?? null,
+        disputedAt: now,
+        updatedAt: now,
+      };
+      store.upsertFindings([updated]);
+      store.setRunLastParentNoticeKey(run.id, null);
+      store.updateRun({
+        ...run,
+        status: "waiting_approval",
+        blockedReason: `Single-round arbitration requested for ${found.severity} finding ${found.id} (${input.category}).`,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "finding.disputed",
+        stage: run.stage,
+        message: `Remediation disputed ${found.severity} finding ${found.id} (${input.category}): ${cleanRebuttal.slice(0, 180)}`,
+        payload: {
+          findingId: found.id,
+          severity: found.severity,
+          category: input.category,
+        },
+      });
+      publishRunUpdate(run.id, "finding.disputed");
+    });
+    return updated;
+  }
+
+  async function upholdFindingLocked(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly guidance?: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+  }): Promise<void> {
+    const run = store.getRun(input.runId);
+    if (!run) throw new Error(`Run not found: ${input.runId}`);
+    if (run.status === "completed" || run.stage === "completed") {
+      throw new Error(`Cannot uphold finding on completed run: ${input.runId}`);
+    }
+    const findings = store.listFindings(input.runId);
+    const found = findings.find((f) => f.id === input.findingId.trim());
+    if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+    if (found.status !== "open") {
+      throw new Error(`Finding ${found.id} is already "${found.status}" and cannot be upheld.`);
+    }
+    const now = Date.now();
+    const note =
+      input.guidance?.trim() || "Arbitration upheld reviewer finding; fix required.";
+    const updated: FindingRecord = {
+      ...found,
+      disputeStatus: "upheld",
+      disputeCount: Math.max(1, found.disputeCount ?? 0),
+      arbitrationNote: note,
+      pendingWaiverReason: null,
+      pendingWaiverByThreadId: null,
+      pendingWaiverAt: null,
+      updatedAt: now,
+    };
+    store.upsertFindings([updated]);
+    store.appendEvent({
+      runId: input.runId,
+      kind: "finding.upheld",
+      stage: run.stage,
+      message: `Arbitration upheld ${found.severity} finding ${found.id}: ${note}`,
+      payload: {
+        findingId: found.id,
+        severity: found.severity,
+        callerSource: input.callerSource ?? "agent_tool",
+      },
+    });
+    const resumeText = `[Spec Harness — Arbitration Ruling: UPHELD]\nFinding ${found.id} (${found.severity} · ${found.title}) was UPHELD.\nGuidance: ${note}\nDispute is closed (no further dispute allowed on this finding). Implement the required fix, verify locally, and call \`spec_harness_submit_wave\`.`;
+    await maybeAdvanceAfterFindingArbitrationLocked(run.id, now, resumeText);
+    publishRunUpdate(input.runId, "finding.upheld");
+  }
+
+  async function upholdFinding(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly guidance?: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, () => upholdFindingLocked(input));
+    return getRunDetail(input.runId);
+  }
+
+  async function waiveFindingLocked(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly reason: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    readonly callerThreadId?: string | null;
+    readonly humanConfirmed?: boolean;
+  }): Promise<void> {
+    const run = store.getRun(input.runId);
+    if (!run) throw new Error(`Run not found: ${input.runId}`);
+    if (run.status === "completed" || run.stage === "completed") {
+      throw new Error(`Cannot waive finding on completed run: ${input.runId}`);
+    }
+    const findings = store.listFindings(input.runId);
+    const found = findings.find((f) => f.id === input.findingId.trim());
+    if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+    const cleanReason = input.reason.trim();
+    if (!cleanReason) throw new Error("waiveFinding requires non-empty `reason`.");
+
+    const callerSource = input.callerSource ?? "agent_tool";
+    const isP0 = found.severity === "P0" || found.maxSeverity === "P0";
+    const isDirectHuman =
+      callerSource === "human_ui" || (callerSource === "cli" && !input.callerThreadId);
+    const settings = store.getSettings();
+    const p0Policy = settings.p0WaiverPolicy ?? "human_ui_only";
+    const now = Date.now();
+
+    if (isP0 && !isDirectHuman) {
+      const allowExplicitChat =
+        p0Policy === "ui_or_explicit_chat" && input.humanConfirmed === true;
+      if (!allowExplicitChat) {
+        const pendingUpdated: FindingRecord = {
+          ...found,
+          disputeStatus: "pending_p0_waiver",
+          pendingWaiverReason: cleanReason,
+          pendingWaiverByThreadId: input.callerThreadId ?? null,
+          pendingWaiverAt: now,
+          updatedAt: now,
+        };
+        store.upsertFindings([pendingUpdated]);
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          status: "waiting_approval",
+          blockedReason: `P0 waiver guardrail (${p0Policy}): finding ${found.id} requires human confirmation before waiving.`,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: input.runId,
+          kind: "finding.p0_waiver_requested",
+          stage: run.stage,
+          message: `P0 waiver requested for ${found.id} (awaiting human confirmation under ${p0Policy}): ${cleanReason}`,
+          payload: {
+            findingId: found.id,
+            p0Policy,
+            callerThreadId: input.callerThreadId ?? null,
+          },
+        });
+        publishRunUpdate(input.runId, "finding.p0_waiver_requested");
+        return;
+      }
+    }
+
+    const updated: FindingRecord = {
+      ...found,
+      status: "waived",
+      disputeStatus: "none",
+      arbitrationNote: cleanReason,
+      closureProof: `Waived (${callerSource}): ${cleanReason}`,
+      pendingWaiverReason: null,
+      pendingWaiverByThreadId: null,
+      pendingWaiverAt: null,
+      updatedAt: now,
+    };
+    store.upsertFindings([updated]);
+    recordWaiverSettledDecision({
+      runId: input.runId,
+      finding: updated,
+      reason: cleanReason,
+      callerSource,
+      now,
+    });
+    store.appendEvent({
+      runId: input.runId,
+      kind: "finding.waived",
+      stage: run.stage,
+      message: `Waived ${found.severity} finding ${found.id} (${callerSource}): ${cleanReason}`,
+      payload: {
+        findingId: found.id,
+        severity: found.severity,
+        callerSource,
+      },
+    });
+    const resumeText = `[Spec Harness — Arbitration Ruling: WAIVED]\nFinding ${found.id} (${found.severity} · ${found.title}) has been WAIVED and recorded in Settled Decisions.\nRationale: ${cleanReason}\nProceed with any remaining open fixes and call \`spec_harness_submit_wave\` when ready.`;
+    await maybeAdvanceAfterFindingArbitrationLocked(run.id, now, resumeText);
+    publishRunUpdate(input.runId, "finding.waived");
+  }
+
+  async function waiveFinding(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly reason: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    readonly callerThreadId?: string | null;
+    readonly humanConfirmed?: boolean;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, () => waiveFindingLocked(input));
+    return getRunDetail(input.runId);
+  }
+
+  async function approveP0Waiver(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly note?: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    readonly callerThreadId?: string | null;
+    readonly humanConfirmed?: boolean;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot approve P0 waiver on completed run: ${input.runId}`);
+      }
+      const found = store.listFindings(input.runId).find((f) => f.id === input.findingId.trim());
+      if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+      if (found.disputeStatus !== "pending_p0_waiver") {
+        throw new Error(
+          `Finding ${found.id} is not awaiting P0 waiver confirmation (disputeStatus=${found.disputeStatus}).`,
+        );
+      }
+      const callerSource = input.callerSource ?? "agent_tool";
+      const isDirectHuman =
+        callerSource === "human_ui" || (callerSource === "cli" && !input.callerThreadId);
+      const p0Policy = store.getSettings().p0WaiverPolicy ?? "human_ui_only";
+      if (!isDirectHuman) {
+        if (p0Policy === "human_ui_only") {
+          throw new Error(
+            "Unauthorized caller: P0 waiver approval requires human confirmation in Spec Harness Workbench / Thread Sidebar or an external terminal (p0WaiverPolicy=human_ui_only).",
+          );
+        }
+        if (input.humanConfirmed !== true) {
+          throw new Error(
+            "P0 waiver approval in chat requires explicit `humanConfirmed: true` after the user explicitly approves waiving this P0 finding.",
+          );
+        }
+      }
+      const baseReason = found.pendingWaiverReason?.trim() || "Approved by human operator.";
+      const combinedReason = input.note?.trim()
+        ? `${baseReason} [Confirmation note: ${input.note.trim()}]`
+        : baseReason;
+      await waiveFindingLocked({
+        runId: input.runId,
+        findingId: found.id,
+        reason: combinedReason,
+        callerSource,
+        callerThreadId: input.callerThreadId,
+        humanConfirmed: true,
+      });
+    });
+    return getRunDetail(input.runId);
+  }
+
+  async function rejectP0Waiver(input: {
+    readonly runId: string;
+    readonly findingId: string;
+    readonly guidance?: string;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const found = store.listFindings(input.runId).find((f) => f.id === input.findingId.trim());
+      if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+      if (found.disputeStatus !== "pending_p0_waiver") {
+        throw new Error(
+          `Finding ${found.id} is not awaiting P0 waiver confirmation (disputeStatus=${found.disputeStatus}).`,
+        );
+      }
+      const note = input.guidance?.trim()
+        ? `P0 waiver rejected by operator: ${input.guidance.trim()}`
+        : "P0 waiver rejected by operator; fix is mandatory.";
+      await upholdFindingLocked({
+        runId: input.runId,
+        findingId: found.id,
+        guidance: note,
+        callerSource: input.callerSource,
+      });
+    });
+    return getRunDetail(input.runId);
   }
 
   async function decideAmendment(input: {
@@ -8781,6 +9501,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     rejectPlan,
     submitWave,
     submitReview,
+    disputeFinding,
+    upholdFinding,
+    waiveFinding,
+    approveP0Waiver,
+    rejectP0Waiver,
     proposeAmendment,
     decideAmendment,
     async expandWaveScope(input: {
@@ -8931,6 +9656,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
+        if (hasPendingFindingApproval(run.id)) {
+          throw new Error(
+            `Cannot advance run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
+          );
+        }
         if (run.status === "paused" || run.status === "blocked") {
           const now = Date.now();
           const resetOk = await resetInterruptedRunningWavesForResumeLocked(run, now, "advance");
@@ -8990,6 +9720,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (run.status === "completed" || run.stage === "completed") {
           throw new Error(`Cannot resume completed run: ${runId}`);
         }
+        if (hasPendingFindingApproval(run.id)) {
+          throw new Error(
+            `Cannot resume run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
+          );
+        }
         const now = Date.now();
         // When resuming from Pause Safely or a restore-blocked failure during waves, recover and
         // reset interrupted running waves back to pending while keeping checkpointId & worktreePath.
@@ -9014,38 +9749,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       return getRunDetail(runId);
     },
 
-    async waiveFinding(input: {
-      readonly runId: string;
-      readonly findingId: string;
-      readonly reason: string;
-    }): Promise<RunDetail> {
-      await withRunLock(input.runId, async () => {
-        const run = store.getRun(input.runId);
-        if (!run) throw new Error(`Run not found: ${input.runId}`);
-        if (run.status === "completed" || run.stage === "completed") {
-          throw new Error(`Cannot waive finding on completed run: ${input.runId}`);
-        }
-        const findings = store.listFindings(input.runId);
-        const found = findings.find((f) => f.id === input.findingId);
-        if (!found) throw new Error(`Finding not found: ${input.findingId}`);
-        const updated: FindingRecord = {
-          ...found,
-          status: "waived",
-          closureProof: `Waived by operator: ${input.reason.trim()}`,
-          updatedAt: Date.now(),
-        };
-        store.upsertFindings([updated]);
-        store.appendEvent({
-          runId: input.runId,
-          kind: "finding.waived",
-          stage: run.stage,
-          message: `Operator waived ${found.severity} finding ${found.id}: ${input.reason}`,
-        });
-        publishRunUpdate(input.runId, "finding.waived");
-      });
-      return getRunDetail(input.runId);
-    },
-
     async reopenFinding(input: {
       readonly runId: string;
       readonly findingId: string;
@@ -9064,9 +9767,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           ...found,
           status: "open",
           closureProof: null,
+          disputeStatus:
+            found.disputeStatus === "pending_p0_waiver" ? "none" : found.disputeStatus,
+          pendingWaiverReason: null,
+          pendingWaiverByThreadId: null,
+          pendingWaiverAt: null,
           updatedAt: Date.now(),
         };
         store.upsertFindings([updated]);
+        store.deleteSettledDecisionBySourceId(input.runId, found.id);
         store.appendEvent({
           runId: input.runId,
           kind: "finding.reopened",

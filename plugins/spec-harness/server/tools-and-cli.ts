@@ -25,6 +25,7 @@ export const SPEC_HARNESS_TOOL_NAMES = [
   "spec_harness_submit_wave",
   "spec_harness_submit_review",
   "spec_harness_propose_amendment",
+  "spec_harness_dispute_finding",
 ] as const;
 
 /**
@@ -61,7 +62,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator tool covering all 52 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments with atomic scope expansion, per-run options override, findings, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
+      "Universal Spec Harness operator tool covering all 55 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
     presentation: {
       label: {
         pending: "Running Spec Harness action",
@@ -489,6 +490,62 @@ export function registerSpecHarnessToolsAndCli(
         });
       } catch (err) {
         return buildToolErrorResult(err, { toolName: "spec_harness_propose_amendment" });
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "spec_harness_dispute_finding",
+    description:
+      "Dispute an open blocking P0/P1 review finding during `remediation` ONLY when verified from real code/tests or Settled Decisions to be a false positive, intentional design trade-off, or spec conflict. Strictly capped at 1 dispute per finding; pauses the run for single-round arbitration by the operator/parent thread (and human confirmation if waiving P0).",
+    parameters: z.object({
+      runId: z
+        .string()
+        .optional()
+        .describe("Optional run ID; omit to target the run bound to this thread."),
+      findingId: z
+        .string()
+        .min(1)
+        .describe("Exact open blocking finding ID (e.g. 'fnd_abc12345') being disputed."),
+      category: z
+        .enum(["false_positive", "intentional_design", "spec_conflict"])
+        .describe(
+          "'false_positive' (proven safe by code/tests), 'intentional_design' (matches Settled Decisions / user intent), or 'spec_conflict' (contradicts OpenSpec).",
+        ),
+      evidence: z
+        .string()
+        .min(12)
+        .describe(
+          "Concrete verifiable evidence (>= 12 chars): exact file:line citations, command/test output, or Settled Decision ID/quote.",
+        ),
+      rebuttal: z
+        .string()
+        .min(8)
+        .describe(
+          "Concise factual explanation (>= 8 chars) of why modifying code to satisfy this finding would be wrong or harmful.",
+        ),
+    }),
+    async execute(params, ctx) {
+      try {
+        const runId = resolveRunIdForTool(runtime, params.runId, ctx.threadId, true);
+        const disputed = await runtime.disputeFinding({
+          runId,
+          callerThreadId: ctx.threadId,
+          findingId: params.findingId,
+          category: params.category,
+          evidence: params.evidence,
+          rebuttal: params.rebuttal,
+        });
+        return buildToolResult({
+          ok: true,
+          findingId: disputed.id,
+          disputeStatus: disputed.disputeStatus,
+          disputeCount: disputed.disputeCount,
+          message:
+            "Finding dispute recorded (1/1 allowed) and run paused for single-round arbitration. Stop editing and await the binding ruling.",
+        });
+      } catch (err) {
+        return buildToolErrorResult(err, { toolName: "spec_harness_dispute_finding" });
       }
     },
   });

@@ -326,6 +326,17 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `UPDATE sh_waves SET status = 'failed'
      WHERE status = 'running'
        AND run_id IN (SELECT id FROM sh_runs WHERE stage = 'remediation')`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_status TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_category TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_evidence TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_rebuttal TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN dispute_by_thread_id TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN disputed_at INTEGER`,
+  `ALTER TABLE sh_findings ADD COLUMN arbitration_note TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN pending_waiver_reason TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN pending_waiver_by_thread_id TEXT`,
+  `ALTER TABLE sh_findings ADD COLUMN pending_waiver_at INTEGER`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -553,6 +564,17 @@ interface RawFindingRow {
   fix: string;
   status: FindingStatus;
   closure_proof: string | null;
+  dispute_status?: FindingRecord["disputeStatus"] | null;
+  dispute_count?: number | null;
+  dispute_category?: FindingRecord["disputeCategory"] | null;
+  dispute_evidence?: string | null;
+  dispute_rebuttal?: string | null;
+  dispute_by_thread_id?: string | null;
+  disputed_at?: number | null;
+  arbitration_note?: string | null;
+  pending_waiver_reason?: string | null;
+  pending_waiver_by_thread_id?: string | null;
+  pending_waiver_at?: number | null;
   review_round: number;
   created_at: number;
   updated_at: number;
@@ -573,6 +595,17 @@ function mapFindingRow(row: RawFindingRow): FindingRecord {
     fix: row.fix,
     status: row.status,
     closureProof: row.closure_proof,
+    disputeStatus: row.dispute_status ?? "none",
+    disputeCount: row.dispute_count ?? 0,
+    disputeCategory: row.dispute_category ?? null,
+    disputeEvidence: row.dispute_evidence ?? null,
+    disputeRebuttal: row.dispute_rebuttal ?? null,
+    disputeByThreadId: row.dispute_by_thread_id ?? null,
+    disputedAt: row.disputed_at ?? null,
+    arbitrationNote: row.arbitration_note ?? null,
+    pendingWaiverReason: row.pending_waiver_reason ?? null,
+    pendingWaiverByThreadId: row.pending_waiver_by_thread_id ?? null,
+    pendingWaiverAt: row.pending_waiver_at ?? null,
     reviewRound: row.review_round,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1536,8 +1569,12 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       const stmt = db.prepare(
         `INSERT INTO sh_findings (
            id, run_id, chain_key, severity, max_severity, dimension, file, line,
-           title, detail, fix, status, closure_proof, review_round, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           title, detail, fix, status, closure_proof,
+           dispute_status, dispute_count, dispute_category, dispute_evidence, dispute_rebuttal,
+           dispute_by_thread_id, disputed_at, arbitration_note,
+           pending_waiver_reason, pending_waiver_by_thread_id, pending_waiver_at,
+           review_round, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            severity = excluded.severity,
            max_severity = excluded.max_severity,
@@ -1549,6 +1586,17 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            fix = excluded.fix,
            status = excluded.status,
            closure_proof = excluded.closure_proof,
+           dispute_status = excluded.dispute_status,
+           dispute_count = excluded.dispute_count,
+           dispute_category = excluded.dispute_category,
+           dispute_evidence = excluded.dispute_evidence,
+           dispute_rebuttal = excluded.dispute_rebuttal,
+           dispute_by_thread_id = excluded.dispute_by_thread_id,
+           disputed_at = excluded.disputed_at,
+           arbitration_note = excluded.arbitration_note,
+           pending_waiver_reason = excluded.pending_waiver_reason,
+           pending_waiver_by_thread_id = excluded.pending_waiver_by_thread_id,
+           pending_waiver_at = excluded.pending_waiver_at,
            review_round = excluded.review_round,
            updated_at = excluded.updated_at`,
       );
@@ -1567,6 +1615,17 @@ export function createSpecHarnessStore(db: SqlDatabase) {
           f.fix,
           f.status,
           f.closureProof,
+          f.disputeStatus ?? "none",
+          f.disputeCount ?? 0,
+          f.disputeCategory ?? null,
+          f.disputeEvidence ?? null,
+          f.disputeRebuttal ?? null,
+          f.disputeByThreadId ?? null,
+          f.disputedAt ?? null,
+          f.arbitrationNote ?? null,
+          f.pendingWaiverReason ?? null,
+          f.pendingWaiverByThreadId ?? null,
+          f.pendingWaiverAt ?? null,
           f.reviewRound,
           f.createdAt,
           f.updatedAt,
@@ -1725,6 +1784,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .prepare("SELECT * FROM sh_settled_decisions WHERE run_id = ? ORDER BY created_at ASC")
         .all(runId) as RawSettledDecisionRow[];
       return rows.map(mapSettledDecisionRow);
+    },
+
+    deleteSettledDecisionBySourceId(runId: string, sourceId: string): void {
+      db.prepare("DELETE FROM sh_settled_decisions WHERE run_id = ? AND source_id = ?").run(
+        runId,
+        sourceId,
+      );
     },
 
     upsertReviewVote(

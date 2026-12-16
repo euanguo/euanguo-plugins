@@ -9,9 +9,11 @@ import {
 import {
   EFFICIENCY_PRESET_IDS,
   MODEL_STAGES,
+  P0_WAIVER_POLICIES,
   PARALLEL_ISOLATION_MODES,
   PARENT_NOTIFICATION_MODES,
   PERMISSION_MODES,
+  REVIEW_ARBITRATION_MODES,
   REVIEW_DIFF_MODES,
   REVIEW_REUSE_MODES,
   REVIEW_REVERIFY_PANEL_MODES,
@@ -123,6 +125,11 @@ const EFFICIENCY_CLI_OPTIONS = {
     max: 500,
     description: "Minimum changed files to trigger conditional simplify (default 5)",
   },
+  "review-arbitration-mode": {
+    type: "enum",
+    values: REVIEW_ARBITRATION_MODES,
+    description: "Review single-round arbitration trigger: on_dispute (default) | split_and_dispute | off",
+  },
 } as const;
 
 function extractEfficiencyPatchFromCli(
@@ -170,6 +177,9 @@ function extractEfficiencyPatchFromCli(
       : {}),
     ...(options["simplify-min-files"] !== undefined
       ? { simplifyMinChangedFiles: options["simplify-min-files"] }
+      : {}),
+    ...(options["review-arbitration-mode"]
+      ? { reviewArbitrationMode: options["review-arbitration-mode"] }
       : {}),
   };
 }
@@ -1012,12 +1022,16 @@ export function registerSpecHarnessCli(
         }),
 
         "finding waive": cliCommand({
-          summary: "Waive a review finding with operator rationale",
+          summary: "Waive a review finding with operator rationale (P0 gated by p0WaiverPolicy)",
           positionals: [{ name: "runId", description: "Run ID", required: false }],
           options: {
             run: { type: "string", description: "Explicit run ID" },
             id: { type: "string", required: true, description: "Finding ID" },
             reason: { type: "string", required: true, description: "Waiver rationale" },
+            "human-confirmed": {
+              type: "boolean",
+              description: "Explicit human confirmation flag (effective only under ui_or_explicit_chat)",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -1029,10 +1043,96 @@ export function registerSpecHarnessCli(
                   : {}),
                 findingId: input.options.id,
                 reason: input.options.reason,
+                ...(input.options["human-confirmed"] ? { humanConfirmed: true } : {}),
               },
               ctx,
               asJson: input.options.json,
-              formatText: (res) => formatRunSummaryLine(res, "Waived finding on"),
+              formatText: (res) => {
+                const rec = res as Record<string, unknown>;
+                return rec.pendingHumanApproval
+                  ? formatRunSummaryLine(res, "Recorded P0 waiver request (awaiting human UI confirmation) on")
+                  : formatRunSummaryLine(res, "Waived finding on");
+              },
+            });
+          },
+        }),
+
+        "finding uphold": cliCommand({
+          summary: "Uphold a disputed review finding and send mandatory fix guidance to remediation",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", required: true, description: "Finding ID" },
+            guidance: { type: "string", description: "Concrete fix guidance" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "finding.uphold",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                findingId: input.options.id,
+                ...(input.options.guidance ? { guidance: input.options.guidance } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Upheld finding on"),
+            });
+          },
+        }),
+
+        "finding approve-p0": cliCommand({
+          summary: "Approve a pending P0 waiver request (human UI or external terminal under human_ui_only)",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", required: true, description: "Finding ID" },
+            note: { type: "string", description: "Optional confirmation note" },
+            "human-confirmed": { type: "boolean", description: "Explicit confirmation flag" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "finding.approve_p0_waiver",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                findingId: input.options.id,
+                ...(input.options.note ? { note: input.options.note } : {}),
+                ...(input.options["human-confirmed"] ? { humanConfirmed: true } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Approved P0 waiver on"),
+            });
+          },
+        }),
+
+        "finding reject-p0": cliCommand({
+          summary: "Reject a pending P0 waiver request and require remediation fix",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            id: { type: "string", required: true, description: "Finding ID" },
+            guidance: { type: "string", description: "Mandatory fix guidance" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "finding.reject_p0_waiver",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                findingId: input.options.id,
+                ...(input.options.guidance ? { guidance: input.options.guidance } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Rejected P0 waiver on"),
             });
           },
         }),
@@ -1742,6 +1842,11 @@ export function registerSpecHarnessCli(
               type: "string",
               description: "Custom external base dir (pass empty string '' to reset to BB hostDataDir)",
             },
+            "p0-waiver-policy": {
+              type: "enum",
+              values: P0_WAIVER_POLICIES,
+              description: "P0 waiver guardrail policy: human_ui_only (default) | ui_or_explicit_chat",
+            },
             "auto-approve-plan": { type: "enum", values: ["true", "false"], description: "Auto-approve DAG plans" },
             "built-in-playbooks": {
               type: "enum",
@@ -1844,6 +1949,9 @@ export function registerSpecHarnessCli(
                     externalSpecsBaseDir:
                       input.options["external-specs-dir"].trim() || null,
                   }
+                : {}),
+              ...(input.options["p0-waiver-policy"]
+                ? { p0WaiverPolicy: input.options["p0-waiver-policy"] }
                 : {}),
               ...(input.options["auto-approve-plan"] !== undefined
                 ? { autoApprovePlan: parseBoolEnum(input.options["auto-approve-plan"]) }

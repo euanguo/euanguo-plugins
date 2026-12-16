@@ -13,6 +13,7 @@ import {
   holdoutSlotSchema,
   modelCandidateSchema,
   modelStageSchema,
+  p0WaiverPolicySchema,
   parallelIsolationModeSchema,
   parentNotificationModeSchema,
   runOptionsOverrideSchema,
@@ -311,6 +312,12 @@ export function summarizeRunDetail(
   const blocking = listBlockingFindings(detail.findings);
   const pendingAmendments = detail.amendments.filter((a) => a.status === "pending");
   const pendingClarifications = detail.clarifications.filter((c) => c.status === "pending");
+  const pendingArbitrations = detail.findings.filter(
+    (f) => f.status === "open" && f.disputeStatus === "disputed",
+  );
+  const pendingP0Waivers = detail.findings.filter(
+    (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+  );
   const activeWaveRecord = detail.waves[detail.run.currentWaveIndex] ?? null;
   const activeWaveKey = activeWaveRecord
     ? activeWaveRecord.waveKey || `w${activeWaveRecord.seq}`
@@ -321,6 +328,8 @@ export function summarizeRunDetail(
     openBlockingCount: blocking.length,
     pendingAmendmentsCount: pendingAmendments.length,
     pendingClarificationsCount: pendingClarifications.length,
+    pendingArbitrationsCount: pendingArbitrations.length,
+    pendingP0WaiversCount: pendingP0Waivers.length,
   });
 
   const wavesSummary = detail.waves.map((w) => {
@@ -393,6 +402,9 @@ export function summarizeRunDetail(
     ...(mode === "detailed" ? { activeWave: activeWaveRecord } : {}),
     waves: wavesSummary,
     openBlockingFindings: blocking.map((f) => summarizeFindingForAgent(f, mode)),
+    pendingArbitrations: pendingArbitrations.map((f) => summarizeFindingForAgent(f, mode)),
+    pendingP0Waivers: pendingP0Waivers.map((f) => summarizeFindingForAgent(f, mode)),
+    p0WaiverPolicy: detail.p0WaiverPolicy,
     pendingAmendments,
     pendingClarifications,
     settledDecisions:
@@ -1761,29 +1773,151 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "finding.waive",
     category: "run",
     mutating: true,
-    summary: "Waive a review finding with an explicit operator rationale.",
-    cliHint: "bb spec-harness finding waive [runId] --id <findingId> --reason <text> --json",
+    summary:
+      "Waive a review finding with an evidence-backed rationale (automatically records a Settled Decision to prevent re-raising; P0 findings are intercepted for human confirmation under p0WaiverPolicy=human_ui_only).",
+    cliHint:
+      "bb spec-harness finding waive [runId] --id <findingId> --reason <text> [--human-confirmed] --json",
     schema: z.object({
       runId: z.string().optional(),
       findingId: z.string().min(1),
       reason: z.string().min(1),
+      humanConfirmed: z.boolean().optional(),
     }),
     paramsDoc: {
       runId: "string? — Run ID.",
       findingId: "string (required) — Finding ID.",
       reason: "string (required) — Non-empty waiver rationale.",
+      humanConfirmed:
+        "boolean? — Explicit user confirmation flag (only takes effect when p0WaiverPolicy='ui_or_explicit_chat'; ignored under 'human_ui_only').",
     },
     example: { findingId: "fnd_abc123", reason: "False positive: covered by integration guard" },
     run: async (input, ctx) => {
       const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
       const reason = input.reason.trim();
       if (!reason) throw new Error("finding.waive requires non-empty `reason`.");
+      const callerSource = ctx.threadId ? "agent_tool" : "cli";
       const detail = await ctx.runtime.waiveFinding({
         runId,
         findingId: input.findingId.trim(),
         reason,
+        callerSource,
+        callerThreadId: ctx.threadId ?? null,
+        humanConfirmed: input.humanConfirmed === true,
       });
-      return { ok: true, ...summarizeRunDetail(detail) };
+      const targetFinding = detail.findings.find((f) => f.id === input.findingId.trim());
+      const pendingHumanApproval = targetFinding?.disputeStatus === "pending_p0_waiver";
+      return {
+        ok: true,
+        findingId: input.findingId.trim(),
+        pendingHumanApproval,
+        ...(pendingHumanApproval
+          ? {
+              message:
+                "P0 waiver guardrail intercepted direct waiver: recorded as pending_p0_waiver. The human user must approve or reject it in the Spec Harness Workbench or Thread Sidebar.",
+            }
+          : {}),
+        ...summarizeRunDetail(detail),
+      };
+    },
+  }),
+
+  defineAction({
+    name: "finding.uphold",
+    category: "run",
+    mutating: true,
+    summary:
+      "Reject a finding dispute (or split-panel objection), uphold the reviewer's finding, lock out further disputes on it, and resume remediation with fix guidance.",
+    cliHint:
+      "bb spec-harness finding uphold [runId] --id <findingId> [--guidance <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findingId: z.string().min(1),
+      guidance: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findingId: "string (required) — Disputed or open finding ID.",
+      guidance: "string? — Concrete fix instruction passed back to remediation.",
+    },
+    example: {
+      findingId: "fnd_abc123",
+      guidance: "Guard null input before normalizing and add a regression unit test.",
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.upholdFinding({
+        runId,
+        findingId: input.findingId.trim(),
+        guidance: input.guidance?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+      });
+      return { ok: true, findingId: input.findingId.trim(), ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "finding.approve_p0_waiver",
+    category: "run",
+    mutating: true,
+    summary:
+      "Approve a pending P0 waiver request (blocked for AI threads under p0WaiverPolicy=human_ui_only; intended for human UI or external non-thread terminal).",
+    cliHint:
+      "bb spec-harness finding approve-p0 [runId] --id <findingId> [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findingId: z.string().min(1),
+      note: z.string().optional(),
+      humanConfirmed: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findingId: "string (required) — Finding ID in pending_p0_waiver state.",
+      note: "string? — Optional human confirmation note.",
+      humanConfirmed: "boolean? — Required for chat approval only when p0WaiverPolicy='ui_or_explicit_chat'.",
+    },
+    example: { findingId: "fnd_abc123", note: "Verified safe by manual security review" },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.approveP0Waiver({
+        runId,
+        findingId: input.findingId.trim(),
+        note: input.note?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+        callerThreadId: ctx.threadId ?? null,
+        humanConfirmed: input.humanConfirmed === true,
+      });
+      return { ok: true, findingId: input.findingId.trim(), ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "finding.reject_p0_waiver",
+    category: "run",
+    mutating: true,
+    summary:
+      "Reject a pending P0 waiver request and require remediation to fix the defect.",
+    cliHint:
+      "bb spec-harness finding reject-p0 [runId] --id <findingId> [--guidance <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findingId: z.string().min(1),
+      guidance: z.string().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findingId: "string (required) — Finding ID in pending_p0_waiver state.",
+      guidance: "string? — Optional mandatory fix guidance.",
+    },
+    example: { findingId: "fnd_abc123", guidance: "Fix the auth boundary directly; do not waive P0." },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.rejectP0Waiver({
+        runId,
+        findingId: input.findingId.trim(),
+        guidance: input.guidance?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+      });
+      return { ok: true, findingId: input.findingId.trim(), ...summarizeRunDetail(detail) };
     },
   }),
 
@@ -2503,6 +2637,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       parentProgressHeartbeatMin: z.number().int().min(0).max(240).optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
+      p0WaiverPolicy: p0WaiverPolicySchema.optional(),
       budget: budgetPatchSchema.optional(),
       failover: failoverPatchSchema.optional(),
       efficiencyPreset: efficiencyPresetIdSchema.optional(),
@@ -2514,6 +2649,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       defaultTrack: "lite | standard | strict?",
       specStorageMode: "external | repo? — Default external (zero target repo intrusion).",
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
+      p0WaiverPolicy:
+        "'human_ui_only' (default tamper-proof guardrail: AI cannot waive P0 directly) | 'ui_or_explicit_chat' (cannot be weakened from inside an AI thread).",
       autoApprovePlan: "boolean?",
       enableBuiltInStagePlaybooks:
         "boolean? — Inject built-in Spec Harness stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads (default true).",
@@ -2541,6 +2678,17 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     },
     run: (input, ctx) => {
       const current = ctx.runtime.store.getSettings();
+      if (
+        ctx.threadId &&
+        input.p0WaiverPolicy === "ui_or_explicit_chat" &&
+        (current.p0WaiverPolicy ?? "human_ui_only") === "human_ui_only"
+      ) {
+        throw new OperatorActionError(
+          "Cannot weaken p0WaiverPolicy from human_ui_only to ui_or_explicit_chat from inside an AI thread. Change it in Spec Harness Settings UI or an external terminal.",
+          "permission_denied",
+          "Ask the human user to adjust P0 waiver policy in Spec Harness Settings UI.",
+        );
+      }
       const nextEfficiency =
         input.efficiencyPreset || input.efficiency
           ? {
@@ -2579,6 +2727,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : {}),
         ...(input.externalSpecsBaseDir !== undefined
           ? { externalSpecsBaseDir: input.externalSpecsBaseDir }
+          : {}),
+        ...(input.p0WaiverPolicy !== undefined
+          ? { p0WaiverPolicy: input.p0WaiverPolicy }
           : {}),
         ...(input.budget
           ? { budget: { ...current.budget, ...stripUndefinedFields(input.budget) } }

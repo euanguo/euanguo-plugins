@@ -342,6 +342,30 @@ export const specHarnessRpcContract = defineRpcContract({
     }),
     output: runDetailSchema,
   },
+  upholdFinding: {
+    input: z.object({
+      runId: z.string().min(1),
+      findingId: z.string().min(1),
+      guidance: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  approveP0Waiver: {
+    input: z.object({
+      runId: z.string().min(1),
+      findingId: z.string().min(1),
+      note: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  rejectP0Waiver: {
+    input: z.object({
+      runId: z.string().min(1),
+      findingId: z.string().min(1),
+      guidance: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
   reopenFinding: {
     input: z.object({
       runId: z.string().min(1),

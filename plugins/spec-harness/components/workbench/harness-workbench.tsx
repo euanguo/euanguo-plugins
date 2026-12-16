@@ -70,20 +70,25 @@ import {
   getDisplayedTrackStages,
   resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
+import { FindingArbitrationPanel } from "../shared/finding-arbitration-panel.tsx";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
+import { LiveRunPipelineStrip } from "../shared/pipeline-flow-preview.tsx";
 import {
   ProjectConfigDrawer,
   type ProjectConfigDrawerTab,
 } from "../shared/project-config-drawer.tsx";
 import { ResponsiveModal } from "../shared/responsive-modal.tsx";
 import {
+  FindingDisputeBadge,
+  FindingStatusBadge,
   RUN_STAGE_LABELS,
   RunStatusBadge,
   SeverityBadge,
   TrackBadge,
   WAVE_EXECUTION_MODE_LABELS,
   WaveMergeStatusBadge,
+  WaveStatusBadge,
   formatDurationMs,
   formatRelativeTime,
   formatTokens,
@@ -209,19 +214,8 @@ function FindingCard({
               <Pill variant="outline" size="sm">
                 {finding.dimension}
               </Pill>
-              <Pill
-                variant="secondary"
-                size="sm"
-                className={
-                  finding.status === "open"
-                    ? "sh-badge-danger"
-                    : finding.status === "fixed"
-                      ? "sh-badge-success"
-                      : undefined
-                }
-              >
-                {finding.status}
-              </Pill>
+              <FindingStatusBadge status={finding.status} />
+              <FindingDisputeBadge disputeStatus={finding.disputeStatus} />
               <span className="sh-wrap-safe text-sm font-semibold">
                 {finding.title}
               </span>
@@ -263,6 +257,12 @@ function FindingCard({
           <div className="sh-wrap-safe rounded-md bg-muted/50 px-3 py-2 text-xs">
             <span className="font-medium text-foreground">建议修复：</span>
             {finding.fix}
+          </div>
+        ) : null}
+        {finding.arbitrationNote ? (
+          <div className="sh-wrap-safe rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">仲裁结论：</span>
+            {finding.arbitrationNote}
           </div>
         ) : null}
         {finding.closureProof ? (
@@ -423,6 +423,20 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     () => (detail?.clarifications ?? []).filter((c) => c.status === "pending"),
     [detail?.clarifications],
   );
+  const pendingP0Waivers = useMemo(
+    () =>
+      (detail?.findings ?? []).filter(
+        (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+      ),
+    [detail?.findings],
+  );
+  const pendingArbitrations = useMemo(
+    () =>
+      (detail?.findings ?? []).filter(
+        (f) => f.status === "open" && f.disputeStatus === "disputed",
+      ),
+    [detail?.findings],
+  );
   const awaitingPlanApproval = Boolean(
     run &&
       run.stage === "plan" &&
@@ -430,6 +444,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       run.status === "waiting_approval",
   );
   const awaitingHumanAction =
+    pendingP0Waivers.length > 0 ||
+    pendingArbitrations.length > 0 ||
     pendingClarifications.length > 0 ||
     awaitingPlanApproval ||
     pendingAmendments.length > 0;
@@ -459,6 +475,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           item.run.status === "failed" ||
           item.pendingAmendments > 0 ||
           item.pendingClarifications > 0 ||
+          (item.pendingArbitrations ?? 0) > 0 ||
+          (item.pendingP0Waivers ?? 0) > 0 ||
           item.awaitingPlanApproval,
       ),
     [dash?.runs],
@@ -868,28 +886,6 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             align="end"
                             data-bb-plugin="spec-harness"
                           >
-                            {run.stage === "waves" &&
-                            run.status === "waiting_agent" ? (
-                              <DropdownMenuItem
-                                disabled={busy !== null}
-                                onSelect={() =>
-                                  void runAction("probe-liveness", async () => {
-                                    const res = await rpc.call(
-                                      "probeWaveLiveness",
-                                      { runId: run.id },
-                                    );
-                                    setActionNotice(
-                                      res.stalledWaveIds.length > 0
-                                        ? `探活完成：检查 ${res.checked} 个波次，发现 ${res.stalledWaveIds.length} 个疑似停滞。`
-                                        : `探活完成：${res.checked} 个运行中波次状态正常。`,
-                                    );
-                                  })
-                                }
-                              >
-                                <Icon name="Activity" className="mr-2 size-4" />
-                                执行波次副作用探活
-                              </DropdownMenuItem>
-                            ) : null}
                             {run.status !== "completed" && isAgentStage ? (
                               <DropdownMenuItem
                                 disabled={busy !== null}
@@ -1022,38 +1018,26 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                         <Progress value={progressPct} />
 
-                        <HorizontalFadeStrip tone="surface-raised">
-                          <div className="flex w-max items-center gap-1.5 pt-0.5">
-                            {stages.map((st, idx) => {
-                              const isDone =
-                                idx < currentStageIndex ||
-                                run.stage === "completed";
-                              const isCurrent =
-                                idx === currentStageIndex &&
-                                run.stage !== "completed";
-                              return (
-                                <Pill
-                                  key={st}
-                                  size="sm"
-                                  variant={
-                                    isCurrent
-                                      ? "emphasis"
-                                      : isDone
-                                        ? "secondary"
-                                        : "outline"
-                                  }
-                                  className={
-                                    isDone && !isCurrent
-                                      ? "sh-badge-success shrink-0"
-                                      : "shrink-0"
-                                  }
-                                >
-                                  {idx + 1}. {RUN_STAGE_LABELS[st]}
-                                </Pill>
-                              );
-                            })}
-                          </div>
-                        </HorizontalFadeStrip>
+                        <LiveRunPipelineStrip
+                          detail={detail}
+                          stages={stages}
+                          onSelectStage={(st) => {
+                            if (
+                              st === "review" ||
+                              st === "spec_review" ||
+                              st === "remediation"
+                            ) {
+                              setActiveTab("review");
+                            } else if (
+                              st === "archive_commit" ||
+                              st === "completed"
+                            ) {
+                              setActiveTab("activity");
+                            } else {
+                              setActiveTab("progress");
+                            }
+                          }}
+                        />
 
                         {budgetMetrics ? (
                           <CollapsibleContent>
@@ -1098,7 +1082,16 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </CardHeader>
                 </Card>
 
-                {/* ACTION-FIRST FOCUS AREA: Surface the single blocking action immediately above tabs */}
+                {/* ACTION-FIRST FOCUS AREA: Surface blocking arbitration/P0/plan/clarification/amendment actions above tabs */}
+                <FindingArbitrationPanel
+                  key={`arb-${run.id}`}
+                  detail={detail}
+                  busy={busy}
+                  onRunAction={async (key, fn) => {
+                    await runAction(key, fn);
+                  }}
+                />
+
                 <PlanAndClarificationPanel
                   key={`pac-${run.id}`}
                   detail={detail}
@@ -1331,38 +1324,18 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 !run.blockedReason &&
                 run.status === "waiting_agent" &&
                 runningWaves.length > 1 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <Pill variant="secondary" size="sm" className="sh-badge-info">
-                        并行中 ×{runningWaves.length}
+                        并行推进中 ×{runningWaves.length}
                       </Pill>
                       <span className="text-muted-foreground">
+                        正在并发执行：
                         {runningWaves
                           .map((w) => w.waveKey || `w${w.seq}`)
                           .join(" · ")}
                       </span>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void runAction("probe-liveness", async () => {
-                          const res = await rpc.call("probeWaveLiveness", {
-                            runId: run.id,
-                          });
-                          setActionNotice(
-                            res.stalledWaveIds.length > 0
-                              ? `探活完成：发现 ${res.stalledWaveIds.length} 个疑似停滞波次。`
-                              : `探活完成：${res.checked} 个运行中波次状态正常。`,
-                          );
-                        })
-                      }
-                    >
-                      <Icon name="Activity" />
-                      探活检查
-                    </Button>
                   </div>
                 ) : null}
 
@@ -1454,110 +1427,91 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                       </div>
                     </div>
 
-                    {detail.waves.map((w) => (
-                      <Card key={w.id}>
-                        <CardContent className="space-y-2.5 p-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
-                              <Pill variant="outline" size="sm" className="font-mono">
-                                {w.waveKey || `w${w.seq}`}
-                              </Pill>
-                              <span className="sh-wrap-safe">
-                                Wave #{w.seq}: {w.title}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                              <Pill
-                                variant="secondary"
-                                size="sm"
-                                className={
-                                  w.executionMode === "parallel_slices"
-                                    ? "sh-badge-info"
-                                    : w.executionMode === "exclusive_singleton"
-                                      ? "sh-badge-warning"
-                                      : undefined
-                                }
-                              >
-                                {WAVE_EXECUTION_MODE_LABELS[w.executionMode]}
-                                {w.executionMode === "parallel_slices"
-                                  ? ` ×${w.maxConcurrency}`
-                                  : ""}
-                              </Pill>
-                              <WaveMergeStatusBadge status={w.mergeStatus} />
-                              {w.stalledAt ? (
+                    {detail.waves.map((w) => {
+                      const hasWorktreeDetails = Boolean(
+                        w.worktreePath || w.branchName || w.mergedSha,
+                      );
+                      return (
+                        <Card key={w.id}>
+                          <CardContent className="space-y-2.5 p-4">
+                            {/* Focused 3-Signal Header: Identity + Chinese Status + Execution Mode */}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
+                                <Pill variant="outline" size="sm" className="font-mono">
+                                  {w.waveKey || `w${w.seq}`}
+                                </Pill>
+                                <span className="sh-wrap-safe">{w.title}</span>
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <WaveStatusBadge status={w.status} />
                                 <Pill
                                   variant="secondary"
                                   size="sm"
-                                  className="sh-badge-warning"
+                                  className={
+                                    w.executionMode === "parallel_slices"
+                                      ? "sh-badge-info"
+                                      : w.executionMode === "exclusive_singleton"
+                                        ? "sh-badge-warning"
+                                        : undefined
+                                  }
                                 >
-                                  疑似停滞
+                                  {WAVE_EXECUTION_MODE_LABELS[w.executionMode]}
+                                  {w.executionMode === "parallel_slices"
+                                    ? ` ×${w.maxConcurrency}`
+                                    : ""}
                                 </Pill>
-                              ) : null}
-                              {w.activeModel ? (
-                                <Pill
-                                  variant="outline"
-                                  size="sm"
-                                  className="max-w-[200px] truncate font-mono"
-                                >
-                                  {w.activeProviderId}/{w.activeModel}
-                                </Pill>
-                              ) : null}
-                              {w.dependsOn.length > 0 ? (
-                                <Pill
-                                  variant="outline"
-                                  size="sm"
-                                  className="font-mono"
-                                >
-                                  依赖: {w.dependsOn.join(", ")}
-                                </Pill>
-                              ) : null}
-                              {w.threadId ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => {
-                                    if (w.threadId) navigate.toThread(w.threadId);
-                                  }}
-                                >
-                                  <Icon name="ExternalLink" />
-                                  线程
-                                </Button>
-                              ) : null}
-                              <Pill
-                                variant="outline"
-                                size="sm"
-                                className="uppercase"
-                              >
-                                {w.status}
-                              </Pill>
-                            </div>
-                          </div>
-
-                          {w.allowedScope.length > 0 ? (
-                            <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
-                              Scope: {w.allowedScope.join(", ")}
-                            </div>
-                          ) : null}
-
-                          {w.worktreePath || w.branchName || w.mergedSha ? (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
-                              <div className="min-w-0 space-y-0.5 font-mono text-muted-foreground">
-                                {w.branchName ? (
-                                  <div className="sh-wrap-safe">
-                                    分支: {w.branchName}
-                                    {w.mergedSha
-                                      ? ` · 已合并 ${w.mergedSha.slice(0, 8)}`
-                                      : ""}
-                                  </div>
+                                {w.mergeStatus !== "none" &&
+                                w.mergeStatus !== "merged" ? (
+                                  <WaveMergeStatusBadge status={w.mergeStatus} />
                                 ) : null}
-                                {w.worktreePath ? (
-                                  <div className="sh-wrap-safe">
-                                    Worktree: {w.worktreePath}
-                                  </div>
+                                {w.stalledAt ? (
+                                  <Pill
+                                    variant="secondary"
+                                    size="sm"
+                                    className="sh-badge-warning"
+                                  >
+                                    疑似停滞
+                                  </Pill>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            {/* Secondary Metadata Strip (Dependencies, Model, Thread Link) */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                                {w.dependsOn.length > 0 ? (
+                                  <span>
+                                    前置依赖：
+                                    <span className="font-mono text-foreground">
+                                      {w.dependsOn.join(", ")}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                {w.activeModel ? (
+                                  <span className="max-w-[240px] truncate font-mono">
+                                    模型：{w.activeProviderId}/{w.activeModel}
+                                  </span>
+                                ) : null}
+                                {w.mergedSha ? (
+                                  <span className="font-mono">
+                                    已合并 {w.mergedSha.slice(0, 8)}
+                                  </span>
                                 ) : null}
                               </div>
                               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                {w.threadId ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      if (w.threadId) navigate.toThread(w.threadId);
+                                    }}
+                                  >
+                                    <Icon name="ExternalLink" />
+                                    打开线程
+                                  </Button>
+                                ) : null}
                                 {w.status === "failed" ||
                                 w.status === "rolled_back" ? (
                                   <Button
@@ -1579,49 +1533,63 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                       : "重试此波次"}
                                   </Button>
                                 ) : null}
-                                {w.worktreePath && w.status !== "running" ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={busy !== null}
-                                    onClick={() =>
-                                      setConfirmAction({
-                                        type: "cleanup-worktree",
-                                        wave: w,
-                                        force: w.status !== "passed",
-                                      })
-                                    }
-                                  >
-                                    <Icon name="Trash2" />
-                                    清理 Worktree
-                                  </Button>
-                                ) : null}
                               </div>
                             </div>
-                          ) : w.status === "failed" ||
-                            w.status === "rolled_back" ? (
-                            <div className="flex justify-end">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={busy !== null}
-                                onClick={() =>
-                                  void runAction(`retry-wave-${w.id}`, () =>
-                                    rpc.call("retryFailedWave", {
-                                      runId: run.id,
-                                      waveId: w.id,
-                                    }),
-                                  )
-                                }
-                              >
-                                <Icon name="RotateCcw" />
-                                {busy === `retry-wave-${w.id}`
-                                  ? "重试中..."
-                                  : "重试此波次"}
-                              </Button>
-                            </div>
-                          ) : null}
+
+                            {w.allowedScope.length > 0 ? (
+                              <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
+                                允许范围：{w.allowedScope.join(", ")}
+                              </div>
+                            ) : null}
+
+                            {hasWorktreeDetails ? (
+                              <Collapsible defaultOpen={w.mergeStatus === "conflict"}>
+                                <div className="rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-muted-foreground">
+                                      Worktree / 分支技术详情
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {w.worktreePath && w.status !== "running" ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          disabled={busy !== null}
+                                          onClick={() =>
+                                            setConfirmAction({
+                                              type: "cleanup-worktree",
+                                              wave: w,
+                                              force: w.status !== "passed",
+                                            })
+                                          }
+                                        >
+                                          <Icon name="Trash2" />
+                                          清理 Worktree
+                                        </Button>
+                                      ) : null}
+                                      <CollapsibleTrigger asChild>
+                                        <Button type="button" size="sm" variant="ghost">
+                                          详情
+                                        </Button>
+                                      </CollapsibleTrigger>
+                                    </div>
+                                  </div>
+                                  <CollapsibleContent className="mt-1.5 space-y-0.5 border-t border-border/60 pt-1.5 font-mono text-muted-foreground">
+                                    {w.branchName ? (
+                                      <div className="sh-wrap-safe">
+                                        分支：{w.branchName}
+                                      </div>
+                                    ) : null}
+                                    {w.worktreePath ? (
+                                      <div className="sh-wrap-safe">
+                                        路径：{w.worktreePath}
+                                      </div>
+                                    ) : null}
+                                  </CollapsibleContent>
+                                </div>
+                              </Collapsible>
+                            ) : null}
 
                           {w.summary ? (
                             <p className="sh-wrap-safe text-xs text-muted-foreground">
@@ -1651,7 +1619,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           ) : null}
                         </CardContent>
                       </Card>
-                    ))}
+                      );
+                    })}
                   </TabsContent>
 
                   {/* Tab 2: Review Votes, Findings Ledger & Amendments History */}
@@ -2253,6 +2222,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           projects={dash?.projects ?? []}
           bbProjects={dash?.bbProjects ?? []}
           globalCascades={dash?.settings.cascades ?? null}
+          globalEfficiency={dash?.settings.efficiency ?? null}
+          p0WaiverPolicy={dash?.settings.p0WaiverPolicy ?? "human_ui_only"}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
           onSettingsChanged={() => {
@@ -2273,6 +2244,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           projects={dash?.projects ?? []}
           bbProjects={dash?.bbProjects ?? []}
           modelHealth={dash?.modelHealth ?? []}
+          globalSettings={dash?.settings ?? null}
           initialBbProjectId={projectConfigBbId}
           initialTab={projectConfigTab}
           onChanged={() => {
@@ -2419,50 +2391,74 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
         </ResponsiveModal>
 
         {/* Waive Finding Modal */}
-        <ResponsiveModal
-          open={waiveTargetId !== null}
-          onOpenChange={(open) => {
-            if (!open) setWaiveTargetId(null);
-          }}
-          title="人工豁免缺陷"
-          description="请填写明确的豁免理由，该记录将永久留存在审计日志中。"
-          desktopMaxWidthClass="sm:max-w-md"
-          footer={
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setWaiveTargetId(null)}
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                disabled={!waiveReason.trim() || busy !== null}
-                onClick={() => {
-                  if (!run || !waiveTargetId) return;
-                  void runAction("waive", async () => {
-                    await rpc.call("waiveFinding", {
-                      runId: run.id,
-                      findingId: waiveTargetId,
-                      reason: waiveReason.trim(),
-                    });
-                    setWaiveTargetId(null);
-                  });
-                }}
-              >
-                确认豁免
-              </Button>
-            </>
-          }
-        >
-          <Textarea
-            value={waiveReason}
-            onChange={(e) => setWaiveReason(e.target.value)}
-            placeholder="例如: 属于遗留兼容约束，已在独立工单排期处理..."
-            rows={3}
-          />
-        </ResponsiveModal>
+        {(() => {
+          const waiveTargetFinding = waiveTargetId
+            ? (detail?.findings.find((f) => f.id === waiveTargetId) ?? null)
+            : null;
+          const isP0Target = Boolean(
+            waiveTargetFinding &&
+              (waiveTargetFinding.severity === "P0" ||
+                waiveTargetFinding.maxSeverity === "P0"),
+          );
+          return (
+            <ResponsiveModal
+              open={waiveTargetId !== null}
+              onOpenChange={(open) => {
+                if (!open) setWaiveTargetId(null);
+              }}
+              title={isP0Target ? "高危确认：人工豁免 P0 缺陷" : "人工豁免缺陷"}
+              description="请填写明确的豁免理由，系统将永久留存审计记录并写入「已裁决豁免清单」防止后续 Reviewer 重报。"
+              desktopMaxWidthClass="sm:max-w-md"
+              footer={
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setWaiveTargetId(null)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={isP0Target ? "destructive" : "default"}
+                    disabled={!waiveReason.trim() || busy !== null}
+                    onClick={() => {
+                      if (!run || !waiveTargetId) return;
+                      void runAction("waive", async () => {
+                        await rpc.call("waiveFinding", {
+                          runId: run.id,
+                          findingId: waiveTargetId,
+                          reason: waiveReason.trim(),
+                        });
+                        setWaiveTargetId(null);
+                      });
+                    }}
+                  >
+                    {isP0Target ? "确认豁免此 P0" : "确认豁免"}
+                  </Button>
+                </>
+              }
+            >
+              <div className="space-y-3">
+                {isP0Target ? (
+                  <Alert variant="destructive">
+                    <Icon name="Lock" className="size-4" />
+                    <AlertTitle>P0 高危安全/稳定性缺陷</AlertTitle>
+                    <AlertDescription>
+                      请确认已人工核实不存在数据损坏、权限绕过或崩溃风险再放行。
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <Textarea
+                  value={waiveReason}
+                  onChange={(e) => setWaiveReason(e.target.value)}
+                  placeholder="例如: 属于既定架构取舍 / 经实测为误报，理由是..."
+                  rows={3}
+                />
+              </div>
+            </ResponsiveModal>
+          );
+        })()}
       </div>
     </TooltipProvider>
   );

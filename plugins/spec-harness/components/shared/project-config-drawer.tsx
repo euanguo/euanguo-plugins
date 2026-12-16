@@ -41,16 +41,20 @@ import { useProjectWorkspaceInfo } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   type BbProjectOption,
+  DEFAULT_EFFICIENCY_CONFIG,
   EFFICIENCY_PRESETS,
   EFFICIENCY_PRESET_IDS,
   type EfficiencyPatch,
   type EfficiencyPresetId,
   type GateCommand,
+  type GlobalSettings,
   type HoldoutSlot,
   type ModelHealthRecord,
   PARALLEL_ISOLATION_MODES,
   type ParallelIsolationMode,
   type ProjectConfig,
+  REVIEW_ARBITRATION_MODES,
+  type ReviewArbitrationMode,
   REVIEW_DIFF_MODES,
   type ReviewDiffMode,
   REVIEW_REUSE_MODES,
@@ -63,12 +67,19 @@ import {
   type Track,
   WARM_WORKER_FIX_MODES,
   type WarmWorkerFixMode,
+  detectEfficiencyPreset,
+  resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "./model-cascade-editor.tsx";
+import { PipelineFlowPreview } from "./pipeline-flow-preview.tsx";
 import { ResponsiveModal } from "./responsive-modal.tsx";
 import { StageSkillsEditor } from "./stage-skills-editor.tsx";
-import { TRACK_LABELS } from "./status-badges.tsx";
+import {
+  EFFICIENCY_PRESET_META,
+  REVIEW_ARBITRATION_MODE_LABELS,
+  TRACK_LABELS,
+} from "./status-badges.tsx";
 
 export type ProjectConfigDrawerTab =
   | "gates"
@@ -83,6 +94,7 @@ export interface ProjectConfigDrawerProps {
   readonly projects: readonly ProjectConfig[];
   readonly bbProjects?: readonly BbProjectOption[];
   readonly modelHealth: readonly ModelHealthRecord[];
+  readonly globalSettings?: GlobalSettings | null;
   readonly initialBbProjectId?: string | null;
   readonly initialTab?: ProjectConfigDrawerTab;
   readonly onChanged?: () => void;
@@ -94,6 +106,7 @@ export function ProjectConfigDrawer({
   projects,
   bbProjects = [],
   modelHealth,
+  globalSettings = null,
   initialBbProjectId = null,
   initialTab = "gates",
   onChanged,
@@ -785,128 +798,195 @@ export function ProjectConfigDrawer({
                   />
                 </TabsContent>
 
-                {/* Tab 4: Project Track & OpenSpec Root */}
-                <TabsContent value="basics">
-                  <div className={SETTINGS_CARD_CLASS}>
-                    <SettingsRowList>
-                      <SettingsRow>
-                        <SettingsWithControl
-                          label="本项目默认交付轨"
-                          description="留空则继承全局默认交付轨"
-                        >
-                          <Select
-                            value={info.project.defaultTrack ?? "__inherit__"}
-                            onValueChange={(v) =>
-                              void runMutation("proj-track", () =>
-                                rpc.call("updateProjectConfig", {
-                                  projectKey: info.project.projectKey,
-                                  defaultTrack:
-                                    v === "__inherit__" ? null : (v as Track),
-                                }),
-                              )
-                            }
-                          >
-                            <SelectTrigger className="w-full sm:w-52">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent data-bb-plugin="spec-harness">
-                              <SelectItem value="__inherit__">继承全局默认</SelectItem>
-                              {TRACKS.map((t) => (
-                                <SelectItem key={t} value={t}>
-                                  {TRACK_LABELS[t]}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </SettingsWithControl>
-                      </SettingsRow>
-                      <SettingsRow>
-                        <SettingsWithControl
-                          label="本项目并行波次隔离策略"
-                          description="留空则继承全局策略；推荐重型依赖仓库或跨目录重构优先选择 auto / in_place"
-                        >
-                          <Select
-                            value={info.project.parallelIsolationOverride ?? "__inherit__"}
-                            onValueChange={(v) =>
-                              void runMutation("proj-isolation", () =>
-                                rpc.call("updateProjectConfig", {
-                                  projectKey: info.project.projectKey,
-                                  parallelIsolationOverride:
-                                    v === "__inherit__"
-                                      ? null
-                                      : (v as ParallelIsolationMode),
-                                }),
-                              )
-                            }
-                          >
-                            <SelectTrigger className="w-full sm:w-52">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent data-bb-plugin="spec-harness">
-                              <SelectItem value="__inherit__">继承全局默认</SelectItem>
-                              {PARALLEL_ISOLATION_MODES.map((m) => (
-                                <SelectItem key={m} value={m}>
-                                  {m === "auto"
-                                    ? "auto（智能按需）"
-                                    : m === "in_place"
-                                      ? "in_place（同目录并行）"
-                                      : "worktree（强制隔离）"}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </SettingsWithControl>
-                      </SettingsRow>
-                      <SettingsRow>
-                        <SettingsWithControl
-                          label="本项目效率与上下文策略覆盖"
-                          description="留空继承全局效率策略；可一键套用预设，或展开下方按需覆写单项旋钮"
-                          controlPlacement="below"
-                        >
-                          <div className="space-y-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={
-                                  !info.project.efficiencyOverride ? "default" : "outline"
+                {/* Tab 4: Project Track, Inheritance & Efficiency Overrides */}
+                <TabsContent value="basics" className="space-y-4">
+                  {(() => {
+                    const effectiveProjectEff = resolveEffectiveEfficiency(
+                      globalSettings?.efficiency ?? DEFAULT_EFFICIENCY_CONFIG,
+                      info.project.efficiencyOverride,
+                      null,
+                    );
+                    const matchedOverridePreset = info.project.efficiencyOverride
+                      ? detectEfficiencyPreset(effectiveProjectEff)
+                      : null;
+                    const effectiveTrack =
+                      info.project.defaultTrack ??
+                      globalSettings?.defaultTrack ??
+                      "standard";
+                    const effectiveIsolation =
+                      info.project.parallelIsolationOverride ??
+                      globalSettings?.failover.parallelIsolation ??
+                      "auto";
+                    return (
+                      <>
+                        <PipelineFlowPreview
+                          efficiency={effectiveProjectEff}
+                          p0WaiverPolicy={
+                            globalSettings?.p0WaiverPolicy ?? "human_ui_only"
+                          }
+                          defaultTrack={effectiveTrack}
+                          parallelReviewers={
+                            globalSettings?.failover.parallelReviewers ?? 2
+                          }
+                          parallelIsolation={effectiveIsolation}
+                          autoApprovePlan={globalSettings?.autoApprovePlan ?? false}
+                          compact
+                        />
+
+                        <div className={SETTINGS_CARD_CLASS}>
+                          <SettingsRowList>
+                            <SettingsRow>
+                              <SettingsWithControl
+                                label="本项目默认交付轨"
+                                labelBadge={
+                                  info.project.defaultTrack ? "本项目已覆盖" : "继承全局"
                                 }
-                                disabled={busy !== null}
-                                onClick={() =>
-                                  void runMutation("proj-eff-inherit", () =>
-                                    rpc.call("updateProjectConfig", {
-                                      projectKey: info.project.projectKey,
-                                      efficiencyOverride: null,
-                                    }),
-                                  )
-                                }
+                                description="选择继承全局时将跟随全局设置页中的默认交付轨"
                               >
-                                继承全局默认
-                              </Button>
-                              {EFFICIENCY_PRESET_IDS.map((presetId: EfficiencyPresetId) => (
-                                <Button
-                                  key={presetId}
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busy !== null}
-                                  onClick={() =>
-                                    void runMutation(`proj-eff-${presetId}`, () =>
+                                <Select
+                                  value={info.project.defaultTrack ?? "__inherit__"}
+                                  onValueChange={(v) =>
+                                    void runMutation("proj-track", () =>
                                       rpc.call("updateProjectConfig", {
                                         projectKey: info.project.projectKey,
-                                        efficiencyOverride: EFFICIENCY_PRESETS[presetId],
+                                        defaultTrack:
+                                          v === "__inherit__" ? null : (v as Track),
                                       }),
                                     )
                                   }
                                 >
-                                  {presetId === "balanced"
-                                    ? "平衡提效"
-                                    : presetId === "fast"
-                                      ? "极速省 Token"
-                                      : "极致零妥协"}
-                                </Button>
-                              ))}
-                            </div>
+                                  <SelectTrigger className="w-full sm:w-52">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent data-bb-plugin="spec-harness">
+                                    <SelectItem value="__inherit__">
+                                      继承全局（
+                                      {
+                                        TRACK_LABELS[
+                                          globalSettings?.defaultTrack ?? "standard"
+                                        ]
+                                      }
+                                      ）
+                                    </SelectItem>
+                                    {TRACKS.map((t) => (
+                                      <SelectItem key={t} value={t}>
+                                        {TRACK_LABELS[t]}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </SettingsWithControl>
+                            </SettingsRow>
+                            <SettingsRow>
+                              <SettingsWithControl
+                                label="本项目并行波次隔离策略"
+                                labelBadge={
+                                  info.project.parallelIsolationOverride
+                                    ? "本项目已覆盖"
+                                    : "继承全局"
+                                }
+                                description="重型依赖仓库或跨目录重构可按项目单独覆写为同目录无重叠并行"
+                              >
+                                <Select
+                                  value={
+                                    info.project.parallelIsolationOverride ??
+                                    "__inherit__"
+                                  }
+                                  onValueChange={(v) =>
+                                    void runMutation("proj-isolation", () =>
+                                      rpc.call("updateProjectConfig", {
+                                        projectKey: info.project.projectKey,
+                                        parallelIsolationOverride:
+                                          v === "__inherit__"
+                                            ? null
+                                            : (v as ParallelIsolationMode),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <SelectTrigger className="w-full sm:w-52">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent data-bb-plugin="spec-harness">
+                                    <SelectItem value="__inherit__">
+                                      继承全局默认
+                                    </SelectItem>
+                                    {PARALLEL_ISOLATION_MODES.map((m) => (
+                                      <SelectItem key={m} value={m}>
+                                        {m === "auto"
+                                          ? "智能按需选择"
+                                          : m === "in_place"
+                                            ? "始终同目录无重叠并行"
+                                            : "始终隔离 Worktree"}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </SettingsWithControl>
+                            </SettingsRow>
+                            <SettingsRow>
+                              <SettingsWithControl
+                                label="本项目效率与仲裁策略覆盖"
+                                labelBadge={
+                                  info.project.efficiencyOverride
+                                    ? matchedOverridePreset &&
+                                      matchedOverridePreset !== "custom"
+                                      ? `已覆盖：${EFFICIENCY_PRESET_META[matchedOverridePreset].title}`
+                                      : `已自定义覆盖 ${Object.keys(info.project.efficiencyOverride).length} 项`
+                                    : "继承全局"
+                                }
+                                description="可一键为本项目套用预设，或展开下方按需微调单项；修改实时生效"
+                                controlPlacement="below"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={
+                                        !info.project.efficiencyOverride
+                                          ? "default"
+                                          : "outline"
+                                      }
+                                      disabled={busy !== null}
+                                      onClick={() =>
+                                        void runMutation("proj-eff-inherit", () =>
+                                          rpc.call("updateProjectConfig", {
+                                            projectKey: info.project.projectKey,
+                                            efficiencyOverride: null,
+                                          }),
+                                        )
+                                      }
+                                    >
+                                      继承全局默认
+                                    </Button>
+                                    {EFFICIENCY_PRESET_IDS.map(
+                                      (presetId: EfficiencyPresetId) => (
+                                        <Button
+                                          key={presetId}
+                                          type="button"
+                                          size="sm"
+                                          variant={
+                                            matchedOverridePreset === presetId
+                                              ? "default"
+                                              : "outline"
+                                          }
+                                          disabled={busy !== null}
+                                          onClick={() =>
+                                            void runMutation(`proj-eff-${presetId}`, () =>
+                                              rpc.call("updateProjectConfig", {
+                                                projectKey: info.project.projectKey,
+                                                efficiencyOverride:
+                                                  EFFICIENCY_PRESETS[presetId],
+                                              }),
+                                            )
+                                          }
+                                        >
+                                          {EFFICIENCY_PRESET_META[presetId].title}
+                                        </Button>
+                                      ),
+                                    )}
+                                  </div>
 
                             <Collapsible>
                               <CollapsibleTrigger asChild>
@@ -1055,6 +1135,31 @@ export function ProjectConfigDrawer({
                                       </div>
 
                                       <div className="space-y-1">
+                                        <Label>Review 误报/分歧仲裁时机</Label>
+                                        <Select
+                                          value={ov.reviewArbitrationMode ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "reviewArbitrationMode",
+                                              v as ReviewArbitrationMode | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {REVIEW_ARBITRATION_MODES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {REVIEW_ARBITRATION_MODE_LABELS[m]}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
                                         <Label>Simplify 策略</Label>
                                         <Select
                                           value={ov.simplifyPolicy ?? "__inherit__"}
@@ -1117,8 +1222,11 @@ export function ProjectConfigDrawer({
                       </SettingsRow>
                       <SettingsRow>
                         <SettingsWithControl
-                          label="OpenSpec 根目录覆盖 (可选)"
-                          description="留空按全局策略自动解析（外置托管优先，自动兼容已有仓库 openspec/）；可填外部绝对路径（如 ~/specs/acme/openspec），或填 external / repo 强制指定"
+                          label="OpenSpec 根目录覆盖"
+                          labelBadge={
+                            info.project.openspecRoot ? "本项目已覆盖" : "继承全局"
+                          }
+                          description="留空按全局策略自动解析（外置托管优先，自动兼容已有仓库 openspec/）；可填外部绝对路径，或填 external / repo"
                           controlPlacement="below"
                         >
                           <div className="flex flex-col gap-2 sm:flex-row">
@@ -1149,6 +1257,9 @@ export function ProjectConfigDrawer({
                       </SettingsRow>
                     </SettingsRowList>
                   </div>
+                      </>
+                    );
+                  })()}
                 </TabsContent>
               </Tabs>
             </>

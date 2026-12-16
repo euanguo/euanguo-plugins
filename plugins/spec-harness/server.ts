@@ -40,12 +40,18 @@ function toolsForStage(stage: RunStage): string[] {
     case "review":
       return ["spec_harness_status", "spec_harness_submit_review"];
     case "waves":
-    case "remediation":
     case "simplify":
       return [
         "spec_harness_status",
         "spec_harness_submit_wave",
         "spec_harness_propose_amendment",
+      ];
+    case "remediation":
+      return [
+        "spec_harness_status",
+        "spec_harness_submit_wave",
+        "spec_harness_propose_amendment",
+        "spec_harness_dispute_finding",
       ];
     default:
       return ["spec_harness_status"];
@@ -327,7 +333,28 @@ export default function register(bb: BbPluginApi): void {
       return { skills: await runtime.listAvailableSkills(input) };
     },
     async waiveFinding(input) {
-      return runtime.waiveFinding(input);
+      return runtime.waiveFinding({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async upholdFinding(input) {
+      return runtime.upholdFinding({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async approveP0Waiver(input) {
+      return runtime.approveP0Waiver({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async rejectP0Waiver(input) {
+      return runtime.rejectP0Waiver({
+        ...input,
+        callerSource: "human_ui",
+      });
     },
     async reopenFinding(input) {
       return runtime.reopenFinding(input);

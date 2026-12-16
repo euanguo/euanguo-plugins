@@ -349,6 +349,18 @@ export const SIMPLIFY_POLICIES = ["conditional", "always", "off"] as const;
 export const simplifyPolicySchema = z.enum(SIMPLIFY_POLICIES);
 export type SimplifyPolicy = z.infer<typeof simplifyPolicySchema>;
 
+export const REVIEW_ARBITRATION_MODES = [
+  "on_dispute",
+  "split_and_dispute",
+  "off",
+] as const;
+export const reviewArbitrationModeSchema = z.enum(REVIEW_ARBITRATION_MODES);
+export type ReviewArbitrationMode = z.infer<typeof reviewArbitrationModeSchema>;
+
+export const P0_WAIVER_POLICIES = ["human_ui_only", "ui_or_explicit_chat"] as const;
+export const p0WaiverPolicySchema = z.enum(P0_WAIVER_POLICIES);
+export type P0WaiverPolicy = z.infer<typeof p0WaiverPolicySchema>;
+
 export const EFFICIENCY_PRESET_IDS = ["balanced", "fast", "strict_audit"] as const;
 export const efficiencyPresetIdSchema = z.enum(EFFICIENCY_PRESET_IDS);
 export type EfficiencyPresetId = z.infer<typeof efficiencyPresetIdSchema>;
@@ -366,6 +378,7 @@ export const efficiencyConfigSchema = z.object({
   simplifyPolicy: simplifyPolicySchema.default("conditional"),
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).default(200),
   simplifyMinChangedFiles: z.number().int().min(0).max(500).default(5),
+  reviewArbitrationMode: reviewArbitrationModeSchema.default("on_dispute"),
 });
 export type EfficiencyConfig = z.infer<typeof efficiencyConfigSchema>;
 
@@ -384,6 +397,7 @@ export const efficiencyPatchSchema = z.object({
   simplifyPolicy: simplifyPolicySchema.optional(),
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).optional(),
   simplifyMinChangedFiles: z.number().int().min(0).max(500).optional(),
+  reviewArbitrationMode: reviewArbitrationModeSchema.optional(),
 });
 export type EfficiencyPatch = z.infer<typeof efficiencyPatchSchema>;
 
@@ -401,6 +415,7 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyPolicy: "conditional",
     simplifyMinChangedLines: 200,
     simplifyMinChangedFiles: 5,
+    reviewArbitrationMode: "on_dispute",
   },
   fast: {
     reviewReuseMode: "incremental_reuse",
@@ -415,6 +430,7 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyPolicy: "off",
     simplifyMinChangedLines: 400,
     simplifyMinChangedFiles: 8,
+    reviewArbitrationMode: "split_and_dispute",
   },
   strict_audit: {
     reviewReuseMode: "fresh_per_round",
@@ -429,6 +445,7 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyPolicy: "always",
     simplifyMinChangedLines: 0,
     simplifyMinChangedFiles: 0,
+    reviewArbitrationMode: "off",
   },
 };
 
@@ -536,6 +553,7 @@ export const globalSettingsSchema = z.object({
   parentProgressHeartbeatMin: z.number().int().min(0).max(240).default(30),
   specStorageMode: specStorageModeSchema.default("external"),
   externalSpecsBaseDir: z.string().nullable().default(null),
+  p0WaiverPolicy: p0WaiverPolicySchema.default("human_ui_only"),
   cascades: stageModelCascadesSchema.default({
     plan: [],
     spec_review: [],
@@ -627,6 +645,24 @@ export type FindingDimension = z.infer<typeof findingDimensionSchema>;
 export const findingStatusSchema = z.enum(["open", "fixed", "waived"]);
 export type FindingStatus = z.infer<typeof findingStatusSchema>;
 
+export const FINDING_DISPUTE_STATUSES = [
+  "none",
+  "disputed",
+  "upheld",
+  "pending_p0_waiver",
+] as const;
+export const findingDisputeStatusSchema = z.enum(FINDING_DISPUTE_STATUSES);
+export type FindingDisputeStatus = z.infer<typeof findingDisputeStatusSchema>;
+
+export const FINDING_DISPUTE_CATEGORIES = [
+  "false_positive",
+  "intentional_design",
+  "spec_conflict",
+  "panel_split",
+] as const;
+export const findingDisputeCategorySchema = z.enum(FINDING_DISPUTE_CATEGORIES);
+export type FindingDisputeCategory = z.infer<typeof findingDisputeCategorySchema>;
+
 export const findingRecordSchema = z.object({
   id: z.string(),
   runId: z.string(),
@@ -641,6 +677,17 @@ export const findingRecordSchema = z.object({
   fix: z.string().default(""),
   status: findingStatusSchema,
   closureProof: z.string().nullable(),
+  disputeStatus: findingDisputeStatusSchema.optional(),
+  disputeCount: z.number().int().nonnegative().optional(),
+  disputeCategory: findingDisputeCategorySchema.nullable().optional(),
+  disputeEvidence: z.string().nullable().optional(),
+  disputeRebuttal: z.string().nullable().optional(),
+  disputeByThreadId: z.string().nullable().optional(),
+  disputedAt: z.number().int().nullable().optional(),
+  arbitrationNote: z.string().nullable().optional(),
+  pendingWaiverReason: z.string().nullable().optional(),
+  pendingWaiverByThreadId: z.string().nullable().optional(),
+  pendingWaiverAt: z.number().int().nullable().optional(),
   reviewRound: z.number().int().nonnegative(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -709,6 +756,7 @@ export const settledDecisionSourceSchema = z.enum([
   "clarification",
   "amendment",
   "operator",
+  "arbitration",
 ]);
 export type SettledDecisionSource = z.infer<typeof settledDecisionSourceSchema>;
 
@@ -986,6 +1034,8 @@ export const runSummarySchema = z.object({
   openTotalFindings: z.number().int().nonnegative(),
   pendingAmendments: z.number().int().nonnegative(),
   pendingClarifications: z.number().int().nonnegative().default(0),
+  pendingArbitrations: z.number().int().nonnegative().optional(),
+  pendingP0Waivers: z.number().int().nonnegative().optional(),
   awaitingPlanApproval: z.boolean().default(false),
   wavesCompleted: z.number().int().nonnegative(),
   wavesTotal: z.number().int().nonnegative(),
@@ -1087,6 +1137,8 @@ export const runDetailSchema = z.object({
     maxReviewRounds: 3,
     maxPremiseStrikes: 2,
   }),
+  effectiveEfficiency: efficiencyConfigSchema.optional(),
+  p0WaiverPolicy: p0WaiverPolicySchema.optional(),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
@@ -1171,6 +1223,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   parentProgressHeartbeatMin: 30,
   specStorageMode: "external",
   externalSpecsBaseDir: null,
+  p0WaiverPolicy: "human_ui_only",
   cascades: DEFAULT_STAGE_MODEL_CASCADES,
   stageSkills: DEFAULT_STAGE_SKILLS,
   budget: DEFAULT_BUDGET_CONFIG,

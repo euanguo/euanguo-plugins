@@ -42,6 +42,8 @@ function isAttentionRun(item: RunSummary): boolean {
     item.run.status === "failed" ||
     item.pendingAmendments > 0 ||
     item.pendingClarifications > 0 ||
+    (item.pendingArbitrations ?? 0) > 0 ||
+    (item.pendingP0Waivers ?? 0) > 0 ||
     item.awaitingPlanApproval
   );
 }
@@ -316,6 +318,24 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
                       <Pill variant="outline" size="sm">
                         {RUN_STAGE_LABELS[item.run.stage]}
                       </Pill>
+                      {(item.pendingP0Waivers ?? 0) > 0 ? (
+                        <Pill
+                          variant="secondary"
+                          size="sm"
+                          className="sh-badge-danger"
+                        >
+                          {item.pendingP0Waivers} P0 待确认
+                        </Pill>
+                      ) : null}
+                      {(item.pendingArbitrations ?? 0) > 0 ? (
+                        <Pill
+                          variant="secondary"
+                          size="sm"
+                          className="sh-badge-warning"
+                        >
+                          {item.pendingArbitrations} 待仲裁
+                        </Pill>
+                      ) : null}
                       {item.openBlockingFindings > 0 ? (
                         <Pill
                           variant="secondary"
@@ -372,6 +392,8 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           projects={data?.projects ?? []}
           bbProjects={data?.bbProjects ?? []}
           globalCascades={data?.settings.cascades ?? null}
+          globalEfficiency={data?.settings.efficiency ?? null}
+          p0WaiverPolicy={data?.settings.p0WaiverPolicy ?? "human_ui_only"}
           defaultTrack={data?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={data?.settings.autoApprovePlan ?? false}
           onSettingsChanged={refresh}
@@ -391,6 +413,7 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           projects={data?.projects ?? []}
           bbProjects={data?.bbProjects ?? []}
           modelHealth={data?.modelHealth ?? []}
+          globalSettings={data?.settings ?? null}
           initialBbProjectId={projectConfigTargetBbId}
           onChanged={refresh}
         />

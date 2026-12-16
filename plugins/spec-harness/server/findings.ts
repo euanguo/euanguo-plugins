@@ -203,6 +203,15 @@ export function applyReviewVerdict(params: {
       if (prev.status !== "waived") {
         prev.status = "open";
         prev.closureProof = null;
+        if (
+          prev.disputeStatus === "disputed" ||
+          prev.disputeStatus === "pending_p0_waiver"
+        ) {
+          prev.disputeStatus = "none";
+          prev.pendingWaiverReason = null;
+          prev.pendingWaiverByThreadId = null;
+          prev.pendingWaiverAt = null;
+        }
       }
       prev.reviewRound = reviewRound;
       prev.updatedAt = now;
@@ -223,6 +232,17 @@ export function applyReviewVerdict(params: {
         fix: incoming.fix,
         status: "open",
         closureProof: null,
+        disputeStatus: "none",
+        disputeCount: 0,
+        disputeCategory: null,
+        disputeEvidence: null,
+        disputeRebuttal: null,
+        disputeByThreadId: null,
+        disputedAt: null,
+        arbitrationNote: null,
+        pendingWaiverReason: null,
+        pendingWaiverByThreadId: null,
+        pendingWaiverAt: null,
         reviewRound,
         createdAt: now,
         updatedAt: now,

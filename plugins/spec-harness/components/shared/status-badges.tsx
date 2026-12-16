@@ -1,13 +1,20 @@
 import { Pill } from "@bb-ui/pill";
 import type {
+  EfficiencyPresetId,
+  FindingDisputeCategory,
+  FindingDisputeStatus,
   FindingSeverity,
+  FindingStatus,
   ModelStage,
+  P0WaiverPolicy,
+  ReviewArbitrationMode,
   ReviewLens,
   RunStage,
   RunStatus,
   Track,
   WaveExecutionMode,
   WaveMergeStatus,
+  WaveStatus,
 } from "../../lib/schemas.ts";
 
 export const TRACK_LABELS: Record<Track, string> = {
@@ -66,6 +73,122 @@ export function WaveMergeStatusBadge({
     </Pill>
   );
 }
+
+export const WAVE_STATUS_META: Record<
+  WaveStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  pending: { label: "待执行", className: "" },
+  running: { label: "执行中", className: "sh-badge-info" },
+  passed: { label: "已通过", className: "sh-badge-success" },
+  failed: { label: "已失败", className: "sh-badge-danger" },
+  rolled_back: { label: "已回滚", className: "sh-badge-warning" },
+};
+
+export function WaveStatusBadge({ status }: { readonly status: WaveStatus }) {
+  const meta = WAVE_STATUS_META[status];
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
+    >
+      {meta.label}
+    </Pill>
+  );
+}
+
+export const FINDING_STATUS_META: Record<
+  FindingStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  open: { label: "未闭环", className: "sh-badge-warning" },
+  fixed: { label: "已修复", className: "sh-badge-success" },
+  waived: { label: "已豁免", className: "sh-badge-info" },
+};
+
+export function FindingStatusBadge({ status }: { readonly status: FindingStatus }) {
+  const meta = FINDING_STATUS_META[status];
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
+    >
+      {meta.label}
+    </Pill>
+  );
+}
+
+export const FINDING_DISPUTE_STATUS_META: Record<
+  Exclude<FindingDisputeStatus, "none">,
+  { readonly label: string; readonly className: string }
+> = {
+  disputed: { label: "待单轮仲裁", className: "sh-badge-warning" },
+  upheld: { label: "仲裁维持原判", className: "sh-badge-info" },
+  pending_p0_waiver: { label: "待人类确认 P0 豁免", className: "sh-badge-danger" },
+};
+
+export function FindingDisputeBadge({
+  disputeStatus,
+}: {
+  readonly disputeStatus?: FindingDisputeStatus | null;
+}) {
+  if (!disputeStatus || disputeStatus === "none") return null;
+  const meta = FINDING_DISPUTE_STATUS_META[disputeStatus];
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
+    >
+      {meta.label}
+    </Pill>
+  );
+}
+
+export const FINDING_DISPUTE_CATEGORY_LABELS: Record<FindingDisputeCategory, string> = {
+  false_positive: "代码/测试证明为误报",
+  intentional_design: "既定产品或架构取舍",
+  spec_conflict: "与 OpenSpec 规格冲突",
+  panel_split: "异构双审意见分歧",
+};
+
+export const REVIEW_ARBITRATION_MODE_LABELS: Record<ReviewArbitrationMode, string> = {
+  on_dispute: "仅申诉/僵局时单轮仲裁（推荐）",
+  split_and_dispute: "双审分歧即先单轮仲裁",
+  off: "关闭仲裁（全按审查意见修复）",
+};
+
+export const P0_WAIVER_POLICY_LABELS: Record<P0WaiverPolicy, string> = {
+  human_ui_only: "仅限人类在工作台或侧栏二次确认（推荐，防绕过）",
+  ui_or_explicit_chat: "支持工作台确认，或主对话口头授权后执行",
+};
+
+export const EFFICIENCY_PRESET_META: Record<
+  EfficiencyPresetId,
+  {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly highlights: readonly [string, string, string];
+  }
+> = {
+  balanced: {
+    title: "平衡提效",
+    subtitle: "日常主力推荐：省掉重复冷启动，不降全员复验底线",
+    highlights: ["原线程增量复验", "首败热修 1 次", "申诉触发单轮仲裁"],
+  },
+  fast: {
+    title: "极速省 Token",
+    subtitle: "大改动快迭代 / 控额度：尽量压缩复验面板与 Diff 体积",
+    highlights: ["复验仅提错者+1", "始终按波次索引", "双审分歧直接仲裁"],
+  },
+  strict_audit: {
+    title: "极致零妥协",
+    subtitle: "核心安全 / 金融 / 过夜严审：每轮完全冷上下文独立重审",
+    highlights: ["每轮全新冷盲审", "独立探路 + 必精简", "关闭自动仲裁"],
+  },
+};
 
 export const REVIEW_LENS_LABELS: Record<ReviewLens, string> = {
   general: "综合盲审",

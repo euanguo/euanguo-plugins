@@ -32,12 +32,15 @@ import {
   getDisplayedTrackStages,
   resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
+import { FindingArbitrationPanel } from "../shared/finding-arbitration-panel.tsx";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
 import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
 import { ResponsiveModal } from "../shared/responsive-modal.tsx";
 import {
+  FindingDisputeBadge,
+  FindingStatusBadge,
   RUN_STAGE_LABELS,
   RunStatusBadge,
   SeverityBadge,
@@ -47,6 +50,7 @@ import {
   formatTokens,
 } from "../shared/status-badges.tsx";
 import { SpecHarnessMarkGlyph } from "../ui/harness-icon.tsx";
+import { PlanAndClarificationPanel } from "../workbench/plan-and-clarification-panel.tsx";
 
 export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const rpc = useRpc<SpecHarnessRpcContract>();
@@ -249,9 +253,16 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
               {/* Active Run Status Card */}
               <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="sh-wrap-safe font-semibold text-foreground">
-                    {run.changeId}
-                  </span>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="sh-wrap-safe font-semibold text-foreground">
+                      {run.changeId}
+                    </span>
+                    {run.originThreadId && run.originThreadId === threadId ? (
+                      <Pill variant="secondary" size="sm" className="sh-badge-info">
+                        已绑定本主对话
+                      </Pill>
+                    ) : null}
+                  </div>
                   <RunStatusBadge status={run.status} />
                 </div>
 
@@ -294,29 +305,24 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                   </Alert>
                 ) : null}
 
-                {pendingClarifications.length > 0 || awaitingPlanApproval ? (
-                  <Alert className="sh-surface-warning">
-                    <Icon name="Info" className="size-4" />
-                    <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        {pendingClarifications.length > 0
-                          ? `有 ${pendingClarifications.length} 条实质歧义待拍板`
-                          : "Wave DAG 规划已生成，待审阅放行"}
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          navigate.toPluginPanel(SPEC_HARNESS_PANEL_PATH, {
-                            subPath: run.id,
-                          })
-                        }
-                      >
-                        前往工作台审批
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
+                {/* In-Place Decision Co-Pilot: P0 Waiver Lock, Review Single-Round Arbitration, Clarifications & Plan DAG */}
+                {detail ? (
+                  <FindingArbitrationPanel
+                    key={`tab-arb-${run.id}`}
+                    detail={detail}
+                    busy={busy}
+                    compact
+                    onRunAction={runAction}
+                  />
+                ) : null}
+
+                {detail && (pendingClarifications.length > 0 || awaitingPlanApproval) ? (
+                  <PlanAndClarificationPanel
+                    key={`tab-pac-${run.id}`}
+                    detail={detail}
+                    busy={busy}
+                    onRunAction={runAction}
+                  />
                 ) : null}
 
                 {/* Quick controls */}
@@ -436,9 +442,11 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                         key={f.id}
                         className="space-y-1.5 rounded-lg border border-border bg-card p-3"
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <SeverityBadge severity={f.severity} />
+                            <FindingStatusBadge status={f.status} />
+                            <FindingDisputeBadge disputeStatus={f.disputeStatus} />
                             <span className="truncate text-sm font-medium">
                               {f.title}
                             </span>
@@ -557,6 +565,8 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
           projects={mergedProjects}
           bbProjects={dash?.bbProjects ?? []}
           globalCascades={dash?.settings.cascades ?? null}
+          globalEfficiency={dash?.settings.efficiency ?? null}
+          p0WaiverPolicy={dash?.settings.p0WaiverPolicy ?? "human_ui_only"}
           defaultBbProjectId={data?.project?.bbProjectId ?? null}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
@@ -578,6 +588,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
           projects={mergedProjects}
           bbProjects={dash?.bbProjects ?? []}
           modelHealth={dash?.modelHealth ?? []}
+          globalSettings={dash?.settings ?? null}
           initialBbProjectId={data?.project?.bbProjectId ?? null}
           onChanged={() => {
             refresh();

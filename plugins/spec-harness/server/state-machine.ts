@@ -144,6 +144,8 @@ export type TransitionEvent =
       readonly passed: boolean;
       readonly treeTampered: boolean;
       readonly parseError?: string | null;
+      readonly alreadyCountedRound?: boolean;
+      readonly fromArbitratedRemediation?: boolean;
     }
   | { readonly type: "remediation_submitted" }
   | { readonly type: "simplify_completed" }
@@ -764,7 +766,10 @@ function evaluateStageTransition(params: {
     }
 
     case "review_finished": {
-      if (run.stage !== "review") {
+      const allowedStage =
+        run.stage === "review" ||
+        (run.stage === "remediation" && event.fromArbitratedRemediation === true);
+      if (!allowedStage) {
         return {
           ...base,
           nextStage: run.stage,
@@ -793,7 +798,7 @@ function evaluateStageTransition(params: {
         };
       }
 
-      const nextRound = run.reviewRound + 1;
+      const nextRound = event.alreadyCountedRound ? run.reviewRound : run.reviewRound + 1;
       const blockingOpen = hasBlockingFindings(findings);
 
       // Fail-Closed invariant: NEVER pass review while any P0 or P1 finding remains open.

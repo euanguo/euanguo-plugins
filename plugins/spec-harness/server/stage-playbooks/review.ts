@@ -87,6 +87,7 @@ Apply your assigned **Primary Lens** deeply (from the stage prompt: \`spec-and-e
 - Formatting, import order, naming taste, or personal refactor preferences that do not cause a defect or contract violation.
 - Defensive checks for values provably impossible on the live call path.
 - Pre-existing untouched tech debt outside this change (unless the diff makes it newly reachable or riskier).
+- Settled design trade-offs or false positives explicitly listed in \`Arbitrated Waivers & Settled Rulings\` (do NOT re-raise the same settled ruling under a rephrased title unless a new independent defect exists).
 - Generic architecture advice ("consider adding rate limiting") without a concrete defect in this diff.
 
 ---

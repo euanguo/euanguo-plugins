@@ -549,6 +549,7 @@ export function buildDiffReviewPrompt(params: {
     builtInPlaybookEnabled = true,
   } = params;
   const openFindings = findings.filter((f) => f.status === "open");
+  const waivedFindings = findings.filter((f) => f.status === "waived");
   const panelHeader =
     panelSize > 1 ? ` | Panel Reviewer #${slotIndex + 1}/${panelSize} (Lens: ${lens})` : "";
 
@@ -573,6 +574,18 @@ export function buildDiffReviewPrompt(params: {
       ...openFindings.map(
         (f) =>
           `- [${f.id} | chainKey=${f.chainKey}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+      ),
+    );
+  }
+
+  if (waivedFindings.length > 0) {
+    lines.push(
+      "",
+      `### Arbitrated Waivers & Settled Rulings (${waivedFindings.length} — Do NOT Re-Raise)`,
+      "These findings were explicitly reviewed and waived with binding operator/human rulings. Do NOT re-raise the same settled design trade-off or verified false positive under a different title unless a new independent defect is introduced:",
+      ...waivedFindings.map(
+        (f) =>
+          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title} | Ruling: ${f.arbitrationNote || f.closureProof || "Waived by operator"}`,
       ),
     );
   }
@@ -657,6 +670,7 @@ export function buildIncrementalReverifyPrompt(params: {
     builtInPlaybookEnabled = true,
   } = params;
   const openFindings = findings.filter((f) => f.status === "open");
+  const waivedFindings = findings.filter((f) => f.status === "waived");
   const panelHeader =
     panelSize > 1 ? ` | Panel Reviewer #${slotIndex + 1}/${panelSize} (Lens: ${lens})` : "";
 
@@ -676,6 +690,18 @@ export function buildIncrementalReverifyPrompt(params: {
       ...openFindings.map(
         (f) =>
           `- [${f.id} | chainKey=${f.chainKey}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+      ),
+    );
+  }
+
+  if (waivedFindings.length > 0) {
+    lines.push(
+      "",
+      `### Arbitrated Waivers & Settled Rulings (${waivedFindings.length} — Do NOT Re-Raise)`,
+      "These findings have binding operator/human waivers. Do NOT re-raise the same settled trade-off or false positive under a rephrased title:",
+      ...waivedFindings.map(
+        (f) =>
+          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title} | Ruling: ${f.arbitrationNote || f.closureProof || "Waived by operator"}`,
       ),
     );
   }
@@ -823,6 +849,7 @@ export function buildRemediationPrompt(params: {
   readonly lastGateFailure: GateRunSummary | null;
   readonly lastDiffGuard: AntiGoodhartReport | null;
   readonly mountedSkills?: readonly MountedSkillDirective[];
+  readonly arbitrationEnabled?: boolean;
 }): string {
   const {
     run,
@@ -832,6 +859,7 @@ export function buildRemediationPrompt(params: {
     lastGateFailure,
     lastDiffGuard,
     mountedSkills = [],
+    arbitrationEnabled = true,
   } = params;
   const blocking = listBlockingFindings(findings);
   const lines: string[] = [
@@ -861,7 +889,7 @@ export function buildRemediationPrompt(params: {
       `### Open Blocking Findings (${blocking.length})`,
       ...blocking.map(
         (f) =>
-          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}\n  Detail: ${f.detail}${f.fix ? `\n  Suggested Fix: ${f.fix}` : ""}`,
+          `- [${f.id}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}\n  Detail: ${f.detail}${f.fix ? `\n  Suggested Fix: ${f.fix}` : ""}${f.disputeStatus === "upheld" ? `\n  Arbitration Ruling (UPHELD — fix required, no further dispute allowed): ${f.arbitrationNote || "Fix required."}` : ""}`,
       ),
     );
   }
@@ -902,6 +930,11 @@ export function buildRemediationPrompt(params: {
     "",
     "### Submission Protocol",
     "When all fixes are implemented and verified locally, call `spec_harness_submit_wave` with your remediation summary. Host will re-run Fast Gates, Diff Guard, and independent Review.",
+    ...(arbitrationEnabled
+      ? [
+          "Single-Round Dispute Escape Valve: ONLY if you verify from actual code/tests or Settled Decisions that an open P0/P1 finding (never previously disputed/upheld) is a concrete false positive or intentional design conflict, call `spec_harness_dispute_finding` with exact file:line/test evidence BEFORE mutating code unnecessarily. Max 1 dispute per finding; Host pauses for a single binding ruling.",
+        ]
+      : []),
   );
 
   return lines.join("\n");

@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
@@ -21,13 +26,22 @@ import { useProjectChanges } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   type BbProjectOption,
+  DEFAULT_EFFICIENCY_CONFIG,
+  EFFICIENCY_PRESETS,
+  EFFICIENCY_PRESET_IDS,
+  type EfficiencyConfig,
+  type EfficiencyPresetId,
+  type P0WaiverPolicy,
   type ProjectConfig,
   type StageModelCascades,
   TRACKS,
   type Track,
+  detectEfficiencyPreset,
+  resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
+import { PipelineFlowPreview } from "./pipeline-flow-preview.tsx";
 import { ResponsiveModal } from "./responsive-modal.tsx";
-import { TRACK_LABELS } from "./status-badges.tsx";
+import { EFFICIENCY_PRESET_META, TRACK_LABELS } from "./status-badges.tsx";
 
 export interface NewRunDialogProps {
   readonly open: boolean;
@@ -35,6 +49,8 @@ export interface NewRunDialogProps {
   readonly projects: readonly ProjectConfig[];
   readonly bbProjects?: readonly BbProjectOption[];
   readonly globalCascades?: StageModelCascades | null;
+  readonly globalEfficiency?: EfficiencyConfig | null;
+  readonly p0WaiverPolicy?: P0WaiverPolicy;
   readonly defaultBbProjectId?: string | null;
   readonly defaultTrack?: Track;
   readonly defaultAutoApprovePlan?: boolean;
@@ -58,6 +74,8 @@ export function NewRunDialog({
   projects,
   bbProjects = [],
   globalCascades = null,
+  globalEfficiency = null,
+  p0WaiverPolicy = "human_ui_only",
   defaultBbProjectId = null,
   defaultTrack = "standard",
   defaultAutoApprovePlan = false,
@@ -93,8 +111,12 @@ export function NewRunDialog({
   const changes = changesData?.changes ?? [];
   const openspecDetected = changesData ? changesData.openspecDetected : null;
   const [changeId, setChangeId] = useState("");
+  const [manualChangeInput, setManualChangeInput] = useState(false);
   const [title, setTitle] = useState("");
   const [track, setTrack] = useState<Track>(defaultTrack);
+  const [efficiencyChoice, setEfficiencyChoice] = useState<
+    "inherit" | EfficiencyPresetId
+  >("inherit");
   const [autoApprovePlan, setAutoApprovePlan] = useState(defaultAutoApprovePlan);
   const [scopeText, setScopeText] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -132,9 +154,11 @@ export function NewRunDialog({
     userEditedTitleRef.current = false;
     setBbProjectId(nextProj);
     setChangeId("");
+    setManualChangeInput(false);
     setTitle("");
     setScopeText("");
     setTrack(initTrack);
+    setEfficiencyChoice("inherit");
     setAutoApprovePlan(initAuto);
     setError(null);
     setNotice(null);
@@ -166,6 +190,29 @@ export function NewRunDialog({
   const selectedProjectConfig = useMemo(
     () => projects.find((p) => p.bbProjectId === bbProjectId) ?? null,
     [bbProjectId, projects],
+  );
+
+  const inheritedEfficiency = useMemo(
+    () =>
+      resolveEffectiveEfficiency(
+        globalEfficiency ?? DEFAULT_EFFICIENCY_CONFIG,
+        selectedProjectConfig?.efficiencyOverride,
+        null,
+      ),
+    [globalEfficiency, selectedProjectConfig?.efficiencyOverride],
+  );
+
+  const previewEfficiency = useMemo(
+    () =>
+      efficiencyChoice === "inherit"
+        ? inheritedEfficiency
+        : EFFICIENCY_PRESETS[efficiencyChoice],
+    [efficiencyChoice, inheritedEfficiency],
+  );
+
+  const inheritedPresetId = useMemo(
+    () => detectEfficiencyPreset(inheritedEfficiency),
+    [inheritedEfficiency],
   );
 
   const workerModelCount = useMemo(() => {
@@ -227,6 +274,13 @@ export function NewRunDialog({
         title: title.trim() || selectedChange?.title || changeId.trim(),
         track,
         autoApprovePlan,
+        ...(efficiencyChoice !== "inherit"
+          ? {
+              optionsOverride: {
+                efficiency: EFFICIENCY_PRESETS[efficiencyChoice],
+              },
+            }
+          : {}),
         ...(defaultOriginThreadId ? { originThreadId: defaultOriginThreadId } : {}),
         ...(allowedScope.length > 0
           ? {
@@ -398,11 +452,18 @@ export function NewRunDialog({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <Label>OpenSpec Change ID</Label>
+            <Label>OpenSpec 变更 (Change ID)</Label>
             {changes.length > 0 ? (
-              <Pill variant="outline" size="sm">
-                发现 {changes.length} 个活跃变更
-              </Pill>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setManualChangeInput((prev) => !prev)}
+              >
+                {manualChangeInput
+                  ? `返回列表 (${changes.length})`
+                  : "手动输入其他 ID"}
+              </Button>
             ) : null}
           </div>
           {changesError ? (
@@ -425,7 +486,7 @@ export function NewRunDialog({
           ) : null}
           {loadingChanges ? (
             <Skeleton className="h-9 w-full" />
-          ) : changes.length > 0 ? (
+          ) : changes.length > 0 && !manualChangeInput ? (
             <Select
               value={changes.some((c) => c.id === changeId) ? changeId : ""}
               onValueChange={(val) => {
@@ -436,7 +497,7 @@ export function NewRunDialog({
               }}
             >
               <SelectTrigger>
-                <SelectValue placeholder="选择活跃 OpenSpec Change" />
+                <SelectValue placeholder="选择一个活跃 OpenSpec 变更" />
               </SelectTrigger>
               <SelectContent data-bb-plugin="spec-harness">
                 {changes.map((c) => (
@@ -446,15 +507,16 @@ export function NewRunDialog({
                 ))}
               </SelectContent>
             </Select>
-          ) : null}
-          <Input
-            value={changeId}
-            onChange={(e) => {
-              userEditedChangeRef.current = true;
-              setChangeId(e.target.value);
-            }}
-            placeholder="例如: add-payment-retry"
-          />
+          ) : (
+            <Input
+              value={changeId}
+              onChange={(e) => {
+                userEditedChangeRef.current = true;
+                setChangeId(e.target.value);
+              }}
+              placeholder="例如: add-payment-retry"
+            />
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -521,15 +583,76 @@ export function NewRunDialog({
           </div>
         ) : null}
 
-        <div className="space-y-1.5">
-          <Label>波次允许改动的路径范围 (可选，逗号或换行分隔)</Label>
-          <Textarea
-            value={scopeText}
-            onChange={(e) => setScopeText(e.target.value)}
-            placeholder="留空表示不限制范围；例如: src/billing/**, test/billing/**"
-            rows={2}
+        {/* Per-Run Efficiency Preset Selector + Live Route Summary */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label>本次执行效率策略</Label>
+            <Pill variant="outline" size="sm">
+              {efficiencyChoice === "inherit"
+                ? selectedProjectConfig?.efficiencyOverride
+                  ? "当前：继承项目覆盖"
+                  : `当前：继承全局 (${
+                      inheritedPresetId === "custom"
+                        ? "自定义"
+                        : EFFICIENCY_PRESET_META[inheritedPresetId].title
+                    })`
+                : `本次覆盖：${EFFICIENCY_PRESET_META[efficiencyChoice].title}`}
+            </Pill>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={efficiencyChoice === "inherit" ? "default" : "outline"}
+              onClick={() => setEfficiencyChoice("inherit")}
+            >
+              继承默认
+            </Button>
+            {EFFICIENCY_PRESET_IDS.map((pid) => (
+              <Button
+                key={pid}
+                type="button"
+                size="sm"
+                variant={efficiencyChoice === pid ? "default" : "outline"}
+                onClick={() => setEfficiencyChoice(pid)}
+              >
+                {EFFICIENCY_PRESET_META[pid].title}
+              </Button>
+            ))}
+          </div>
+          <PipelineFlowPreview
+            efficiency={previewEfficiency}
+            p0WaiverPolicy={p0WaiverPolicy}
+            defaultTrack={track}
+            autoApprovePlan={autoApprovePlan}
+            compact
+            lockTrack
           />
         </div>
+
+        <Collapsible defaultOpen={false}>
+          <div className="rounded-lg border border-border bg-muted/15 px-3 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                高级启动选项（可选限定单波允许修改路径）
+              </span>
+              <CollapsibleTrigger asChild>
+                <Button type="button" size="sm" variant="ghost">
+                  展开
+                </Button>
+              </CollapsibleTrigger>
+            </div>
+            <CollapsibleContent className="space-y-1.5 pt-2">
+              <Label>波次允许改动路径（逗号或换行分隔，留空由 Plan 自动拆波）</Label>
+              <Textarea
+                value={scopeText}
+                onChange={(e) => setScopeText(e.target.value)}
+                placeholder="例如: src/billing/**, test/billing/**"
+                rows={2}
+              />
+            </CollapsibleContent>
+          </div>
+        </Collapsible>
       </div>
     </ResponsiveModal>
   );
