@@ -404,6 +404,24 @@ export const OUT_OF_SCOPE_REVIEW_MODES = ["per_slice_judge", "review_panel"] as 
 export const outOfScopeReviewModeSchema = z.enum(OUT_OF_SCOPE_REVIEW_MODES);
 export type OutOfScopeReviewMode = z.infer<typeof outOfScopeReviewModeSchema>;
 
+export const PARENT_MILESTONE_REVIEW_MODES = ["off", "advisory", "checkpoint"] as const;
+export const parentMilestoneReviewModeSchema = z.enum(PARENT_MILESTONE_REVIEW_MODES);
+export type ParentMilestoneReviewMode = z.infer<typeof parentMilestoneReviewModeSchema>;
+
+export const PARENT_DELIVERY_SIGNOFF_MODES = ["off", "non_lite", "always"] as const;
+export const parentDeliverySignOffModeSchema = z.enum(PARENT_DELIVERY_SIGNOFF_MODES);
+export type ParentDeliverySignOffMode = z.infer<typeof parentDeliverySignOffModeSchema>;
+
+export const PARENT_OVERSIGHT_STATUSES = [
+  "none",
+  "awaiting_milestone_review",
+  "milestone_approved",
+  "awaiting_delivery_signoff",
+  "delivery_approved",
+] as const;
+export const parentOversightStatusSchema = z.enum(PARENT_OVERSIGHT_STATUSES);
+export type ParentOversightStatus = z.infer<typeof parentOversightStatusSchema>;
+
 export const EFFICIENCY_PRESET_IDS = ["balanced", "fast", "strict_audit"] as const;
 export const efficiencyPresetIdSchema = z.enum(EFFICIENCY_PRESET_IDS);
 export type EfficiencyPresetId = z.infer<typeof efficiencyPresetIdSchema>;
@@ -424,6 +442,8 @@ export const efficiencyConfigSchema = z.object({
   reviewArbitrationMode: reviewArbitrationModeSchema.default("on_dispute"),
   outOfScopeReviewMode: outOfScopeReviewModeSchema.default("per_slice_judge"),
   runWaveVerifyCommands: z.boolean().default(true),
+  parentMilestoneReviewMode: parentMilestoneReviewModeSchema.default("advisory"),
+  parentDeliverySignOff: parentDeliverySignOffModeSchema.default("non_lite"),
 });
 export type EfficiencyConfig = z.infer<typeof efficiencyConfigSchema>;
 
@@ -445,6 +465,8 @@ export const efficiencyPatchSchema = z.object({
   reviewArbitrationMode: reviewArbitrationModeSchema.optional(),
   outOfScopeReviewMode: outOfScopeReviewModeSchema.optional(),
   runWaveVerifyCommands: z.boolean().optional(),
+  parentMilestoneReviewMode: parentMilestoneReviewModeSchema.optional(),
+  parentDeliverySignOff: parentDeliverySignOffModeSchema.optional(),
 });
 export type EfficiencyPatch = z.infer<typeof efficiencyPatchSchema>;
 
@@ -465,6 +487,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     reviewArbitrationMode: "on_dispute",
     outOfScopeReviewMode: "per_slice_judge",
     runWaveVerifyCommands: true,
+    parentMilestoneReviewMode: "advisory",
+    parentDeliverySignOff: "non_lite",
   },
   fast: {
     reviewReuseMode: "incremental_reuse",
@@ -482,6 +506,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     reviewArbitrationMode: "split_and_dispute",
     outOfScopeReviewMode: "review_panel",
     runWaveVerifyCommands: false,
+    parentMilestoneReviewMode: "off",
+    parentDeliverySignOff: "off",
   },
   strict_audit: {
     reviewReuseMode: "fresh_per_round",
@@ -499,6 +525,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     reviewArbitrationMode: "off",
     outOfScopeReviewMode: "per_slice_judge",
     runWaveVerifyCommands: true,
+    parentMilestoneReviewMode: "checkpoint",
+    parentDeliverySignOff: "non_lite",
   },
 };
 
@@ -1062,6 +1090,10 @@ export const runRecordSchema = z.object({
   originThreadId: z.string().nullable().default(null),
   lastParentNoticeKey: z.string().nullable().default(null),
   lastParentProgressAt: z.number().int().nullable().optional(),
+  parentOversightStatus: parentOversightStatusSchema.default("none").optional(),
+  parentReviewFocus: z.array(z.string()).default([]).optional(),
+  parentOversightNote: z.string().nullable().default(null).optional(),
+  parentOversightUpdatedAt: z.number().int().nullable().default(null).optional(),
   activeModelStage: modelStageSchema.nullable(),
   activeCandidateId: z.string().nullable(),
   activeProviderId: z.string().nullable(),
@@ -1105,6 +1137,7 @@ export const runSummarySchema = z.object({
   pendingClarifications: z.number().int().nonnegative().default(0),
   pendingArbitrations: z.number().int().nonnegative().optional(),
   pendingP0Waivers: z.number().int().nonnegative().optional(),
+  awaitingParentOversight: z.boolean().optional(),
   awaitingPlanApproval: z.boolean().default(false),
   wavesCompleted: z.number().int().nonnegative(),
   wavesTotal: z.number().int().nonnegative(),

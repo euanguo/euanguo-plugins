@@ -45,6 +45,10 @@ import {
   type P0WaiverPolicy,
   PARALLEL_ISOLATION_MODES,
   type ParallelIsolationMode,
+  PARENT_DELIVERY_SIGNOFF_MODES,
+  type ParentDeliverySignOffMode,
+  PARENT_MILESTONE_REVIEW_MODES,
+  type ParentMilestoneReviewMode,
   PARENT_NOTIFICATION_MODES,
   type ParentNotificationMode,
   REVIEW_ARBITRATION_MODES,
@@ -759,6 +763,68 @@ export function HarnessSettingsSection() {
                       </SettingsRow>
                     </>
                   ) : null}
+
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="主线程里程碑架构复核"
+                      description="让发起对话的强模型主线程轻量把控大方向与越界质量（仅发精简摘要，不倒全量 Diff）"
+                    >
+                      <Select
+                        value={eff.parentMilestoneReviewMode ?? "advisory"}
+                        onValueChange={(v) =>
+                          patchEfficiency({
+                            parentMilestoneReviewMode: v as ParentMilestoneReviewMode,
+                          })
+                        }
+                      >
+                        <SelectTrigger className="w-full sm:w-64">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent data-bb-plugin="spec-harness">
+                          {PARENT_MILESTONE_REVIEW_MODES.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {mode === "advisory"
+                                ? "零阻塞轻量巡检（推荐）"
+                                : mode === "checkpoint"
+                                  ? "盲审前硬暂停复核闸口"
+                                  : "关闭中段巡检"}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </SettingsWithControl>
+                  </SettingsRow>
+
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="主线程最终交付终验签收"
+                      description="盲审与门禁通过后、归档提交前，自动唤醒主线程对照原始需求总验收（发现伪修复可一键打回整改）"
+                    >
+                      <Select
+                        value={eff.parentDeliverySignOff ?? "non_lite"}
+                        onValueChange={(v) =>
+                          patchEfficiency({
+                            parentDeliverySignOff: v as ParentDeliverySignOffMode,
+                          })
+                        }
+                      >
+                        <SelectTrigger className="w-full sm:w-64">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent data-bb-plugin="spec-harness">
+                          {PARENT_DELIVERY_SIGNOFF_MODES.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {mode === "non_lite"
+                                ? "Standard / Strict 启用（推荐）"
+                                : mode === "always"
+                                  ? "全部轨道均启用"
+                                  : "关闭交付终验"}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </SettingsWithControl>
+                  </SettingsRow>
                 </SettingsRowList>
               </CollapsibleContent>
             </div>

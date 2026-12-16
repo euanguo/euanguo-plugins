@@ -71,6 +71,7 @@ import {
   resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
 import { FindingArbitrationPanel } from "../shared/finding-arbitration-panel.tsx";
+import { ParentOversightPanel } from "../shared/parent-oversight-panel.tsx";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
 import { LiveRunPipelineStrip } from "../shared/pipeline-flow-preview.tsx";
@@ -444,6 +445,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
       ),
     [detail?.findings],
   );
+  const awaitingParentOversight = Boolean(
+    run &&
+      run.status === "waiting_approval" &&
+      (run.parentOversightStatus === "awaiting_milestone_review" ||
+        run.parentOversightStatus === "awaiting_delivery_signoff"),
+  );
   const awaitingPlanApproval = Boolean(
     run &&
       run.stage === "plan" &&
@@ -453,6 +460,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const awaitingHumanAction =
     pendingP0Waivers.length > 0 ||
     pendingArbitrations.length > 0 ||
+    awaitingParentOversight ||
     pendingClarifications.length > 0 ||
     awaitingPlanApproval ||
     pendingAmendments.length > 0;
@@ -488,6 +496,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           item.pendingClarifications > 0 ||
           (item.pendingArbitrations ?? 0) > 0 ||
           (item.pendingP0Waivers ?? 0) > 0 ||
+          Boolean(item.awaitingParentOversight) ||
           item.awaitingPlanApproval,
       ),
     [dash?.runs],
@@ -1096,6 +1105,15 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 {/* ACTION-FIRST FOCUS AREA: Surface blocking arbitration/P0/plan/clarification/amendment actions above tabs */}
                 <FindingArbitrationPanel
                   key={`arb-${run.id}`}
+                  detail={detail}
+                  busy={busy}
+                  onRunAction={async (key, fn) => {
+                    await runAction(key, fn);
+                  }}
+                />
+
+                <ParentOversightPanel
+                  key={`oversight-${run.id}`}
                   detail={detail}
                   busy={busy}
                   onRunAction={async (key, fn) => {

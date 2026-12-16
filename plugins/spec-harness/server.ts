@@ -371,6 +371,30 @@ export default function register(bb: BbPluginApi): void {
     async reopenFinding(input) {
       return runtime.reopenFinding(input);
     },
+    async addParentReviewFocus(input) {
+      return runtime.addParentReviewFocus({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async approveParentMilestone(input) {
+      return runtime.approveParentMilestone({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async approveParentDelivery(input) {
+      return runtime.approveParentDelivery({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
+    async requestParentRemediation(input) {
+      return runtime.requestParentRemediation({
+        ...input,
+        callerSource: "human_ui",
+      });
+    },
     async runGatesNow(input) {
       return runtime.runGatesNow(input);
     },

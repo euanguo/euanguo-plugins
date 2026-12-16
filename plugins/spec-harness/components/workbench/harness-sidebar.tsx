@@ -44,6 +44,7 @@ function isAttentionRun(item: RunSummary): boolean {
     item.pendingClarifications > 0 ||
     (item.pendingArbitrations ?? 0) > 0 ||
     (item.pendingP0Waivers ?? 0) > 0 ||
+    Boolean(item.awaitingParentOversight) ||
     item.awaitingPlanApproval
   );
 }
@@ -318,6 +319,17 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
                       <Pill variant="outline" size="sm">
                         {RUN_STAGE_LABELS[item.run.stage]}
                       </Pill>
+                      {item.awaitingParentOversight ? (
+                        <Pill
+                          variant="secondary"
+                          size="sm"
+                          className="sh-badge-warning"
+                        >
+                          {item.run.parentOversightStatus === "awaiting_delivery_signoff"
+                            ? "待交付终验"
+                            : "待架构复核"}
+                        </Pill>
+                      ) : null}
                       {(item.pendingP0Waivers ?? 0) > 0 ? (
                         <Pill
                           variant="secondary"

@@ -29,8 +29,10 @@ import {
   type EfficiencyConfig,
   type EfficiencyPatch,
   type FailoverPolicy,
+  type FindingDimension,
   type FindingDisputeCategory,
   type FindingRecord,
+  type FindingSeverity,
   type GateCommand,
   type GateRunSummary,
   type GlobalSettings,
@@ -40,6 +42,7 @@ import {
   type ModelStage,
   type OpenSpecChangeInfo,
   type OutOfScopeJustification,
+  type ParentOversightStatus,
   type ParallelIsolationMode,
   type PermissionMode,
   type PreflightReport,
@@ -81,6 +84,7 @@ import {
   hasBlockingFindings,
   isBlockingSeverity,
   listBlockingFindings,
+  normalizeChainKey,
   parseReviewVerdictText,
 } from "./findings.ts";
 import {
@@ -484,6 +488,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   >();
   // In-flight deduplication and tracking for curated milestone notifications sent to origin parent threads.
   const inFlightParentNotices = new Set<string>();
+  const sentAdvisoryNoticeKeys = new Set<string>();
   const pendingParentNotifications = new Set<Promise<void>>();
   const activeRetryCancels = new Set<() => void>();
   const parentNoticeRetryBaseMs = Math.max(0, deps.parentNoticeRetryDelayMs ?? 1_500);
@@ -686,6 +691,134 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         runLocks.delete(runId);
       }
     }
+  }
+
+  function hasPendingParentOversight(
+    run: Pick<RunRecord, "parentOversightStatus"> | null | undefined,
+  ): boolean {
+    return (
+      run?.parentOversightStatus === "awaiting_milestone_review" ||
+      run?.parentOversightStatus === "awaiting_delivery_signoff"
+    );
+  }
+
+  function buildCompactArchitecturalDigestLines(params: {
+    readonly run: RunRecord;
+    readonly waves: readonly WaveRecord[];
+    readonly findings: readonly FindingRecord[];
+    readonly settledDecisions: readonly SettledDecisionRecord[];
+    readonly includeDeliveryDetails?: boolean;
+  }): string[] {
+    const { run, waves, findings, settledDecisions, includeDeliveryDetails = false } = params;
+    const passedWaves = waves.filter((w) => w.status === "passed");
+    const lines: string[] = [
+      `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\` | Stage: \`${run.stage}\``,
+      `- Waves Passed: ${passedWaves.length}/${waves.length}${run.reviewRound > 0 ? ` | Review Rounds: ${run.reviewRound}` : ""}`,
+    ];
+    for (const w of waves.slice(0, 8)) {
+      const key = w.waveKey || `w${w.seq}`;
+      const oosCount = w.outOfScopeJustifications?.length ?? 0;
+      const warnRules = Array.from(
+        new Set(
+          (w.diffGuard?.violations ?? [])
+            .filter((v) => v.severity === "warn")
+            .map((v) => v.ruleId),
+        ),
+      );
+      const tags: string[] = [];
+      if (oosCount > 0) tags.push(`oos=${oosCount}`);
+      if (w.scopeJudgeStatus && w.scopeJudgeStatus !== "none") {
+        tags.push(`judge=${w.scopeJudgeStatus}`);
+      }
+      if (warnRules.length > 0) tags.push(`warn=${warnRules.join(",")}`);
+      const brief = w.summary ? ` — ${w.summary.replace(/\s+/g, " ").slice(0, 120)}` : "";
+      lines.push(
+        `  - \`${key}\` [${w.status}${tags.length ? ` | ${tags.join(" · ")}` : ""}]${brief}`,
+      );
+    }
+
+    const declaredEdits = waves.flatMap((w) =>
+      (w.outOfScopeJustifications ?? []).map((j) => ({
+        waveKey: w.waveKey || `w${w.seq}`,
+        ...j,
+      })),
+    );
+    if (declaredEdits.length > 0) {
+      lines.push(`- Declared Out-of-Scope Architectural Edits (${declaredEdits.length}):`);
+      for (const item of declaredEdits.slice(0, 8)) {
+        lines.push(
+          `  - [${item.waveKey}/${item.category}] \`${item.file}\`: ${item.reason.slice(0, 140)}`,
+        );
+      }
+      if (declaredEdits.length > 8) {
+        lines.push(`  - ... (+${declaredEdits.length - 8} more)`);
+      }
+    }
+
+    const typeEscapes = waves.flatMap((w) =>
+      (w.diffGuard?.violations ?? [])
+        .filter((v) => v.ruleId === "type-escape-added")
+        .map((v) => `${v.file}${v.line ? `:${v.line}` : ""}`),
+    );
+    if (typeEscapes.length > 0) {
+      lines.push(
+        `- Type-Escape Signals (\`as unknown as\` / \`as any\`): ${Array.from(new Set(typeEscapes)).slice(0, 6).join(", ")}`,
+      );
+    }
+
+    const focus = run.parentReviewFocus ?? [];
+    if (focus.length > 0) {
+      lines.push(`- Active Architectural Focus (${focus.length}): ${focus.slice(0, 4).join(" ; ").slice(0, 260)}`);
+    }
+
+    if (includeDeliveryDetails) {
+      const openBlocking = listBlockingFindings(findings).length;
+      const waivedCount = findings.filter((f) => f.status === "waived").length;
+      const fixedCount = findings.filter((f) => f.status === "fixed").length;
+      lines.push(
+        `- Findings: open P0/P1=${openBlocking} | fixed=${fixedCount} | waived=${waivedCount} | Settled Decisions=${settledDecisions.length}`,
+      );
+      if (run.milestoneGate) {
+        lines.push(
+          `- Milestone Gate: ${run.milestoneGate.passed && !run.milestoneGate.treeTampered ? "PASSED" : "FAILED"} (${run.milestoneGate.results.length} check(s))`,
+        );
+      }
+    }
+    return lines;
+  }
+
+  function shouldPauseForMilestoneOversight(params: {
+    readonly run: RunRecord;
+    readonly waves: readonly WaveRecord[];
+    readonly eff: EfficiencyConfig;
+    readonly settings: GlobalSettings;
+  }): boolean {
+    const { run, waves, eff, settings } = params;
+    if (!run.originThreadId) return false;
+    if (settings.parentMilestoneNotifications === "off") return false;
+    if (eff.parentMilestoneReviewMode !== "checkpoint") return false;
+    if (run.track === "lite") return false;
+    if (run.reviewRound > 0) return false;
+    if (run.stage !== "review" && run.stage !== "holdout_gate") return false;
+    if ((run.parentOversightStatus ?? "none") !== "none") return false;
+    return waves.length > 0 && waves.every((w) => w.status === "passed");
+  }
+
+  function shouldPauseForDeliverySignOff(params: {
+    readonly run: RunRecord;
+    readonly findings: readonly FindingRecord[];
+    readonly eff: EfficiencyConfig;
+    readonly settings: GlobalSettings;
+  }): boolean {
+    const { run, findings, eff, settings } = params;
+    if (!run.originThreadId) return false;
+    if (settings.parentMilestoneNotifications === "off") return false;
+    if (run.stage !== "archive_commit") return false;
+    if (hasBlockingFindings(findings)) return false;
+    if (run.parentOversightStatus === "delivery_approved") return false;
+    if (eff.parentDeliverySignOff === "off") return false;
+    if (eff.parentDeliverySignOff === "non_lite" && run.track === "lite") return false;
+    return true;
   }
 
   function resolveNotificationSenderThreadId(
@@ -904,6 +1037,60 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         };
       }
 
+      if (run.parentOversightStatus === "awaiting_delivery_signoff") {
+        const settledDecisions = store.listSettledDecisions(run.id);
+        const digestLines = buildCompactArchitecturalDigestLines({
+          run,
+          waves,
+          findings,
+          settledDecisions,
+          includeDeliveryDetails: true,
+        });
+        const sigHash = createHash("sha256")
+          .update(
+            `${run.reviewRound}:${run.parentOversightUpdatedAt ?? run.updatedAt}:${findings.length}:${(run.parentReviewFocus ?? []).length}`,
+          )
+          .digest("hex")
+          .slice(0, 12);
+        return {
+          noticeKey: `approval:delivery_signoff:${sigHash}`,
+          kind: "waiting_approval",
+          visibleText: [
+            `[Spec Harness · 主线程最终交付终验待签收]`,
+            ...digestLines,
+          ].join("\n"),
+          agentInstruction: `Spec Harness agent directive (Chief Architect Final Delivery Sign-Off): Blind Review and verification gates have passed. Perform a lightweight final check against the original user requirements and audit checklist (inspect targeted files read-only ONLY if any summary/out-of-scope/type-escape signal looks suspicious; do NOT edit repository files directly). If every requirement was resolved cleanly via proper architecture (no bypassed layers, no mutated read-only check scripts, no unaddressed P0/P1 items), call \`oversight.approve_delivery\` with a brief sign-off \`note\` so Spec Harness archives and creates the local commit. If you find any genuine gap or dirty workaround, call \`oversight.request_remediation\` with concrete P0/P1 finding(s) to route back into remediation.`,
+          senderThreadId: resolveNotificationSenderThreadId(run, waves),
+        };
+      }
+
+      if (run.parentOversightStatus === "awaiting_milestone_review") {
+        const settledDecisions = store.listSettledDecisions(run.id);
+        const digestLines = buildCompactArchitecturalDigestLines({
+          run,
+          waves,
+          findings,
+          settledDecisions,
+          includeDeliveryDetails: false,
+        });
+        const sigHash = createHash("sha256")
+          .update(
+            `${run.stage}:${run.parentOversightUpdatedAt ?? run.updatedAt}:${waves.map((w) => `${w.id}:${w.updatedAt}`).join("|")}`,
+          )
+          .digest("hex")
+          .slice(0, 12);
+        return {
+          noticeKey: `approval:milestone_review:${sigHash}`,
+          kind: "waiting_approval",
+          visibleText: [
+            `[Spec Harness · 主线程里程碑架构复核待放行]`,
+            ...digestLines,
+          ].join("\n"),
+          agentInstruction: `Spec Harness agent directive (Chief Architect Milestone Review): All implementation waves are complete before Blind Review. Review this compact architectural digest (out-of-scope justifications, type-escape warnings, and wave summaries; inspect targeted files read-only only if something looks off — do NOT edit repository code directly). Call \`oversight.approve_milestone\` (optionally passing \`reviewFocus: string[]\` to pin mandatory checks straight into the Blind Review Panel) if architecture is sound, OR call \`oversight.request_remediation\` with concrete P0/P1 finding(s) if you spot a dirty workaround, layer bypass, or weakened read-only check script.`,
+          senderThreadId: resolveNotificationSenderThreadId(run, waves),
+        };
+      }
+
       if (run.stage === "plan" && run.planStatus === "draft") {
         const planContentSig = JSON.stringify({
           summary: run.planSummary ?? "",
@@ -994,7 +1181,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "blocked",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive: Summarize this blocker clearly for the user and propose the concrete recovery action (`wave.retry`, `wave.expand_scope`, `run.update_options`, `run.switch_model`, `run.rollback`, or `run.resume`). Prefer per-run `run.update_options` over mutating global settings. Do NOT bypass Spec Harness gates manually.",
+          "Spec Harness agent directive (Chief Architect Triage): Before proposing a retry (`wave.retry`) or environment refresh, check whether the failing wave introduced an architectural shortcut or gate bypass (e.g., mutating read-only verification scripts, raw SQL bypassing repositories, or `as unknown as` escapes). If the approach itself is flawed, record concrete defects via `oversight.request_remediation` or pin mandatory review checkpoints via `oversight.add_focus` rather than helping a shortcut pass. Otherwise summarize this blocker clearly for the user and propose the concrete recovery action (`wave.retry`, `wave.expand_scope`, `run.update_options`, `run.switch_model`, `run.rollback`, or `run.resume`). Prefer per-run `run.update_options` over mutating global settings. Do NOT bypass Spec Harness gates manually.",
         senderThreadId: resolveNotificationSenderThreadId(
           run,
           waves,
@@ -1044,6 +1231,84 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     };
   }
 
+  function buildAdvisoryOversightNotice(
+    run: RunRecord,
+    reason: string,
+    settings: GlobalSettings,
+  ): {
+    readonly noticeKey: string;
+    readonly kind: "advisory";
+    readonly visibleText: string;
+    readonly agentInstruction: string;
+    readonly senderThreadId: string | null;
+  } | null {
+    if (run.status !== "running" && run.status !== "waiting_agent") return null;
+    const project = store.getProject(run.projectKey);
+    const eff = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    if (eff.parentMilestoneReviewMode !== "advisory") return null;
+
+    const waves = store.listWaves(run.id);
+    if (waves.length === 0) return null;
+
+    const hasWaveRiskSignal = (w: WaveRecord): boolean =>
+      (w.outOfScopeJustifications?.length ?? 0) > 0 ||
+      Boolean(
+        w.diffGuard?.violations.some(
+          (v) => v.severity === "warn" && v.ruleId !== "out-of-scope-justified",
+        ),
+      ) ||
+      w.scopeJudgeStatus === "approved";
+
+    const isPreReviewTransition =
+      reason === "stage.transition" &&
+      run.reviewRound === 0 &&
+      (run.stage === "review" || run.stage === "holdout_gate") &&
+      waves.every((w) => w.status === "passed") &&
+      (run.track !== "lite" || waves.some(hasWaveRiskSignal));
+
+    const riskyMergedWaves =
+      reason === "wave.merged"
+        ? waves.filter((w) => w.status === "passed" && w.mergeStatus === "merged" && hasWaveRiskSignal(w))
+        : [];
+
+    if (!isPreReviewTransition && riskyMergedWaves.length === 0) return null;
+
+    const sig = isPreReviewTransition
+      ? `pre_review:${waves.map((w) => `${w.id}:${w.updatedAt}`).join(",")}`
+      : `wave_risk:${riskyMergedWaves.map((w) => `${w.id}:${w.updatedAt}`).join(",")}`;
+    const noticeKey = `advisory:${run.id}:${createHash("sha256").update(sig).digest("hex").slice(0, 12)}`;
+    if (sentAdvisoryNoticeKeys.has(noticeKey)) return null;
+
+    const findings = store.listFindings(run.id);
+    const settledDecisions = store.listSettledDecisions(run.id);
+    const digestLines = buildCompactArchitecturalDigestLines({
+      run,
+      waves: isPreReviewTransition ? waves : riskyMergedWaves,
+      findings,
+      settledDecisions,
+      includeDeliveryDetails: false,
+    });
+    const title = isPreReviewTransition
+      ? "[Spec Harness · 架构巡检简报（全波次已完工，正在进入盲审）]"
+      : "[Spec Harness · 架构巡检简报（含越界申报或类型逃逸信号）]";
+
+    return {
+      noticeKey,
+      kind: "advisory",
+      visibleText: [title, ...digestLines].join("\n"),
+      agentInstruction: `Spec Harness agent directive (Non-Blocking Architectural Check-in): The pipeline is NOT paused. Quickly sanity-check this compact architectural digest against original intent & layering standards. If everything looks clean, reply with at most ONE short line and return to idle immediately. ONLY if you spot an architectural shortcut (e.g., raw SQL bypassing DB repositories, mutated read-only check scripts, or unjustified type escapes), call \`oversight.add_focus\` to pin mandatory checks straight into the Blind Review Panel, or \`oversight.request_remediation\` to file blocking P0/P1 finding(s). Do NOT edit repository code directly in this parent thread.`,
+      senderThreadId: resolveNotificationSenderThreadId(
+        run,
+        waves,
+        riskyMergedWaves[0]?.threadId,
+      ),
+    };
+  }
+
   function maybeNotifyOriginParent(runId: string, reason: string): void {
     if (
       reason === "run.deleted" ||
@@ -1075,11 +1340,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       reason === "review.vote_received" ||
       reason === "wave.liveness_progressed" ||
       reason === "heartbeat.tick";
+    const advisory =
+      !milestone && (reason === "wave.merged" || reason === "stage.transition")
+        ? buildAdvisoryOversightNotice(run, reason, settings)
+        : null;
     const built =
       milestone ??
+      advisory ??
       (isProgressTrigger ? buildProgressHeartbeatNotice(run, settings, Date.now()) : null);
     if (!built) return;
-    if (built.kind !== "progress" && run.lastParentNoticeKey === built.noticeKey) return;
+    if (built.kind !== "progress" && built.kind !== "advisory" && run.lastParentNoticeKey === built.noticeKey) {
+      return;
+    }
+    if (built.kind === "advisory") {
+      sentAdvisoryNoticeKeys.add(built.noticeKey);
+    }
 
     const flightKey =
       built.kind === "progress" ? `${run.id}::progress` : `${run.id}::${built.noticeKey}`;
@@ -1087,7 +1362,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     inFlightParentNotices.add(flightKey);
 
     const originThreadId = run.originThreadId;
-    const maxAttempts = built.kind === "progress" ? 1 : 3;
+    const maxAttempts = built.kind === "progress" || built.kind === "advisory" ? 1 : 3;
     const task = (async () => {
       try {
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -1107,7 +1382,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           try {
             const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
             if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
-              if (built.kind !== "progress") {
+              if (built.kind !== "progress" && built.kind !== "advisory") {
                 store.setRunLastParentNoticeKey(run.id, built.noticeKey);
               }
               store.appendEvent({
@@ -1177,7 +1452,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               }
             }
             const sentAt = Date.now();
-            if (built.kind !== "progress") {
+            if (built.kind !== "progress" && built.kind !== "advisory") {
               store.setRunLastParentNoticeKey(run.id, built.noticeKey);
             }
             store.setRunLastParentProgressAt(run.id, sentAt);
@@ -1590,6 +1865,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const pendingP0Waivers = findings.filter(
       (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
     ).length;
+    const awaitingParentOversight =
+      run.status === "waiting_approval" && hasPendingParentOversight(run);
     const awaitingPlanApproval =
       run.stage === "plan" &&
       run.planStatus === "draft" &&
@@ -1614,6 +1891,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       pendingClarifications,
       pendingArbitrations,
       pendingP0Waivers,
+      awaitingParentOversight,
       awaitingPlanApproval,
       wavesCompleted,
       wavesTotal: waves.length,
@@ -3767,6 +4045,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       event.type === "review_finished" &&
       !event.treeTampered &&
       decision.nextStage === "remediation";
+    const resetDeliveryOversightOnRemediation =
+      decision.nextStage === "remediation" &&
+      (run.parentOversightStatus === "delivery_approved" ||
+        run.parentOversightStatus === "awaiting_delivery_signoff");
     run = {
       ...run,
       stage: decision.nextStage,
@@ -3776,6 +4058,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       premiseStrikes: decision.nextPremiseStrikes,
       lastPremiseHash: decision.nextPremiseHash,
       blockedReason: decision.blockedReason,
+      ...(resetDeliveryOversightOnRemediation
+        ? { parentOversightStatus: "milestone_approved" as ParentOversightStatus }
+        : {}),
       ...(stageChanged || detachPlanThread
         ? {
             activeThreadId: null,
@@ -4864,6 +5149,60 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             message: reason,
           });
           publishRunUpdate(run.id, "budget.exceeded");
+          return run;
+        }
+      }
+      if (isHostStage(run.stage) || stageToModelStage(run.stage) !== null) {
+        const project = store.getProject(run.projectKey);
+        const eff = resolveEffectiveEfficiency(
+          settings.efficiency,
+          project?.efficiencyOverride,
+          run.optionsOverride?.efficiency,
+        );
+        const waves = store.listWaves(run.id);
+        if (shouldPauseForMilestoneOversight({ run, waves, eff, settings })) {
+          const now = Date.now();
+          const reason =
+            "All waves completed; awaiting parent thread lightweight architectural review before Blind Review.";
+          run = {
+            ...run,
+            status: "waiting_approval",
+            parentOversightStatus: "awaiting_milestone_review",
+            parentOversightUpdatedAt: now,
+            blockedReason: reason,
+            updatedAt: now,
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "oversight.milestone_requested",
+            stage: run.stage,
+            message: reason,
+          });
+          publishRunUpdate(run.id, "oversight.milestone_requested");
+          return run;
+        }
+        const findings = store.listFindings(run.id);
+        if (shouldPauseForDeliverySignOff({ run, findings, eff, settings })) {
+          const now = Date.now();
+          const reason =
+            "Blind review and verification gates passed; awaiting parent thread final delivery sign-off before archive & local commit.";
+          run = {
+            ...run,
+            status: "waiting_approval",
+            parentOversightStatus: "awaiting_delivery_signoff",
+            parentOversightUpdatedAt: now,
+            blockedReason: reason,
+            updatedAt: now,
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "oversight.delivery_signoff_requested",
+            stage: run.stage,
+            message: reason,
+          });
+          publishRunUpdate(run.id, "oversight.delivery_signoff_requested");
           return run;
         }
       }
@@ -6100,9 +6439,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (!initialRun) throw new Error(`Run not found: ${input.runId}`);
       let run: RunRecord = initialRun;
       assertActiveCaller(run, input.callerThreadId, ["waves", "remediation", "simplify"]);
-      if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+      if (
+        run.status === "waiting_approval" ||
+        hasPendingFindingApproval(run.id) ||
+        hasPendingParentOversight(run)
+      ) {
         throw new Error(
-          `Cannot submit stage "${run.stage}" while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation.`,
+          `Cannot submit stage "${run.stage}" while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver / parent oversight.`,
         );
       }
       const waves = store.listWaves(run.id);
@@ -7536,7 +7879,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       pendingDisputes.length > 0 ||
       pendingAmendments.length > 0 ||
       pendingClarifications.length > 0 ||
-      waitingOnPlanDraft
+      waitingOnPlanDraft ||
+      hasPendingParentOversight(run)
     ) {
       // P1-5: Refresh run.blockedReason so partially resolved pending gates never show stale IDs/counts.
       const nextReason = computeWaitingApprovalBlockedReason({
@@ -10704,9 +11048,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       await withRunLock(runId, async () => {
         const run = store.getRun(runId);
         if (!run) throw new Error(`Run not found: ${runId}`);
-        if (hasPendingFindingApproval(run.id)) {
+        if (hasPendingFindingApproval(run.id) || hasPendingParentOversight(run)) {
           throw new Error(
-            `Cannot advance run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
+            hasPendingParentOversight(run)
+              ? `Cannot advance run ${run.id} while parent oversight (${run.parentOversightStatus}) is pending. Approve via oversight.approve_milestone / oversight.approve_delivery or request remediation first.`
+              : `Cannot advance run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
           );
         }
         if (run.status === "paused" || run.status === "blocked") {
@@ -10768,9 +11114,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (run.status === "completed" || run.stage === "completed") {
           throw new Error(`Cannot resume completed run: ${runId}`);
         }
-        if (hasPendingFindingApproval(run.id)) {
+        if (hasPendingFindingApproval(run.id) || hasPendingParentOversight(run)) {
           throw new Error(
-            `Cannot resume run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
+            hasPendingParentOversight(run)
+              ? `Cannot resume run ${run.id} while parent oversight (${run.parentOversightStatus}) is pending. Approve via oversight.approve_milestone / oversight.approve_delivery or request remediation first.`
+              : `Cannot resume run ${run.id} while finding arbitration or P0 waiver confirmation is pending. Resolve pending finding(s) first.`,
           );
         }
         const now = Date.now();
@@ -11062,6 +11410,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
         deleted = store.deleteRun(runId);
         if (deleted) {
+          for (const key of Array.from(sentAdvisoryNoticeKeys)) {
+            if (key.startsWith(`advisory:${runId}:`)) {
+              sentAdvisoryNoticeKeys.delete(key);
+            }
+          }
           publishRunUpdate(runId, "run.deleted");
         }
       });
@@ -11078,9 +11431,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (run.status === "completed") {
           throw new Error("Run is already completed.");
         }
-        if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+        if (
+          run.status === "waiting_approval" ||
+          hasPendingFindingApproval(run.id) ||
+          hasPendingParentOversight(run)
+        ) {
           throw new Error(
-            `Cannot switch model while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation. Resolve pending approval(s) first.`,
+            `Cannot switch model while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver / parent oversight. Resolve pending approval(s) first.`,
           );
         }
         const modelStage = run.activeModelStage ?? stageToModelStage(run.stage);
@@ -11854,6 +12211,305 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       };
     },
 
+    async addParentReviewFocus(input: {
+      readonly runId: string;
+      readonly items: readonly string[];
+      readonly note?: string;
+      readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot add review focus on completed run: ${input.runId}`);
+        }
+        const cleaned = input.items
+          .map((item) => item.trim().replace(/\s+/g, " "))
+          .filter((item) => item.length >= 4);
+        if (cleaned.length === 0) {
+          throw new Error("At least one non-empty architectural focus item (>=4 chars) is required.");
+        }
+        const existing = run.parentReviewFocus ?? [];
+        const merged = Array.from(new Set([...existing, ...cleaned])).slice(0, 30);
+        const now = Date.now();
+        store.updateRun({
+          ...run,
+          parentReviewFocus: merged,
+          ...(input.note?.trim() ? { parentOversightNote: input.note.trim() } : {}),
+          parentOversightUpdatedAt: now,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "oversight.focus_added",
+          stage: run.stage,
+          message: `Parent oversight pinned ${cleaned.length} architectural audit focus item(s) (total: ${merged.length}).`,
+          payload: {
+            addedCount: cleaned.length,
+            totalCount: merged.length,
+            items: cleaned,
+            callerSource: input.callerSource ?? "agent_tool",
+          },
+        });
+        publishRunUpdate(run.id, "oversight.focus_added");
+      });
+      return getRunDetail(input.runId);
+    },
+
+    async approveParentMilestone(input: {
+      readonly runId: string;
+      readonly note?: string;
+      readonly reviewFocus?: readonly string[];
+      readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Run ${run.id} is already completed.`);
+        }
+        if (run.parentOversightStatus !== "awaiting_milestone_review") {
+          throw new Error(
+            `Run ${run.id} is not awaiting milestone architectural review (current parentOversightStatus=${run.parentOversightStatus ?? "none"}).`,
+          );
+        }
+        const now = Date.now();
+        const extraFocus = (input.reviewFocus ?? [])
+          .map((item) => item.trim().replace(/\s+/g, " "))
+          .filter((item) => item.length >= 4);
+        const mergedFocus = Array.from(new Set([...(run.parentReviewFocus ?? []), ...extraFocus])).slice(
+          0,
+          30,
+        );
+        const note = input.note?.trim() || "Architectural milestone review approved.";
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          status: "running",
+          parentOversightStatus: "milestone_approved",
+          parentReviewFocus: mergedFocus,
+          parentOversightNote: note,
+          parentOversightUpdatedAt: now,
+          blockedReason: null,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "oversight.milestone_approved",
+          stage: run.stage,
+          message: `Parent oversight approved milestone architecture (${extraFocus.length} focus item(s) pinned): ${note}`,
+          payload: {
+            note,
+            focusAdded: extraFocus.length,
+            callerSource: input.callerSource ?? "agent_tool",
+          },
+        });
+        publishRunUpdate(run.id, "oversight.milestone_approved");
+        await driveRunLocked(run.id, { forceDispatch: true });
+      });
+      return getRunDetail(input.runId);
+    },
+
+    async approveParentDelivery(input: {
+      readonly runId: string;
+      readonly note?: string;
+      readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Run ${run.id} is already completed.`);
+        }
+        if (run.parentOversightStatus !== "awaiting_delivery_signoff") {
+          throw new Error(
+            `Run ${run.id} is not awaiting final delivery sign-off (current parentOversightStatus=${run.parentOversightStatus ?? "none"}).`,
+          );
+        }
+        const findings = store.listFindings(run.id);
+        if (hasBlockingFindings(findings)) {
+          throw new Error(
+            `Fail-Closed: cannot approve delivery sign-off on run ${run.id} while open P0/P1 findings remain.`,
+          );
+        }
+        const now = Date.now();
+        const note = input.note?.trim() || "Final delivery sign-off approved.";
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          status: "running",
+          parentOversightStatus: "delivery_approved",
+          parentOversightNote: note,
+          parentOversightUpdatedAt: now,
+          blockedReason: null,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "oversight.delivery_approved",
+          stage: run.stage,
+          message: `Parent oversight signed off final delivery: ${note}`,
+          payload: {
+            note,
+            callerSource: input.callerSource ?? "agent_tool",
+          },
+        });
+        publishRunUpdate(run.id, "oversight.delivery_approved");
+        await driveRunLocked(run.id, { forceDispatch: true });
+      });
+      return getRunDetail(input.runId);
+    },
+
+    async requestParentRemediation(input: {
+      readonly runId: string;
+      readonly findings: ReadonlyArray<{
+        readonly severity: "P0" | "P1";
+        readonly dimension?: FindingDimension;
+        readonly file?: string | null;
+        readonly line?: number | null;
+        readonly title: string;
+        readonly detail: string;
+        readonly fix?: string;
+      }>;
+      readonly summary?: string;
+      readonly callerSource?: "human_ui" | "agent_tool" | "cli";
+    }): Promise<RunDetail> {
+      await withRunLock(input.runId, async () => {
+        const run = store.getRun(input.runId);
+        if (!run) throw new Error(`Run not found: ${input.runId}`);
+        if (run.status === "completed" || run.stage === "completed") {
+          throw new Error(`Cannot request remediation on completed run: ${input.runId}`);
+        }
+        if (!input.findings || input.findings.length === 0) {
+          throw new Error("At least one concrete P0/P1 finding is required to request remediation.");
+        }
+        const now = Date.now();
+        const createdIds: string[] = [];
+        const createdFindings: FindingRecord[] = [];
+        const focusEntries: string[] = [];
+        for (const item of input.findings) {
+          const title = item.title.trim();
+          const detail = item.detail.trim();
+          if (!title || !detail) continue;
+          const dimension: FindingDimension = item.dimension ?? "convergence";
+          const severity: FindingSeverity = item.severity;
+          const file = item.file?.trim() || null;
+          const line = typeof item.line === "number" && item.line > 0 ? Math.floor(item.line) : null;
+          const id = `fnd_${randomUUID().slice(0, 8)}`;
+          const chainKey = normalizeChainKey({ dimension, file, title });
+          createdFindings.push({
+            id,
+            runId: run.id,
+            chainKey,
+            severity,
+            maxSeverity: severity,
+            dimension,
+            file,
+            line,
+            title,
+            detail,
+            fix: item.fix?.trim() || "",
+            status: "open",
+            closureProof: null,
+            disputeStatus: "none",
+            disputeCount: 0,
+            disputeCategory: null,
+            disputeEvidence: null,
+            disputeRebuttal: null,
+            disputeByThreadId: null,
+            disputedAt: null,
+            arbitrationNote: null,
+            pendingWaiverReason: null,
+            pendingWaiverByThreadId: null,
+            pendingWaiverAt: null,
+            reviewRound: run.reviewRound,
+            createdAt: now,
+            updatedAt: now,
+          });
+          createdIds.push(id);
+          focusEntries.push(
+            `[${severity}] ${file ? `${file}${line ? `:${line}` : ""} — ` : ""}${title}`,
+          );
+        }
+        if (createdIds.length === 0) {
+          throw new Error("Findings must include non-empty title and detail.");
+        }
+        store.upsertFindings(createdFindings);
+
+        const mergedFocus = Array.from(
+          new Set([...(run.parentReviewFocus ?? []), ...focusEntries]),
+        ).slice(0, 30);
+        const waves = store.listWaves(run.id);
+        const hasActiveRunningWaves =
+          run.stage === "waves" && waves.some((w) => w.status === "running");
+        const summaryText =
+          input.summary?.trim() ||
+          `Parent oversight filed ${createdIds.length} blocking architectural finding(s).`;
+
+        if (hasActiveRunningWaves) {
+          // Non-destructive while parallel slices are still in flight: pin blocking findings + review focus
+          // so Blind Review & post-wave gates enforce them without destroying running sibling worktrees.
+          store.updateRun({
+            ...run,
+            parentReviewFocus: mergedFocus,
+            parentOversightNote: summaryText,
+            parentOversightUpdatedAt: now,
+            updatedAt: now,
+          });
+          store.appendEvent({
+            runId: run.id,
+            kind: "oversight.remediation_queued",
+            stage: run.stage,
+            message: `${summaryText} Active waves are still running; finding(s) [${createdIds.join(", ")}] pinned for mandatory Blind Review & remediation enforcement.`,
+            payload: {
+              findingIds: createdIds,
+              callerSource: input.callerSource ?? "agent_tool",
+            },
+          });
+          publishRunUpdate(run.id, "oversight.remediation_queued");
+          return;
+        }
+
+        await stopActiveRunThreadsLocked(run);
+        const nextOversightStatus: ParentOversightStatus =
+          run.parentOversightStatus === "awaiting_milestone_review"
+            ? "none"
+            : "milestone_approved";
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          stage: "remediation",
+          status: "running",
+          activeThreadId: null,
+          activeModelStage: null,
+          activeCandidateId: null,
+          attemptedCandidateIds: [],
+          reviewPreFingerprint: null,
+          premiseStrikes: 0,
+          lastPremiseHash: null,
+          blockedReason: null,
+          parentOversightStatus: nextOversightStatus,
+          parentReviewFocus: mergedFocus,
+          parentOversightNote: summaryText,
+          parentOversightUpdatedAt: now,
+          updatedAt: now,
+        });
+        store.appendEvent({
+          runId: run.id,
+          kind: "oversight.remediation_requested",
+          stage: "remediation",
+          message: `${summaryText} Routed directly to targeted remediation for [${createdIds.join(", ")}].`,
+          payload: {
+            findingIds: createdIds,
+            callerSource: input.callerSource ?? "agent_tool",
+          },
+        });
+        publishRunUpdate(run.id, "oversight.remediation_requested");
+        await driveRunLocked(run.id, { forceDispatch: true });
+      });
+      return getRunDetail(input.runId);
+    },
+
     async flushParentNotifications(): Promise<void> {
       while (pendingParentNotifications.size > 0) {
         await Promise.allSettled(Array.from(pendingParentNotifications));
@@ -11871,6 +12527,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       pendingSpawnNonces.clear();
       recentFailureHandledAt.clear();
       inFlightParentNotices.clear();
+      sentAdvisoryNoticeKeys.clear();
       pendingParentNotifications.clear();
     },
   };

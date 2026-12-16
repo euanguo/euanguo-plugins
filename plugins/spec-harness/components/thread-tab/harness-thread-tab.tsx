@@ -33,6 +33,7 @@ import {
   resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
 import { FindingArbitrationPanel } from "../shared/finding-arbitration-panel.tsx";
+import { ParentOversightPanel } from "../shared/parent-oversight-panel.tsx";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
@@ -123,6 +124,12 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const pendingClarifications = (detail?.clarifications ?? []).filter(
     (c) => c.status === "pending",
   );
+  const awaitingParentOversight = Boolean(
+    run &&
+      run.status === "waiting_approval" &&
+      (run.parentOversightStatus === "awaiting_milestone_review" ||
+        run.parentOversightStatus === "awaiting_delivery_signoff"),
+  );
   const awaitingPlanApproval = Boolean(
     run &&
       run.stage === "plan" &&
@@ -132,6 +139,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const awaitingHumanAction =
     pendingP0Waivers.length > 0 ||
     pendingArbitrations.length > 0 ||
+    awaitingParentOversight ||
     pendingClarifications.length > 0 ||
     awaitingPlanApproval ||
     pendingAmendments.length > 0;
@@ -326,6 +334,17 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                 {detail ? (
                   <FindingArbitrationPanel
                     key={`tab-arb-${threadId ?? ""}:${run.id}`}
+                    detail={detail}
+                    busy={busy}
+                    compact
+                    onRunAction={runAction}
+                  />
+                ) : null}
+
+                {detail &&
+                (awaitingParentOversight || (run.parentReviewFocus?.length ?? 0) > 0) ? (
+                  <ParentOversightPanel
+                    key={`tab-oversight-${threadId ?? ""}:${run.id}`}
                     detail={detail}
                     busy={busy}
                     compact

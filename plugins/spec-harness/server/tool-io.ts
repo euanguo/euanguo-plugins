@@ -281,6 +281,18 @@ export function deriveRunNextHint(params: {
     return `${pendingAmendmentsCount} pending spec amendment(s) — decide via amendment.approve or amendment.reject.`;
   }
   if (
+    run.status === "waiting_approval" &&
+    run.parentOversightStatus === "awaiting_milestone_review"
+  ) {
+    return "All waves completed — awaiting parent thread lightweight architectural review (oversight.approve_milestone or oversight.request_remediation).";
+  }
+  if (
+    run.status === "waiting_approval" &&
+    run.parentOversightStatus === "awaiting_delivery_signoff"
+  ) {
+    return "Verification & Blind Review passed — awaiting parent thread final delivery sign-off before archive/commit (oversight.approve_delivery or oversight.request_remediation).";
+  }
+  if (
     run.stage === "plan" &&
     run.planStatus === "draft" &&
     run.status === "waiting_approval"

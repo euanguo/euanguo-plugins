@@ -6,6 +6,7 @@ import {
   dashboardDataSchema,
   detectedGateSuggestionSchema,
   efficiencyPatchSchema,
+  findingDimensionSchema,
   gateCommandSchema,
   gateRunSummarySchema,
   globalSettingsSchema,
@@ -371,6 +372,49 @@ export const specHarnessRpcContract = defineRpcContract({
       runId: z.string().min(1),
       findingId: z.string().min(1),
       note: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  addParentReviewFocus: {
+    input: z.object({
+      runId: z.string().min(1),
+      items: z.array(z.string().min(4)).min(1),
+      note: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  approveParentMilestone: {
+    input: z.object({
+      runId: z.string().min(1),
+      note: z.string().optional(),
+      reviewFocus: z.array(z.string().min(4)).optional(),
+    }),
+    output: runDetailSchema,
+  },
+  approveParentDelivery: {
+    input: z.object({
+      runId: z.string().min(1),
+      note: z.string().optional(),
+    }),
+    output: runDetailSchema,
+  },
+  requestParentRemediation: {
+    input: z.object({
+      runId: z.string().min(1),
+      findings: z
+        .array(
+          z.object({
+            severity: z.enum(["P0", "P1"]),
+            dimension: findingDimensionSchema.optional(),
+            file: z.string().nullable().optional(),
+            line: z.number().int().positive().nullable().optional(),
+            title: z.string().min(1),
+            detail: z.string().min(1),
+            fix: z.string().optional(),
+          }),
+        )
+        .min(1),
+      summary: z.string().optional(),
     }),
     output: runDetailSchema,
   },

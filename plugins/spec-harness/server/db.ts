@@ -344,6 +344,10 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_waves ADD COLUMN scope_judge_status TEXT NOT NULL DEFAULT 'none'`,
   `ALTER TABLE sh_waves ADD COLUMN scope_judge_pre_fp_json TEXT`,
   `ALTER TABLE sh_waves ADD COLUMN scope_judge_summary TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN parent_oversight_status TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE sh_runs ADD COLUMN parent_review_focus_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_runs ADD COLUMN parent_oversight_note TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN parent_oversight_updated_at INTEGER`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -377,6 +381,10 @@ interface RawRunRow {
   origin_thread_id?: string | null;
   last_parent_notice_key?: string | null;
   last_parent_progress_at?: number | null;
+  parent_oversight_status?: RunRecord["parentOversightStatus"];
+  parent_review_focus_json?: string | null;
+  parent_oversight_note?: string | null;
+  parent_oversight_updated_at?: number | null;
   active_model_stage: ModelStage | null;
   active_candidate_id: string | null;
   active_provider_id: string | null;
@@ -434,6 +442,10 @@ function mapRunRow(row: RawRunRow): RunRecord {
     originThreadId: row.origin_thread_id ?? null,
     lastParentNoticeKey: row.last_parent_notice_key ?? null,
     lastParentProgressAt: row.last_parent_progress_at ?? null,
+    parentOversightStatus: row.parent_oversight_status ?? "none",
+    parentReviewFocus: safeParseJson<string[]>(row.parent_review_focus_json, []),
+    parentOversightNote: row.parent_oversight_note ?? null,
+    parentOversightUpdatedAt: row.parent_oversight_updated_at ?? null,
     activeModelStage: row.active_model_stage,
     activeCandidateId: row.active_candidate_id,
     activeProviderId: row.active_provider_id,
@@ -959,6 +971,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            id, project_key, project_name, bb_project_id, environment_id, environment_path,
            host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, base_branch, current_wave_index,
            active_thread_id, origin_thread_id, last_parent_notice_key, last_parent_progress_at,
+           parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at,
            active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
            last_review_snapshot_json,
@@ -972,7 +985,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -996,6 +1009,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.originThreadId ?? null,
         run.lastParentNoticeKey ?? null,
         run.lastParentProgressAt ?? null,
+        run.parentOversightStatus ?? "none",
+        JSON.stringify(run.parentReviewFocus ?? []),
+        run.parentOversightNote ?? null,
+        run.parentOversightUpdatedAt ?? null,
         run.activeModelStage,
         run.activeCandidateId,
         run.activeProviderId,
@@ -1034,7 +1051,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -1048,6 +1065,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             wip_commit_count?: number | null;
             openspec_archived_at?: number | null;
             last_review_snapshot_json?: string | null;
+            parent_oversight_status?: RunRecord["parentOversightStatus"];
+            parent_review_focus_json?: string | null;
+            parent_oversight_note?: string | null;
+            parent_oversight_updated_at?: number | null;
           }
         | undefined;
       const nowTs = run.updatedAt || Date.now();
@@ -1095,6 +1116,22 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             ? JSON.stringify(run.lastReviewSnapshot)
             : null
           : (prev?.last_review_snapshot_json ?? null);
+      const nextParentOversightStatus =
+        run.parentOversightStatus !== undefined
+          ? run.parentOversightStatus
+          : (prev?.parent_oversight_status ?? "none");
+      const nextParentReviewFocusJson =
+        run.parentReviewFocus !== undefined
+          ? JSON.stringify(run.parentReviewFocus)
+          : (prev?.parent_review_focus_json ?? "[]");
+      const nextParentOversightNote =
+        run.parentOversightNote !== undefined
+          ? run.parentOversightNote
+          : (prev?.parent_oversight_note ?? null);
+      const nextParentOversightUpdatedAt =
+        run.parentOversightUpdatedAt !== undefined
+          ? run.parentOversightUpdatedAt
+          : (prev?.parent_oversight_updated_at ?? null);
 
       db.prepare(
         `UPDATE sh_runs SET
@@ -1106,6 +1143,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            base_branch = ?,
            current_wave_index = ?,
            active_thread_id = ?,
+           parent_oversight_status = ?,
+           parent_review_focus_json = ?,
+           parent_oversight_note = ?,
+           parent_oversight_updated_at = ?,
            active_model_stage = ?,
            active_candidate_id = ?,
            active_provider_id = ?,
@@ -1147,6 +1188,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         nextBaseBranch,
         run.currentWaveIndex,
         run.activeThreadId,
+        nextParentOversightStatus,
+        nextParentReviewFocusJson,
+        nextParentOversightNote,
+        nextParentOversightUpdatedAt,
         run.activeModelStage,
         run.activeCandidateId,
         run.activeProviderId,

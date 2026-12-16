@@ -174,6 +174,14 @@ export function buildSimulatedFlow(params: {
     controlledBy: "并行波次隔离策略 & 最大写并发数",
   });
 
+  const hasParentMilestoneCheckpoint =
+    !isLite && efficiency.parentMilestoneReviewMode === "checkpoint";
+  const hasParentMilestoneAdvisory =
+    !isLite && efficiency.parentMilestoneReviewMode === "advisory";
+  const hasParentDeliverySignOff =
+    efficiency.parentDeliverySignOff === "always" ||
+    (!isLite && efficiency.parentDeliverySignOff === "non_lite");
+
   nodes.push({
     id: "host_gate",
     label: "Host 硬门禁",
@@ -185,6 +193,23 @@ export function buildSimulatedFlow(params: {
       "Host 本地执行编译/单测与静态 Diff 防作弊扫描，任何预设下绝不弱化或跳过。",
     controlledBy: "零信任底线（不可关闭）",
   });
+
+  if (hasParentMilestoneCheckpoint || hasParentMilestoneAdvisory) {
+    nodes.push({
+      id: "parent_milestone",
+      label: hasParentMilestoneCheckpoint ? "主线程架构复核" : "主线程轻量巡检",
+      sublabel: hasParentMilestoneCheckpoint
+        ? "波次完工停靠 · 核大方向"
+        : "零阻塞简报 · 按需注焦点",
+      tone: hasParentMilestoneCheckpoint ? "warning" : "active",
+      lane: "spine",
+      badge: hasParentMilestoneCheckpoint ? "复核闸口" : "零阻塞",
+      explanation: hasParentMilestoneCheckpoint
+        ? "全波次完工后暂停并向主线程推送精简架构摘要（越界清单+告警），主线程放行并注入盲审焦点，或直接打回整改。"
+        : "波次合入或出现越界/类型逃逸告警时，向主线程推送精简简报不中断流水线；主线程可随时追加盲审必查项或直接叫停整改。",
+      controlledBy: "主线程里程碑架构复核策略",
+    });
+  }
 
   if (scenario === "gate_fail") {
     nodes.push({
@@ -330,6 +355,20 @@ export function buildSimulatedFlow(params: {
         ? "盲审通过后仅对本次 Diff 做行为等价化简（绝不弱化安全检查或测试）。"
         : "当前配置跳过 Simplify，盲审通过后直奔里程碑验收与归档提交，进一步提速。",
       controlledBy: "盲审通过后 Simplify 精简策略",
+    });
+  }
+
+  if (hasParentDeliverySignOff) {
+    nodes.push({
+      id: "parent_signoff",
+      label: "主线程交付终验",
+      sublabel: "对照原始需求 & P0/P1 总验收",
+      tone: "active",
+      lane: "spine",
+      badge: "终验签收",
+      explanation:
+        "盲审与里程碑门禁通过后、归档提交前，自动唤醒主线程对照原始业务意图核验是否正规根治；签收后立即归档，发现伪修复直接打回整改。",
+      controlledBy: "主线程交付终验签收策略",
     });
   }
 

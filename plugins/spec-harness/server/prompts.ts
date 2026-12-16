@@ -160,6 +160,20 @@ function buildSettledDecisionsBlock(
   ];
 }
 
+function buildParentReviewFocusBlock(
+  focusItems: readonly string[] | undefined,
+): string[] {
+  if (!focusItems || focusItems.length === 0) return [];
+  const cleaned = focusItems.map((item) => sanitizePromptInline(item)).filter(Boolean);
+  if (cleaned.length === 0) return [];
+  return [
+    "",
+    `### Mandatory Architectural Audit Focus (${cleaned.length} item(s))`,
+    "Inspect each architectural checkpoint below against actual repository files and diffs. If any checkpoint is violated (e.g., dirty workaround, bypassed repository layer, mutated read-only gate script, or type-escape shortcut), raise a concrete P0/P1 finding:",
+    ...cleaned.map((item, idx) => `${idx + 1}. ${item}`),
+  ];
+}
+
 export function buildSpecReviewPrompt(params: {
   readonly run: RunRecord;
   readonly findings?: readonly FindingRecord[];
@@ -243,6 +257,7 @@ export function buildPreflightPrompt(params: {
     `Only call \`spec_harness_ask_clarification\` if an unresolvable material ambiguity blocks safe planning (never for codebase facts).`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildParentReviewFocusBlock(run.parentReviewFocus),
     ...buildMountedSkillsBlock(mountedSkills),
     waveList ? `\nInitial Wave Outline:\n${waveList}` : "",
     ``,
@@ -557,6 +572,7 @@ export function buildWaveWorkerPrompt(params: {
   sections.push(
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildParentReviewFocusBlock(run.parentReviewFocus),
     ...buildMountedSkillsBlock(mountedSkills),
     "",
     "### Non-Negotiable Harness Invariants",
@@ -692,6 +708,7 @@ export function buildDiffReviewPrompt(params: {
   }
 
   lines.push(...buildDeclaredOutOfScopeBlock(waves));
+  lines.push(...buildParentReviewFocusBlock(run.parentReviewFocus));
 
   lines.push(
     "",
@@ -810,6 +827,7 @@ export function buildIncrementalReverifyPrompt(params: {
   }
 
   lines.push(...buildDeclaredOutOfScopeBlock(waves));
+  lines.push(...buildParentReviewFocusBlock(run.parentReviewFocus));
 
   lines.push(
     "",
@@ -1002,6 +1020,7 @@ export function buildRemediationPrompt(params: {
     `Fix the root causes of every blocking issue below without introducing hacks, disabled checks, or test skips.`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildParentReviewFocusBlock(run.parentReviewFocus),
     ...buildMountedSkillsBlock(mountedSkills),
   ];
 
@@ -1080,6 +1099,7 @@ export function buildSimplifyPrompt(params: {
     `4. Do NOT run \`git push\`.`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
+    ...buildParentReviewFocusBlock(run.parentReviewFocus),
     ...buildMountedSkillsBlock(mountedSkills),
     ``,
     `Changed files:`,

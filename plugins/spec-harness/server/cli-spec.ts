@@ -12,6 +12,8 @@ import {
   OUT_OF_SCOPE_REVIEW_MODES,
   P0_WAIVER_POLICIES,
   PARALLEL_ISOLATION_MODES,
+  PARENT_DELIVERY_SIGNOFF_MODES,
+  PARENT_MILESTONE_REVIEW_MODES,
   PARENT_NOTIFICATION_MODES,
   PERMISSION_MODES,
   REVIEW_ARBITRATION_MODES,
@@ -141,6 +143,16 @@ const EFFICIENCY_CLI_OPTIONS = {
     values: ["true", "false"] as const,
     description: "Independently run deduplicated wave verifyCommands on Host before Fast Gates (default true)",
   },
+  "parent-milestone-review": {
+    type: "enum",
+    values: PARENT_MILESTONE_REVIEW_MODES,
+    description: "Parent thread lightweight architectural check-in: advisory (default) | checkpoint | off",
+  },
+  "parent-delivery-signoff": {
+    type: "enum",
+    values: PARENT_DELIVERY_SIGNOFF_MODES,
+    description: "Parent thread final delivery sign-off before archive/commit: non_lite (default) | always | off",
+  },
 } as const;
 
 function extractEfficiencyPatchFromCli(
@@ -201,6 +213,12 @@ function extractEfficiencyPatchFromCli(
             options["run-wave-verify-commands"] as string | undefined,
           ),
         }
+      : {}),
+    ...(options["parent-milestone-review"]
+      ? { parentMilestoneReviewMode: options["parent-milestone-review"] }
+      : {}),
+    ...(options["parent-delivery-signoff"]
+      ? { parentDeliverySignOff: options["parent-delivery-signoff"] }
       : {}),
   };
 }
@@ -1181,6 +1199,125 @@ export function registerSpecHarnessCli(
               ctx,
               asJson: input.options.json,
               formatText: (res) => formatRunSummaryLine(res, "Reopened finding on"),
+            });
+          },
+        }),
+
+        "oversight focus": cliCommand({
+          summary: "Pin architectural audit focus item(s) onto an active run for Blind Review",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            item: { type: "string", required: true, description: "Architectural checkpoint item" },
+            note: { type: "string", description: "Optional oversight note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "oversight.add_focus",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                items: [input.options.item],
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Pinned review focus on"),
+            });
+          },
+        }),
+
+        "oversight approve-milestone": cliCommand({
+          summary: "Approve pending parent architectural milestone check-in and enter Blind Review",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            note: { type: "string", description: "Approval note" },
+            focus: { type: "string", description: "Optional architectural focus item to pin for Blind Review" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "oversight.approve_milestone",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+                ...(input.options.focus ? { reviewFocus: [input.options.focus] } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Approved milestone oversight on"),
+            });
+          },
+        }),
+
+        "oversight approve-delivery": cliCommand({
+          summary: "Sign off final delivery before OpenSpec archive & local commit",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            note: { type: "string", description: "Final sign-off note" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "oversight.approve_delivery",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.note ? { note: input.options.note } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Signed off final delivery on"),
+            });
+          },
+        }),
+
+        "oversight request-remediation": cliCommand({
+          summary: "File a blocking P0/P1 architectural finding and route directly to remediation",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            severity: {
+              type: "enum",
+              values: ["P0", "P1"] as const,
+              required: true,
+              description: "Blocking severity (P0 | P1)",
+            },
+            title: { type: "string", required: true, description: "Concrete defect title" },
+            detail: { type: "string", required: true, description: "Root cause and impact" },
+            file: { type: "string", description: "Repo-relative file path" },
+            fix: { type: "string", description: "Required architectural fix guidance" },
+            summary: { type: "string", description: "Overall remediation summary" },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            return runCliAction({
+              action: "oversight.request_remediation",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options.summary ? { summary: input.options.summary } : {}),
+                findings: [
+                  {
+                    severity: input.options.severity,
+                    title: input.options.title,
+                    detail: input.options.detail,
+                    ...(input.options.file ? { file: input.options.file } : {}),
+                    ...(input.options.fix ? { fix: input.options.fix } : {}),
+                  },
+                ],
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Requested parent remediation on"),
             });
           },
         }),

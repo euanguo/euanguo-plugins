@@ -10,6 +10,7 @@ import {
   scopeEnforcementModeSchema,
   efficiencyPatchSchema,
   efficiencyPresetIdSchema,
+  findingDimensionSchema,
   gateCommandSchema,
   holdoutSlotSchema,
   modelCandidateSchema,
@@ -399,6 +400,15 @@ export function summarizeRunDetail(
     reviewRound: detail.run.reviewRound,
     activeThreadId: detail.run.activeThreadId,
     originThreadId: detail.run.originThreadId ?? null,
+    ...(detail.run.parentOversightStatus && detail.run.parentOversightStatus !== "none"
+      ? { parentOversightStatus: detail.run.parentOversightStatus }
+      : {}),
+    ...(detail.run.parentReviewFocus && detail.run.parentReviewFocus.length > 0
+      ? { parentReviewFocus: detail.run.parentReviewFocus }
+      : {}),
+    ...(detail.run.parentOversightNote
+      ? { parentOversightNote: detail.run.parentOversightNote }
+      : {}),
     activeModel: detail.run.activeModel
       ? `${detail.run.activeProviderId}/${detail.run.activeModel}`
       : null,
@@ -1956,6 +1966,165 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         runId,
         findingId: input.findingId.trim(),
         note: input.note?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "oversight.add_focus",
+    category: "run",
+    mutating: true,
+    summary:
+      "Pin 1..N architectural audit focus checkpoints onto an active run so Blind Review Panel and Remediation explicitly verify them.",
+    cliHint: "bb spec-harness oversight focus [runId] --item <text> [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      items: z
+        .array(z.string().trim().min(4))
+        .min(1)
+        .max(20)
+        .describe("Concrete architectural checkpoints to audit (e.g. file/layer invariants)."),
+      note: z.string().optional().describe("Optional parent oversight note."),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (optional when a single active run exists).",
+      items: "string[] (required) — 1..20 concise architectural checkpoints (>=4 chars each).",
+      note: "string? — Optional note.",
+    },
+    example: {
+      items: [
+        "Verify scripts/check-artifacts.ts remains strictly read-only with zero auto-rebuild side effects.",
+      ],
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.addParentReviewFocus({
+        runId,
+        items: input.items,
+        note: input.note?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "oversight.approve_milestone",
+    category: "run",
+    mutating: true,
+    summary:
+      "Approve a pending parent architectural milestone check-in (optionally pinning reviewFocus items) and advance into Blind Review.",
+    cliHint:
+      "bb spec-harness oversight approve-milestone [runId] [--note <text>] [--focus <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      note: z.string().optional().describe("Concise architectural approval note."),
+      reviewFocus: z
+        .array(z.string().trim().min(4))
+        .max(20)
+        .optional()
+        .describe("Optional high-priority audit items to inject into Blind Review."),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      note: "string? — Optional approval note.",
+      reviewFocus: "string[]? — Optional architectural checkpoints pinned into Blind Review.",
+    },
+    example: {
+      note: "Cross-layer DB seam looks clean; proceed to Blind Review.",
+      reviewFocus: ["Double-check ISO timestamp validation in packages/db repository method."],
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.approveParentMilestone({
+        runId,
+        note: input.note?.trim() || undefined,
+        reviewFocus: input.reviewFocus,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "oversight.approve_delivery",
+    category: "run",
+    mutating: true,
+    summary:
+      "Sign off final delivery intent & architectural quality after Blind Review/gates pass, unblocking OpenSpec archive & local commit.",
+    cliHint: "bb spec-harness oversight approve-delivery [runId] [--note <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      note: z.string().optional().describe("Concise final delivery sign-off note."),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      note: "string? — Optional final sign-off note.",
+    },
+    example: { note: "All original requirements and P0/P1 items verified cleanly." },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.approveParentDelivery({
+        runId,
+        note: input.note?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "oversight.request_remediation",
+    category: "run",
+    mutating: true,
+    summary:
+      "File 1..N blocking P0/P1 architectural findings from parent oversight and route the run directly to targeted remediation (or pin them if waves are still running).",
+    cliHint:
+      "bb spec-harness oversight request-remediation [runId] --severity P1 --title <text> --detail <text> [--file <path>] [--fix <text>] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      findings: z
+        .array(
+          z.object({
+            severity: z.enum(["P0", "P1"]).describe("Blocking severity: P0 or P1."),
+            dimension: findingDimensionSchema.optional().describe("Audit dimension (default convergence)."),
+            file: z.string().nullable().optional().describe("Repo-relative file path."),
+            line: z.number().int().positive().nullable().optional().describe("1-based line number."),
+            title: z.string().trim().min(1).describe("Concrete defect title."),
+            detail: z.string().trim().min(1).describe("Root cause and architectural violation detail."),
+            fix: z.string().optional().describe("Required architectural fix guidance."),
+          }),
+        )
+        .min(1)
+        .max(20),
+      summary: z.string().optional().describe("Optional summary of why remediation is requested."),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID.",
+      findings: "Array<{ severity: 'P0'|'P1', dimension?, file?, line?, title, detail, fix? }> (required).",
+      summary: "string? — Optional overall remediation note.",
+    },
+    example: {
+      summary: "Remove auto-rebuild from read-only verification gate.",
+      findings: [
+        {
+          severity: "P0",
+          dimension: "goodhart",
+          file: "scripts/check-artifacts.ts",
+          title: "Read-only artifact gate mutates build outputs",
+          detail: "Auto-rebuilding stale artifacts inside a read-only check masks drift.",
+          fix: "Remove rebuild calls and fail cleanly when artifacts drift.",
+        },
+      ],
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.requestParentRemediation({
+        runId,
+        findings: input.findings,
+        summary: input.summary?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
