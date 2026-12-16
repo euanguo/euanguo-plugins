@@ -1084,7 +1084,8 @@ export function registerSpecHarnessCli(
         }),
 
         "finding approve-p0": cliCommand({
-          summary: "Approve a pending P0 waiver request (human UI or external terminal under human_ui_only)",
+          summary:
+            "Approve a pending P0 waiver request (requires ui_or_explicit_chat + --human-confirmed; under default human_ui_only use BB Workbench/Thread Sidebar)",
           positionals: [{ name: "runId", description: "Run ID", required: false }],
           options: {
             run: { type: "string", description: "Explicit run ID" },
@@ -1845,7 +1846,8 @@ export function registerSpecHarnessCli(
             "p0-waiver-policy": {
               type: "enum",
               values: P0_WAIVER_POLICIES,
-              description: "P0 waiver guardrail policy: human_ui_only (default) | ui_or_explicit_chat",
+              description:
+                "P0 waiver guardrail policy: human_ui_only (default; relaxing requires BB Settings UI) | ui_or_explicit_chat",
             },
             "auto-approve-plan": { type: "enum", values: ["true", "false"], description: "Auto-approve DAG plans" },
             "built-in-playbooks": {

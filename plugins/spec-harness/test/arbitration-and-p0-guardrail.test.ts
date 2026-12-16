@@ -12,6 +12,7 @@ import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
 } from "../server/db.ts";
+import { applyReviewVerdict } from "../server/findings.ts";
 import { executeOperatorAction } from "../server/operator-actions.ts";
 import {
   buildDiffReviewPrompt,
@@ -799,5 +800,764 @@ describe("Review Single-Round Arbitration & P0 Waiver Guardrail", () => {
     });
     assert.ok(p0Sim.nodes.some((n) => n.id === "p0_guard"));
     assert.equal(p0Sim.humanStops, 2);
+
+    // P2-5: in_place parallel isolation disables warm worker fix and reflects higher thread cost
+    const worktreeGateFail = buildSimulatedFlow({
+      efficiency: EFFICIENCY_PRESETS.balanced,
+      track: "standard",
+      scenario: "gate_fail",
+      parallelIsolation: "worktree",
+    });
+    const inPlaceGateFail = buildSimulatedFlow({
+      efficiency: EFFICIENCY_PRESETS.balanced,
+      track: "standard",
+      scenario: "gate_fail",
+      parallelIsolation: "in_place",
+    });
+    assert.match(
+      worktreeGateFail.nodes.find((n) => n.id === "gate_recovery")?.label ?? "",
+      /热修/,
+    );
+    assert.match(
+      inPlaceGateFail.nodes.find((n) => n.id === "gate_recovery")?.label ?? "",
+      /冷修复/,
+    );
+    assert.equal(
+      inPlaceGateFail.estimatedThreads,
+      worktreeGateFail.estimatedThreads + 1,
+    );
+  });
+
+  it("blocks handleTurnFailed, switchNextModel, retryFailedWave, and submitWave while pending arbitration or P0 waiver awaits approval (P0-1)", async () => {
+    const env = createArbitrationTestEnv();
+    const cur = env.store.getSettings();
+    env.store.saveSettings({
+      ...cur,
+      cascades: {
+        ...cur.cascades,
+        remediation: [
+          ...cur.cascades.remediation,
+          {
+            id: "cand_rem_2",
+            providerId: "anthropic",
+            model: "claude-sonnet-4",
+            reasoningLevel: "high",
+            permissionMode: "full",
+            enabled: true,
+          },
+        ],
+      },
+    });
+
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "lite",
+      originThreadId: "thr_origin_main",
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const reviewThread = afterWave.run.activeThreadId;
+    assert.ok(reviewThread);
+    const afterReview = await env.runtime.submitReview({
+      runId,
+      callerThreadId: reviewThread,
+      verdict: {
+        verdict: "fail",
+        summary: "Critical P0 issue",
+        findings: [
+          {
+            severity: "P0",
+            dimension: "security",
+            file: "src/app.ts",
+            line: 10,
+            title: "Missing auth check",
+            detail: "Endpoint lacks auth check",
+            fix: "Enforce auth middleware",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const remThread = afterReview.run.activeThreadId;
+    const p0 = afterReview.findings[0];
+    assert.ok(remThread && p0);
+
+    // Trigger pending_p0_waiver -> waiting_approval
+    await env.runtime.waiveFinding({
+      runId,
+      findingId: p0.id,
+      reason: "Attempting AI P0 waiver",
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+    });
+    const beforeSpawns = env.spawns.length;
+
+    // 1. handleTurnFailed MUST be ignored while waiting_approval / pending finding
+    await env.runtime.handleTurnFailed({
+      threadId: remThread,
+      attemptNumber: 1,
+      inputAccepted: true,
+      errorMessage: "429 rate limit exceeded",
+      sourceEvent: "turn.failed",
+    });
+    const afterFailedTurn = await env.runtime.getRunDetail(runId);
+    assert.equal(afterFailedTurn.run.status, "waiting_approval");
+    assert.equal(env.spawns.length, beforeSpawns, "Must not failover during pending P0 waiver");
+    assert.equal(afterFailedTurn.findings[0]?.disputeStatus, "pending_p0_waiver");
+
+    // 2. switchNextModel MUST throw
+    await assert.rejects(
+      () => env.runtime.switchNextModel({ runId }),
+      /awaiting approval or pending finding arbitration/i,
+    );
+
+    // 3. submitWave MUST throw while waiting_approval AND even if status were tampered back to waiting_agent
+    await assert.rejects(
+      () =>
+        env.runtime.submitWave({
+          runId,
+          callerThreadId: remThread,
+          summary: "Sneaky submit while P0 pending",
+        }),
+      /waiting_approval|awaiting approval or pending finding arbitration/i,
+    );
+    const curRun = env.store.getRun(runId);
+    assert.ok(curRun);
+    env.store.updateRun({ ...curRun, status: "waiting_agent" });
+    await assert.rejects(
+      () =>
+        env.runtime.submitWave({
+          runId,
+          callerThreadId: remThread,
+          summary: "Sneaky submit with tampered status while P0 pending",
+        }),
+      /awaiting approval or pending finding arbitration/i,
+    );
+    env.store.updateRun({ ...curRun, status: "waiting_approval" });
+
+    // 4. retryFailedWave MUST throw even if a wave is marked failed
+    const wave = afterFailedTurn.waves[0];
+    assert.ok(wave);
+    env.store.upsertWave({ ...wave, status: "failed" });
+    await assert.rejects(
+      () => env.runtime.retryFailedWave({ runId, waveId: wave.id }),
+      /awaiting approval or pending finding arbitration/i,
+    );
+  });
+
+  it("revokes AI waiver & settled decision when a waived P1 finding escalates to P0, and guards pending closures (P0-2 & P2-8)", async () => {
+    const env = createArbitrationTestEnv();
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "lite",
+      originThreadId: "thr_origin_main",
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const reviewThread = afterWave.run.activeThreadId;
+    assert.ok(reviewThread);
+    const afterReview = await env.runtime.submitReview({
+      runId,
+      callerThreadId: reviewThread,
+      verdict: {
+        verdict: "fail",
+        summary: "Found P1 issue",
+        findings: [
+          {
+            severity: "P1",
+            dimension: "security",
+            file: "src/auth.ts",
+            line: 20,
+            title: "Token validation edge case",
+            detail: "Empty token branch not handled",
+            fix: "Reject empty token",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const p1 = afterReview.findings[0];
+    assert.ok(p1);
+
+    // AI waives P1 (allowed for P1) -> records arbitration settled decision
+    // Mutate tree first so waiving does not fast-pass directly to completed
+    env.setFingerprint("fp_edited_v2");
+    await env.runtime.waiveFinding({
+      runId,
+      findingId: p1.id,
+      reason: "Initially believed unreachable.",
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+    });
+    const afterWaive = await env.runtime.getRunDetail(runId);
+    const waivedRec = afterWaive.findings[0];
+    assert.equal(waivedRec?.status, "waived");
+    assert.equal(
+      afterWaive.settledDecisions.some((d) => d.source === "arbitration" && d.sourceId === p1.id),
+      true,
+    );
+
+    // Same-severity P1 re-raise preserves anti-re-raise waiver (remains waived, 0 open blocking)
+    const sameSev = applyReviewVerdict({
+      runId,
+      reviewRound: 2,
+      existing: afterWaive.findings,
+      now: Date.now(),
+      verdict: {
+        verdict: "pass",
+        summary: "Re-raised same P1 note",
+        findings: [
+          {
+            findingId: p1.id,
+            severity: "P1",
+            dimension: "security",
+            file: "src/auth.ts",
+            line: 20,
+            title: "Token validation edge case",
+            detail: "Still P1",
+            fix: "Reject empty token",
+          },
+        ],
+        closures: [],
+      },
+    });
+    assert.equal(sameSev.effectivePassed, true);
+    assert.equal(sameSev.openBlockingCount, 0);
+    assert.equal(sameSev.upserts[0]?.status, "waived");
+    assert.equal(sameSev.revokedWaiverIds.length, 0);
+
+    // Escalated P0 re-raise via real runtime submitReview MUST revoke waiver + delete settled decision!
+    const remThread = afterWaive.run.activeThreadId;
+    assert.ok(remThread);
+    const backToReview = await env.runtime.submitWave({
+      runId,
+      callerThreadId: remThread,
+      summary: "Submitted updated wave",
+    });
+    assert.equal(backToReview.run.stage, "review");
+    const reviewThread2 = backToReview.run.activeThreadId;
+    assert.ok(reviewThread2);
+
+    const afterEscalated = await env.runtime.submitReview({
+      runId,
+      callerThreadId: reviewThread2,
+      verdict: {
+        verdict: "fail",
+        summary: "Escalated to P0 auth bypass!",
+        findings: [
+          {
+            findingId: p1.id,
+            severity: "P0",
+            dimension: "security",
+            file: "src/auth.ts",
+            line: 20,
+            title: "Token validation edge case",
+            detail: "Exploitable auth bypass confirmed",
+            fix: "Fail closed immediately",
+          },
+        ],
+        closures: [],
+      },
+    });
+    assert.equal(afterEscalated.run.stage, "remediation");
+    const escalated = afterEscalated.findings.find((f) => f.id === p1.id);
+    assert.ok(escalated);
+    assert.equal(escalated.status, "open");
+    assert.equal(escalated.severity, "P0");
+    assert.equal(escalated.maxSeverity, "P0");
+    assert.equal(escalated.arbitrationNote, null);
+    assert.equal(
+      afterEscalated.settledDecisions.some((d) => d.sourceId === p1.id),
+      false,
+      "Stale arbitration settled decision must be revoked on severity escalation",
+    );
+
+    // P2-8: applyReviewVerdict rejects closure on pending finding & clears disputeStatus on upheld closure
+    const disputedFixture = {
+      ...escalated,
+      disputeStatus: "pending_p0_waiver" as const,
+      pendingWaiverReason: "pending",
+    };
+    const rejectPendingClose = applyReviewVerdict({
+      runId,
+      reviewRound: 3,
+      existing: [disputedFixture],
+      now: Date.now(),
+      verdict: {
+        verdict: "pass",
+        summary: "Tried closing pending finding",
+        findings: [],
+        closures: [{ findingId: disputedFixture.id, proof: "Fixed at line 20" }],
+      },
+    });
+    assert.equal(rejectPendingClose.effectivePassed, false);
+    assert.equal(rejectPendingClose.rejectedClosures.length, 1);
+
+    const upheldFixture = {
+      ...escalated,
+      disputeStatus: "upheld" as const,
+      pendingWaiverReason: null,
+    };
+    const validClose = applyReviewVerdict({
+      runId,
+      reviewRound: 3,
+      existing: [upheldFixture],
+      now: Date.now(),
+      verdict: {
+        verdict: "pass",
+        summary: "Properly fixed upheld finding",
+        findings: [],
+        closures: [{ findingId: upheldFixture.id, proof: "Verified fix at src/auth.ts:20" }],
+      },
+    });
+    assert.equal(validClose.effectivePassed, true);
+    assert.equal(validClose.upserts[0]?.status, "fixed");
+    assert.equal(validClose.upserts[0]?.disputeStatus, "none");
+  });
+
+  it("blocks CLI callers without threadId from weakening p0WaiverPolicy or approving/waiving P0 under human_ui_only (P1-1) and rejects waiving non-open findings (P1-2)", async () => {
+    const env = createArbitrationTestEnv();
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "lite",
+      originThreadId: "thr_origin_main",
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const reviewThread = afterWave.run.activeThreadId;
+    assert.ok(reviewThread);
+    const afterReview = await env.runtime.submitReview({
+      runId,
+      callerThreadId: reviewThread,
+      verdict: {
+        verdict: "fail",
+        summary: "P0 bug",
+        findings: [
+          {
+            severity: "P0",
+            dimension: "security",
+            file: "src/app.ts",
+            line: 8,
+            title: "SQL injection",
+            detail: "Unsanitized query",
+            fix: "Parameterize query",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const p0 = afterReview.findings[0];
+    assert.ok(p0);
+
+    // P1-1a: CLI with NO threadId (simulating `env -u BB_THREAD_ID`) CANNOT weaken p0WaiverPolicy
+    await assert.rejects(
+      () =>
+        executeOperatorAction({
+          action: "settings.update",
+          params: { p0WaiverPolicy: "ui_or_explicit_chat" },
+          ctx: {
+            bb: env.bb,
+            runtime: env.runtime,
+            threadId: null,
+            projectId: "proj_sample01",
+            allowNoThread: true,
+          },
+        }),
+      /Cannot weaken p0WaiverPolicy/i,
+    );
+
+    // P1-1b: CLI with NO threadId calling finding.waive on P0 is STILL intercepted into pending_p0_waiver
+    const cliWaiveRes = (await executeOperatorAction({
+      action: "finding.waive",
+      params: {
+        runId,
+        findingId: p0.id,
+        reason: "Trying CLI bypass without BB_THREAD_ID",
+        humanConfirmed: true,
+      },
+      ctx: {
+        bb: env.bb,
+        runtime: env.runtime,
+        threadId: null,
+        projectId: "proj_sample01",
+        allowNoThread: true,
+      },
+    })) as Record<string, unknown>;
+    assert.equal(cliWaiveRes.pendingHumanApproval, true);
+    const afterCliWaive = await env.runtime.getRunDetail(runId);
+    assert.equal(afterCliWaive.findings[0]?.status, "open");
+    assert.equal(afterCliWaive.findings[0]?.disputeStatus, "pending_p0_waiver");
+
+    // P1-1c: CLI with NO threadId calling finding.approve_p0_waiver is STILL rejected under human_ui_only
+    await assert.rejects(
+      () =>
+        executeOperatorAction({
+          action: "finding.approve_p0_waiver",
+          params: {
+            runId,
+            findingId: p0.id,
+            humanConfirmed: true,
+          },
+          ctx: {
+            bb: env.bb,
+            runtime: env.runtime,
+            threadId: null,
+            projectId: "proj_sample01",
+            allowNoThread: true,
+          },
+        }),
+      /Unauthorized caller/i,
+    );
+
+    // P1-2: Waiving or approving/rejecting a non-open (fixed) P0 finding MUST throw and never enter waiting_approval
+    const cliFinding = afterCliWaive.findings[0];
+    const runRec = env.store.getRun(runId);
+    assert.ok(cliFinding && runRec);
+    env.store.upsertFindings([{ ...cliFinding, status: "fixed", disputeStatus: "none" }]);
+    env.store.updateRun({ ...runRec, status: "waiting_agent", blockedReason: null });
+
+    await assert.rejects(
+      () =>
+        env.runtime.waiveFinding({
+          runId,
+          findingId: p0.id,
+          reason: "Try waiving already-fixed P0",
+          callerSource: "agent_tool",
+          callerThreadId: "thr_origin_main",
+        }),
+      /already "fixed" and cannot be waived/i,
+    );
+    const afterRejectedWaive = await env.runtime.getRunDetail(runId);
+    assert.equal(afterRejectedWaive.run.status, "waiting_agent");
+    assert.equal(afterRejectedWaive.findings[0]?.disputeStatus, "none");
+
+    await assert.rejects(
+      () =>
+        env.runtime.approveP0Waiver({
+          runId,
+          findingId: p0.id,
+          callerSource: "human_ui",
+        }),
+      /already "fixed"/i,
+    );
+  });
+
+  it("clears all arbitration fields on reopenFinding, preserves non-arbitration settled decisions, and unblocks wedged waiting_approval (P1-3)", async () => {
+    const env = createArbitrationTestEnv();
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "lite",
+      originThreadId: "thr_origin_main",
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const reviewThread = afterWave.run.activeThreadId;
+    assert.ok(reviewThread);
+    const afterReview = await env.runtime.submitReview({
+      runId,
+      callerThreadId: reviewThread,
+      verdict: {
+        verdict: "fail",
+        summary: "P0 bug",
+        findings: [
+          {
+            severity: "P0",
+            dimension: "security",
+            file: "src/app.ts",
+            line: 5,
+            title: "Missing CSRF check",
+            detail: "No CSRF token check",
+            fix: "Add CSRF verification",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const p0 = afterReview.findings[0];
+    const remThread = afterReview.run.activeThreadId;
+    assert.ok(p0 && remThread);
+
+    // Insert an unrelated operator settled decision with same sourceId to verify source='arbitration' scoping
+    env.store.insertSettledDecision({
+      id: "dec_op_keep",
+      runId,
+      topic: "Operator note",
+      decision: "Keep this non-arbitration decision",
+      rationale: "Operator",
+      source: "operator",
+      sourceId: p0.id,
+      decisionClass: "user-directed",
+      createdAt: Date.now(),
+    });
+
+    await env.runtime.disputeFinding({
+      runId,
+      callerThreadId: remThread,
+      findingId: p0.id,
+      category: "false_positive",
+      evidence: "src/csrf.ts:12 enforces CSRF token globally on all POST handlers.",
+      rebuttal: "Global middleware covers this route.",
+    });
+    await env.runtime.waiveFinding({
+      runId,
+      findingId: p0.id,
+      reason: "Middleware verified.",
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+    });
+    const pendingDetail = await env.runtime.getRunDetail(runId);
+    assert.equal(pendingDetail.run.status, "waiting_approval");
+    assert.equal(pendingDetail.findings[0]?.disputeStatus, "pending_p0_waiver");
+
+    // Reopen the pending_p0_waiver finding -> clears ALL arbitration fields & wakes run out of waiting_approval
+    const afterReopen = await env.runtime.reopenFinding({
+      runId,
+      findingId: p0.id,
+      note: "Resetting for fresh investigation",
+    });
+    const reopened = afterReopen.findings[0];
+    assert.equal(reopened?.status, "open");
+    assert.equal(reopened?.disputeStatus, "none");
+    assert.equal(reopened?.disputeCategory, null);
+    assert.equal(reopened?.disputeEvidence, null);
+    assert.equal(reopened?.disputeRebuttal, null);
+    assert.equal(reopened?.arbitrationNote, null);
+    assert.equal(reopened?.pendingWaiverReason, null);
+    assert.equal(
+      afterReopen.run.status,
+      "waiting_agent",
+      "Reopening the sole pending finding must advance run out of waiting_approval",
+    );
+    assert.equal(
+      afterReopen.settledDecisions.some((d) => d.id === "dec_op_keep"),
+      true,
+      "deleteSettledDecisionBySourceId must not delete non-arbitration settled decisions",
+    );
+  });
+
+  it("fails closed when reviewPreFingerprint is null during split-panel arbitration pass (P1-4)", async () => {
+    const env = createArbitrationTestEnv();
+    const cur = env.store.getSettings();
+    env.store.saveSettings({
+      ...cur,
+      efficiency: {
+        ...EFFICIENCY_PRESETS.fast,
+        reviewArbitrationMode: "split_and_dispute",
+      },
+    });
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "standard",
+      skipPlan: true,
+      originThreadId: "thr_origin_main",
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Slice",
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          taskItems: ["Build"],
+          allowedScope: ["src/app.ts"],
+          exemplars: [],
+          negativeCases: [],
+          verifyCommands: [],
+        },
+      ],
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const [slot0, slot1] = afterWave.reviewVotes;
+    assert.ok(slot0 && slot1);
+
+    await env.runtime.submitReview({
+      runId,
+      callerThreadId: slot0.threadId,
+      verdict: { verdict: "pass", summary: "Clean", findings: [], closures: [] },
+    });
+    const afterSplit = await env.runtime.submitReview({
+      runId,
+      callerThreadId: slot1.threadId,
+      verdict: {
+        verdict: "fail",
+        summary: "Minor P1",
+        findings: [
+          {
+            severity: "P1",
+            dimension: "code",
+            file: "src/app.ts",
+            line: 2,
+            title: "Naming nit",
+            detail: "Rename variable",
+            fix: "Rename",
+          },
+        ],
+        closures: [],
+      },
+    });
+    assert.equal(afterSplit.run.status, "waiting_approval");
+    const splitFinding = afterSplit.findings[0];
+    assert.ok(splitFinding);
+
+    // Simulate missing pre-review fingerprint (e.g., host capture failed at dispatch)
+    env.store.updateRun({ ...afterSplit.run, reviewPreFingerprint: null });
+
+    const afterWaive = await env.runtime.waiveFinding({
+      runId,
+      findingId: splitFinding.id,
+      reason: "Confirmed false positive",
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+    });
+    assert.equal(afterWaive.run.status, "blocked", "Missing reviewPreFingerprint must fail closed");
+    assert.match(afterWaive.run.blockedReason ?? "", /tree changed during read-only review/i);
+  });
+
+  it("refreshes run.blockedReason on partial pending approval resolution (P1-5) and formats ui_or_explicit_chat parent notice dynamically (P2-6)", async () => {
+    const env = createArbitrationTestEnv();
+    const cur = env.store.getSettings();
+    env.store.saveSettings({
+      ...cur,
+      p0WaiverPolicy: "ui_or_explicit_chat",
+      efficiency: {
+        ...EFFICIENCY_PRESETS.fast,
+        reviewArbitrationMode: "split_and_dispute",
+      },
+    });
+
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "arb-change",
+      track: "standard",
+      skipPlan: true,
+      originThreadId: "thr_origin_main",
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Slice",
+          dependsOn: [],
+          executionMode: "serial",
+          maxConcurrency: 1,
+          taskItems: ["Build"],
+          allowedScope: ["src/app.ts"],
+          exemplars: [],
+          negativeCases: [],
+          verifyCommands: [],
+        },
+      ],
+    });
+    const runId = started.run.id;
+    const waveThread = started.run.activeThreadId;
+    assert.ok(waveThread);
+    const afterWave = await env.runtime.submitWave({
+      runId,
+      callerThreadId: waveThread,
+      summary: "Done",
+    });
+    const [slot0, slot1] = afterWave.reviewVotes;
+    assert.ok(slot0 && slot1);
+
+    await env.runtime.submitReview({
+      runId,
+      callerThreadId: slot0.threadId,
+      verdict: { verdict: "pass", summary: "Clean", findings: [], closures: [] },
+    });
+    const afterSplit = await env.runtime.submitReview({
+      runId,
+      callerThreadId: slot1.threadId,
+      verdict: {
+        verdict: "fail",
+        summary: "Two issues",
+        findings: [
+          {
+            severity: "P0",
+            dimension: "security",
+            file: "src/app.ts",
+            line: 10,
+            title: "P0 issue",
+            detail: "P0 detail",
+            fix: "Fix P0",
+          },
+          {
+            severity: "P1",
+            dimension: "code",
+            file: "src/app.ts",
+            line: 20,
+            title: "P1 issue",
+            detail: "P1 detail",
+            fix: "Fix P1",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const fP0 = afterSplit.findings.find((f) => f.severity === "P0");
+    const fP1 = afterSplit.findings.find((f) => f.severity === "P1");
+    assert.ok(fP0 && fP1);
+
+    // 1. Request P0 waiver without humanConfirmed -> pending_p0_waiver + ui_or_explicit_chat parent notice
+    env.sends.length = 0;
+    await env.runtime.waiveFinding({
+      runId,
+      findingId: fP0.id,
+      reason: "Awaiting user confirmation in chat",
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+      humanConfirmed: false,
+    });
+    await env.runtime.flushParentNotifications();
+
+    const p0Notice = env.sends.find((s) => s.threadId === "thr_origin_main");
+    const serializedNotice = JSON.stringify(p0Notice ?? {});
+    assert.match(serializedNotice, /ui_or_explicit_chat/);
+    assert.match(serializedNotice, /humanConfirmed: true/);
+    assert.doesNotMatch(serializedNotice, /`human_ui_only`/);
+
+    // 2. Approve fP0 while fP1 is STILL disputed -> blockedReason MUST refresh from fP0 to fP1!
+    const afterApproveP0 = await env.runtime.approveP0Waiver({
+      runId,
+      findingId: fP0.id,
+      callerSource: "agent_tool",
+      callerThreadId: "thr_origin_main",
+      humanConfirmed: true,
+    });
+    assert.equal(afterApproveP0.run.status, "waiting_approval");
+    assert.match(afterApproveP0.run.blockedReason ?? "", new RegExp(fP1.id));
+    assert.doesNotMatch(afterApproveP0.run.blockedReason ?? "", new RegExp(fP0.id));
   });
 });

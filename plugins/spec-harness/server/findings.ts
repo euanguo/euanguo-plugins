@@ -124,6 +124,7 @@ export type StructuredReviewVerdict = z.infer<typeof structuredReviewVerdictSche
 export interface ApplyVerdictResult {
   readonly upserts: FindingRecord[];
   readonly rejectedClosures: Array<{ readonly findingId: string; readonly reason: string }>;
+  readonly revokedWaiverIds: string[];
   readonly openBlockingCount: number;
   readonly effectivePassed: boolean;
 }
@@ -153,6 +154,7 @@ export function applyReviewVerdict(params: {
 
   const touchedIds = new Set<string>();
   const rejectedClosures: Array<{ readonly findingId: string; readonly reason: string }> = [];
+  const revokedWaiverIds: string[] = [];
 
   for (const closure of verdict.closures) {
     const record = byId.get(closure.findingId);
@@ -171,9 +173,23 @@ export function applyReviewVerdict(params: {
       });
       continue;
     }
+    if (
+      record.disputeStatus === "disputed" ||
+      record.disputeStatus === "pending_p0_waiver"
+    ) {
+      rejectedClosures.push({
+        findingId: closure.findingId,
+        reason: "Finding is awaiting arbitration or P0 waiver confirmation and cannot be closed directly by review.",
+      });
+      continue;
+    }
     if (record.status === "open") {
       record.status = "fixed";
       record.closureProof = cleanProof;
+      record.disputeStatus = "none";
+      record.pendingWaiverReason = null;
+      record.pendingWaiverByThreadId = null;
+      record.pendingWaiverAt = null;
       record.updatedAt = now;
       touchedIds.add(record.id);
     }
@@ -191,7 +207,9 @@ export function applyReviewVerdict(params: {
         });
     const prev = byExplicitId ?? byChain.get(chainKey);
     if (prev) {
-      const nextMax = strongerSeverity(prev.maxSeverity, incoming.severity);
+      const prevMax = prev.maxSeverity;
+      const nextMax = strongerSeverity(prevMax, incoming.severity);
+      const severityEscalated = nextMax !== prevMax;
       prev.severity = nextMax;
       prev.maxSeverity = nextMax;
       prev.dimension = incoming.dimension;
@@ -200,10 +218,23 @@ export function applyReviewVerdict(params: {
       prev.title = incoming.title;
       prev.detail = incoming.detail;
       prev.fix = incoming.fix || prev.fix;
-      if (prev.status !== "waived") {
+      // P0-2 Fail-Closed: If a previously waived finding escalates in severity
+      // (e.g., AI-waived P1 re-raised as P0), revoke the waiver and reopen it so
+      // P0 defects can NEVER inherit an earlier lower-severity waiver.
+      if (prev.status !== "waived" || severityEscalated) {
+        if (prev.status === "waived" && severityEscalated) {
+          revokedWaiverIds.push(prev.id);
+          prev.arbitrationNote = null;
+          prev.disputeCategory = null;
+          prev.disputeEvidence = null;
+          prev.disputeRebuttal = null;
+          prev.disputeByThreadId = null;
+          prev.disputedAt = null;
+        }
         prev.status = "open";
         prev.closureProof = null;
         if (
+          severityEscalated ||
           prev.disputeStatus === "disputed" ||
           prev.disputeStatus === "pending_p0_waiver"
         ) {
@@ -260,6 +291,7 @@ export function applyReviewVerdict(params: {
   return {
     upserts,
     rejectedClosures,
+    revokedWaiverIds,
     openBlockingCount,
     effectivePassed: verdict.verdict === "pass" && openBlockingCount === 0,
   };

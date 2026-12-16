@@ -229,14 +229,21 @@ function FindingCard({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {finding.status === "open" ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onWaive(finding.id)}
-              >
-                人工豁免
-              </Button>
+              finding.disputeStatus === "disputed" ||
+              finding.disputeStatus === "pending_p0_waiver" ? (
+                <Pill variant="outline" size="sm">
+                  请在上方仲裁面板处理
+                </Pill>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onWaive(finding.id)}
+                >
+                  人工豁免
+                </Button>
+              )
             ) : (
               <Button
                 type="button"
@@ -449,6 +456,10 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     pendingClarifications.length > 0 ||
     awaitingPlanApproval ||
     pendingAmendments.length > 0;
+  const blockMutationsForApproval =
+    run?.status === "waiting_approval" ||
+    pendingP0Waivers.length > 0 ||
+    pendingArbitrations.length > 0;
 
   const activeWave =
     detail && detail.waves.length > 0
@@ -806,7 +817,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={busy !== null}
+                            disabled={busy !== null || blockMutationsForApproval}
                             onClick={() =>
                               void runAction("resume", () =>
                                 rpc.call("resumeRun", {
@@ -888,7 +899,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                           >
                             {run.status !== "completed" && isAgentStage ? (
                               <DropdownMenuItem
-                                disabled={busy !== null}
+                                disabled={busy !== null || blockMutationsForApproval}
                                 onSelect={() =>
                                   void runAction("switch-next", () =>
                                     rpc.call("switchNextModel", {
@@ -1184,7 +1195,8 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </Card>
                 ) : null}
 
-                {run.blockedReason ? (
+                {run.blockedReason &&
+                !(run.status === "waiting_approval" && awaitingHumanAction) ? (
                   <Alert variant="destructive">
                     <Icon name="AlertTriangle" className="size-4" />
                     <AlertTitle>阻塞 / 熔断原因</AlertTitle>
@@ -1194,7 +1206,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                         <Button
                           type="button"
                           size="sm"
-                          disabled={busy !== null}
+                          disabled={busy !== null || blockMutationsForApproval}
                           onClick={() =>
                             void runAction("resume", () =>
                               rpc.call("resumeRun", {
@@ -1211,7 +1223,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={busy !== null}
+                            disabled={busy !== null || blockMutationsForApproval}
                             onClick={() =>
                               void runAction("switch-next", () =>
                                 rpc.call("switchNextModel", { runId: run.id }),
@@ -1227,7 +1239,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={busy !== null}
+                            disabled={busy !== null || blockMutationsForApproval}
                             onClick={() => {
                               const target = failedWaves[0];
                               if (!target) return;
@@ -1247,7 +1259,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </Alert>
                 ) : null}
 
-                {failedWaves.length > 0 && !run.blockedReason ? (
+                {failedWaves.length > 0 &&
+                !run.blockedReason &&
+                !blockMutationsForApproval ? (
                   <Card className="sh-surface-warning">
                     <CardHeader className="pb-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1517,7 +1531,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                   <Button
                                     type="button"
                                     size="sm"
-                                    disabled={busy !== null}
+                                    disabled={busy !== null || blockMutationsForApproval}
                                     onClick={() =>
                                       void runAction(`retry-wave-${w.id}`, () =>
                                         rpc.call("retryFailedWave", {

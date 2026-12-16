@@ -54,6 +54,7 @@ export function aggregateReviewPanel(params: {
     return {
       upserts: [],
       rejectedClosures: [],
+      revokedWaiverIds: [],
       openBlockingCount: existingFindings.filter(
         (f) => f.status === "open" && (f.severity === "P0" || f.severity === "P1"),
       ).length,
@@ -168,6 +169,7 @@ export function aggregateReviewPanel(params: {
   return {
     upserts: applied.upserts,
     rejectedClosures: [...rejectedConsensusClosures, ...applied.rejectedClosures],
+    revokedWaiverIds: applied.revokedWaiverIds,
     openBlockingCount: applied.openBlockingCount,
     effectivePassed,
     allSubmitted,

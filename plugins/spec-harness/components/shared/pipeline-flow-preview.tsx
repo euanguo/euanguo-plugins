@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -82,6 +82,11 @@ export function PipelineFlowPreview({
   const [scenario, setScenario] = useState<SimulationScenarioId>("happy");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPreviewTrack(defaultTrack);
+    setSelectedNodeId(null);
+  }, [defaultTrack]);
+
   const effectiveTrack = lockTrack ? defaultTrack : previewTrack;
   const sim = useMemo(
     () =>
@@ -160,17 +165,19 @@ export function PipelineFlowPreview({
             const isSelected = selectedNode?.id === node.id;
             return (
               <div key={node.id} className="flex items-center gap-1.5">
-                <button
+                <Button
                   type="button"
+                  size="sm"
+                  variant="outline"
                   onClick={() => setSelectedNodeId(node.id)}
-                  className={`flex min-w-[132px] max-w-[176px] cursor-pointer flex-col justify-between gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors hover:border-primary/50 ${nodeToneClasses(
+                  className={`h-auto min-w-[136px] max-w-[180px] flex-col items-stretch justify-between gap-1 whitespace-normal py-2 text-left font-normal hover:border-primary/50 ${nodeToneClasses(
                     node.tone,
                     isSelected,
                     node.skipped,
                   )}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-xs font-semibold">
+                    <span className="truncate font-semibold">
                       {node.label}
                     </span>
                     {node.badge ? (
@@ -182,10 +189,10 @@ export function PipelineFlowPreview({
                       </Badge>
                     ) : null}
                   </div>
-                  <span className="line-clamp-2 text-xs leading-snug text-muted-foreground">
+                  <span className="line-clamp-2 leading-snug text-muted-foreground">
                     {node.sublabel}
                   </span>
-                </button>
+                </Button>
                 {idx < sim.nodes.length - 1 ? (
                   <Icon
                     name="ChevronRight"
@@ -345,10 +352,12 @@ export function LiveRunPipelineStrip({
 
           return (
             <div key={st} className="flex items-center gap-1">
-              <button
+              <Button
                 type="button"
+                size="sm"
+                variant="outline"
                 onClick={() => onSelectStage?.(st)}
-                className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors hover:border-primary/50 ${toneClass}`}
+                className={`gap-1.5 hover:border-primary/50 ${toneClass}`}
               >
                 {isDone ? (
                   <Icon name="Check" className="size-3.5 shrink-0" />
@@ -357,7 +366,7 @@ export function LiveRunPipelineStrip({
                 ) : isCurrent ? (
                   <span className="inline-block size-2 shrink-0 rounded-full bg-primary" />
                 ) : (
-                  <span className="sh-tabular text-xs opacity-70">{idx + 1}</span>
+                  <span className="sh-tabular opacity-70">{idx + 1}</span>
                 )}
                 <span className={isCurrent ? "font-semibold" : "font-medium"}>
                   {RUN_STAGE_LABELS[st]}
@@ -367,7 +376,7 @@ export function LiveRunPipelineStrip({
                     {extraHint}
                   </Badge>
                 ) : null}
-              </button>
+              </Button>
               {idx < stages.length - 1 ? (
                 <Icon
                   name="ChevronRight"

@@ -698,6 +698,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           .digest("hex")
           .slice(0, 12);
         const primary = pendingP0Waivers[0];
+        const p0Policy = store.getSettings().p0WaiverPolicy ?? "human_ui_only";
         const visibleLines = [
           `[Spec Harness · P0 豁免待人类确认 (${pendingP0Waivers.length})]`,
           `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
@@ -717,12 +718,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
           agentInstruction:
-            "Spec Harness agent directive: P0 waiver guardrail is active (`human_ui_only`). Summarize the P0 defect, counter-evidence, and your recommendation clearly for the user, and direct them to click Approve or Reject in the Spec Harness Workbench or Thread Sidebar. Do NOT attempt to bypass or weaken p0WaiverPolicy.",
+            p0Policy === "ui_or_explicit_chat"
+              ? "Spec Harness agent directive: P0 waiver guardrail is active (`ui_or_explicit_chat`). Summarize the P0 defect, counter-evidence, and proposed rationale clearly for the user. Only AFTER the user explicitly approves waiving this P0 defect in chat, call `finding.approve_p0_waiver` with `humanConfirmed: true` (or have the user click Approve/Reject in Spec Harness Workbench / Thread Sidebar). If rejected, call `finding.reject_p0_waiver`."
+              : "Spec Harness agent directive: P0 waiver guardrail is active (`human_ui_only`). Summarize the P0 defect, counter-evidence, and your recommendation clearly for the user, and direct them to click Approve or Reject in the Spec Harness Workbench or Thread Sidebar. Do NOT attempt to bypass or weaken p0WaiverPolicy.",
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
 
       if (pendingArbitrations.length > 0) {
+        const p0Policy = store.getSettings().p0WaiverPolicy ?? "human_ui_only";
         const ids = pendingArbitrations
           .map((f) => f.id)
           .sort()
@@ -757,7 +761,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           noticeKey: `approval:arbitration:${ids}:${sigHash}`,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive: Act as single-round arbitrator using original user intent, Settled Decisions, and real codebase evidence. For each disputed finding: call \`finding.uphold\` (with concrete fix guidance) if the reviewer is right, OR \`finding.waive\` (with evidence-backed rationale) if it is a confirmed false positive / settled design trade-off. Note: waiving P0 under \`human_ui_only\` automatically creates a human confirmation gate rather than taking immediate effect. Do NOT edit repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive: Act as single-round arbitrator using original user intent, Settled Decisions, and real codebase evidence. For each disputed finding: call \`finding.uphold\` (with concrete fix guidance) if the reviewer is right, OR \`finding.waive\` (with evidence-backed rationale) if it is a confirmed false positive / settled design trade-off. Note: current p0WaiverPolicy is \`${p0Policy}\`${p0Policy === "human_ui_only" ? " (waiving P0 automatically creates a human UI confirmation gate rather than taking immediate effect)" : " (waiving P0 requires explicit user confirmation before setting humanConfirmed: true)"}. Do NOT edit repository code manually in this parent thread.`,
           senderThreadId: resolveNotificationSenderThreadId(
             run,
             waves,
@@ -905,6 +909,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         openBlockingCount,
         pendingAmendmentsCount: pendingAmendments.length,
         pendingClarificationsCount: pendingClarifications.length,
+        pendingArbitrationsCount: pendingArbitrations.length,
+        pendingP0WaiversCount: pendingP0Waivers.length,
       });
       const visibleLines = [
         `[Spec Harness · 运行阻塞 (${run.status})]`,
@@ -5228,6 +5234,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (!initialRun) throw new Error(`Run not found: ${input.runId}`);
       let run: RunRecord = initialRun;
       assertActiveCaller(run, input.callerThreadId, ["waves", "remediation", "simplify"]);
+      if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+        throw new Error(
+          `Cannot submit stage "${run.stage}" while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation.`,
+        );
+      }
       const waves = store.listWaves(run.id);
       const callerWave =
         (input.callerThreadId ? store.findRunningWaveByThread(input.callerThreadId) : null) ??
@@ -6071,7 +6082,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (votes.some((v) => v.vote.status === "running")) return;
 
     // Physical read-only check: verify workspace tree hash did not mutate during review.
-    let treeTampered = false;
+    // P1-4 Fail-Closed: Missing pre-review fingerprint cannot prove read-only integrity.
+    let treeTampered = !run.reviewPreFingerprint;
     if (run.reviewPreFingerprint) {
       try {
         const after = await hostClient.call(
@@ -6098,6 +6110,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     });
     if (aggregated.upserts.length > 0) {
       store.upsertFindings(aggregated.upserts);
+    }
+    // P0-2: Revoke stale arbitration settled decisions when a previously waived finding escalates in severity.
+    for (const revokedId of aggregated.revokedWaiverIds) {
+      store.deleteSettledDecisionBySourceId(run.id, revokedId);
     }
 
     store.appendEvent({
@@ -6223,6 +6239,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const run = store.getRun(input.runId);
       if (!run) throw new Error(`Run not found: ${input.runId}`);
       assertActiveCaller(run, input.callerThreadId, ["review", "spec_review"]);
+      if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+        throw new Error(
+          `Cannot submit review while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation.`,
+        );
+      }
 
       if (run.stage === "review") {
         const targetRound = run.reviewRound + 1;
@@ -6298,7 +6319,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       // Single-reviewer path (spec_review, or direct review without panel vote rows)
-      let treeTampered = false;
+      // P1-4 Fail-Closed: Missing pre-review fingerprint cannot prove read-only integrity.
+      let treeTampered = !run.reviewPreFingerprint;
       if (run.reviewPreFingerprint) {
         try {
           const after = await hostClient.call(
@@ -6324,6 +6346,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       });
       if (applied.upserts.length > 0) {
         store.upsertFindings(applied.upserts);
+      }
+      for (const revokedId of applied.revokedWaiverIds) {
+        store.deleteSettledDecisionBySourceId(run.id, revokedId);
       }
 
       store.appendEvent({
@@ -6587,12 +6612,37 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       rationale: params.reason,
       source: "arbitration",
       sourceId: params.finding.id,
-      decisionClass:
-        params.callerSource === "human_ui" || params.callerSource === "cli"
-          ? "user-directed"
-          : "user-approved",
+      decisionClass: params.callerSource === "human_ui" ? "user-directed" : "user-approved",
       createdAt: params.now,
     });
+  }
+
+  function computeWaitingApprovalBlockedReason(params: {
+    readonly pendingP0: readonly FindingRecord[];
+    readonly pendingDisputes: readonly FindingRecord[];
+    readonly pendingClarificationsCount: number;
+    readonly pendingAmendmentsCount: number;
+    readonly waitingOnPlanDraft: boolean;
+  }): string | null {
+    if (params.pendingP0.length > 0) {
+      const p0Policy = store.getSettings().p0WaiverPolicy ?? "human_ui_only";
+      const ids = params.pendingP0.map((f) => f.id).join(", ");
+      return `P0 waiver guardrail (${p0Policy}): ${params.pendingP0.length} finding(s) (${ids}) require human confirmation before waiving.`;
+    }
+    if (params.pendingDisputes.length > 0) {
+      const ids = params.pendingDisputes.map((f) => f.id).join(", ");
+      return `Single-round arbitration awaiting decision on ${params.pendingDisputes.length} blocking finding(s) (${ids}).`;
+    }
+    if (params.pendingClarificationsCount > 0) {
+      return `${params.pendingClarificationsCount} requirement clarification(s) awaiting operator answer.`;
+    }
+    if (params.pendingAmendmentsCount > 0) {
+      return `${params.pendingAmendmentsCount} spec amendment(s) awaiting operator approval.`;
+    }
+    if (params.waitingOnPlanDraft) {
+      return "Wave DAG draft plan awaiting operator approval.";
+    }
+    return null;
   }
 
   async function maybeAdvanceAfterFindingArbitrationLocked(
@@ -6625,6 +6675,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       pendingClarifications.length > 0 ||
       waitingOnPlanDraft
     ) {
+      // P1-5: Refresh run.blockedReason so partially resolved pending gates never show stale IDs/counts.
+      const nextReason = computeWaitingApprovalBlockedReason({
+        pendingP0,
+        pendingDisputes,
+        pendingClarificationsCount: pendingClarifications.length,
+        pendingAmendmentsCount: pendingAmendments.length,
+        waitingOnPlanDraft,
+      });
+      if (nextReason && nextReason !== run.blockedReason) {
+        store.setRunLastParentNoticeKey(run.id, null);
+        store.updateRun({
+          ...run,
+          blockedReason: nextReason,
+          updatedAt: now,
+        });
+      }
       return;
     }
 
@@ -6635,7 +6701,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (run.stage === "review") {
       store.setRunLastParentNoticeKey(run.id, null);
       if (openBlocking.length === 0) {
-        let treeTampered = false;
+        // P1-4 Fail-Closed: Missing pre-review tree fingerprint cannot prove read-only integrity.
+        let treeTampered = !run.reviewPreFingerprint;
         if (run.reviewPreFingerprint) {
           try {
             const after = await hostClient.call(
@@ -6897,13 +6964,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const findings = store.listFindings(input.runId);
     const found = findings.find((f) => f.id === input.findingId.trim());
     if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+    if (found.status !== "open") {
+      throw new Error(`Finding ${found.id} is already "${found.status}" and cannot be waived.`);
+    }
     const cleanReason = input.reason.trim();
     if (!cleanReason) throw new Error("waiveFinding requires non-empty `reason`.");
 
     const callerSource = input.callerSource ?? "agent_tool";
     const isP0 = found.severity === "P0" || found.maxSeverity === "P0";
-    const isDirectHuman =
-      callerSource === "human_ui" || (callerSource === "cli" && !input.callerThreadId);
+    // P1-1 Fail-Closed: Never infer direct human identity from a missing BB_THREAD_ID in CLI
+    // (an AI shell can unset BB_THREAD_ID). Only BB App UI RPC counts as direct human confirmation.
+    const isDirectHuman = callerSource === "human_ui";
     const settings = store.getSettings();
     const p0Policy = settings.p0WaiverPolicy ?? "human_ui_only";
     const now = Date.now();
@@ -6921,11 +6992,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           updatedAt: now,
         };
         store.upsertFindings([pendingUpdated]);
+        const allPendingP0 = store
+          .listFindings(input.runId)
+          .filter((f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver");
         store.setRunLastParentNoticeKey(run.id, null);
         store.updateRun({
           ...run,
           status: "waiting_approval",
-          blockedReason: `P0 waiver guardrail (${p0Policy}): finding ${found.id} requires human confirmation before waiving.`,
+          blockedReason:
+            computeWaitingApprovalBlockedReason({
+              pendingP0: allPendingP0,
+              pendingDisputes: [],
+              pendingClarificationsCount: 0,
+              pendingAmendmentsCount: 0,
+              waitingOnPlanDraft: false,
+            }) ??
+            `P0 waiver guardrail (${p0Policy}): finding ${found.id} requires human confirmation before waiving.`,
           updatedAt: now,
         });
         store.appendEvent({
@@ -7007,19 +7089,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       const found = store.listFindings(input.runId).find((f) => f.id === input.findingId.trim());
       if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+      if (found.status !== "open") {
+        throw new Error(
+          `Finding ${found.id} is already "${found.status}" and cannot approve P0 waiver.`,
+        );
+      }
+      const isP0 = found.severity === "P0" || found.maxSeverity === "P0";
+      if (!isP0) {
+        throw new Error(
+          `Finding ${found.id} has severity ${found.severity} and does not require P0 waiver approval.`,
+        );
+      }
       if (found.disputeStatus !== "pending_p0_waiver") {
         throw new Error(
           `Finding ${found.id} is not awaiting P0 waiver confirmation (disputeStatus=${found.disputeStatus}).`,
         );
       }
       const callerSource = input.callerSource ?? "agent_tool";
-      const isDirectHuman =
-        callerSource === "human_ui" || (callerSource === "cli" && !input.callerThreadId);
+      // P1-1 Fail-Closed: Never infer direct human identity from missing BB_THREAD_ID in CLI.
+      const isDirectHuman = callerSource === "human_ui";
       const p0Policy = store.getSettings().p0WaiverPolicy ?? "human_ui_only";
       if (!isDirectHuman) {
         if (p0Policy === "human_ui_only") {
           throw new Error(
-            "Unauthorized caller: P0 waiver approval requires human confirmation in Spec Harness Workbench / Thread Sidebar or an external terminal (p0WaiverPolicy=human_ui_only).",
+            "Unauthorized caller: P0 waiver approval requires direct human confirmation in Spec Harness Workbench or Thread Sidebar (p0WaiverPolicy=human_ui_only). CLI and agent tool calls cannot approve P0 waivers under human_ui_only.",
           );
         }
         if (input.humanConfirmed !== true) {
@@ -7051,8 +7144,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly callerSource?: "human_ui" | "agent_tool" | "cli";
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot reject P0 waiver on completed run: ${input.runId}`);
+      }
       const found = store.listFindings(input.runId).find((f) => f.id === input.findingId.trim());
       if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+      if (found.status !== "open") {
+        throw new Error(
+          `Finding ${found.id} is already "${found.status}" and cannot reject P0 waiver.`,
+        );
+      }
       if (found.disputeStatus !== "pending_p0_waiver") {
         throw new Error(
           `Finding ${found.id} is not awaiting P0 waiver confirmation (disputeStatus=${found.disputeStatus}).`,
@@ -7656,7 +7759,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ) {
         return;
       }
-      if (run.status === "paused" || run.status === "completed") return;
+      if (
+        run.status === "paused" ||
+        run.status === "completed" ||
+        run.status === "waiting_approval" ||
+        hasPendingFindingApproval(run.id)
+      ) {
+        return;
+      }
 
       const now = Date.now();
       const prevHandled = recentFailureHandledAt.get(signal.threadId);
@@ -8572,6 +8682,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const isActiveMatch =
       currentRun &&
       currentRun.status === "waiting_agent" &&
+      !hasPendingFindingApproval(currentRun.id) &&
       (currentRun.activeThreadId === params.threadId ||
         activeReviewVote?.runId === currentRun.id ||
         activeWaveThread?.runId === currentRun.id);
@@ -9344,6 +9455,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (run.status === "completed" || run.stage === "completed") {
         throw new Error(`Cannot retry wave on completed run: ${input.runId}`);
       }
+      if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+        throw new Error(
+          `Cannot retry wave while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation. Resolve pending approval(s) first.`,
+        );
+      }
       const wave = store.listWaves(run.id).find((w) => w.id === input.waveId);
       if (!wave) throw new Error(`Wave not found: ${input.waveId}`);
       if (wave.status !== "failed" && wave.status !== "rolled_back") {
@@ -9763,16 +9879,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const findings = store.listFindings(input.runId);
         const found = findings.find((f) => f.id === input.findingId);
         if (!found) throw new Error(`Finding not found: ${input.findingId}`);
+        const now = Date.now();
+        const wasPendingApproval =
+          found.status === "open" &&
+          (found.disputeStatus === "disputed" || found.disputeStatus === "pending_p0_waiver");
         const updated: FindingRecord = {
           ...found,
           status: "open",
           closureProof: null,
-          disputeStatus:
-            found.disputeStatus === "pending_p0_waiver" ? "none" : found.disputeStatus,
+          disputeStatus: "none",
+          disputeCategory: null,
+          disputeEvidence: null,
+          disputeRebuttal: null,
+          disputeByThreadId: null,
+          disputedAt: null,
+          arbitrationNote: null,
           pendingWaiverReason: null,
           pendingWaiverByThreadId: null,
           pendingWaiverAt: null,
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
         store.upsertFindings([updated]);
         store.deleteSettledDecisionBySourceId(input.runId, found.id);
@@ -9782,6 +9907,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           stage: run.stage,
           message: `Reopened finding ${found.id}${input.note ? `: ${input.note}` : ""}.`,
         });
+        if (wasPendingApproval && run.status === "waiting_approval") {
+          const resumeText = `[Spec Harness — Finding Reopened]\nOperator reopened ${found.severity} finding ${found.id} (${found.title})${input.note?.trim() ? `: ${input.note.trim()}` : ""}. Implement the required fix and call \`spec_harness_submit_wave\` when ready.`;
+          await maybeAdvanceAfterFindingArbitrationLocked(run.id, now, resumeText);
+        }
         publishRunUpdate(input.runId, "finding.reopened");
       });
       return getRunDetail(input.runId);
@@ -10016,6 +10145,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (!run) throw new Error(`Run not found: ${input.runId}`);
         if (run.status === "completed") {
           throw new Error("Run is already completed.");
+        }
+        if (run.status === "waiting_approval" || hasPendingFindingApproval(run.id)) {
+          throw new Error(
+            `Cannot switch model while run ${run.id} is awaiting approval or pending finding arbitration / P0 waiver confirmation. Resolve pending approval(s) first.`,
+          );
         }
         const modelStage = run.activeModelStage ?? stageToModelStage(run.stage);
         if (!modelStage) {

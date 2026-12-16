@@ -173,6 +173,7 @@ export function NewRunDialog({
     if (projectSwitched) {
       userEditedChangeRef.current = false;
       userEditedTitleRef.current = false;
+      setManualChangeInput(false);
       setChangeId(firstChange?.id ?? "");
       setTitle(firstChange?.title ?? "");
       return;

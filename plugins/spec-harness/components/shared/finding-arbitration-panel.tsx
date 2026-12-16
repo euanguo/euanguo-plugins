@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -41,11 +41,19 @@ export function FindingArbitrationPanel({
   const rpc = useRpc<SpecHarnessRpcContract>();
   const { run, findings } = detail;
 
-  const pendingP0Waivers = findings.filter(
-    (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+  const pendingP0Waivers = useMemo(
+    () =>
+      findings.filter(
+        (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+      ),
+    [findings],
   );
-  const pendingDisputes = findings.filter(
-    (f) => f.status === "open" && f.disputeStatus === "disputed",
+  const pendingDisputes = useMemo(
+    () =>
+      findings.filter(
+        (f) => f.status === "open" && f.disputeStatus === "disputed",
+      ),
+    [findings],
   );
 
   const [notesByFinding, setNotesByFinding] = useState<Record<string, string>>({});
@@ -55,7 +63,30 @@ export function FindingArbitrationPanel({
     readonly reason: string;
   } | null>(null);
 
-  if (pendingP0Waivers.length === 0 && pendingDisputes.length === 0) {
+  // P2-3: Clear stale P0 confirmation modal & prune draft notes whenever pending finding set changes.
+  useEffect(() => {
+    const activeIds = new Set(
+      [...pendingP0Waivers, ...pendingDisputes].map((f) => f.id),
+    );
+    setConfirmP0Target((prev) =>
+      prev && !activeIds.has(prev.finding.id) ? null : prev,
+    );
+    setNotesByFinding((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => activeIds.has(k))) return prev;
+      const next: Record<string, string> = {};
+      for (const k of keys) {
+        if (activeIds.has(k)) next[k] = prev[k] ?? "";
+      }
+      return next;
+    });
+  }, [pendingDisputes, pendingP0Waivers]);
+
+  if (
+    pendingP0Waivers.length === 0 &&
+    pendingDisputes.length === 0 &&
+    confirmP0Target === null
+  ) {
     return null;
   }
 
@@ -68,7 +99,7 @@ export function FindingArbitrationPanel({
       {/* Highest Priority: P0 Human Waiver Guardrail Confirmation */}
       {pendingP0Waivers.length > 0 ? (
         <Card className="border-destructive/50 bg-destructive/5">
-          <CardHeader className={compact ? "p-3 pb-2" : "pb-3"}>
+          <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-1.5 text-sm text-destructive">
                 <Icon name="Lock" className="size-4 shrink-0" />
@@ -82,7 +113,7 @@ export function FindingArbitrationPanel({
               已拦截 AI 线程对 P0 缺陷的直接豁免申请。请核对正反证据后决定放行还是打回强制修复。
             </CardDescription>
           </CardHeader>
-          <CardContent className={compact ? "space-y-2.5 p-3 pt-0" : "space-y-3 pt-0"}>
+          <CardContent className="space-y-3">
             {pendingP0Waivers.map((f) => {
               const note = getNote(f.id);
               return (
@@ -111,7 +142,7 @@ export function FindingArbitrationPanel({
                     </div>
                   ) : null}
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className={compact ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 sm:grid-cols-2"}>
                     <div className="space-y-1 rounded-md border border-border/80 bg-muted/25 p-2.5 text-xs">
                       <div className="font-medium text-foreground">Reviewer 原始 P0 意见</div>
                       <p className="sh-wrap-safe leading-relaxed text-muted-foreground">
@@ -189,7 +220,7 @@ export function FindingArbitrationPanel({
       {/* Single-Round Arbitration Panel (Disputed Findings / Split Panel) */}
       {pendingDisputes.length > 0 ? (
         <Card className="sh-surface-warning">
-          <CardHeader className={compact ? "p-3 pb-2" : "pb-3"}>
+          <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-1.5 text-sm">
                 <Icon name="AlertTriangle" className="size-4 shrink-0" />
@@ -203,7 +234,7 @@ export function FindingArbitrationPanel({
               对比审查意见与反驳实证后一锤定音：维持原判将强制修复；豁免会自动记入既定决策防止下轮重报。
             </CardDescription>
           </CardHeader>
-          <CardContent className={compact ? "space-y-2.5 p-3 pt-0" : "space-y-3 pt-0"}>
+          <CardContent className="space-y-3">
             {pendingDisputes.map((f) => {
               const note = getNote(f.id);
               const isP0 = f.severity === "P0" || f.maxSeverity === "P0";
@@ -234,7 +265,7 @@ export function FindingArbitrationPanel({
                     </div>
                   ) : null}
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className={compact ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 sm:grid-cols-2"}>
                     <div className="space-y-1 rounded-md border border-border/80 bg-muted/25 p-2.5 text-xs">
                       <div className="font-medium text-foreground">Reviewer 原始缺陷</div>
                       <p className="sh-wrap-safe leading-relaxed text-muted-foreground">

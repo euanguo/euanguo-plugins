@@ -267,19 +267,20 @@ export function HarnessSettingsSection() {
               const meta = EFFICIENCY_PRESET_META[presetId];
               const isSelected = activePreset === presetId;
               return (
-                <button
+                <Button
                   key={presetId}
                   type="button"
+                  variant="outline"
                   onClick={() => patchEfficiency(EFFICIENCY_PRESETS[presetId])}
-                  className={`flex cursor-pointer flex-col justify-between gap-2 rounded-lg border p-3 text-left transition-colors hover:border-primary/60 ${
+                  className={`h-auto w-full flex-col items-stretch justify-between gap-2 whitespace-normal py-3 text-left font-normal hover:border-primary/60 ${
                     isSelected
                       ? "border-primary bg-accent/45"
-                      : "border-border bg-card hover:bg-accent/20"
+                      : "bg-card hover:bg-accent/20"
                   }`}
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-foreground">
+                      <span className="font-semibold text-foreground">
                         {meta.title}
                       </span>
                       {isSelected ? (
@@ -299,7 +300,7 @@ export function HarnessSettingsSection() {
                       </Pill>
                     ))}
                   </div>
-                </button>
+                </Button>
               );
             })}
           </div>

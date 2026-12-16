@@ -67,6 +67,12 @@ export function buildSimulatedFlow(params: {
   const hasSeparatePreflight = isStrict && efficiency.strictSeparatePreflight;
   const hasWarmFix =
     efficiency.warmWorkerFixMode === "first_failure" &&
+    efficiency.warmWorkerFixMaxAttempts > 0 &&
+    (isLite || parallelIsolation !== "in_place");
+  const inPlaceDisablesWarmFix =
+    !isLite &&
+    parallelIsolation === "in_place" &&
+    efficiency.warmWorkerFixMode === "first_failure" &&
     efficiency.warmWorkerFixMaxAttempts > 0;
   const hasIncrementalReuse =
     efficiency.reviewReuseMode === "incremental_reuse" &&
@@ -171,13 +177,19 @@ export function buildSimulatedFlow(params: {
       label: hasWarmFix ? "唤醒原 Worker 热修" : "新开冷修复线程",
       sublabel: hasWarmFix
         ? `热上下文就地修 (上限 ${efficiency.warmWorkerFixMaxAttempts} 次)`
-        : "不复用原线程，防惯性",
+        : inPlaceDisablesWarmFix
+          ? "同目录并行不启用热修，走冷修复"
+          : "不复用原线程，防惯性",
       tone: hasWarmFix ? "active" : "warning",
       badge: hasWarmFix ? "热修" : "冷起",
       explanation: hasWarmFix
         ? `首次未过门禁时直接唤醒原 Worker 热线程就地修（最多 ${efficiency.warmWorkerFixMaxAttempts} 次），省掉整轮冷读；若重复失败仍会切新线程并触发 2-Strike 熔断。`
-        : "每次门禁失败都销毁上下文重开全新的 Remediation 线程，完全消除上下文惯性，但耗时与 Token 更高。",
-      controlledBy: "波次门禁首次失败修复策略",
+        : inPlaceDisablesWarmFix
+          ? "当前并行隔离策略为「同目录无 Worktree 并行 (in_place)」：为防止多切片在同一目录交叉污染基线，门禁失败不复用原 Worker 热修，直接按安全边界恢复并由冷上下文修复。"
+          : "每次门禁失败都销毁上下文重开全新的 Remediation 线程，完全消除上下文惯性，但耗时与 Token 更高。",
+      controlledBy: inPlaceDisablesWarmFix
+        ? "并行波次隔离策略 (in_place) & 门禁首败策略"
+        : "波次门禁首次失败修复策略",
     });
   }
 

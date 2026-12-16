@@ -421,7 +421,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|already completed|already resolved|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
+    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|already completed|already resolved|already "(?:fixed|waived)"|not awaiting p0 waiver|awaiting approval|pending finding|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
       rawMessage,
     )
   ) {

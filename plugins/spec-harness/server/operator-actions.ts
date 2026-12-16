@@ -1860,7 +1860,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "run",
     mutating: true,
     summary:
-      "Approve a pending P0 waiver request (blocked for AI threads under p0WaiverPolicy=human_ui_only; intended for human UI or external non-thread terminal).",
+      "Approve a pending P0 waiver request (blocked for all AI tools & CLI under p0WaiverPolicy=human_ui_only; requires direct confirmation in the Spec Harness UI unless policy is relaxed in Settings UI).",
     cliHint:
       "bb spec-harness finding approve-p0 [runId] --id <findingId> [--note <text>] --json",
     schema: z.object({
@@ -2678,15 +2678,17 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     },
     run: (input, ctx) => {
       const current = ctx.runtime.store.getSettings();
+      // P1-1 Fail-Closed: Never infer human identity from missing BB_THREAD_ID on CLI/tools.
+      // Weakening p0WaiverPolicy from human_ui_only -> ui_or_explicit_chat is ONLY permitted
+      // through the BB App Settings UI RPC (server.ts updateSettings).
       if (
-        ctx.threadId &&
         input.p0WaiverPolicy === "ui_or_explicit_chat" &&
         (current.p0WaiverPolicy ?? "human_ui_only") === "human_ui_only"
       ) {
         throw new OperatorActionError(
-          "Cannot weaken p0WaiverPolicy from human_ui_only to ui_or_explicit_chat from inside an AI thread. Change it in Spec Harness Settings UI or an external terminal.",
+          "Cannot weaken p0WaiverPolicy from human_ui_only to ui_or_explicit_chat via agent tool or CLI. Change it directly in the Spec Harness Settings UI.",
           "permission_denied",
-          "Ask the human user to adjust P0 waiver policy in Spec Harness Settings UI.",
+          "Open Spec Harness Settings UI in BB to relax P0 waiver policy.",
         );
       }
       const nextEfficiency =

@@ -1787,10 +1787,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     },
 
     deleteSettledDecisionBySourceId(runId: string, sourceId: string): void {
-      db.prepare("DELETE FROM sh_settled_decisions WHERE run_id = ? AND source_id = ?").run(
-        runId,
-        sourceId,
-      );
+      db.prepare(
+        "DELETE FROM sh_settled_decisions WHERE run_id = ? AND source_id = ? AND source = 'arbitration'",
+      ).run(runId, sourceId);
     },
 
     upsertReviewVote(

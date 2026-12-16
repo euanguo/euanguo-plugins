@@ -340,7 +340,7 @@ export function registerSpecHarnessMentionProvider(
             "",
             "Execution instructions (prefer `bb spec-harness ... --json` CLI when shell works, or universal `spec_harness_call` tool otherwise):",
             '1. Inspect current project status via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` (returns active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, effective model cascades, and active cooldowns).',
-            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all 52 actions).',
+            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all 55 actions).',
           ].join("\n"),
         };
       }
@@ -372,7 +372,7 @@ export function registerSpecHarnessMentionProvider(
             "",
             "Execution instructions (prefer `bb spec-harness` CLI or universal `spec_harness_call` tool):",
             `1. Inspect full run details if needed via \`bb spec-harness status ${detail.run.id} --json\` or \`spec_harness_call(${statusCall})\`.`,
-            "2. Fulfill the user's request directly via `bb spec-harness` or `spec_harness_call` (`plan.approve`, `plan.reject`, `clarify.answer`, `amendment.approve`, `amendment.reject`, `finding.waive`, `run.pause`, `run.resume`, `run.advance`, `run.switch_model`, `wave.retry`, `run.run_gates`, `run.probe_liveness`, `run.rollback`, `cascade.*`, `project.*`, `settings.*`).",
+            "2. Fulfill the user's request directly via `bb spec-harness` or `spec_harness_call` (`plan.approve`, `plan.reject`, `clarify.answer`, `amendment.approve`, `amendment.reject`, `finding.uphold`, `finding.waive`, `finding.approve_p0_waiver`, `finding.reject_p0_waiver`, `run.pause`, `run.resume`, `run.advance`, `run.switch_model`, `wave.retry`, `run.run_gates`, `run.probe_liveness`, `run.rollback`, `cascade.*`, `project.*`, `settings.*`).",
             "3. Never bypass Spec Harness gates manually; let the harness state machine orchestrate execution.",
           ].join("\n"),
         };

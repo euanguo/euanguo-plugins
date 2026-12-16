@@ -114,6 +114,12 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const pendingAmendments = (detail?.amendments ?? []).filter(
     (a) => a.status === "pending",
   );
+  const pendingP0Waivers = (detail?.findings ?? []).filter(
+    (f) => f.status === "open" && f.disputeStatus === "pending_p0_waiver",
+  );
+  const pendingArbitrations = (detail?.findings ?? []).filter(
+    (f) => f.status === "open" && f.disputeStatus === "disputed",
+  );
   const pendingClarifications = (detail?.clarifications ?? []).filter(
     (c) => c.status === "pending",
   );
@@ -123,6 +129,16 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
       run.planStatus === "draft" &&
       run.status === "waiting_approval",
   );
+  const awaitingHumanAction =
+    pendingP0Waivers.length > 0 ||
+    pendingArbitrations.length > 0 ||
+    pendingClarifications.length > 0 ||
+    awaitingPlanApproval ||
+    pendingAmendments.length > 0;
+  const blockMutationsForApproval =
+    run?.status === "waiting_approval" ||
+    pendingP0Waivers.length > 0 ||
+    pendingArbitrations.length > 0;
   const mergedProjects = Array.from(
     new Map(
       [...(dash?.projects ?? []), ...(data?.project ? [data.project] : [])].map(
@@ -296,7 +312,8 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                   </div>
                 ) : null}
 
-                {run.blockedReason ? (
+                {run.blockedReason &&
+                !(run.status === "waiting_approval" && awaitingHumanAction) ? (
                   <Alert variant="destructive">
                     <Icon name="AlertTriangle" className="size-4" />
                     <AlertDescription className="sh-wrap-safe">
@@ -308,7 +325,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                 {/* In-Place Decision Co-Pilot: P0 Waiver Lock, Review Single-Round Arbitration, Clarifications & Plan DAG */}
                 {detail ? (
                   <FindingArbitrationPanel
-                    key={`tab-arb-${run.id}`}
+                    key={`tab-arb-${threadId ?? ""}:${run.id}`}
                     detail={detail}
                     busy={busy}
                     compact
@@ -318,7 +335,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
 
                 {detail && (pendingClarifications.length > 0 || awaitingPlanApproval) ? (
                   <PlanAndClarificationPanel
-                    key={`tab-pac-${run.id}`}
+                    key={`tab-pac-${threadId ?? ""}:${run.id}`}
                     detail={detail}
                     busy={busy}
                     onRunAction={runAction}
@@ -346,7 +363,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     <Button
                       type="button"
                       size="sm"
-                      disabled={busy !== null}
+                      disabled={busy !== null || blockMutationsForApproval}
                       onClick={() =>
                         void runAction("resume", () =>
                           rpc.call("resumeRun", { runId: run.id }),
@@ -398,7 +415,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={busy !== null}
+                      disabled={busy !== null || blockMutationsForApproval}
                       onClick={() =>
                         void runAction("switch-model", () =>
                           rpc.call("switchNextModel", { runId: run.id }),
