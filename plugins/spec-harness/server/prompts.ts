@@ -1,3 +1,4 @@
+import { matchesAnyGlob } from "../host/anti-goodhart.ts";
 import type {
   AntiGoodhartReport,
   FindingRecord,
@@ -23,25 +24,7 @@ function sanitizePromptInline(text: string): string {
 }
 
 const HIGH_RISK_PATH_RE =
-  /(^|\/)(auth|security|permission|policy|migration|migrations|schema|schemas|crypto|token|secret|contract|db|database|lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)/i;
-
-function matchSimpleGlob(filePath: string, pattern: string): boolean {
-  const normFile = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  const normPat = pattern.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-  if (!normPat) return false;
-  if (normPat === "*" || normPat === "**") return true;
-  if (normPat.endsWith("/**")) {
-    const prefix = normPat.slice(0, -3);
-    return normFile === prefix || normFile.startsWith(`${prefix}/`);
-  }
-  const escaped = normPat
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*/g, "\u0000")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]")
-    .replace(/\u0000/g, ".*");
-  return new RegExp(`^${escaped}$`).test(normFile);
-}
+  /(?:^|\/)(?:auth|security|permission|permissions|policy|policies|migration|migrations|schema|schemas|crypto|token|tokens|secret|secrets|contract|contracts|db|database)(?:\/|\.|[-_]|$)|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
 function buildWaveGroupedFileIndex(params: {
   readonly changedFiles: readonly string[];
@@ -68,9 +51,7 @@ function buildWaveGroupedFileIndex(params: {
     const entry = tags.length > 0 ? `- \`${file}\` ${tags.join(" ")}` : `- \`${file}\``;
 
     const owner = waves.find(
-      (w) =>
-        w.allowedScope.length > 0 &&
-        w.allowedScope.some((pat) => matchSimpleGlob(file, pat)),
+      (w) => w.allowedScope.length > 0 && matchesAnyGlob(file, w.allowedScope),
     );
     if (owner) {
       const label = `${owner.waveKey || `w${owner.seq}`} — ${sanitizePromptInline(owner.title)}`;
@@ -720,11 +701,30 @@ export function buildIncrementalReverifyPrompt(params: {
       }),
     );
   } else {
+    if (deltaDeletedFiles.length > 0 || deltaUntrackedFiles.length > 0) {
+      const summaryParts: string[] = [];
+      if (deltaDeletedFiles.length > 0) {
+        summaryParts.push(
+          `Deleted: ${deltaDeletedFiles.map((f) => `\`${f}\``).join(", ")}`,
+        );
+      }
+      if (deltaUntrackedFiles.length > 0) {
+        summaryParts.push(
+          `New/Modified Untracked: ${deltaUntrackedFiles.map((f) => `\`${f}\``).join(", ")}`,
+        );
+      }
+      lines.push("", `### Delta File Notes`, ...summaryParts.map((s) => `- ${s}`));
+    }
+    const trimmedDiff = deltaUnifiedDiff.trim();
+    const emptyDiffFallback =
+      deltaChangedFiles.length > 0
+        ? `(diff hunks unavailable; changed files: ${deltaChangedFiles.join(", ")})`
+        : "(no file delta since previous review round)";
     lines.push(
       "",
       `### Incremental Unified Diff Since Round #${targetRound - 1}${deltaTruncated ? " (truncated — inspect workspace files directly)" : ""}`,
       "```diff",
-      deltaUnifiedDiff.trim() || "(no file delta since previous review round)",
+      trimmedDiff || emptyDiffFallback,
       "```",
     );
   }

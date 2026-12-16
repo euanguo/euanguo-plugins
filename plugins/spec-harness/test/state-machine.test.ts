@@ -12,6 +12,8 @@ import {
   type Track,
   type WaveRecord,
   detectEfficiencyPreset,
+  efficiencyConfigSchema,
+  getDisplayedTrackStages,
   resolveEffectiveEfficiency,
 } from "../lib/schemas.ts";
 import {
@@ -682,5 +684,33 @@ describe("state-machine", () => {
       ).run,
       false,
     );
+
+    // P2-10: 4 KB UI lower bound (4000 bytes) parses cleanly without Zod rejection
+    assert.equal(
+      efficiencyConfigSchema.parse({ reviewDiffInlineMaxBytes: 4_000 }).reviewDiffInlineMaxBytes,
+      4_000,
+    );
+
+    // P2-11: Dynamic displayed stages reflect merged preflight and conditional/opted-in simplify
+    const strictMergedStages = getDisplayedTrackStages(
+      { track: "strict", stage: "plan", preflight: null },
+      DEFAULT_EFFICIENCY_CONFIG,
+    );
+    assert.ok(!strictMergedStages.includes("preflight"));
+    assert.ok(strictMergedStages.includes("simplify"));
+
+    const strictSeparateStages = getDisplayedTrackStages(
+      { track: "strict", stage: "spec_review", preflight: null },
+      { ...DEFAULT_EFFICIENCY_CONFIG, strictSeparatePreflight: true, simplifyPolicy: "off" },
+    );
+    assert.ok(strictSeparateStages.includes("preflight"));
+    assert.ok(!strictSeparateStages.includes("simplify"));
+
+    const stdAlwaysSimplifyStages = getDisplayedTrackStages(
+      { track: "standard", stage: "simplify", preflight: null },
+      { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "always" },
+    );
+    assert.ok(stdAlwaysSimplifyStages.includes("simplify"));
+    assert.ok(stdAlwaysSimplifyStages.indexOf("simplify") > 0);
   });
 });

@@ -321,6 +321,8 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_review_votes ADD COLUMN reused_from_thread_id TEXT`,
   `ALTER TABLE sh_review_votes ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE sh_review_votes ADD COLUMN incremental_delta INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_review_votes ADD COLUMN pre_send_updated_at INTEGER`,
+  `ALTER TABLE sh_review_votes ADD COLUMN prior_output_hash TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -760,6 +762,8 @@ interface RawReviewVoteRow {
   reused_from_thread_id?: string | null;
   reuse_count?: number | null;
   incremental_delta?: number | null;
+  pre_send_updated_at?: number | null;
+  prior_output_hash?: string | null;
   verdict_json: string | null;
   error: string | null;
   created_at: number;
@@ -785,6 +789,8 @@ function mapReviewVoteRow(row: RawReviewVoteRow): ReviewVoteRecord {
     reusedFromThreadId: row.reused_from_thread_id ?? null,
     reuseCount: row.reuse_count ?? 0,
     incrementalDelta: Boolean(row.incremental_delta),
+    preSendUpdatedAt: row.pre_send_updated_at ?? null,
+    priorOutputHash: row.prior_output_hash ?? null,
     error: row.error,
     createdAt: row.created_at,
     completedAt: row.completed_at,
@@ -1727,8 +1733,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            id, run_id, review_round, slot_index, thread_id, candidate_id,
            provider_id, model, vendor_family, lens, status, verdict, summary,
            findings_count, reused_from_thread_id, reuse_count, incremental_delta,
+           pre_send_updated_at, prior_output_hash,
            verdict_json, error, created_at, completed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            candidate_id = excluded.candidate_id,
@@ -1742,6 +1749,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            reused_from_thread_id = excluded.reused_from_thread_id,
            reuse_count = excluded.reuse_count,
            incremental_delta = excluded.incremental_delta,
+           pre_send_updated_at = excluded.pre_send_updated_at,
+           prior_output_hash = excluded.prior_output_hash,
            verdict_json = COALESCE(excluded.verdict_json, sh_review_votes.verdict_json),
            error = excluded.error,
            completed_at = excluded.completed_at`,
@@ -1763,6 +1772,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         vote.reusedFromThreadId ?? null,
         vote.reuseCount ?? 0,
         vote.incrementalDelta ? 1 : 0,
+        vote.preSendUpdatedAt ?? null,
+        vote.priorOutputHash ?? null,
         verdictPayload !== undefined
           ? verdictPayload
             ? JSON.stringify(verdictPayload)

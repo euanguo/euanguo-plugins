@@ -2063,6 +2063,22 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     };
     assert.equal(effProjResetJson.project.efficiencyOverride, null);
 
+    // P2-13: Conflicting --efficiency-preset inherit + explicit override MUST fail closed (never silently drop!)
+    const cliEffConflict = await cli.run(
+      [
+        "project",
+        "update",
+        "--efficiency-preset",
+        "inherit",
+        "--review-diff-mode",
+        "index_only",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.notEqual(cliEffConflict.exitCode, 0);
+    assert.match(`${cliEffConflict.stdout} ${cliEffConflict.stderr}`, /cannot combine efficiencyPreset="inherit"/i);
+
     // Per-run deep merge for optionsOverride.efficiency
     const cliRunOpt1 = await cli.run(
       ["run", "options", cliExplicitParsed.runId, "--review-diff-mode", "index_only", "--json"],

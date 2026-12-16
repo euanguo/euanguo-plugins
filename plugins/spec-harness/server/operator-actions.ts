@@ -2655,6 +2655,14 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     run: async (input, ctx) => {
       const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
       let nextEfficiencyOverride: ProjectConfig["efficiencyOverride"] | undefined;
+      const hasExplicitEffOverride =
+        input.efficiencyOverride != null &&
+        Object.keys(stripUndefinedFields(input.efficiencyOverride)).length > 0;
+      if (input.efficiencyPreset === "inherit" && hasExplicitEffOverride) {
+        throw new Error(
+          'Cannot combine efficiencyPreset="inherit" with explicit efficiencyOverride fields. Omit efficiencyPreset="inherit" to override individual fields, or omit override flags to inherit global settings.',
+        );
+      }
       if (input.efficiencyPreset === "inherit" || input.efficiencyOverride === null) {
         nextEfficiencyOverride = null;
       } else if (input.efficiencyPreset || input.efficiencyOverride) {

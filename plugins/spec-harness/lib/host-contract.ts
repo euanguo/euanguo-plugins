@@ -231,6 +231,8 @@ export const specHarnessHostContract = defineRpcContract({
       untrackedFiles: z.array(z.string()).default([]),
       addedLines: z.number().int().nonnegative().default(0),
       deletedLines: z.number().int().nonnegative().default(0),
+      baseRefInvalid: z.boolean().default(false),
+      lineMetricsIncomplete: z.boolean().default(false),
       unifiedDiff: z.string(),
       truncated: z.boolean(),
     }),

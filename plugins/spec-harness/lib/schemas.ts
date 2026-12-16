@@ -361,7 +361,7 @@ export const efficiencyConfigSchema = z.object({
   warmWorkerFixMode: warmWorkerFixModeSchema.default("first_failure"),
   warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).default(1),
   reviewDiffMode: reviewDiffModeSchema.default("auto"),
-  reviewDiffInlineMaxBytes: z.number().int().min(4_096).max(120_000).default(20_000),
+  reviewDiffInlineMaxBytes: z.number().int().min(4_000).max(120_000).default(20_000),
   strictSeparatePreflight: z.boolean().default(false),
   simplifyPolicy: simplifyPolicySchema.default("conditional"),
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).default(200),
@@ -379,7 +379,7 @@ export const efficiencyPatchSchema = z.object({
   warmWorkerFixMode: warmWorkerFixModeSchema.optional(),
   warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).optional(),
   reviewDiffMode: reviewDiffModeSchema.optional(),
-  reviewDiffInlineMaxBytes: z.number().int().min(4_096).max(120_000).optional(),
+  reviewDiffInlineMaxBytes: z.number().int().min(4_000).max(120_000).optional(),
   strictSeparatePreflight: z.boolean().optional(),
   simplifyPolicy: simplifyPolicySchema.optional(),
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).optional(),
@@ -468,6 +468,52 @@ export function detectEfficiencyPreset(
     if (matches) return presetId;
   }
   return "custom";
+}
+
+/**
+ * Derives the active ordered stage list for UI progress bars based on the run's track,
+ * effective efficiency configuration, and live stage (so merged preflight or opted-in
+ * simplify stages are always reflected accurately without indexOf(-1) clamp bugs).
+ */
+export function getDisplayedTrackStages(
+  run: Pick<RunRecord, "track" | "stage" | "preflight">,
+  efficiency: EfficiencyConfig = DEFAULT_EFFICIENCY_CONFIG,
+): RunStage[] {
+  const stages: RunStage[] = [...TRACK_STAGES[run.track]];
+  if (
+    run.track === "strict" &&
+    !efficiency.strictSeparatePreflight &&
+    run.stage !== "preflight" &&
+    run.preflight == null
+  ) {
+    const idx = stages.indexOf("preflight");
+    if (idx >= 0) stages.splice(idx, 1);
+  }
+  if (
+    run.track === "strict" &&
+    efficiency.simplifyPolicy === "off" &&
+    run.stage !== "simplify"
+  ) {
+    const idx = stages.indexOf("simplify");
+    if (idx >= 0) stages.splice(idx, 1);
+  }
+  if (
+    (run.stage === "simplify" ||
+      (run.track === "standard" && efficiency.simplifyPolicy === "always")) &&
+    !stages.includes("simplify")
+  ) {
+    const msIdx = stages.indexOf("milestone_gate");
+    const acIdx = stages.indexOf("archive_commit");
+    const insertAt = msIdx >= 0 ? msIdx : acIdx >= 0 ? acIdx : stages.length;
+    stages.splice(insertAt, 0, "simplify");
+  }
+  if (!stages.includes(run.stage)) {
+    const canonicalIdx = RUN_STAGES.indexOf(run.stage);
+    const insertAt = stages.findIndex((s) => RUN_STAGES.indexOf(s) > canonicalIdx);
+    if (insertAt >= 0) stages.splice(insertAt, 0, run.stage);
+    else stages.push(run.stage);
+  }
+  return stages;
 }
 
 export const globalSettingsSchema = z.object({
@@ -701,6 +747,8 @@ export const reviewVoteRecordSchema = z.object({
   reusedFromThreadId: z.string().nullable().optional(),
   reuseCount: z.number().int().nonnegative().optional(),
   incrementalDelta: z.boolean().optional(),
+  preSendUpdatedAt: z.number().int().nullable().optional(),
+  priorOutputHash: z.string().nullable().optional(),
   error: z.string().nullable().default(null),
   createdAt: z.number().int(),
   completedAt: z.number().int().nullable().default(null),
@@ -1028,7 +1076,7 @@ export const runDetailSchema = z.object({
   budget: budgetConfigSchema.default({
     maxTokens: 1_500_000,
     maxDurationMin: 120,
-    maxReviewRounds: 4,
+    maxReviewRounds: 3,
     maxPremiseStrikes: 2,
   }),
 });

@@ -237,6 +237,8 @@ export default function register(bb: BbPluginApi): void {
       .handleThreadIdle({
         threadId: event.thread.id,
         lastAssistantText: event.lastAssistantText,
+        threadUpdatedAt:
+          typeof event.thread.updatedAt === "number" ? event.thread.updatedAt : null,
       })
       .catch(() => {});
   });

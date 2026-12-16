@@ -66,8 +66,9 @@ import {
   type CheckpointRecord,
   type FindingRecord,
   type GateRunSummary,
-  TRACK_STAGES,
   type WaveRecord,
+  getDisplayedTrackStages,
+  resolveEffectiveEfficiency,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
@@ -388,11 +389,12 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
   };
 
   const run = detail?.run ?? null;
-  const stages = run
-    ? run.track === "standard" && run.stage === "preflight"
-      ? (["preflight", ...TRACK_STAGES.standard] as const)
-      : TRACK_STAGES[run.track]
-    : [];
+  const effectiveEfficiency = resolveEffectiveEfficiency(
+    dash?.settings.efficiency,
+    detail?.project.efficiencyOverride,
+    run?.optionsOverride?.efficiency,
+  );
+  const stages = run ? getDisplayedTrackStages(run, effectiveEfficiency) : [];
   const currentStageIndex = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1

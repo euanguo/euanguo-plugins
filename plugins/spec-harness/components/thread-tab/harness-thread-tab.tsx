@@ -28,7 +28,10 @@ import {
 } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import { SPEC_HARNESS_PANEL_PATH } from "../../lib/realtime-channels.ts";
-import { TRACK_STAGES } from "../../lib/schemas.ts";
+import {
+  getDisplayedTrackStages,
+  resolveEffectiveEfficiency,
+} from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "../shared/horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { NewRunDialog } from "../shared/new-run-dialog.tsx";
@@ -92,11 +95,12 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
     }
   };
 
-  const stages = run
-    ? run.track === "standard" && run.stage === "preflight"
-      ? (["preflight", ...TRACK_STAGES.standard] as const)
-      : TRACK_STAGES[run.track]
-    : [];
+  const effectiveEfficiency = resolveEffectiveEfficiency(
+    dash?.settings.efficiency,
+    detail?.project.efficiencyOverride ?? data?.project?.efficiencyOverride,
+    run?.optionsOverride?.efficiency,
+  );
+  const stages = run ? getDisplayedTrackStages(run, effectiveEfficiency) : [];
   const stageIdx = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1 ? Math.round((stageIdx / (stages.length - 1)) * 100) : 0;

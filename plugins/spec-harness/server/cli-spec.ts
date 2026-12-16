@@ -97,7 +97,7 @@ const EFFICIENCY_CLI_OPTIONS = {
   },
   "review-diff-inline-max-bytes": {
     type: "integer",
-    min: 4_096,
+    min: 4_000,
     max: 120_000,
     description: "Inline full diff threshold in bytes when review-diff-mode=auto (default 20000)",
   },

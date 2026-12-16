@@ -73,6 +73,52 @@ function splitNulDelimited(raw: string): string[] {
   return raw.split("\0").filter((entry) => entry.length > 0);
 }
 
+function countTextLines(content: string): number {
+  if (content.length === 0) return 0;
+  let count = 1;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) count += 1;
+  }
+  if (content.endsWith("\n")) count -= 1;
+  return count;
+}
+
+function countBufferTextLines(
+  absPath: string,
+  fileSize: number,
+  maxScanBytes = 4 * 1024 * 1024,
+): { readonly isBinary: boolean; readonly lines: number; readonly incomplete: boolean } {
+  if (fileSize === 0) return { isBinary: false, lines: 0, incomplete: false };
+  const fd = openSync(absPath, "r");
+  try {
+    const chunkSize = 64 * 1024;
+    const buf = Buffer.alloc(Math.min(chunkSize, fileSize));
+    let offset = 0;
+    let newlines = 0;
+    let lastByte = 0;
+    const limit = Math.min(fileSize, maxScanBytes);
+    while (offset < limit) {
+      const toRead = Math.min(buf.length, limit - offset);
+      const n = readSync(fd, buf, 0, toRead, offset);
+      if (n <= 0) break;
+      const slice = buf.subarray(0, n);
+      if (slice.includes(0)) {
+        return { isBinary: true, lines: 0, incomplete: false };
+      }
+      for (let i = 0; i < n; i += 1) {
+        if (slice[i] === 10) newlines += 1;
+      }
+      lastByte = slice[n - 1] ?? 0;
+      offset += n;
+    }
+    const incomplete = fileSize > maxScanBytes;
+    const lines = newlines + (lastByte === 10 ? 0 : 1);
+    return { isBinary: false, lines, incomplete };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function hasSymlinkParentUnderRoot(repoRootReal: string, absTarget: string): boolean {
   const rel = path.relative(repoRootReal, absTarget);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return true;
@@ -610,6 +656,8 @@ export async function readWorkspaceDiff(params: {
   readonly untrackedFiles: string[];
   readonly addedLines: number;
   readonly deletedLines: number;
+  readonly baseRefInvalid: boolean;
+  readonly lineMetricsIncomplete: boolean;
   readonly unifiedDiff: string;
   readonly truncated: boolean;
 }> {
@@ -629,12 +677,15 @@ export async function readWorkspaceDiff(params: {
       untrackedFiles: [],
       addedLines: 0,
       deletedLines: 0,
+      baseRefInvalid: false,
+      lineMetricsIncomplete: false,
       unifiedDiff: "",
       truncated: false,
     };
   }
 
-  const ref = params.baseSha?.trim() || info.headSha;
+  const explicitBaseRef = params.baseSha?.trim() || null;
+  const ref = explicitBaseRef || info.headSha;
   const statArgs = ref ? ["diff", "--stat", ref] : ["diff", "--stat"];
   const nameStatusArgs = ref ? ["diff", "-z", "--name-status", ref] : ["diff", "-z", "--name-status"];
   const numstatArgs = ref ? ["diff", "-z", "--numstat", ref] : ["diff", "-z", "--numstat"];
@@ -646,6 +697,10 @@ export async function readWorkspaceDiff(params: {
     runGit(params.cwd, numstatArgs),
     runGit(params.cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
+
+  let baseRefInvalid = Boolean(
+    explicitBaseRef && (!nameStatusRes.ok || !statRes.ok || !numstatRes.ok),
+  );
 
   let addedLines = 0;
   let deletedLines = 0;
@@ -755,8 +810,10 @@ export async function readWorkspaceDiff(params: {
     untrackedFiles.push(rawRel);
   }
 
-  // P1-R2-1: Detect pre-frontier untracked files that were deleted (or mutated outside
-  // `ls-files --others`) so Frontier Barrier Diff Guard NEVER misses deleted user files.
+  // P1-R2-1 & P2-3: Detect pre-frontier/prev-round untracked files that were deleted (or mutated
+  // outside `ls-files --others`) so Frontier Barrier Diff Guard and incremental re-verification
+  // NEVER miss deleted untracked files.
+  const deletedPreUntracked: string[] = [];
   if (ignoreUntracked) {
     for (const [preNorm, preHash] of Object.entries(ignoreUntracked)) {
       if (currentUntrackedSet.has(preNorm)) continue;
@@ -781,6 +838,7 @@ export async function readWorkspaceDiff(params: {
       if (!stillExists) {
         changedFiles.add(preNorm);
         deletedFiles.add(preNorm);
+        deletedPreUntracked.push(preNorm);
       } else {
         const currentHash = hashUntrackedFileSafe(repoRootReal, preNorm);
         if (!untrackedHashMatches(preHash, currentHash)) {
@@ -802,18 +860,39 @@ export async function readWorkspaceDiff(params: {
       const scopedDiffRes = await runGit(params.cwd, scopedDiffArgs);
       if (scopedDiffRes.ok) {
         combinedDiff = scopedDiffRes.stdout;
+      } else if (explicitBaseRef) {
+        baseRefInvalid = true;
       }
     }
   } else {
     const diffArgs = ref ? ["diff", "--no-ext-diff", ref] : ["diff", "--no-ext-diff"];
     const diffRes = await runGit(params.cwd, diffArgs);
-    combinedDiff = diffRes.stdout;
+    if (diffRes.ok) {
+      combinedDiff = diffRes.stdout;
+    } else if (explicitBaseRef) {
+      baseRefInvalid = true;
+    }
+  }
+
+  // Synthesize deletion hunks for deleted pre-existing untracked files so inline incremental
+  // review prompts always surface deletions that `git diff <stashTree>` cannot see.
+  for (const norm of deletedPreUntracked.sort()) {
+    const delHunk = [
+      `diff --git a/${norm} b/${norm}`,
+      `deleted file mode 100644`,
+      `--- a/${norm}`,
+      `+++ /dev/null`,
+      `@@ -1,0 +0,0 @@`,
+      `-(pre-existing untracked file deleted)`,
+    ].join("\n");
+    combinedDiff = combinedDiff ? `${combinedDiff}\n${delHunk}` : delHunk;
   }
 
   // Synthesize unified diff sections for newly added/modified untracked text files so
   // Anti-Goodhart content rules (test-skip, threshold-downgrade, custom rules) cannot be bypassed,
-  // and accumulate untracked addedLines accurately even when unifiedDiff reaches maxBytes.
-  let truncated = false;
+  // and accumulate exact untracked addedLines (no trailing-newline inflation, large text counted).
+  let truncated = baseRefInvalid;
+  let lineMetricsIncomplete = baseRefInvalid;
   let diffByteLen = Buffer.byteLength(combinedDiff, "utf8");
   for (const rel of untrackedFiles) {
     const absPath = path.resolve(repoRootReal, rel);
@@ -830,16 +909,12 @@ export async function readWorkspaceDiff(params: {
       const st = statSync(absPath);
       if (!st.isFile()) continue;
       if (st.size > 128_000) {
-        // Peek first 4KB: only flag Fail-Closed truncation for large text files, not binary assets.
-        const fd = openSync(absPath, "r");
-        try {
-          const sample = Buffer.alloc(Math.min(4096, st.size));
-          readSync(fd, sample, 0, sample.length, 0);
-          if (!sample.includes(0)) {
-            truncated = true;
-          }
-        } finally {
-          closeSync(fd);
+        // Count exact lines up to 4 MiB for large text files while skipping binary assets.
+        const counted = countBufferTextLines(absPath, st.size);
+        if (!counted.isBinary) {
+          truncated = true;
+          addedLines += counted.lines;
+          if (counted.incomplete) lineMetricsIncomplete = true;
         }
         continue;
       }
@@ -847,20 +922,21 @@ export async function readWorkspaceDiff(params: {
       // Skip binary files containing NUL bytes
       if (buf.includes(0)) continue;
       const content = buf.toString("utf8");
-      const lines = content.split(/\r?\n/);
-      addedLines += lines.length;
+      const exactLineCount = countTextLines(content);
+      addedLines += exactLineCount;
       if (diffByteLen >= maxBytes) {
         truncated = true;
         continue;
       }
+      const rawLines = content.length === 0 ? [] : content.replace(/\r?\n$/, "").split(/\r?\n/);
       const norm = rel.replace(/\\/g, "/");
       const hunk = [
         `diff --git a/${norm} b/${norm}`,
         `new file mode 100644`,
         `--- /dev/null`,
         `+++ b/${norm}`,
-        `@@ -0,0 +1,${lines.length} @@`,
-        ...lines.map((l) => `+${l}`),
+        `@@ -0,0 +1,${rawLines.length} @@`,
+        ...rawLines.map((l) => `+${l}`),
       ].join("\n");
       combinedDiff = combinedDiff ? `${combinedDiff}\n${hunk}` : hunk;
       diffByteLen = Buffer.byteLength(combinedDiff, "utf8");
@@ -885,6 +961,8 @@ export async function readWorkspaceDiff(params: {
     untrackedFiles: untrackedFiles.map((p) => p.replace(/\\/g, "/")).sort(),
     addedLines,
     deletedLines,
+    baseRefInvalid,
+    lineMetricsIncomplete,
     unifiedDiff,
     truncated,
   };

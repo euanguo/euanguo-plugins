@@ -274,14 +274,12 @@ function selectReverifyPanelSlots<
     return fullSlots;
   }
 
-  // Score each member's prior round blocking findings so raising_plus_one / single_primary
-  // prioritize reviewers who actually raised unresolved defects.
+  // Score each member's prior round blocking findings strictly by its exact matched
+  // previous-round vote (NEVER fall back to slotIndex, which shifts after narrowed rounds).
   const scored = fullSlots.map((slot) => {
-    const prevEntry = prevRoundVotes.find(
-      (e) =>
-        (slot.prevVote && e.vote.id === slot.prevVote.id) ||
-        e.vote.slotIndex === slot.origSlotIndex,
-    );
+    const prevEntry = slot.prevVote
+      ? prevRoundVotes.find((e) => e.vote.id === slot.prevVote?.id)
+      : undefined;
     const findings = prevEntry?.payload?.findings ?? [];
     const blockingCount = findings.filter(
       (f) => f.severity === "P0" || f.severity === "P1",
@@ -2024,10 +2022,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         prevSnap.round === targetRound - 1
       ) {
         try {
-          const deltaMaxBytes = Math.max(
-            effectiveEfficiency.reviewReuseMaxDeltaBytes + 1_024,
-            64_000,
-          );
+          const deltaCap = effectiveEfficiency.reviewReuseMaxDeltaBytes;
+          const deltaMaxBytes =
+            deltaCap === 0 ? 512_000 : Math.min(512_000, Math.max(deltaCap + 1_024, 64_000));
           deltaDiff = await hostClient.call(
             "readDiff",
             {
@@ -2039,10 +2036,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             { hostId: reviewRun.hostId, timeoutMs: 30_000 },
           );
           const deltaBytes = Buffer.byteLength(deltaDiff.unifiedDiff, "utf8");
+          // Fail-Closed (P2-4 & P2-5): invalid/pruned baseRef always disqualifies reuse;
+          // when reviewReuseMaxDeltaBytes === 0 (unlimited), reuse remains eligible even for
+          // large diffs (automatically rendered in indexed mode when truncated).
           deltaEligibleForReuse =
-            !deltaDiff.truncated &&
-            (effectiveEfficiency.reviewReuseMaxDeltaBytes === 0 ||
-              deltaBytes <= effectiveEfficiency.reviewReuseMaxDeltaBytes);
+            !deltaDiff.baseRefInvalid &&
+            (deltaCap === 0 || (!deltaDiff.truncated && deltaBytes <= deltaCap));
         } catch {
           deltaDiff = null;
           deltaEligibleForReuse = false;
@@ -2055,7 +2054,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         : "inline";
       const titlePrefix = `[SH:${reviewRun.changeId}]`;
 
-      // Pre-check per-slot thread liveness & reuse eligibility (4 escape hatches).
+      // Pre-check per-slot thread liveness & reuse eligibility (4 escape hatches), and capture
+      // preSendUpdatedAt + priorOutputHash so stale idle events or restarts never consume Round N-1 output.
       const claimedReuseThreads = new Set<string>();
       const slotPlans = await Promise.all(
         selectedSlots.map(async (slot, slotIndex) => {
@@ -2063,6 +2063,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           const prevVote = slot.prevVote;
           let reuseThreadId: string | null = null;
           let nextReuseCount = 0;
+          let preSendUpdatedAt: number | null = null;
+          let priorOutputHash: string | null = null;
           if (
             deltaEligibleForReuse &&
             deltaDiff &&
@@ -2083,7 +2085,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               if (wakeable) {
                 reuseThreadId = prevVote.threadId;
                 nextReuseCount = (prevVote.reuseCount ?? 0) + 1;
+                preSendUpdatedAt =
+                  typeof info.updatedAt === "number" ? info.updatedAt : null;
                 claimedReuseThreads.add(prevVote.threadId);
+                try {
+                  const prevOut = await bb.sdk.threads.output({ threadId: prevVote.threadId });
+                  if (typeof prevOut.output === "string" && prevOut.output.length > 0) {
+                    priorOutputHash = createHash("sha256")
+                      .update(prevOut.output)
+                      .digest("hex");
+                  }
+                } catch {
+                  priorOutputHash = null;
+                }
               }
             } catch {
               reuseThreadId = null;
@@ -2096,6 +2110,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             lens: slot.lens,
             reuseThreadId,
             nextReuseCount,
+            preSendUpdatedAt,
+            priorOutputHash,
           };
         }),
       );
@@ -2129,6 +2145,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               reusedFromThreadId: p.reuseThreadId,
               reuseCount: p.nextReuseCount,
               incrementalDelta: true,
+              preSendUpdatedAt: p.preSendUpdatedAt,
+              priorOutputHash: p.priorOutputHash,
               error: null,
               createdAt: now,
               completedAt: null,
@@ -2219,6 +2237,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 threadId: plan.reuseThreadId,
                 reused: true as const,
                 reuseCount: plan.nextReuseCount,
+                preSendUpdatedAt: plan.preSendUpdatedAt,
+                priorOutputHash: plan.priorOutputHash,
               };
             } catch {
               // Escape hatch: reused thread send failed -> transparently fall back to fresh spawn.
@@ -2242,6 +2262,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               threadId,
               reused: false as const,
               reuseCount: 0,
+              preSendUpdatedAt: null,
+              priorOutputHash: null,
             };
           } catch (err) {
             return {
@@ -2252,6 +2274,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               lens: plan.lens,
               reused: false as const,
               reuseCount: 0,
+              preSendUpdatedAt: null,
+              priorOutputHash: null,
               error: err instanceof Error ? err.message : String(err),
             };
           }
@@ -2312,6 +2336,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           reusedFromThreadId: res.ok && res.reused ? res.threadId : null,
           reuseCount: res.ok && res.reused ? res.reuseCount : 0,
           incrementalDelta: Boolean(res.ok && res.reused),
+          preSendUpdatedAt: res.ok && res.reused ? res.preSendUpdatedAt : null,
+          priorOutputHash: res.ok && res.reused ? res.priorOutputHash : null,
           error: res.ok ? null : `Spawn failed: ${res.error}`,
           createdAt: now,
           completedAt: res.ok ? null : now,
@@ -3554,6 +3580,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       updatedAt: now,
     };
     store.updateRun(run);
+    // P1-1: When routing into remediation, mark any still-running active wave as "failed" so
+    // subsequent post-remediation fast_gate / diff_guard failures NEVER mistake the run for a
+    // fresh wave submission and wake the stale wave worker thread.
+    if (decision.nextStage === "remediation") {
+      const runningWave = waves[run.currentWaveIndex] ?? null;
+      if (runningWave && runningWave.status === "running") {
+        store.upsertWave({
+          ...runningWave,
+          status: "failed",
+          updatedAt: now,
+        });
+      }
+    }
     if (decision.simplifySkippedReason) {
       store.appendEvent({
         runId: run.id,
@@ -3586,15 +3625,151 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return run;
   }
 
+  const NON_WARM_FIXABLE_GUARD_RULES = new Set([
+    "sibling-freeze-missing",
+    "sibling-scope-tampered",
+    "diff-truncated",
+  ]);
+
+  /**
+   * Shared deep eligibility check for Opt 2 warm-thread in-place repair (used by BOTH serial
+   * waves and isolated worktree slices so integrity rules, budget ceilings, and 2-Strike
+   * circuit breaker accounting stay 100% unified with zero divergence).
+   */
+  async function evaluateWarmFixEligibility(params: {
+    readonly run: RunRecord;
+    readonly wave: WaveRecord | null;
+    readonly settings: GlobalSettings;
+    readonly project: ProjectConfig | null;
+    readonly failureStage: "fast_gate" | "diff_guard";
+    readonly failureReason: string;
+    readonly fastGateFailure: GateRunSummary | null;
+    readonly diffGuardFailure: AntiGoodhartReport | null;
+    readonly now: number;
+  }): Promise<
+    | { readonly eligible: false }
+    | {
+        readonly eligible: true;
+        readonly threadId: string;
+        readonly attemptNumber: number;
+        readonly maxAttempts: number;
+        readonly nextStrikes: number;
+        readonly premiseHash: string;
+      }
+  > {
+    const {
+      run,
+      wave,
+      settings,
+      project,
+      failureStage,
+      failureReason,
+      fastGateFailure,
+      diffGuardFailure,
+      now,
+    } = params;
+    const eff = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    if (eff.warmWorkerFixMode !== "first_failure" || eff.warmWorkerFixMaxAttempts <= 0) {
+      return { eligible: false };
+    }
+    if (!wave?.threadId) {
+      return { eligible: false };
+    }
+    const priorAttempts = wave.warmFixAttempts ?? 0;
+    if (priorAttempts >= eff.warmWorkerFixMaxAttempts) {
+      return { eligible: false };
+    }
+    if (fastGateFailure?.treeTampered) {
+      return { eligible: false };
+    }
+    if (
+      diffGuardFailure?.violations.some(
+        (v) => v.severity === "error" && NON_WARM_FIXABLE_GUARD_RULES.has(v.ruleId),
+      )
+    ) {
+      return { eligible: false };
+    }
+
+    // P2-7: Enforce token/duration budget ceiling BEFORE waking a new LLM turn.
+    const effBudget = resolveEffectiveBudget(settings.budget, run.optionsOverride);
+    if (evaluateBudget(run, effBudget, now).exceeded) {
+      return { eligible: false };
+    }
+
+    // P2-6: Enforce 2-Strike premise circuit breaker uniformly across serial & worktree slices.
+    const premiseHash = computePremiseHash(failureStage, failureReason);
+    const nextStrikes = run.lastPremiseHash === premiseHash ? run.premiseStrikes + 1 : 1;
+    if (nextStrikes >= effBudget.maxPremiseStrikes) {
+      return { eligible: false };
+    }
+
+    try {
+      const info = await bb.sdk.threads.get({ threadId: wave.threadId });
+      const wakeable =
+        Boolean(info) &&
+        info.archivedAt == null &&
+        (info.status === "idle" || info.status === "active");
+      if (!wakeable) return { eligible: false };
+    } catch {
+      return { eligible: false };
+    }
+
+    return {
+      eligible: true,
+      threadId: wave.threadId,
+      attemptNumber: priorAttempts + 1,
+      maxAttempts: eff.warmWorkerFixMaxAttempts,
+      nextStrikes,
+      premiseHash,
+    };
+  }
+
+  /**
+   * Shared Opt 4 helper computing changed-file & net-line metrics for conditional simplify
+   * across both panel and single-reviewer review finalization paths (P2-14).
+   */
+  async function computeSimplifyDiffMetrics(
+    run: RunRecord,
+    settings: GlobalSettings,
+    project: ProjectConfig | null,
+  ): Promise<DiffMetrics | null> {
+    if (run.track !== "strict") return null;
+    const eff = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    if (eff.simplifyPolicy !== "conditional") return null;
+    try {
+      const metricsDiff = await hostClient.call(
+        "readDiff",
+        { cwd: run.environmentPath, baseSha: run.baseSha, maxBytes: 8_192 },
+        { hostId: run.hostId, timeoutMs: 25_000 },
+      );
+      if (metricsDiff.baseRefInvalid || metricsDiff.lineMetricsIncomplete) {
+        return null;
+      }
+      return {
+        changedFilesCount: metricsDiff.changedFiles.length,
+        changedLinesCount: metricsDiff.addedLines + metricsDiff.deletedLines,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Opt 2: Wake the original worker thread for in-place repair on its first Fast Gate or
-   * Anti-Goodhart Diff Guard failure (serial waves and worktree slice merge gates only).
-   * Preserves 2-Strike circuit breaker accounting and wave checkpoint baseline strictly;
-   * transparently falls back to fresh remediation / failed-slice handling on any error.
+   * Anti-Goodhart Diff Guard failure (serial waves only — NEVER after remediation or in_place Barrier).
    */
   async function trySerialWarmWorkerFixLocked(params: {
     readonly run: RunRecord;
     readonly activeWave: WaveRecord | null;
+    readonly waveWasRunningBeforeGate: boolean;
     readonly waves: readonly WaveRecord[];
     readonly settings: GlobalSettings;
     readonly project: ProjectConfig | null;
@@ -3606,6 +3781,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const {
       run,
       activeWave,
+      waveWasRunningBeforeGate,
       waves,
       settings,
       project,
@@ -3614,69 +3790,38 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       fastGateFailure,
       diffGuardFailure,
     } = params;
-    const eff = resolveEffectiveEfficiency(
-      settings.efficiency,
-      project?.efficiencyOverride,
-      run.optionsOverride?.efficiency,
-    );
-    if (eff.warmWorkerFixMode !== "first_failure" || eff.warmWorkerFixMaxAttempts <= 0) {
-      return { handled: false };
-    }
     const isPostWaveRemediation =
       waves.length > 0 &&
       waves.every((w) => w.status === "passed") &&
       (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
+    // P1-1: Only allow serial warm fix when this gate run came directly from a running wave
+    // submission — NEVER after remediation (where activeWave.status was already "failed").
     if (
+      !waveWasRunningBeforeGate ||
       isPostWaveRemediation ||
       !activeWave ||
       activeWave.status === "passed" ||
-      activeWave.isolationMode === "in_place" ||
-      !activeWave.threadId
+      activeWave.isolationMode === "in_place"
     ) {
-      return { handled: false };
-    }
-    if (fastGateFailure?.treeTampered) {
-      return { handled: false };
-    }
-    // Never warm-repair Fail-Closed host/cross-slice integrity violations in-place.
-    const NON_WARM_FIXABLE_RULES = new Set([
-      "sibling-freeze-missing",
-      "sibling-scope-tampered",
-      "diff-truncated",
-    ]);
-    if (
-      diffGuardFailure?.violations.some(
-        (v) => v.severity === "error" && NON_WARM_FIXABLE_RULES.has(v.ruleId),
-      )
-    ) {
-      return { handled: false };
-    }
-    const priorAttempts = activeWave.warmFixAttempts ?? 0;
-    if (priorAttempts >= eff.warmWorkerFixMaxAttempts) {
-      return { handled: false };
-    }
-
-    // Never bypass 2-Strike premise circuit breaker: compute strike identically to state-machine.ts.
-    const effBudget = resolveEffectiveBudget(settings.budget, run.optionsOverride);
-    const hash = computePremiseHash(failureStage, failureReason);
-    const nextStrikes = run.lastPremiseHash === hash ? run.premiseStrikes + 1 : 1;
-    if (nextStrikes >= effBudget.maxPremiseStrikes) {
-      return { handled: false };
-    }
-
-    try {
-      const info = await bb.sdk.threads.get({ threadId: activeWave.threadId });
-      const wakeable =
-        Boolean(info) &&
-        info.archivedAt == null &&
-        (info.status === "idle" || info.status === "active");
-      if (!wakeable) return { handled: false };
-    } catch {
       return { handled: false };
     }
 
     const now = Date.now();
-    const attemptNumber = priorAttempts + 1;
+    const elig = await evaluateWarmFixEligibility({
+      run,
+      wave: activeWave,
+      settings,
+      project,
+      failureStage,
+      failureReason,
+      fastGateFailure,
+      diffGuardFailure,
+      now,
+    });
+    if (!elig.eligible) {
+      return { handled: false };
+    }
+
     const prevWave = { ...activeWave };
     const prevRun = { ...run };
 
@@ -3685,7 +3830,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     store.upsertWave({
       ...activeWave,
       status: "running",
-      warmFixAttempts: attemptNumber,
+      warmFixAttempts: elig.attemptNumber,
       ...(fastGateFailure ? { fastGate: fastGateFailure } : {}),
       ...(diffGuardFailure ? { diffGuard: diffGuardFailure } : {}),
       lastActivityAt: now,
@@ -3696,13 +3841,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       ...run,
       stage: "waves",
       status: "waiting_agent",
-      activeThreadId: activeWave.threadId,
+      activeThreadId: elig.threadId,
       activeModelStage: "worker",
       activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
       activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
       activeModel: activeWave.activeModel ?? run.activeModel,
-      premiseStrikes: nextStrikes,
-      lastPremiseHash: hash,
+      premiseStrikes: elig.nextStrikes,
+      lastPremiseHash: elig.premiseHash,
       blockedReason: null,
       updatedAt: now,
     };
@@ -3711,14 +3856,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const prompt = buildWarmWorkerFixPrompt({
       run: nextRun,
       wave: activeWave,
-      attemptNumber,
-      maxAttempts: eff.warmWorkerFixMaxAttempts,
+      attemptNumber: elig.attemptNumber,
+      maxAttempts: elig.maxAttempts,
       fastGateFailure,
       diffGuardFailure,
     });
     try {
       await bb.sdk.threads.send({
-        threadId: activeWave.threadId,
+        threadId: elig.threadId,
         mode: "auto",
         input: [{ type: "text", text: prompt, mentions: [] }],
       });
@@ -3733,15 +3878,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       runId: run.id,
       kind: "wave.warm_fix_dispatched",
       stage: "waves",
-      message: `Woke warm worker thread ${activeWave.threadId} for in-place repair of wave ${activeWave.waveKey || `w${activeWave.seq}`} (attempt ${attemptNumber}/${eff.warmWorkerFixMaxAttempts}; ${failureStage} failed).`,
+      message: `Woke warm worker thread ${elig.threadId} for in-place repair of wave ${activeWave.waveKey || `w${activeWave.seq}`} (attempt ${elig.attemptNumber}/${elig.maxAttempts}; ${failureStage} failed).`,
       payload: {
         waveId: activeWave.id,
         waveKey: activeWave.waveKey || `w${activeWave.seq}`,
-        threadId: activeWave.threadId,
+        threadId: elig.threadId,
         failureStage,
-        attemptNumber,
-        maxAttempts: eff.warmWorkerFixMaxAttempts,
-        premiseStrikes: nextStrikes,
+        attemptNumber: elig.attemptNumber,
+        maxAttempts: elig.maxAttempts,
+        premiseStrikes: elig.nextStrikes,
       },
     });
     publishRunUpdate(run.id, "wave.warm_fix_dispatched");
@@ -3758,6 +3903,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const activeWave = waves[run.currentWaveIndex] ?? waves[0] ?? null;
 
     if (run.stage === "fast_gate") {
+      const waveWasRunningBeforeGate = activeWave?.status === "running";
       const commands = (project?.fastGates ?? []).filter((g) => g.enabled);
       const report: GateRunSummary = await hostClient.call(
         "runGates",
@@ -3794,6 +3940,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const warm = await trySerialWarmWorkerFixLocked({
           run,
           activeWave: activeWave ? { ...activeWave, fastGate: report } : null,
+          waveWasRunningBeforeGate,
           waves,
           settings,
           project,
@@ -3814,6 +3961,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     if (run.stage === "diff_guard") {
+      const waveWasRunningBeforeGate = activeWave?.status === "running";
       const antiGoodhartConfig =
         project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
       const allowInRepoOpenSpec = !run.specLocation || run.specLocation === "in_repo";
@@ -4069,6 +4217,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const warm = await trySerialWarmWorkerFixLocked({
           run,
           activeWave: latestActiveWave,
+          waveWasRunningBeforeGate,
           waves,
           settings,
           project,
@@ -5243,41 +5392,31 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             );
           }
 
-          // Opt 2: On clean integration rollback + first slice gate failure, wake the original
-          // isolated slice worker thread in-place inside its preserved worktree.
-          const effSlice = resolveEffectiveEfficiency(
-            settings.efficiency,
-            project?.efficiencyOverride,
-            run.optionsOverride?.efficiency,
-          );
-          const priorWarmAttempts = callerWave.warmFixAttempts ?? 0;
-          if (
-            rollbackOk &&
-            !fastGate.treeTampered &&
-            effSlice.warmWorkerFixMode === "first_failure" &&
-            effSlice.warmWorkerFixMaxAttempts > 0 &&
-            priorWarmAttempts < effSlice.warmWorkerFixMaxAttempts &&
-            callerWave.threadId
-          ) {
-            let sliceWakeable = false;
-            try {
-              const info = await bb.sdk.threads.get({ threadId: callerWave.threadId });
-              sliceWakeable =
-                Boolean(info) &&
-                info.archivedAt == null &&
-                (info.status === "idle" || info.status === "active");
-            } catch {
-              sliceWakeable = false;
-            }
-            if (sliceWakeable) {
-              const attemptNumber = priorWarmAttempts + 1;
-              const warmTs = Date.now();
+          // Opt 2 (P2-6 & P2-7): On clean integration rollback + slice gate failure, run the
+          // shared eligibility check (integrity rules, budget ceiling, 2-Strike, liveness) before
+          // waking the isolated slice worker thread inside its preserved worktree.
+          if (rollbackOk) {
+            const warmTs = Date.now();
+            const failureStage: "fast_gate" | "diff_guard" = !fastOk ? "fast_gate" : "diff_guard";
+            const elig = await evaluateWarmFixEligibility({
+              run,
+              wave: callerWave,
+              settings,
+              project,
+              failureStage,
+              failureReason: `${waveKey}:${failureParts.join(" + ")}`,
+              fastGateFailure: fastOk ? null : fastGate,
+              diffGuardFailure: diffOk ? null : diffGuard,
+              now: warmTs,
+            });
+            if (elig.eligible) {
               const prevSlice = { ...callerWave };
+              const prevRun = { ...run };
               store.upsertWave({
                 ...callerWave,
                 status: "running",
                 mergeStatus: "rolled_back",
-                warmFixAttempts: attemptNumber,
+                warmFixAttempts: elig.attemptNumber,
                 fastGate,
                 diffGuard,
                 summary: input.summary,
@@ -5285,18 +5424,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 stalledAt: null,
                 updatedAt: warmTs,
               });
+              const updatedRun: RunRecord = {
+                ...run,
+                premiseStrikes: elig.nextStrikes,
+                lastPremiseHash: elig.premiseHash,
+                updatedAt: warmTs,
+              };
+              store.updateRun(updatedRun);
               const warmPrompt = buildWarmWorkerFixPrompt({
-                run,
+                run: updatedRun,
                 wave: callerWave,
-                attemptNumber,
-                maxAttempts: effSlice.warmWorkerFixMaxAttempts,
+                attemptNumber: elig.attemptNumber,
+                maxAttempts: elig.maxAttempts,
                 fastGateFailure: fastOk ? null : fastGate,
                 diffGuardFailure: diffOk ? null : diffGuard,
                 worktreePath: sliceWorktreePath,
               });
               try {
                 await bb.sdk.threads.send({
-                  threadId: callerWave.threadId,
+                  threadId: elig.threadId,
                   mode: "auto",
                   input: [{ type: "text", text: warmPrompt, mentions: [] }],
                 });
@@ -5304,20 +5450,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                   runId: run.id,
                   kind: "wave.warm_fix_dispatched",
                   stage: "waves",
-                  message: `Slice ${waveKey} rolled back cleanly (${failureParts.join(" + ")}); woke warm worker thread ${callerWave.threadId} in worktree (attempt ${attemptNumber}/${effSlice.warmWorkerFixMaxAttempts}).`,
+                  message: `Slice ${waveKey} rolled back cleanly (${failureParts.join(" + ")}); woke warm worker thread ${elig.threadId} in worktree (attempt ${elig.attemptNumber}/${elig.maxAttempts}).`,
                   payload: {
                     waveId: callerWave.id,
                     waveKey,
-                    threadId: callerWave.threadId,
+                    threadId: elig.threadId,
                     worktreePath: sliceWorktreePath,
-                    attemptNumber,
-                    maxAttempts: effSlice.warmWorkerFixMaxAttempts,
+                    attemptNumber: elig.attemptNumber,
+                    maxAttempts: elig.maxAttempts,
+                    premiseStrikes: elig.nextStrikes,
                   },
                 });
                 publishRunUpdate(run.id, "wave.warm_fix_dispatched");
                 return;
               } catch {
                 store.upsertWave(prevSlice);
+                store.updateRun(prevRun);
               }
             }
           }
@@ -5834,31 +5982,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       },
     });
 
-    let diffMetrics: DiffMetrics | null = null;
-    if (aggregated.effectivePassed && !treeTampered && run.track === "strict") {
-      const settings = store.getSettings();
-      const project = store.getProject(run.projectKey);
-      const eff = resolveEffectiveEfficiency(
-        settings.efficiency,
-        project?.efficiencyOverride,
-        run.optionsOverride?.efficiency,
-      );
-      if (eff.simplifyPolicy === "conditional") {
-        try {
-          const metricsDiff = await hostClient.call(
-            "readDiff",
-            { cwd: run.environmentPath, baseSha: run.baseSha, maxBytes: 8_192 },
-            { hostId: run.hostId, timeoutMs: 25_000 },
-          );
-          diffMetrics = {
-            changedFilesCount: metricsDiff.changedFiles.length,
-            changedLinesCount: metricsDiff.addedLines + metricsDiff.deletedLines,
-          };
-        } catch {
-          diffMetrics = null;
-        }
-      }
-    }
+    const diffMetrics =
+      aggregated.effectivePassed && !treeTampered
+        ? await computeSimplifyDiffMetrics(
+            run,
+            store.getSettings(),
+            store.getProject(run.projectKey),
+          )
+        : null;
 
     await applyTransitionLocked(
       run.id,
@@ -6016,31 +6147,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           });
         }
       } else {
-        let diffMetrics: DiffMetrics | null = null;
-        if (applied.effectivePassed && !treeTampered && run.track === "strict") {
-          const settings = store.getSettings();
-          const project = store.getProject(run.projectKey);
-          const eff = resolveEffectiveEfficiency(
-            settings.efficiency,
-            project?.efficiencyOverride,
-            run.optionsOverride?.efficiency,
-          );
-          if (eff.simplifyPolicy === "conditional") {
-            try {
-              const metricsDiff = await hostClient.call(
-                "readDiff",
-                { cwd: run.environmentPath, baseSha: run.baseSha, maxBytes: 8_192 },
-                { hostId: run.hostId, timeoutMs: 25_000 },
-              );
-              diffMetrics = {
-                changedFilesCount: metricsDiff.changedFiles.length,
-                changedLinesCount: metricsDiff.addedLines + metricsDiff.deletedLines,
-              };
-            } catch {
-              diffMetrics = null;
-            }
-          }
-        }
+        const diffMetrics =
+          applied.effectivePassed && !treeTampered
+            ? await computeSimplifyDiffMetrics(
+                run,
+                store.getSettings(),
+                store.getProject(run.projectKey),
+              )
+            : null;
         await applyTransitionLocked(
           run.id,
           {
@@ -6755,6 +6869,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       reusedFromThreadId: null,
       reuseCount: 0,
       incrementalDelta: false,
+      preSendUpdatedAt: null,
+      priorOutputHash: null,
       error: null,
     });
   }
@@ -7294,6 +7410,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               reusedFromThreadId: null,
               reuseCount: 0,
               incrementalDelta: false,
+              preSendUpdatedAt: null,
+              priorOutputHash: null,
               error: null,
             });
             const nextAttempted = Array.from(
@@ -7671,6 +7789,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   async function handleThreadIdle(params: {
     readonly threadId: string;
     readonly lastAssistantText: string | null;
+    readonly threadUpdatedAt?: number | null;
+    readonly fromReconcile?: boolean;
   }): Promise<void> {
     const existingRun = store.findRunByCurrentActiveThread(params.threadId);
     if (!existingRun) return;
@@ -7739,6 +7859,69 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             roundVotes.find((entry) => entry.vote.threadId === params.threadId)?.vote ?? null;
           if (matchedVote?.status !== "running") {
             return;
+          }
+          // P2-2: For reused incremental review threads, guard against stale Round N-1 idle
+          // events or startup reconciliation reading Round N-1's output before Round N completes.
+          if (matchedVote.incrementalDelta) {
+            const staleByTimestamp =
+              params.threadUpdatedAt != null &&
+              matchedVote.preSendUpdatedAt != null &&
+              params.threadUpdatedAt <= matchedVote.preSendUpdatedAt;
+            const currentOutputHash =
+              params.lastAssistantText && params.lastAssistantText.length > 0
+                ? createHash("sha256").update(params.lastAssistantText).digest("hex")
+                : null;
+            const sameAsPriorOutput = Boolean(
+              matchedVote.priorOutputHash &&
+                currentOutputHash &&
+                currentOutputHash === matchedVote.priorOutputHash,
+            );
+            if (!params.fromReconcile && (staleByTimestamp || (sameAsPriorOutput && params.threadUpdatedAt == null))) {
+              return;
+            }
+            if (params.fromReconcile && (staleByTimestamp || sameAsPriorOutput)) {
+              await withRunLock(currentRun.id, async () => {
+                const latest = store.getRun(currentRun.id);
+                if (latest?.stage !== "review" || latest.status !== "waiting_agent") return;
+                const latestVote =
+                  store
+                    .listReviewVotesForRound(latest.id, latest.reviewRound + 1)
+                    .find((entry) => entry.vote.threadId === params.threadId)?.vote ?? null;
+                if (latestVote?.status !== "running") return;
+                store.upsertReviewVote(
+                  {
+                    ...latestVote,
+                    status: "failed",
+                    error:
+                      "Fail-Closed (reconcile): reused review thread still held prior-round output without completing the new incremental turn (GAP).",
+                    completedAt: Date.now(),
+                  },
+                  null,
+                );
+                const stillRunning = store
+                  .listReviewVotesForRound(latest.id, latest.reviewRound + 1)
+                  .find((entry) => entry.vote.status === "running")?.vote;
+                if (stillRunning && latest.activeThreadId === params.threadId) {
+                  store.updateRun({
+                    ...latest,
+                    activeThreadId: stillRunning.threadId,
+                    activeCandidateId: stillRunning.candidateId,
+                    activeProviderId: stillRunning.providerId,
+                    activeModel: stillRunning.model,
+                    updatedAt: Date.now(),
+                  });
+                }
+                store.appendEvent({
+                  runId: latest.id,
+                  kind: "review.vote_failed",
+                  stage: "review",
+                  message: `Reviewer #${latestVote.slotIndex + 1} (${latestVote.providerId}/${latestVote.model}) reused thread had no new turn output on startup reconcile (GAP).`,
+                });
+                publishRunUpdate(latest.id, "review.vote_failed");
+                await finalizeReviewPanelLocked(latest.id);
+              });
+              return;
+            }
           }
         }
       }
@@ -8217,6 +8400,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             await handleThreadIdle({
               threadId: tid,
               lastAssistantText: typeof out.output === "string" ? out.output : null,
+              threadUpdatedAt:
+                typeof thread.updatedAt === "number" ? thread.updatedAt : null,
+              fromReconcile: true,
             });
           } else if (thread.status === "error") {
             await handleTurnFailed({

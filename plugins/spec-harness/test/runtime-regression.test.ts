@@ -7,6 +7,7 @@ import {
   DEFAULT_GLOBAL_SETTINGS,
   EFFICIENCY_PRESETS,
   type RunRecord,
+  runDetailSchema,
 } from "../lib/schemas.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
@@ -14,6 +15,7 @@ import {
 } from "../server/db.ts";
 import {
   buildDiffReviewPrompt,
+  buildIncrementalReverifyPrompt,
   buildSpecReviewPrompt,
   buildWaveWorkerPrompt,
 } from "../server/prompts.ts";
@@ -47,6 +49,8 @@ interface RecordedCalls {
     readonly untrackedFiles?: string[];
     readonly addedLines?: number;
     readonly deletedLines?: number;
+    readonly baseRefInvalid?: boolean;
+    readonly lineMetricsIncomplete?: boolean;
     readonly unifiedDiff?: string;
     readonly truncated?: boolean;
   } | null;
@@ -54,6 +58,8 @@ interface RecordedCalls {
     string,
     {
       status?: string;
+      updatedAt?: number;
+      outputText?: string;
       projectId?: string;
       originKind?: string | null;
       deletedAt?: number | null;
@@ -157,6 +163,8 @@ function createMockEnv(options?: {
                 untrackedFiles: ov?.untrackedFiles ?? [],
                 addedLines: ov?.addedLines ?? 10,
                 deletedLines: ov?.deletedLines ?? 0,
+                baseRefInvalid: ov?.baseRefInvalid ?? false,
+                lineMetricsIncomplete: ov?.lineMetricsIncomplete ?? false,
                 unifiedDiff: ov?.unifiedDiff ?? "+export const ok = true;",
                 truncated: ov?.truncated ?? false,
               };
@@ -399,6 +407,7 @@ function createMockEnv(options?: {
             return {
               id: args.threadId,
               status: custom.status ?? calls.mockThreadStatus,
+              updatedAt: custom.updatedAt ?? 1_700_000_000_000,
               projectId: custom.projectId ?? "proj_sample0001",
               originKind: custom.originKind ?? null,
               deletedAt: custom.deletedAt ?? null,
@@ -410,6 +419,7 @@ function createMockEnv(options?: {
           return {
             id: args.threadId,
             status: calls.mockThreadStatus,
+            updatedAt: 1_700_000_000_000,
             projectId: "proj_sample0001",
             originKind: null,
             deletedAt: null,
@@ -486,8 +496,12 @@ function createMockEnv(options?: {
           calls.stops.push(args);
           return { ok: true };
         },
-        async output() {
-          return { output: "Completed step 1 of wave implementation." };
+        async output(args?: { threadId?: string }) {
+          const tid = args?.threadId ?? "";
+          const custom = calls.mockThreads[tid];
+          return {
+            output: custom?.outputText ?? "Completed step 1 of wave implementation.",
+          };
         },
         async experimental_headState() {
           return { contextWindowUsage: { usedTokens: 4200 } };
@@ -4131,6 +4145,436 @@ describe("runtime regression suite", () => {
       });
       env.calls.nextReadDiffOverride = null;
       assert.equal(sbAfterReview.run.stage, "simplify");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("Round-1 Review Regressions (P1-1, P2-1..P2-8, P2-12, P2-14): no post-remediation warm wake, no slotIndex misattribution, stale reuse idle/reconcile guard, unlimited delta/invalid baseRef, worktree 2-strike & budget guard", async () => {
+    const env = createMockEnv({
+      modelsByProvider: {
+        pi: [{ model: "deepseek-v4" }],
+        codex: [{ model: "gpt-5.4" }],
+        "antigravity-pro": [{ model: "gemini-4-hydrogen" }],
+      },
+    });
+    try {
+      const now = Date.now();
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          heterogeneousReview: true,
+          parallelReviewers: 2,
+          enableParallelWorktrees: true,
+          parallelIsolation: "auto",
+        },
+        efficiency: { ...EFFICIENCY_PRESETS.balanced },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          remediation: [{ id: "rem_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [
+            { id: "r_openai", providerId: "codex", model: "gpt-5.4", enabled: true },
+            { id: "r_google", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true },
+          ],
+          simplify: [{ id: "s_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const baseW = {
+        dependsOn: [] as string[],
+        executionMode: "serial" as const,
+        maxConcurrency: 1,
+        taskItems: ["implement"],
+        allowedScope: ["src/auth"],
+        exemplars: [] as string[],
+        negativeCases: [] as string[],
+        verifyCommands: [] as string[],
+        checkpointId: null as string | null,
+        worktreePath: null as string | null,
+        branchName: null as string | null,
+        baseSha: "abc1234",
+        mergedSha: null as string | null,
+        mergeStatus: "none" as const,
+        activeCandidateId: "w_ds",
+        activeProviderId: "pi",
+        activeModel: "deepseek-v4",
+        attemptedCandidateIds: ["w_ds"],
+        lastActivityAt: now,
+        lastSideEffectHash: null as string | null,
+        stalledAt: null as number | null,
+        warmFixAttempts: 0,
+        fastGate: null,
+        diffGuard: null,
+        summary: null as string | null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // P2-12: runDetailSchema default budget uses maxReviewRounds=3
+      assert.equal(runDetailSchema.shape.budget.parse(undefined).maxReviewRounds, 3);
+
+      // ─── P1-1: Post-remediation gate failure MUST NEVER wake stale wave worker ───
+      const p1Run = seedActiveRun(env.store, {
+        id: "run_r1_p1_no_stale_wake",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(p1Run.id, [
+        { ...baseW, runId: p1Run.id, id: "w_p1", seq: 1, waveKey: "w1", title: "Auth", isolationMode: "serial", status: "running", threadId: "thr_orig_worker" },
+      ]);
+      // 1st failure: non-warm-fixable diff-truncated -> routes to fresh remediation & marks wave failed
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "diff-truncated";
+      const afterFirstFail = await env.runtime.advanceRun(p1Run.id, true);
+      assert.equal(afterFirstFail.run.stage, "remediation");
+      assert.notEqual(afterFirstFail.run.activeThreadId, "thr_orig_worker");
+      assert.equal(afterFirstFail.waves[0]?.status, "failed");
+
+      // Remediation submits -> fast_gate passes -> diff_guard fails on ordinary out-of-scope
+      // MUST route to fresh remediation (NOT wake thr_orig_worker back into waves!)
+      env.calls.nextScanViolationRuleId = "out-of-scope";
+      const sendsBeforeRemSubmit = env.calls.sends.length;
+      const afterRemSubmit = await env.runtime.submitWave({
+        runId: p1Run.id,
+        callerThreadId: afterFirstFail.run.activeThreadId ?? undefined,
+        summary: "Remediation attempt",
+      });
+      assert.equal(afterRemSubmit.run.stage, "remediation");
+      assert.notEqual(afterRemSubmit.run.activeThreadId, "thr_orig_worker");
+      assert.equal(env.calls.sends.length, sendsBeforeRemSubmit);
+      assert.equal(afterRemSubmit.waves[0]?.warmFixAttempts, 0);
+      env.calls.nextScanAntiGoodhartPassed = true;
+
+      // ─── P2-1: Narrowed Round 2 (single_primary selected B@slot0) -> Round 3 MUST still pick B, NEVER A ───
+      const p21Run = seedActiveRun(env.store, {
+        id: "run_r1_p21_slot_align",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 2,
+        activeThreadId: null,
+        lastReviewSnapshot: { round: 2, baseSha: "snap_r2", untrackedHashes: {}, capturedAt: now },
+        optionsOverride: {
+          efficiency: { reviewReverifyPanelMode: "single_primary" },
+        },
+      });
+      // Round 2 had only B (r_google) at slotIndex 0, and B raised a P1
+      env.store.upsertReviewVote(
+        {
+          id: "rv_p21_r2_b",
+          runId: p21Run.id,
+          reviewRound: 2,
+          slotIndex: 0,
+          threadId: "thr_p21_b",
+          candidateId: "r_google",
+          providerId: "antigravity-pro",
+          model: "gemini-4-hydrogen",
+          vendorFamily: "google",
+          lens: "security-and-regressions",
+          status: "submitted",
+          verdict: "fail",
+          summary: "Still missing auth check",
+          findingsCount: 1,
+          reuseCount: 0,
+          incrementalDelta: false,
+          error: null,
+          createdAt: now,
+          completedAt: now,
+        },
+        {
+          verdict: "fail",
+          summary: "Still missing auth check",
+          findings: [
+            { severity: "P1", dimension: "security", title: "Auth bypass", detail: "Missing check", fix: "Enforce auth" },
+          ],
+          closures: [],
+        },
+      );
+      await env.runtime.advanceRun(p21Run.id, true);
+      const r3Votes = env.store.listReviewVotesForRound(p21Run.id, 3).map((e) => e.vote);
+      assert.equal(r3Votes.length, 1);
+      assert.equal(r3Votes[0]?.candidateId, "r_google");
+      assert.equal(r3Votes[0]?.threadId, "thr_p21_b");
+
+      // ─── P2-2: Stale Round N-1 idle ignored; reconcileOnStartup with stale output marks GAP (never fake PASS!) ───
+      const p22Run = seedActiveRun(env.store, {
+        id: "run_r1_p22_stale_reuse",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 1,
+        activeThreadId: null,
+        lastReviewSnapshot: { round: 1, baseSha: "snap_r1", untrackedHashes: {}, capturedAt: now },
+        optionsOverride: { parallelReviewers: 1 },
+      });
+      const oldPassJson = JSON.stringify({
+        verdict: "pass",
+        summary: "Prior round output",
+        findings: [],
+        closures: [],
+      });
+      env.calls.mockThreads.thr_p22_rev = {
+        status: "idle",
+        updatedAt: 5_000,
+        outputText: oldPassJson,
+      };
+      env.store.upsertReviewVote(
+        {
+          id: "rv_p22_r1",
+          runId: p22Run.id,
+          reviewRound: 1,
+          slotIndex: 0,
+          threadId: "thr_p22_rev",
+          candidateId: "r_openai",
+          providerId: "codex",
+          model: "gpt-5.4",
+          vendorFamily: "openai",
+          lens: "general",
+          status: "submitted",
+          verdict: "fail",
+          summary: "Old fail",
+          findingsCount: 1,
+          reuseCount: 0,
+          incrementalDelta: false,
+          error: null,
+          createdAt: now,
+          completedAt: now,
+        },
+        { verdict: "fail", summary: "Old fail", findings: [], closures: [] },
+      );
+      const p22Dispatched = await env.runtime.advanceRun(p22Run.id, true);
+      assert.equal(p22Dispatched.run.stage, "review");
+      const p22Vote = env.store.listReviewVotesForRound(p22Run.id, 2)[0]?.vote;
+      assert.equal(p22Vote?.incrementalDelta, true);
+      assert.equal(p22Vote?.preSendUpdatedAt, 5_000);
+      assert.ok(p22Vote?.priorOutputHash);
+
+      // Delayed stale thread.idle with updatedAt <= 5000 MUST be ignored (run stays waiting_agent in review!)
+      await env.runtime.handleThreadIdle({
+        threadId: "thr_p22_rev",
+        lastAssistantText: oldPassJson,
+        threadUpdatedAt: 5_000,
+      });
+      assert.equal(env.store.getRun(p22Run.id)?.stage, "review");
+      assert.equal(env.store.getRun(p22Run.id)?.status, "waiting_agent");
+
+      // Startup reconcile seeing thread still idle at updatedAt=5000 with oldPassJson MUST Fail-Closed GAP (NOT pass!)
+      await env.runtime.reconcileOnStartup();
+      const afterReconcile = env.store.getRun(p22Run.id);
+      assert.equal(afterReconcile?.stage, "review");
+      assert.equal(afterReconcile?.status, "blocked");
+      assert.equal(env.store.listReviewVotesForRound(p22Run.id, 2)[0]?.vote.status, "failed");
+
+      // ─── P2-3: Inline incremental prompt surfaces deleted files even when unifiedDiff is empty ───
+      const incWithDeleted = buildIncrementalReverifyPrompt({
+        run: p22Run,
+        targetRound: 2,
+        reuseCount: 1,
+        findings: [],
+        deltaStat: "",
+        deltaUnifiedDiff: "",
+        deltaTruncated: false,
+        diffRenderMode: "inline",
+        deltaChangedFiles: ["src/deleted-untracked.ts"],
+        deltaDeletedFiles: ["src/deleted-untracked.ts"],
+        deltaUntrackedFiles: [],
+        deltaBaseSha: "snap_r1",
+        waves: [],
+      });
+      assert.ok(incWithDeleted.includes("src/deleted-untracked.ts"));
+      assert.ok(!incWithDeleted.includes("(no file delta since previous review round)"));
+
+      // ─── P2-4 & P2-5: reviewReuseMaxDeltaBytes=0 allows large truncated delta; baseRefInvalid rejects reuse ───
+      const p24Run = seedActiveRun(env.store, {
+        id: "run_r1_p24_unlimited",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 1,
+        activeThreadId: null,
+        lastReviewSnapshot: { round: 1, baseSha: "snap_r1", untrackedHashes: {}, capturedAt: now },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { reviewReuseMaxDeltaBytes: 0 },
+        },
+      });
+      env.store.upsertReviewVote(
+        {
+          id: "rv_p24_r1",
+          runId: p24Run.id,
+          reviewRound: 1,
+          slotIndex: 0,
+          threadId: "thr_p24_rev",
+          candidateId: "r_openai",
+          providerId: "codex",
+          model: "gpt-5.4",
+          vendorFamily: "openai",
+          lens: "general",
+          status: "submitted",
+          verdict: "fail",
+          summary: "Fail",
+          findingsCount: 1,
+          reuseCount: 0,
+          incrementalDelta: false,
+          error: null,
+          createdAt: now,
+          completedAt: now,
+        },
+        { verdict: "fail", summary: "Fail", findings: [], closures: [] },
+      );
+      env.calls.nextReadDiffOverride = {
+        unifiedDiff: `+${"Z".repeat(70_000)}`,
+        changedFiles: ["src/huge.ts"],
+        truncated: true,
+        baseRefInvalid: false,
+      };
+      await env.runtime.advanceRun(p24Run.id, true);
+      const p24Vote = env.store.listReviewVotesForRound(p24Run.id, 2)[0]?.vote;
+      assert.equal(p24Vote?.incrementalDelta, true);
+      assert.equal(p24Vote?.threadId, "thr_p24_rev");
+
+      // baseRefInvalid=true MUST refuse reuse even with reviewReuseMaxDeltaBytes=0!
+      const p25Run = seedActiveRun(env.store, {
+        id: "run_r1_p25_bad_ref",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 1,
+        activeThreadId: null,
+        lastReviewSnapshot: { round: 1, baseSha: "pruned_sha", untrackedHashes: {}, capturedAt: now },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { reviewReuseMaxDeltaBytes: 0 },
+        },
+      });
+      env.store.upsertReviewVote(
+        {
+          id: "rv_p25_r1",
+          runId: p25Run.id,
+          reviewRound: 1,
+          slotIndex: 0,
+          threadId: "thr_p25_rev",
+          candidateId: "r_openai",
+          providerId: "codex",
+          model: "gpt-5.4",
+          vendorFamily: "openai",
+          lens: "general",
+          status: "submitted",
+          verdict: "fail",
+          summary: "Fail",
+          findingsCount: 1,
+          reuseCount: 0,
+          incrementalDelta: false,
+          error: null,
+          createdAt: now,
+          completedAt: now,
+        },
+        { verdict: "fail", summary: "Fail", findings: [], closures: [] },
+      );
+      env.calls.nextReadDiffOverride = {
+        unifiedDiff: "",
+        changedFiles: [],
+        truncated: true,
+        baseRefInvalid: true,
+      };
+      await env.runtime.advanceRun(p25Run.id, true);
+      env.calls.nextReadDiffOverride = null;
+      const p25Vote = env.store.listReviewVotesForRound(p25Run.id, 2)[0]?.vote;
+      assert.equal(p25Vote?.incrementalDelta, false);
+      assert.notEqual(p25Vote?.threadId, "thr_p25_rev");
+
+      // ─── P2-6 & P2-7: Worktree diff-truncated rejects warm fix; Worktree 2-strike stops warm loop; Budget exceeded blocks warm fix ───
+      const p26WtRun = seedActiveRun(env.store, {
+        id: "run_r1_p26_wt_guards",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        optionsOverride: {
+          maxPremiseStrikes: 2,
+          efficiency: { warmWorkerFixMaxAttempts: 3 },
+        },
+      });
+      env.store.replaceRunWaves(p26WtRun.id, [
+        { ...baseW, runId: p26WtRun.id, id: "w_p26_a", seq: 1, waveKey: "w1a", title: "A", executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: p26WtRun.id, id: "w_p26_b", seq: 2, waveKey: "w1b", title: "B", executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const p26Disp = await env.runtime.advanceRun(p26WtRun.id, true);
+      const wtA = p26Disp.waves.find((w) => w.waveKey === "w1a");
+      const wtB = p26Disp.waves.find((w) => w.waveKey === "w1b");
+      assert.ok(wtA?.threadId && wtB?.threadId);
+
+      // Slice A hits diff-truncated -> MUST refuse warm fix immediately and mark failed
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "diff-truncated";
+      const afterWtTrunc = await env.runtime.submitWave({
+        runId: p26WtRun.id,
+        callerThreadId: wtA.threadId,
+        summary: "Oversized diff",
+      });
+      assert.equal(afterWtTrunc.waves.find((w) => w.waveKey === "w1a")?.status, "failed");
+      assert.equal(afterWtTrunc.waves.find((w) => w.waveKey === "w1a")?.warmFixAttempts, 0);
+      env.calls.nextScanAntiGoodhartPassed = true;
+
+      // Slice B hits same Fast Gate failure twice -> warmWorkerFixMaxAttempts=3, but 2-Strike (max=2) stops 2nd warm fix!
+      env.calls.nextFastGatePassed = false;
+      const afterWtB1 = await env.runtime.submitWave({
+        runId: p26WtRun.id,
+        callerThreadId: wtB.threadId,
+        summary: "B fail 1",
+      });
+      assert.equal(afterWtB1.waves.find((w) => w.waveKey === "w1b")?.status, "running");
+      assert.equal(afterWtB1.waves.find((w) => w.waveKey === "w1b")?.warmFixAttempts, 1);
+      const afterWtB2 = await env.runtime.submitWave({
+        runId: p26WtRun.id,
+        callerThreadId: wtB.threadId,
+        summary: "B fail 2 same error",
+      });
+      assert.equal(afterWtB2.waves.find((w) => w.waveKey === "w1b")?.status, "failed");
+      env.calls.nextFastGatePassed = true;
+
+      // P2-7: Serial warm fix MUST refuse to send when token budget is already exhausted
+      const p27BudgetRun = seedActiveRun(env.store, {
+        id: "run_r1_p27_budget_warm",
+        track: "standard",
+        stage: "fast_gate",
+        status: "running",
+        tokensUsed: 2_000_000,
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(p27BudgetRun.id, [
+        { ...baseW, runId: p27BudgetRun.id, id: "w_p27", seq: 1, waveKey: "w1", title: "Over budget", isolationMode: "serial", status: "running", threadId: "thr_p27_w" },
+      ]);
+      env.calls.nextFastGatePassed = false;
+      const sendsBeforeBudget = env.calls.sends.length;
+      const afterBudgetGate = await env.runtime.advanceRun(p27BudgetRun.id, true);
+      env.calls.nextFastGatePassed = true;
+      assert.equal(afterBudgetGate.run.status, "blocked");
+      assert.equal(env.calls.sends.length, sendsBeforeBudget);
+
+      // ─── P2-8: Indexed prompt uses matchesAnyGlob (directory shorthand) and avoids false HIGH-RISK on author/tokenizer ───
+      const idxPromptP28 = buildDiffReviewPrompt({
+        run: p1Run,
+        findings: [],
+        diffStat: "3 files changed",
+        unifiedDiff: "",
+        diffTruncated: false,
+        diffRenderMode: "indexed",
+        changedFiles: ["src/auth/login.ts", "src/author.ts", "src/tokenizer.ts"],
+        deletedFiles: [],
+        untrackedFiles: [],
+        waves: [
+          { ...baseW, runId: p1Run.id, id: "w_p28", seq: 1, waveKey: "w1", title: "Auth Dir", allowedScope: ["src/auth"], status: "passed", threadId: null },
+        ],
+      });
+      assert.match(idxPromptP28, /Wave w1 — Auth Dir[\s\S]*`src\/auth\/login\.ts` \[HIGH-RISK\]/);
+      assert.ok(idxPromptP28.includes("- `src/author.ts`"));
+      assert.ok(!idxPromptP28.includes("`src/author.ts` [HIGH-RISK]"));
+      assert.ok(!idxPromptP28.includes("`src/tokenizer.ts` [HIGH-RISK]"));
     } finally {
       env.runtime.dispose();
       env.db.close();

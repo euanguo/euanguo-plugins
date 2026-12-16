@@ -43,9 +43,13 @@ export function globToRegExp(glob: string): RegExp {
     const ch = normalized[i];
     if (ch === "*") {
       if (normalized[i + 1] === "*") {
-        re += ".*";
         i += 2;
-        if (normalized[i] === "/") i += 1;
+        if (normalized[i] === "/") {
+          re += "(?:.*/)?";
+          i += 1;
+        } else {
+          re += ".*";
+        }
       } else {
         re += "[^/]*";
         i += 1;

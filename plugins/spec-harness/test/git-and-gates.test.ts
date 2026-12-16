@@ -15,7 +15,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import hostEntry from "../host.ts";
-import { evaluateAntiGoodhartDiff } from "../host/anti-goodhart.ts";
+import { evaluateAntiGoodhartDiff, matchesAnyGlob } from "../host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
   detectProjectGates,
@@ -1143,21 +1143,50 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       runGitCmd(["commit", "-m", "init"]);
       const baseSha = runGitCmd(["rev-parse", "HEAD"]);
 
-      // Modify tracked file (+3/-2 lines) and create a new untracked text file (5 lines)
+      // Modify tracked file (+3/-2 lines), create a trailing-newline untracked file (2 lines),
+      // an empty untracked file (0 lines), and a >128KB large text file (3000 lines).
       writeFileSync(path.join(repo, "base.ts"), "line1\nchangedA\nchangedB\naddedC\nline4\n", "utf8");
+      writeFileSync(path.join(repo, "new-module.ts"), "export const a = 1;\nexport const b = 2;\n", "utf8");
+      writeFileSync(path.join(repo, "empty.ts"), "", "utf8");
       writeFileSync(
-        path.join(repo, "new-module.ts"),
-        "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;",
+        path.join(repo, "large.ts"),
+        `${Array.from({ length: 3000 }, (_, i) => `export const line_${i} = "${"x".repeat(45)}";`).join("\n")}\n`,
         "utf8",
       );
 
-      // Even with tight maxBytes=1024, untrackedFiles and line metrics remain exact
+      // P2-9: Even with tight maxBytes=1024, trailing newline does not +1, empty is 0, and >128KB text is counted!
       const diff = await readWorkspaceDiff({ cwd: repo, baseSha, maxBytes: 1_024 });
-      assert.deepEqual(diff.untrackedFiles, ["new-module.ts"]);
+      assert.deepEqual(diff.untrackedFiles, ["empty.ts", "large.ts", "new-module.ts"]);
       assert.ok(diff.changedFiles.includes("base.ts"));
-      assert.ok(diff.changedFiles.includes("new-module.ts"));
-      assert.equal(diff.addedLines, 3 + 5);
+      assert.equal(diff.addedLines, 3 + 2 + 0 + 3000);
       assert.equal(diff.deletedLines, 2);
+      assert.equal(diff.baseRefInvalid, false);
+      assert.equal(diff.lineMetricsIncomplete, false);
+
+      // P2-3: Deleting a previously-untracked file synthesizes a deletion hunk visible in inline delta diffs
+      const snap = await createCheckpoint(repo);
+      rmSync(path.join(repo, "new-module.ts"));
+      const deltaAfterDel = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: snap.stashTreeSha ?? snap.headSha,
+        ignoreUntrackedHashes: snap.untrackedHashes,
+      });
+      assert.ok(deltaAfterDel.deletedFiles.includes("new-module.ts"));
+      assert.match(deltaAfterDel.unifiedDiff, /deleted file mode 100644[\s\S]*new-module\.ts/);
+
+      // P2-5: Invalid/pruned baseSha returns Fail-Closed baseRefInvalid=true & truncated=true
+      const badRefDiff = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      });
+      assert.equal(badRefDiff.baseRefInvalid, true);
+      assert.equal(badRefDiff.truncated, true);
+
+      // P2-8: matchesAnyGlob handles directory shorthand & zero-depth **/ accurately
+      assert.equal(matchesAnyGlob("src/auth/login.ts", ["src/auth"]), true);
+      assert.equal(matchesAnyGlob("src/foo.ts", ["src/**/*.ts"]), true);
+      assert.equal(matchesAnyGlob("foo.ts", ["**/*.ts"]), true);
+      assert.equal(matchesAnyGlob("src/barfoo.ts", ["src/**/foo.ts"]), false);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
