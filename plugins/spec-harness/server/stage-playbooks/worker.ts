@@ -54,8 +54,9 @@ You are implementing ONE bounded wave of an OpenSpec delivery. Prioritize **clea
 
 #### 3. Execution Workflow
 
-1. **Orient (Read Before Writing)**:
+1. **Orient (Read Before Writing & Match Worker Tier Posture)**:
    - Read the external/in-repo OpenSpec files from the exact path in your prompt, every locked \`Settled Decision\`, your \`allowedScope\`, and the wave's \`exemplars\`.
+   - Match your assigned **Worker Tier** posture: on \`standard\` slices, execute the prescriptive brief and cited exemplars faithfully without inventing unsolicited refactors; on \`strong\` slices, audit cross-module callers, concurrency/ordering invariants, and error seams deeply before writing code.
    - Confirm your assigned execution mode from the prompt: for isolated worktree parallel slices, stay strictly inside your slice worktree and never touch the integration checkout; for shared-directory in-place parallel slices, follow Section 3.4 below inside the shared checkout and never edit files outside your \`allowedScope\`.
 2. **Red → Green → Refactor**:
    - Write minimal failing tests covering each assigned deliverable AND every listed \`negativeCases\` boundary; run the test command and verify it fails for the expected missing-behavior reason.

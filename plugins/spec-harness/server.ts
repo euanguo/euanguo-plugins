@@ -5,6 +5,7 @@ import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
 } from "./server/db.ts";
+import { resolveWaveModelStage } from "./server/ephemeral-workflow.ts";
 import { listBlockingFindings } from "./server/findings.ts";
 import { registerSpecHarnessMentionProvider } from "./server/mention-provider.ts";
 import { resolveEffectiveStageSkills } from "./server/model-router.ts";
@@ -189,11 +190,21 @@ export default function register(bb: BbPluginApi): void {
     const pendingClarificationsCount = store
       .listClarifications(run.id)
       .filter((c) => c.status === "pending").length;
-    const modelStage = isScopeJudge ? "diff_review" : stageToModelStage(run.stage);
+    const modelStage = isScopeJudge
+      ? "diff_review"
+      : run.stage === "waves"
+        ? resolveWaveModelStage(activeWave)
+        : stageToModelStage(run.stage);
     const settings = store.getSettings();
     const project = store.getProject(run.projectKey);
     const effectiveSkills = resolveEffectiveStageSkills(settings.stageSkills, project);
-    const mountedSkillNames = modelStage ? (effectiveSkills[modelStage] ?? []) : [];
+    const mountedSkillNames = modelStage
+      ? (effectiveSkills[modelStage] ?? []).length > 0
+        ? (effectiveSkills[modelStage] ?? [])
+        : modelStage === "worker_strong"
+          ? (effectiveSkills.worker ?? [])
+          : []
+      : [];
     const builtInPlaybook = getBuiltInStagePlaybook(
       isScopeJudge ? "review" : run.stage,
       settings.enableBuiltInStagePlaybooks,
@@ -454,6 +465,9 @@ export default function register(bb: BbPluginApi): void {
     },
     async retryFailedWave(input) {
       return runtime.retryFailedWave(input);
+    },
+    async replanWaveSlice(input) {
+      return runtime.replanWaveSlice(input);
     },
     async expandWaveScope(input) {
       return runtime.expandWaveScope(input);

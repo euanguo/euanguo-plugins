@@ -302,7 +302,7 @@ export function deriveRunNextHint(params: {
   const failedWaves = waves.filter((w) => w.status === "failed");
   if (failedWaves.length > 0 && run.status === "blocked") {
     const keys = failedWaves.map((w) => w.waveKey || `w${w.seq}`).join(", ");
-    return `Failed wave(s) [${keys}] — inspect error/worktree and call wave.retry, run.switch_model, or run.rollback.`;
+    return `Failed wave(s) [${keys}] — diagnose root cause and prefer wave.replan_slice (revise brief/tier or split slice) over blind wave.retry, or call run.switch_model / run.rollback.`;
   }
   if (run.status === "blocked") {
     return "Run blocked — inspect blockedReason, resolve or switch model (run.switch_model), then call run.resume.";
@@ -385,7 +385,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid wave dag/i.test(
+    /cycle|dependsOn|allowedScope|overlap|parallel_slices|waveKey|invalid (?:replanned )?wave dag|splitIntoWaves/i.test(
       rawMessage,
     )
   ) {
@@ -399,7 +399,7 @@ export function classifyStructuredToolError(
     };
   }
 
-  if (/skipPlan (?:is not allowed|is only supported|on .* requires)|invalid scope path|cannot expand wave scope|cannot add protected path/i.test(rawMessage)) {
+  if (/skipPlan (?:is not allowed|is only supported|on .* requires)|invalid scope path|cannot expand wave scope|cannot add protected path|wave\.replan_slice requires/i.test(rawMessage)) {
     return {
       code: "invalid_value",
       message: rawMessage,
@@ -433,7 +433,7 @@ export function classifyStructuredToolError(
   }
 
   if (
-    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|completed run|already completed|already resolved|already "(?:fixed|waived)"|not awaiting p0 waiver|awaiting approval|pending finding|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
+    /expected stage|expected one of|is in stage|must be in stage|cannot (?:approve|reject) plan|cannot (?:replan|split a) wave|completed run|already completed|already resolved|already "(?:fixed|waived)"|not awaiting p0 waiver|awaiting approval|pending finding|runs on host|does not use a model thread|does not require retry|is still running|merge is in progress|not waiting|not active|not the current active|paused|draft/i.test(
       rawMessage,
     )
   ) {

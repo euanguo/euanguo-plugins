@@ -10,6 +10,8 @@ import {
   scopeEnforcementModeSchema,
   efficiencyPatchSchema,
   efficiencyPresetIdSchema,
+  entryModeSchema,
+  ephemeralRunProfileInputSchema,
   findingDimensionSchema,
   gateCommandSchema,
   holdoutSlotSchema,
@@ -22,6 +24,7 @@ import {
   specStorageModeSchema,
   stripUndefinedFields,
   trackSchema,
+  waveWorkerTierSchema,
 } from "../lib/schemas.ts";
 
 // Default-free partial patch schemas for `settings.update` so omitted nested keys
@@ -61,10 +64,12 @@ const stageSkillsPatchSchema = z.object({
   spec_review: z.array(z.string().min(1)).optional(),
   preflight: z.array(z.string().min(1)).optional(),
   worker: z.array(z.string().min(1)).optional(),
+  worker_strong: z.array(z.string().min(1)).optional(),
   diff_review: z.array(z.string().min(1)).optional(),
   simplify: z.array(z.string().min(1)).optional(),
   remediation: z.array(z.string().min(1)).optional(),
 });
+import { HANDOFF_CLIFF_WARNING_THRESHOLD } from "./ephemeral-workflow.ts";
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
@@ -347,6 +352,11 @@ export function summarizeRunDetail(
       executionMode: w.executionMode,
       ...(w.isolationHint ? { isolationHint: w.isolationHint } : {}),
       ...(w.isolationMode ? { isolationMode: w.isolationMode } : {}),
+      ...(w.workerTier && (w.workerTier === "strong" || mode === "detailed")
+        ? { workerTier: w.workerTier }
+        : {}),
+      ...(w.shapeReason ? { shapeReason: w.shapeReason } : {}),
+      ...(w.replanCount && w.replanCount > 0 ? { replanCount: w.replanCount } : {}),
       dependsOn: w.dependsOn,
       allowedScope: w.allowedScope,
       status: w.status,
@@ -393,6 +403,37 @@ export function summarizeRunDetail(
     openspecRoot: detail.run.openspecRoot ?? null,
     specLocation: detail.run.specLocation ?? null,
     track: detail.run.track,
+    ...(detail.run.entryMode === "auto" || mode === "detailed"
+      ? { entryMode: detail.run.entryMode ?? "explicit" }
+      : {}),
+    ...(detail.run.ephemeralProfile
+      ? {
+          ephemeralProfile:
+            mode === "detailed"
+              ? detail.run.ephemeralProfile
+              : {
+                  source: detail.run.ephemeralProfile.source,
+                  difficultyTier: detail.run.ephemeralProfile.difficultyTier,
+                  rationale: detail.run.ephemeralProfile.rationale,
+                  difficultySignals: detail.run.ephemeralProfile.difficultySignals,
+                  recommendedDirectEdit: detail.run.ephemeralProfile.recommendedDirectEdit,
+                  floorClamps: detail.run.ephemeralProfile.floorClamps,
+                  ratchets: detail.run.ephemeralProfile.ratchets.map((r) => ({
+                    trigger: r.trigger,
+                    appliedChanges: r.appliedChanges,
+                    reason: r.reason,
+                  })),
+                },
+        }
+      : {}),
+    ...(detail.run.handoffCount && detail.run.handoffCount > 0
+      ? {
+          handoffCount: detail.run.handoffCount,
+          ...(detail.run.handoffCount >= HANDOFF_CLIFF_WARNING_THRESHOLD
+            ? { handoffCliffWarning: true }
+            : {}),
+        }
+      : {}),
     stage: detail.run.stage,
     status: detail.run.status,
     planStatus: detail.run.planStatus,
@@ -1435,12 +1476,14 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "run",
     mutating: true,
     summary:
-      "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports Express Handoff via skipPlan + pre-validated waves[] on standard track).",
+      "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports unified dynamic entryMode='auto' with bounded ephemeralProfile, explicit tracks, and Express Handoff via skipPlan + pre-validated waves[]).",
     cliHint:
-      "bb spec-harness start <changeId> [--track lite|standard|strict] [--parallel-isolation auto|in_place|worktree] [--options <json>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
+      "bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile-stdin] [--parallel-isolation auto|in_place|worktree] [--options <json>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
     schema: z.object({
       changeId: z.string().min(1),
       track: trackSchema.optional(),
+      entryMode: entryModeSchema.optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
       autoApprovePlan: z.boolean().optional(),
       skipPlan: z.boolean().optional(),
       originThreadId: z.string().min(1).optional(),
@@ -1455,7 +1498,12 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     }),
     paramsDoc: {
       changeId: "string (required) — OpenSpec change ID.",
-      track: "lite | standard | strict (optional; lite for 2-5 file changes, standard for multi-module parallel, strict for high-risk/overnight).",
+      entryMode:
+        'auto | explicit (optional) — Use "auto" for the unified dynamic entrypoint where the strong lead synthesizes a bounded ephemeralProfile clamped by Host Safety Floor and upgraded monotonically by E3 ratchets.',
+      track:
+        "lite | standard | strict (optional; omit with entryMode='auto' to let dynamic planning choose; explicit strict cannot be downgraded).",
+      ephemeralProfile:
+        'object? — Optional bounded ephemeral workflow profile { difficultyTier: "trivial_direct"|"focused"|"multi_module"|"high_risk_arch", difficultySignals: string[], rationale: string, recommendedDirectEdit?: boolean, profileOverrides?: { track?, parallelReviewers?, parallelIsolation?, maxWaveConcurrency?, maxReviewRounds?, efficiency? } }.',
       autoApprovePlan: "boolean? — Skip DAG approval pause after plan finishes when true.",
       skipPlan:
         "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` (standard track only; requires >=1 wave in `waves[]`; forbidden on strict).",
@@ -1467,13 +1515,13 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         "object? — Optional pre-run grounding { summary?, exemplars?, callers?, risks?, negativeCases? } passed from parent chat to workers.",
       title: "string? — Display title.",
       waves:
-        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+        'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", workerTier?: "standard"|"strong", shapeReason?: string, dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
       optionsOverride:
         'object? — Per-run budget/concurrency/efficiency overrides without mutating global settings: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency?, efficiency?: EfficiencyPatch }.',
       bbProjectId: "string? — Defaults to current thread project.",
       environmentId: "string? — Defaults to current thread environment/worktree.",
     },
-    example: { changeId: "add-payment-retry", track: "standard", autoApprovePlan: false },
+    example: { changeId: "add-payment-retry", entryMode: "auto", autoApprovePlan: false },
     run: async (input, ctx) => {
       const changeId = validateChangeId(input.changeId);
       const bbProjectId = requireBbProjectId(input.bbProjectId, ctx);
@@ -1494,6 +1542,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         changeId,
         ...(input.title?.trim() ? { title: input.title.trim() } : {}),
         ...(input.track ? { track: input.track } : {}),
+        ...(input.entryMode ? { entryMode: input.entryMode } : {}),
+        ...(input.ephemeralProfile ? { ephemeralProfile: input.ephemeralProfile } : {}),
         ...(input.autoApprovePlan !== undefined
           ? { autoApprovePlan: input.autoApprovePlan }
           : {}),
@@ -1515,26 +1565,31 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     name: "plan.approve",
     category: "run",
     mutating: true,
-    summary: "Approve a pending Wave DAG plan (optionally overriding waves) and launch execution.",
-    cliHint: "bb spec-harness plan approve [runId] [--note <text>] --json",
+    summary:
+      "Approve a pending Wave DAG plan (and its proposed Ephemeral Workflow Profile, optionally overriding waves or ephemeralProfile) and launch execution.",
+    cliHint: "bb spec-harness plan approve [runId] [--note <text>] [--profile-stdin] --json",
     schema: z.object({
       runId: z.string().optional(),
       note: z.string().optional(),
       waves: z.array(plannedWaveInputSchema).optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
     }),
     paramsDoc: {
       runId: "string? — Run ID (auto-selected if strictly one active run in project).",
       note: "string? — Optional approval note.",
       waves:
-        'PlannedWaveInput[]? — Optional edited Wave DAG replacing the draft: [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+        'PlannedWaveInput[]? — Optional edited Wave DAG replacing the draft: [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", workerTier?: "standard"|"strong", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
+      ephemeralProfile:
+        "EphemeralRunProfileInput? — Optional operator override of the ephemeral workflow profile applied alongside plan approval.",
     },
-    example: { runId: "run_abc123", note: "DAG scope looks clean" },
+    example: { runId: "run_abc123", note: "DAG scope and ephemeral profile look clean" },
     run: async (input, ctx) => {
       const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
       const detail = await ctx.runtime.approvePlan({
         runId,
         note: input.note?.trim() || undefined,
         ...(input.waves ? { waves: input.waves } : {}),
+        ...(input.ephemeralProfile ? { ephemeralProfile: input.ephemeralProfile } : {}),
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
@@ -2418,6 +2473,80 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         waveKey: input.waveKey?.trim() || undefined,
         paths: input.paths,
         reason: input.reason?.trim() || undefined,
+      });
+      return { ok: true, ...summarizeRunDetail(detail) };
+    },
+  }),
+
+  defineAction({
+    name: "wave.replan_slice",
+    category: "run",
+    mutating: true,
+    summary:
+      "2-Strike Diagnostic Slice Replan: after diagnosing a failed/rolled_back/pending slice, revise its brief/scope/workerTier in-place OR split it into 2-3 smaller replacement waves with automatic downstream dependsOn rewiring.",
+    cliHint:
+      "bb spec-harness wave replan [runId] [--wave <waveKey|waveId>] --diagnosis <text> [--worker-tier standard|strong] [--title <text>] [--split-stdin] --json",
+    schema: z.object({
+      runId: z.string().optional(),
+      waveId: z.string().min(1).optional(),
+      waveKey: z.string().min(1).optional(),
+      diagnosis: z.string().trim().min(10).max(2000),
+      title: z.string().trim().min(2).max(160).optional(),
+      taskItems: z.array(z.string().trim().min(1)).optional(),
+      allowedScope: z.array(z.string().trim().min(1)).optional(),
+      exemplars: z.array(z.string().trim().min(1)).optional(),
+      negativeCases: z.array(z.string().trim().min(1)).optional(),
+      verifyCommands: z.array(z.string().trim().min(1)).optional(),
+      workerTier: waveWorkerTierSchema.optional(),
+      shapeReason: z.string().trim().max(240).nullable().optional(),
+      isolationHint: parallelIsolationModeSchema.optional(),
+      splitIntoWaves: z.array(plannedWaveInputSchema).min(2).max(3).optional(),
+      autoDispatch: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      waveId: "string? — Target failed/rolled_back/pending wave ID.",
+      waveKey: "string? — Target waveKey (e.g. 'w2'); defaults to first failed/rolled_back wave.",
+      diagnosis:
+        "string (required, >=10 chars) — Concrete root-cause diagnosis explaining why the slice failed and what the rewritten brief / stronger tier / smaller split fixes (persisted as a Settled Decision).",
+      title: "string? — Revised wave title (in-place revision).",
+      taskItems: "string[]? — Revised concrete task instructions (in-place revision).",
+      allowedScope: "string[]? — Revised repo-relative allowedScope paths (validated against protectedGlobs & sibling overlap).",
+      exemplars: "string[]? — Updated exemplar paths.",
+      negativeCases: "string[]? — Updated boundary/negative test requirements.",
+      verifyCommands: "string[]? — Updated local verification commands.",
+      workerTier: "'standard' | 'strong'? — Escalate to 'strong' only when task shape requires cross-module reasoning/concurrency invariants (de-escalates automatically on next slice).",
+      shapeReason: "string | null? — Short rationale for workerTier.",
+      isolationHint: "'auto' | 'in_place' | 'worktree'? — Optional isolation preference.",
+      splitIntoWaves:
+        "PlannedWaveInput[]? — Optional 2-3 smaller replacement waves replacing the target wave; Host validates the entire rewritten DAG and rewires downstream dependsOn edges automatically.",
+      autoDispatch: "boolean? — Set false to update the DAG without immediately dispatching.",
+    },
+    example: {
+      waveKey: "w2",
+      diagnosis:
+        "Original w2 bundled lock-state migration with UI wiring causing race failures; escalate core state slice to strong and split UI into w2b.",
+      workerTier: "strong",
+      shapeReason: "Async lock state machine with concurrent wakeup race",
+    },
+    run: async (input, ctx) => {
+      const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const detail = await ctx.runtime.replanWaveSlice({
+        runId,
+        waveId: input.waveId?.trim() || undefined,
+        waveKey: input.waveKey?.trim() || undefined,
+        diagnosis: input.diagnosis,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.taskItems !== undefined ? { taskItems: input.taskItems } : {}),
+        ...(input.allowedScope !== undefined ? { allowedScope: input.allowedScope } : {}),
+        ...(input.exemplars !== undefined ? { exemplars: input.exemplars } : {}),
+        ...(input.negativeCases !== undefined ? { negativeCases: input.negativeCases } : {}),
+        ...(input.verifyCommands !== undefined ? { verifyCommands: input.verifyCommands } : {}),
+        ...(input.workerTier !== undefined ? { workerTier: input.workerTier } : {}),
+        ...(input.shapeReason !== undefined ? { shapeReason: input.shapeReason } : {}),
+        ...(input.isolationHint !== undefined ? { isolationHint: input.isolationHint } : {}),
+        ...(input.splitIntoWaves !== undefined ? { splitIntoWaves: input.splitIntoWaves } : {}),
+        ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },

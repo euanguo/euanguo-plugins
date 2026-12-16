@@ -1,15 +1,24 @@
 import { z } from "zod";
 import {
+  type EphemeralRunProfileInput,
   type ParallelIsolationMode,
   type PlanPreflightInput,
   type Track,
   type WaveExecutionMode,
   type WaveRecord,
+  type WaveWorkerTier,
+  ephemeralRunProfileInputSchema,
   parallelIsolationModeSchema,
   planPreflightInputSchema,
   waveExecutionModeSchema,
+  waveWorkerTierSchema,
 } from "../lib/schemas.ts";
-export { planPreflightInputSchema, type PlanPreflightInput };
+export {
+  ephemeralRunProfileInputSchema,
+  planPreflightInputSchema,
+  type EphemeralRunProfileInput,
+  type PlanPreflightInput,
+};
 
 export const MAX_WAVE_CONCURRENCY = 4;
 export const MAX_WAVES_PER_PLAN = 12;
@@ -77,6 +86,19 @@ export const plannedWaveInputSchema = z.object({
     .array(z.string().trim().min(1))
     .default([])
     .describe("Fast, isolation-safe shell commands to verify this wave locally."),
+  workerTier: waveWorkerTierSchema
+    .optional()
+    .describe(
+      "Optional per-wave model tier routed strictly by task shape (never risk alone): 'standard' (default, exemplar-following slices) or 'strong' (cross-module contracts, async locks, subtle invariants; resolves worker_strong -> remediation -> worker and auto de-escalates on next slice).",
+    ),
+  shapeReason: z
+    .string()
+    .trim()
+    .max(240)
+    .optional()
+    .describe(
+      "Optional short rationale explaining why this wave's task shape warrants 'strong' vs 'standard' (e.g. 'async lock race across shared state' or 'CRUD slice mirroring exemplar').",
+    ),
 });
 export type PlannedWaveInput = z.infer<typeof plannedWaveInputSchema>;
 
@@ -84,6 +106,7 @@ export const structuredPlanSubmissionSchema = z.object({
   summary: z.string().trim().min(5).max(2000),
   waves: z.array(plannedWaveInputSchema).min(1).max(MAX_WAVES_PER_PLAN),
   preflight: planPreflightInputSchema.optional(),
+  ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
 });
 export type StructuredPlanSubmission = z.infer<typeof structuredPlanSubmissionSchema>;
 
@@ -629,5 +652,181 @@ export function computeReadyWaveFrontier(params: {
     useInPlaceParallel: false,
     allPassed: false,
     hasFailedWaves,
+  };
+}
+
+/**
+ * Pure DAG rewriter for `wave.replan_slice` (2-Strike Diagnostic Replan):
+ * - Either revises one target failed/rolled_back/pending wave in-place (preserving waveKey & seq)
+ * - Or splits it into 2-3 smaller replacement waves and atomically rewires every downstream
+ *   wave's `dependsOn` edge from the old `targetKey` to the terminal replacement waveKey(s).
+ * Validates the entire resulting DAG with `validateWaveDag` BEFORE returning.
+ */
+export function buildReplannedWavePlan(params: {
+  readonly existingWaves: readonly WaveRecord[];
+  readonly targetWaveId: string;
+  readonly revision?: {
+    readonly title?: string;
+    readonly taskItems?: readonly string[];
+    readonly allowedScope?: readonly string[];
+    readonly exemplars?: readonly string[];
+    readonly negativeCases?: readonly string[];
+    readonly verifyCommands?: readonly string[];
+    readonly workerTier?: WaveWorkerTier;
+    readonly shapeReason?: string | null;
+    readonly isolationHint?: ParallelIsolationMode;
+  };
+  readonly splitIntoWaves?: readonly PlannedWaveInput[];
+}): {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly plannedWaves: readonly PlannedWaveInput[];
+  readonly replacementKeys: readonly string[];
+} {
+  const { existingWaves, targetWaveId, revision, splitIntoWaves } = params;
+  const target = existingWaves.find((w) => w.id === targetWaveId);
+  if (!target) {
+    return {
+      ok: false,
+      errors: [`Wave not found: ${targetWaveId}`],
+      plannedWaves: [],
+      replacementKeys: [],
+    };
+  }
+  const targetKey = target.waveKey || `w${target.seq}`;
+
+  const toPlanned = (w: WaveRecord): PlannedWaveInput => ({
+    waveKey: w.waveKey || `w${w.seq}`,
+    title: w.title,
+    dependsOn: [...w.dependsOn],
+    executionMode: w.executionMode,
+    ...(w.isolationHint ? { isolationHint: w.isolationHint } : {}),
+    maxConcurrency: w.maxConcurrency,
+    taskItems: [...w.taskItems],
+    allowedScope: [...w.allowedScope],
+    exemplars: [...w.exemplars],
+    negativeCases: [...w.negativeCases],
+    verifyCommands: [...w.verifyCommands],
+    ...(w.workerTier ? { workerTier: w.workerTier } : {}),
+    ...(w.shapeReason ? { shapeReason: w.shapeReason } : {}),
+  });
+
+  if (splitIntoWaves && splitIntoWaves.length > 0) {
+    if (splitIntoWaves.length < 2 || splitIntoWaves.length > 3) {
+      return {
+        ok: false,
+        errors: [
+          `splitIntoWaves must provide 2-3 smaller replacement waves (received ${splitIntoWaves.length}).`,
+        ],
+        plannedWaves: [],
+        replacementKeys: [],
+      };
+    }
+    const splitKeys = splitIntoWaves.map((s) => s.waveKey.trim());
+    const splitKeySet = new Set(splitKeys);
+    const otherKeys = new Set(
+      existingWaves.filter((w) => w.id !== target.id).map((w) => w.waveKey || `w${w.seq}`),
+    );
+    for (const sk of splitKeys) {
+      if (otherKeys.has(sk)) {
+        return {
+          ok: false,
+          errors: [`Replacement waveKey "${sk}" collides with an existing wave in this run.`],
+          plannedWaves: [],
+          replacementKeys: [],
+        };
+      }
+    }
+
+    // Ensure every replacement wave inherits target's original upstream dependencies unless it
+    // already depends on another replacement wave inside this split.
+    const normalizedSplits: PlannedWaveInput[] = splitIntoWaves.map((s) => {
+      const dependsOnInternal = s.dependsOn.some((d) => splitKeySet.has(d));
+      const mergedDeps = dependsOnInternal
+        ? Array.from(new Set(s.dependsOn))
+        : Array.from(new Set([...target.dependsOn, ...s.dependsOn]));
+      return {
+        ...s,
+        dependsOn: mergedDeps,
+      };
+    });
+
+    // Determine terminal replacement keys (those not depended on by another replacement wave)
+    const internalDepended = new Set<string>();
+    for (const s of normalizedSplits) {
+      for (const d of s.dependsOn) {
+        if (splitKeySet.has(d)) internalDepended.add(d);
+      }
+    }
+    const terminalKeys = normalizedSplits
+      .map((s) => s.waveKey)
+      .filter((k) => !internalDepended.has(k));
+    const rewireTargets = terminalKeys.length > 0 ? terminalKeys : splitKeys;
+
+    const combined: PlannedWaveInput[] = [];
+    for (const w of existingWaves) {
+      if (w.id === target.id) {
+        combined.push(...normalizedSplits);
+      } else {
+        const mapped = toPlanned(w);
+        if (mapped.dependsOn.includes(targetKey)) {
+          mapped.dependsOn = Array.from(
+            new Set(mapped.dependsOn.flatMap((d) => (d === targetKey ? rewireTargets : [d]))),
+          );
+        }
+        combined.push(mapped);
+      }
+    }
+
+    const validated = validateWaveDag(combined);
+    if (!validated.ok) {
+      return {
+        ok: false,
+        errors: validated.errors,
+        plannedWaves: [],
+        replacementKeys: [],
+      };
+    }
+    return {
+      ok: true,
+      errors: [],
+      plannedWaves: validated.orderedWaves,
+      replacementKeys: splitKeys,
+    };
+  }
+
+  // In-place revision of the target wave
+  const revisedList = existingWaves.map((w) => {
+    const base = toPlanned(w);
+    if (w.id !== target.id || !revision) return base;
+    return {
+      ...base,
+      ...(revision.title !== undefined ? { title: revision.title.trim() || base.title } : {}),
+      ...(revision.taskItems !== undefined ? { taskItems: [...revision.taskItems] } : {}),
+      ...(revision.allowedScope !== undefined ? { allowedScope: [...revision.allowedScope] } : {}),
+      ...(revision.exemplars !== undefined ? { exemplars: [...revision.exemplars] } : {}),
+      ...(revision.negativeCases !== undefined ? { negativeCases: [...revision.negativeCases] } : {}),
+      ...(revision.verifyCommands !== undefined ? { verifyCommands: [...revision.verifyCommands] } : {}),
+      ...(revision.workerTier !== undefined ? { workerTier: revision.workerTier } : {}),
+      ...(revision.shapeReason !== undefined
+        ? { shapeReason: revision.shapeReason ?? undefined }
+        : {}),
+      ...(revision.isolationHint !== undefined ? { isolationHint: revision.isolationHint } : {}),
+    };
+  });
+  const validated = validateWaveDag(revisedList);
+  if (!validated.ok) {
+    return {
+      ok: false,
+      errors: validated.errors,
+      plannedWaves: [],
+      replacementKeys: [],
+    };
+  }
+  return {
+    ok: true,
+    errors: [],
+    plannedWaves: validated.orderedWaves,
+    replacementKeys: [targetKey],
   };
 }

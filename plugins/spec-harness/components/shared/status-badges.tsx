@@ -1,6 +1,8 @@
 import { Pill } from "@bb-ui/pill";
 import type {
+  DifficultyTier,
   EfficiencyPresetId,
+  EphemeralRatchetTrigger,
   FindingDisputeCategory,
   FindingDisputeStatus,
   FindingSeverity,
@@ -15,6 +17,7 @@ import type {
   WaveExecutionMode,
   WaveMergeStatus,
   WaveStatus,
+  WaveWorkerTier,
 } from "../../lib/schemas.ts";
 
 export const TRACK_LABELS: Record<Track, string> = {
@@ -203,9 +206,63 @@ export const MODEL_STAGE_LABELS: Record<ModelStage, string> = {
   spec_review: "规格审查",
   preflight: "预检探路",
   worker: "主实现 Worker",
+  worker_strong: "强档 Worker",
   diff_review: "异构代码审查",
   simplify: "收敛精简",
   remediation: "定向修复",
+};
+
+export const DIFFICULTY_TIER_META: Record<
+  DifficultyTier,
+  { readonly label: string; readonly className: string }
+> = {
+  trivial_direct: { label: "极简直改", className: "sh-badge-success" },
+  focused: { label: "单模块聚焦", className: "sh-badge-success" },
+  multi_module: { label: "多模块并行", className: "sh-badge-info" },
+  high_risk_arch: { label: "高危架构", className: "sh-badge-warning" },
+};
+
+export function DifficultyTierBadge({
+  tier,
+}: {
+  readonly tier: DifficultyTier;
+}) {
+  const meta = DIFFICULTY_TIER_META[tier];
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className={`${meta.className} shrink-0 font-medium`}
+    >
+      {meta.label}
+    </Pill>
+  );
+}
+
+export function WaveWorkerTierBadge({
+  tier,
+}: {
+  readonly tier?: WaveWorkerTier | null;
+}) {
+  if (tier !== "strong") return null;
+  return (
+    <Pill
+      variant="secondary"
+      size="sm"
+      className="sh-badge-warning shrink-0 font-medium"
+    >
+      强档 Worker
+    </Pill>
+  );
+}
+
+export const RATCHET_TRIGGER_LABELS: Record<EphemeralRatchetTrigger, string> = {
+  diff_size_exceeded: "改动规模超预期",
+  tier2_out_of_scope: "跨界架构改动",
+  type_escape_detected: "类型逃逸信号",
+  p0_finding_detected: "检出 P0 阻断缺陷",
+  two_strike_breaker: "2-Strike 熔断",
+  handoff_cliff_warning: "交接悬崖预警",
 };
 
 export const RUN_STATUS_META: Record<

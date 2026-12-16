@@ -81,8 +81,10 @@ import {
 } from "../shared/project-config-drawer.tsx";
 import { ResponsiveModal } from "../shared/responsive-modal.tsx";
 import {
+  DifficultyTierBadge,
   FindingDisputeBadge,
   FindingStatusBadge,
+  RATCHET_TRIGGER_LABELS,
   RUN_STAGE_LABELS,
   RunStatusBadge,
   SeverityBadge,
@@ -90,6 +92,7 @@ import {
   WAVE_EXECUTION_MODE_LABELS,
   WaveMergeStatusBadge,
   WaveStatusBadge,
+  WaveWorkerTierBadge,
   formatDurationMs,
   formatRelativeTime,
   formatTokens,
@@ -1102,6 +1105,110 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                   </CardHeader>
                 </Card>
 
+                {/* Handoff Cliff Warning & Compact Ephemeral Workflow Profile + E3 Upgrade Ratchet Strip */}
+                {(run.handoffCount ?? 0) >= 5 ? (
+                  <Alert className="sh-surface-warning">
+                    <Icon name="AlertTriangle" className="size-4" />
+                    <AlertTitle>
+                      交接次数已达 {run.handoffCount} 次（接近 6-Handoff 悬崖阈值）
+                    </AlertTitle>
+                    <AlertDescription className="sh-wrap-safe">
+                      若某切片反复失败，请优先在对话中调用{" "}
+                      <code className="font-mono">wave.replan_slice</code>{" "}
+                      诊断并重写切片 brief 或拆小波次，并适当对主对话执行{" "}
+                      <code className="font-mono">/compact</code>，避免盲目继续重试。
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {run.ephemeralProfile &&
+                !(
+                  run.stage === "plan" &&
+                  run.planStatus === "draft" &&
+                  run.status === "waiting_approval"
+                ) ? (
+                  <Collapsible defaultOpen={run.ephemeralProfile.ratchets.length > 0}>
+                    <div className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">
+                            临时工作流预设
+                          </span>
+                          <DifficultyTierBadge
+                            tier={run.ephemeralProfile.difficultyTier}
+                          />
+                          {run.entryMode === "auto" ? (
+                            <Pill variant="outline" size="sm">
+                              Auto 入口
+                            </Pill>
+                          ) : null}
+                          {run.ephemeralProfile.floorClamps.length > 0 ? (
+                            <Pill variant="outline" size="sm">
+                              底线钳制 ×{run.ephemeralProfile.floorClamps.length}
+                            </Pill>
+                          ) : null}
+                          {run.ephemeralProfile.ratchets.length > 0 ? (
+                            <Pill
+                              variant="secondary"
+                              size="sm"
+                              className="sh-badge-warning"
+                            >
+                              E3 运行期升档 ×{run.ephemeralProfile.ratchets.length}
+                            </Pill>
+                          ) : null}
+                        </div>
+                        <CollapsibleTrigger asChild>
+                          <Button type="button" size="sm" variant="ghost">
+                            展开依据与升档记录
+                          </Button>
+                        </CollapsibleTrigger>
+                      </div>
+                      <CollapsibleContent className="space-y-2 pt-2.5">
+                        <p className="sh-wrap-safe text-xs text-muted-foreground">
+                          {run.ephemeralProfile.rationale}
+                        </p>
+                        {run.ephemeralProfile.difficultySignals.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {run.ephemeralProfile.difficultySignals.map((sig) => (
+                              <Pill
+                                key={sig}
+                                variant="outline"
+                                size="sm"
+                                className="max-w-full truncate"
+                              >
+                                {sig}
+                              </Pill>
+                            ))}
+                          </div>
+                        ) : null}
+                        {run.ephemeralProfile.ratchets.length > 0 ? (
+                          <div className="space-y-1.5 rounded-md border border-border bg-muted/25 p-2.5 text-xs">
+                            <div className="font-medium text-foreground">
+                              E3 单调升档记录（只升不降）
+                            </div>
+                            {run.ephemeralProfile.ratchets.map((rat) => (
+                              <div
+                                key={rat.id}
+                                className="flex flex-wrap items-baseline justify-between gap-2 text-muted-foreground"
+                              >
+                                <span className="sh-wrap-safe">
+                                  <strong className="text-foreground">
+                                    {RATCHET_TRIGGER_LABELS[rat.trigger]}
+                                  </strong>
+                                  ：{rat.appliedChanges.join("；")} — {rat.reason}
+                                </span>
+                                <span className="shrink-0">
+                                  {formatRelativeTime(rat.triggeredAt)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </CollapsibleContent>
+                    </div>
+                  </Collapsible>
+                ) : null}
+
                 {/* ACTION-FIRST FOCUS AREA: Surface blocking arbitration/P0/plan/clarification/amendment actions above tabs */}
                 <FindingArbitrationPanel
                   key={`arb-${run.id}`}
@@ -1476,6 +1583,16 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               </div>
                               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                                 <WaveStatusBadge status={w.status} />
+                                <WaveWorkerTierBadge tier={w.workerTier} />
+                                {(w.replanCount ?? 0) > 0 ? (
+                                  <Pill
+                                    variant="secondary"
+                                    size="sm"
+                                    className="sh-badge-info"
+                                  >
+                                    重拆 ×{w.replanCount}
+                                  </Pill>
+                                ) : null}
                                 <Pill
                                   variant="secondary"
                                   size="sm"
@@ -1527,6 +1644,11 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                                 {w.mergedSha ? (
                                   <span className="font-mono">
                                     已合并 {w.mergedSha.slice(0, 8)}
+                                  </span>
+                                ) : null}
+                                {w.shapeReason ? (
+                                  <span className="sh-wrap-safe">
+                                    分档：{w.shapeReason}
                                   </span>
                                 ) : null}
                               </div>

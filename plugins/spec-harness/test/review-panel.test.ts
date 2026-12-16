@@ -265,6 +265,7 @@ describe("vendor-family & parallel review panel", () => {
         spec_review: [],
         preflight: [],
         worker: ["oil-frontend"],
+        worker_strong: [],
         diff_review: ["ce-code-review"],
         simplify: ["ce-simplify-code"],
         remediation: [],

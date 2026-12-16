@@ -96,11 +96,33 @@ export const RUN_STATUSES = [
 export const runStatusSchema = z.enum(RUN_STATUSES);
 export type RunStatus = z.infer<typeof runStatusSchema>;
 
+export const ENTRY_MODES = ["auto", "explicit"] as const;
+export const entryModeSchema = z.enum(ENTRY_MODES);
+export type EntryMode = z.infer<typeof entryModeSchema>;
+
+export const DIFFICULTY_TIERS = [
+  "trivial_direct",
+  "focused",
+  "multi_module",
+  "high_risk_arch",
+] as const;
+export const difficultyTierSchema = z.enum(DIFFICULTY_TIERS);
+export type DifficultyTier = z.infer<typeof difficultyTierSchema>;
+
+export const WAVE_WORKER_TIERS = ["standard", "strong"] as const;
+export const waveWorkerTierSchema = z
+  .enum(WAVE_WORKER_TIERS)
+  .describe(
+    "Per-wave execution model tier routed by TASK SHAPE (never by risk): 'standard' (default cost-efficient worker pool for known-cause fixes, CRUD, tests, mechanical refactors) or 'strong' (routes to worker_strong -> remediation -> worker for concurrency races, deep shared-API refactors, or unenumerable edge-case logic).",
+  );
+export type WaveWorkerTier = z.infer<typeof waveWorkerTierSchema>;
+
 export const MODEL_STAGES = [
   "plan",
   "spec_review",
   "preflight",
   "worker",
+  "worker_strong",
   "diff_review",
   "simplify",
   "remediation",
@@ -133,6 +155,7 @@ export const stageModelCascadesSchema = z.object({
   spec_review: z.array(modelCandidateSchema).default([]),
   preflight: z.array(modelCandidateSchema).default([]),
   worker: z.array(modelCandidateSchema).default([]),
+  worker_strong: z.array(modelCandidateSchema).default([]),
   diff_review: z.array(modelCandidateSchema).default([]),
   simplify: z.array(modelCandidateSchema).default([]),
   remediation: z.array(modelCandidateSchema).default([]),
@@ -144,6 +167,7 @@ export const stageSkillsSchema = z.object({
   spec_review: z.array(z.string().min(1)).default([]),
   preflight: z.array(z.string().min(1)).default([]),
   worker: z.array(z.string().min(1)).default([]),
+  worker_strong: z.array(z.string().min(1)).default([]),
   diff_review: z.array(z.string().min(1)).default([]),
   simplify: z.array(z.string().min(1)).default([]),
   remediation: z.array(z.string().min(1)).default([]),
@@ -579,6 +603,13 @@ export function getDisplayedTrackStages(
   events?: ReadonlyArray<{ readonly kind: string; readonly stage: RunStage | null }>,
 ): RunStage[] {
   const stages: RunStage[] = [...TRACK_STAGES[run.track]];
+  if (
+    run.track === "lite" &&
+    !stages.includes("plan") &&
+    (run.stage === "plan" || Boolean(events?.some((e) => e.stage === "plan")))
+  ) {
+    stages.unshift("plan");
+  }
   const preflightStageRan =
     run.stage === "preflight" ||
     Boolean(events?.some((e) => e.stage === "preflight"));
@@ -640,6 +671,7 @@ export const globalSettingsSchema = z.object({
     spec_review: [],
     preflight: [],
     worker: [],
+    worker_strong: [],
     diff_review: [],
     simplify: [],
     remediation: [],
@@ -649,6 +681,7 @@ export const globalSettingsSchema = z.object({
     spec_review: [],
     preflight: [],
     worker: [],
+    worker_strong: [],
     diff_review: [],
     simplify: [],
     remediation: [],
@@ -967,6 +1000,9 @@ export const waveRecordSchema = z.object({
   exemplars: z.array(z.string()).default([]),
   negativeCases: z.array(z.string()).default([]),
   verifyCommands: z.array(z.string()).default([]),
+  workerTier: waveWorkerTierSchema.optional(),
+  shapeReason: z.string().nullable().optional(),
+  replanCount: z.number().int().nonnegative().optional(),
   status: waveStatusSchema,
   threadId: z.string().nullable(),
   checkpointId: z.string().nullable(),
@@ -1055,6 +1091,83 @@ export const reviewSnapshotSchema = z.object({
 });
 export type ReviewSnapshot = z.infer<typeof reviewSnapshotSchema>;
 
+export const EPHEMERAL_RATCHET_TRIGGERS = [
+  "diff_size_exceeded",
+  "tier2_out_of_scope",
+  "type_escape_detected",
+  "p0_finding_detected",
+  "two_strike_breaker",
+  "handoff_cliff_warning",
+] as const;
+export const ephemeralRatchetTriggerSchema = z.enum(EPHEMERAL_RATCHET_TRIGGERS);
+export type EphemeralRatchetTrigger = z.infer<typeof ephemeralRatchetTriggerSchema>;
+
+export const ephemeralRatchetEventSchema = z.object({
+  id: z.string(),
+  trigger: ephemeralRatchetTriggerSchema,
+  reason: z.string(),
+  appliedChanges: z.array(z.string()).default([]),
+  triggeredAt: z.number().int(),
+});
+export type EphemeralRatchetEvent = z.infer<typeof ephemeralRatchetEventSchema>;
+
+export const ephemeralProfileOverridesSchema = z.object({
+  track: trackSchema.optional(),
+  parallelReviewers: z.number().int().min(1).max(3).optional(),
+  parallelIsolation: parallelIsolationModeSchema.optional(),
+  maxWaveConcurrency: z.number().int().min(1).max(4).optional(),
+  maxReviewRounds: z.number().int().min(1).max(10).optional(),
+  efficiency: efficiencyPatchSchema.optional(),
+});
+export type EphemeralProfileOverrides = z.infer<typeof ephemeralProfileOverridesSchema>;
+
+export const ephemeralRunProfileInputSchema = z
+  .object({
+    difficultyTier: difficultyTierSchema.describe(
+      "Grounded difficulty classification: 'trivial_direct' (1-2 files best done directly in chat), 'focused' (2-5 files single module), 'multi_module' (cross-module parallel slices), or 'high_risk_arch' (core auth/schema/concurrency/high-blast-radius).",
+    ),
+    difficultySignals: z
+      .array(z.string().trim().min(1).max(200))
+      .min(1)
+      .max(8)
+      .describe(
+        "1-8 concrete grounded repo observations justifying this ephemeral workflow profile (e.g. touched file count, shared schema/auth seam, concurrency/migration presence).",
+      ),
+    rationale: z
+      .string()
+      .trim()
+      .min(6)
+      .max(600)
+      .describe("1-2 sentence plain-language summary explaining why these per-run workflow knobs fit this task."),
+    recommendedDirectEdit: z
+      .boolean()
+      .optional()
+      .describe("Set true when difficultyTier is 'trivial_direct' to advise handling 1-2 file trivial edits directly in main chat."),
+    profileOverrides: ephemeralProfileOverridesSchema
+      .optional()
+      .describe(
+        "Bounded per-run workflow overrides (Host enforces non-negotiable safety floors: fast_gate, diff_guard, >=1 blind reviewer, p0WaiverPolicy, no git push).",
+      ),
+  })
+  .describe(
+    "Optional bounded per-run ephemeral workflow profile synthesized by the strong lead/planner model based on grounded task difficulty (clamped by Host Safety Floor and upgraded monotonically by E3 runtime ratchets).",
+  );
+export type EphemeralRunProfileInput = z.infer<typeof ephemeralRunProfileInputSchema>;
+
+export const ephemeralRunProfileSchema = z.object({
+  source: z.enum(["parent_chat", "plan_agent", "operator_override"]),
+  difficultyTier: difficultyTierSchema,
+  difficultySignals: z.array(z.string()).default([]),
+  rationale: z.string(),
+  recommendedDirectEdit: z.boolean().default(false),
+  profileOverrides: ephemeralProfileOverridesSchema.default({}),
+  floorClamps: z.array(z.string()).default([]),
+  ratchets: z.array(ephemeralRatchetEventSchema).default([]),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type EphemeralRunProfile = z.infer<typeof ephemeralRunProfileSchema>;
+
 export const runOptionsOverrideSchema = z.object({
   maxTokens: z.number().int().min(10_000).max(100_000_000).optional(),
   maxDurationMin: z.number().int().min(5).max(1_440).optional(),
@@ -1121,6 +1234,9 @@ export const runRecordSchema = z.object({
   activeDurationMs: z.number().int().nonnegative().optional(),
   activeSince: z.number().int().nullable().optional(),
   optionsOverride: runOptionsOverrideSchema.nullable().optional(),
+  entryMode: entryModeSchema.optional(),
+  ephemeralProfile: ephemeralRunProfileSchema.nullable().optional(),
+  handoffCount: z.number().int().nonnegative().optional(),
   wipCommitCount: z.number().int().nonnegative().optional(),
   openspecArchivedAt: z.number().int().nullable().optional(),
   startedAt: z.number().int(),
@@ -1229,6 +1345,7 @@ export const runDetailSchema = z.object({
     spec_review: [],
     preflight: [],
     worker: [],
+    worker_strong: [],
     diff_review: [],
     simplify: [],
     remediation: [],
@@ -1299,6 +1416,7 @@ export const DEFAULT_STAGE_MODEL_CASCADES: StageModelCascades = {
   spec_review: [],
   preflight: [],
   worker: [],
+  worker_strong: [],
   diff_review: [],
   simplify: [],
   remediation: [],
@@ -1309,6 +1427,7 @@ export const DEFAULT_STAGE_SKILLS: StageSkillsConfig = {
   spec_review: [],
   preflight: [],
   worker: [],
+  worker_strong: [],
   diff_review: [],
   simplify: [],
   remediation: [],
@@ -1341,6 +1460,7 @@ export function createEmptyCascades(): StageModelCascades {
     spec_review: [],
     preflight: [],
     worker: [],
+    worker_strong: [],
     diff_review: [],
     simplify: [],
     remediation: [],

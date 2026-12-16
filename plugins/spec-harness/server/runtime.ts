@@ -28,6 +28,10 @@ import {
   type DetectedGateSuggestion,
   type EfficiencyConfig,
   type EfficiencyPatch,
+  type EntryMode,
+  type EphemeralRatchetTrigger,
+  type EphemeralRunProfile,
+  type EphemeralRunProfileInput,
   type FailoverPolicy,
   type FindingDimension,
   type FindingDisputeCategory,
@@ -66,12 +70,19 @@ import {
   type WaveExecutionMode,
   type WaveIsolationMode,
   type WaveRecord,
+  type WaveWorkerTier,
   DEFAULT_ANTI_GOODHART_CONFIG,
   globalSettingsSchema,
   resolveEffectiveEfficiency,
   stripUndefinedFields,
 } from "../lib/schemas.ts";
 import type { SpecHarnessStore } from "./db.ts";
+import {
+  HANDOFF_CLIFF_WARNING_THRESHOLD,
+  evaluateE3UpgradeRatchet,
+  resolveWaveModelStage,
+  sanitizeAndClampEphemeralProfile,
+} from "./ephemeral-workflow.ts";
 import {
   type TurnFailureSignal,
   buildHandoffCapsule,
@@ -132,6 +143,7 @@ import { deriveRunNextHint } from "./tool-io.ts";
 import {
   type PlannedWaveInput,
   type StructuredPlanSubmission,
+  buildReplannedWavePlan,
   computeReadyWaveFrontier,
   parsePlanSubmissionText,
   scopesPotentiallyOverlap,
@@ -279,6 +291,91 @@ function resolveEffectiveFailover(
       "auto",
     maxWaveConcurrency: override?.maxWaveConcurrency ?? globalFailover.maxWaveConcurrency,
   };
+}
+
+function resolveCandidateLookupPool(
+  cascades: StageModelCascades,
+  stage: ModelStage,
+): readonly ModelCandidate[] {
+  if (stage === "worker_strong") {
+    return cascades.worker_strong.length > 0
+      ? cascades.worker_strong
+      : cascades.remediation.length > 0
+        ? cascades.remediation
+        : cascades.worker;
+  }
+  return cascades[stage].length > 0 ? cascades[stage] : cascades.worker;
+}
+
+function selectCandidatesForWaveBatch(params: {
+  readonly waves: readonly WaveRecord[];
+  readonly hostId: string;
+  readonly cascades: StageModelCascades;
+  readonly healthRecords: readonly import("../lib/schemas.ts").ModelHealthRecord[];
+  readonly catalog: readonly ProviderCatalogEntry[];
+  readonly now: number;
+}): Map<
+  string,
+  {
+    readonly candidate: ModelCandidate;
+    readonly resolvedPermissionMode: PermissionMode | undefined;
+    readonly modelStage: ModelStage;
+  }
+> {
+  const { waves, hostId, cascades, healthRecords, catalog, now } = params;
+  const result = new Map<
+    string,
+    {
+      readonly candidate: ModelCandidate;
+      readonly resolvedPermissionMode: PermissionMode | undefined;
+      readonly modelStage: ModelStage;
+    }
+  >();
+  const standardWaves = waves.filter((w) => resolveWaveModelStage(w) === "worker");
+  const strongWaves = waves.filter((w) => resolveWaveModelStage(w) === "worker_strong");
+
+  if (standardWaves.length > 0) {
+    const standardPicks = selectParallelWaveCandidates({
+      count: standardWaves.length,
+      hostId,
+      cascades,
+      healthRecords,
+      catalog,
+      now,
+    });
+    if (standardPicks.length > 0) {
+      standardWaves.forEach((wave, idx) => {
+        const pick = standardPicks[idx % standardPicks.length];
+        if (pick) {
+          result.set(wave.id, {
+            candidate: pick.candidate,
+            resolvedPermissionMode: pick.resolvedPermissionMode,
+            modelStage: "worker",
+          });
+        }
+      });
+    }
+  }
+
+  for (const wave of strongWaves) {
+    const picked = selectModelCandidate({
+      stage: "worker_strong",
+      hostId,
+      cascades,
+      healthRecords,
+      catalog,
+      now,
+    });
+    if (picked.candidate) {
+      result.set(wave.id, {
+        candidate: picked.candidate,
+        resolvedPermissionMode: picked.resolvedPermissionMode,
+        modelStage: "worker_strong",
+      });
+    }
+  }
+
+  return result;
 }
 
 function selectReviewDiffRenderMode(
@@ -1094,11 +1191,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (run.stage === "plan" && run.planStatus === "draft") {
         const planContentSig = JSON.stringify({
           summary: run.planSummary ?? "",
+          ephemeralProfile: run.ephemeralProfile
+            ? {
+                difficultyTier: run.ephemeralProfile.difficultyTier,
+                rationale: run.ephemeralProfile.rationale,
+                profileOverrides: run.ephemeralProfile.profileOverrides,
+                floorClamps: run.ephemeralProfile.floorClamps,
+              }
+            : null,
           waves: waves.map((w) => ({
             waveKey: w.waveKey,
             title: w.title,
             executionMode: w.executionMode,
             isolationHint: w.isolationHint ?? "auto",
+            workerTier: w.workerTier ?? "standard",
+            shapeReason: w.shapeReason ?? null,
             maxConcurrency: w.maxConcurrency,
             dependsOn: w.dependsOn,
             allowedScope: w.allowedScope,
@@ -1116,12 +1223,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const waveLines = waves
           .map(
             (w) =>
-              `  - \`${w.waveKey || `w${w.seq}`}\` [${w.executionMode}${w.isolationHint && w.isolationHint !== "auto" ? `/${w.isolationHint}` : ""}${w.dependsOn.length ? ` after ${w.dependsOn.join(",")}` : ""}]: ${w.title}${w.allowedScope.length ? ` (scope: ${w.allowedScope.join(", ")})` : ""}`,
+              `  - \`${w.waveKey || `w${w.seq}`}\` [${w.executionMode}${w.isolationHint && w.isolationHint !== "auto" ? `/${w.isolationHint}` : ""}${w.workerTier === "strong" ? "/strong" : ""}${w.dependsOn.length ? ` after ${w.dependsOn.join(",")}` : ""}]: ${w.title}${w.allowedScope.length ? ` (scope: ${w.allowedScope.join(", ")})` : ""}`,
           )
           .join("\n");
+        const ep = run.ephemeralProfile ?? null;
+        const epSummaryLine = ep
+          ? `- Ephemeral Profile: tier=\`${ep.difficultyTier}\` (${ep.source}) — ${ep.rationale.slice(0, 220)}${ep.floorClamps.length ? ` [Safety Floor clamped: ${ep.floorClamps.join("; ")}]` : ""}`
+          : "";
         const visibleLines = [
           `[Spec Harness · Wave DAG 待审批]`,
-          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\` | Waves: ${waves.length}`,
+          `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\`${run.entryMode === "auto" ? " (auto)" : ""} | Waves: ${waves.length}`,
+          epSummaryLine,
           run.planSummary ? `- Summary: ${run.planSummary}` : "",
           waveLines ? `- Planned DAG:\n${waveLines}` : "",
         ].filter(Boolean);
@@ -1130,7 +1242,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
           agentInstruction:
-            "Spec Harness agent directive: Present this Wave DAG plan to the user for approval. Once approved (or revised), call `plan.approve` (or `plan.reject`) via `bb spec-harness` or `spec_harness_call`. Do NOT implement repository code manually in this parent thread.",
+            "Spec Harness agent directive: Present this Wave DAG plan (and its proposed Ephemeral Workflow Profile + per-wave standard/strong tiering, if any) to the user for single-step approval. Once approved (or revised), call `plan.approve` (optionally passing an updated `ephemeralProfile` override) or `plan.reject` via `bb spec-harness` or `spec_harness_call`. Do NOT implement repository code manually in this parent thread.",
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -1168,11 +1280,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         pendingArbitrationsCount: pendingArbitrations.length,
         pendingP0WaiversCount: pendingP0Waivers.length,
       });
+      const handoffWarnLine =
+        (run.handoffCount ?? 0) >= HANDOFF_CLIFF_WARNING_THRESHOLD
+          ? `- Handoff Cliff Warning: ${run.handoffCount} thread hand-offs reached (>= ${HANDOFF_CLIFF_WARNING_THRESHOLD}); prefer diagnosing & replanning (\`wave.replan_slice\`) over blind retries.`
+          : "";
       const visibleLines = [
         `[Spec Harness · 运行阻塞 (${run.status})]`,
         `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Stage: \`${run.stage}\``,
         run.blockedReason ? `- Reason: ${run.blockedReason}` : "",
         failedKeys ? `- Failed Wave(s): ${failedKeys}` : "",
+        handoffWarnLine,
         run.activeThreadId ? `- Active Stage Thread: @thread:${run.activeThreadId}` : "",
         `- Suggested Next Action: ${nextHint}`,
       ].filter(Boolean);
@@ -1181,7 +1298,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "blocked",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive (Chief Architect Triage): Before proposing a retry (`wave.retry`) or environment refresh, check whether the failing wave introduced an architectural shortcut or gate bypass (e.g., mutating read-only verification scripts, raw SQL bypassing repositories, or `as unknown as` escapes). If the approach itself is flawed, record concrete defects via `oversight.request_remediation` or pin mandatory review checkpoints via `oversight.add_focus` rather than helping a shortcut pass. Otherwise summarize this blocker clearly for the user and propose the concrete recovery action (`wave.retry`, `wave.expand_scope`, `run.update_options`, `run.switch_model`, `run.rollback`, or `run.resume`). Prefer per-run `run.update_options` over mutating global settings. Do NOT bypass Spec Harness gates manually.",
+          "Spec Harness agent directive (Chief Architect Triage): Before proposing a blind retry (`wave.retry`), diagnose WHY the wave or gate failed: (1) If the slice brief was underspecified, mis-scoped, or hit 2-strike / complex-shape failure, prefer `wave.replan_slice` (with concrete `diagnosis`, rewritten brief / `workerTier: 'strong'` / or `splitIntoWaves` into 2-3 smaller slices). (2) If the worker introduced an architectural shortcut or gate bypass (mutating read-only check scripts, raw SQL bypassing repositories, unjustified `as unknown as`), record concrete defects via `oversight.request_remediation` or pin review checks via `oversight.add_focus`. (3) Otherwise summarize this blocker clearly and propose `wave.retry`, `wave.expand_scope`, `run.update_options`, `run.switch_model`, `run.rollback`, or `run.resume`. Prefer per-run `run.update_options` over mutating global settings. Do NOT bypass Spec Harness gates manually.",
         senderThreadId: resolveNotificationSenderThreadId(
           run,
           waves,
@@ -1685,7 +1802,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     project: ProjectConfig | null,
   ): Promise<MountedSkillDirective[]> {
     const effective = resolveEffectiveStageSkills(settings.stageSkills, project);
-    const configured = effective[modelStage] ?? [];
+    const configured =
+      (effective[modelStage] ?? []).length > 0
+        ? (effective[modelStage] ?? [])
+        : modelStage === "worker_strong"
+          ? (effective.worker ?? [])
+          : [];
     if (configured.length === 0) return [];
     const available = await listAvailableSkills({
       bbProjectId: run.bbProjectId,
@@ -2168,6 +2290,109 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
   }
 
+  function applyE3RatchetLocked(params: {
+    readonly runId: string;
+    readonly trigger: EphemeralRatchetTrigger;
+    readonly reason: string;
+    readonly changedFilesCount?: number;
+    readonly changedLinesCount?: number;
+  }): { readonly triggered: boolean; readonly run: RunRecord | null } {
+    const run = store.getRun(params.runId);
+    if (!run || run.status === "completed" || run.stage === "completed") {
+      return { triggered: false, run: run ?? null };
+    }
+    const isDynamicEphemeralRun =
+      run.entryMode === "auto" || Boolean(run.ephemeralProfile);
+    // Non-mutating handoff cliff warning emits an audit event once on ANY run; mutating E3 rigor
+    // ratchets apply strictly to dynamic/ephemeral runs so explicit manual optionsOverride (e.g.
+    // explicit lite or explicit parallelReviewers=1) is never silently overridden behind the operator's back.
+    if (params.trigger === "handoff_cliff_warning" && !isDynamicEphemeralRun) {
+      const alreadyWarned = store
+        .listEvents(run.id, 100)
+        .some((e) => e.kind === "handoff.cliff_warning");
+      if (alreadyWarned) {
+        return { triggered: false, run };
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "handoff.cliff_warning",
+        stage: run.stage,
+        message: `Handoff cliff warning (${run.handoffCount ?? 0} spawns): ${params.reason}`,
+        payload: {
+          trigger: params.trigger,
+          handoffCount: run.handoffCount ?? 0,
+        },
+      });
+      return { triggered: true, run };
+    }
+    if (!isDynamicEphemeralRun) {
+      return { triggered: false, run };
+    }
+    const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
+    const effectiveFailover = resolveEffectiveFailover(
+      settings.failover,
+      project,
+      run.optionsOverride,
+    );
+    const effectiveEfficiency = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    const now = Date.now();
+    const res = evaluateE3UpgradeRatchet({
+      trigger: params.trigger,
+      reason: params.reason,
+      currentTrack: run.track,
+      existingProfile: run.ephemeralProfile,
+      existingOptionsOverride: run.optionsOverride,
+      effectiveFailover,
+      effectiveEfficiency,
+      changedFilesCount: params.changedFilesCount,
+      changedLinesCount: params.changedLinesCount,
+      now,
+    });
+    if (!res.triggered || !res.event) {
+      return { triggered: false, run };
+    }
+    const nextMaxConc = res.nextOptionsOverride?.maxWaveConcurrency ?? run.maxWaveConcurrency;
+    const nextRun: RunRecord = {
+      ...run,
+      ephemeralProfile: res.nextProfile,
+      optionsOverride: res.nextOptionsOverride,
+      maxWaveConcurrency: nextMaxConc,
+      effectiveConcurrency: Math.min(run.effectiveConcurrency, nextMaxConc),
+      updatedAt: now,
+    };
+    store.updateRun(nextRun);
+    const eventKind =
+      params.trigger === "handoff_cliff_warning"
+        ? "handoff.cliff_warning"
+        : "workflow.ratchet_upgraded";
+    store.appendEvent({
+      runId: run.id,
+      kind: eventKind,
+      stage: run.stage,
+      message:
+        params.trigger === "handoff_cliff_warning"
+          ? `Handoff cliff warning (${run.handoffCount ?? 0} spawns): ${params.reason}`
+          : `E3 runtime upgrade ratchet (${params.trigger}): ${res.appliedChanges.join(", ")} — ${params.reason}`,
+      payload: {
+        ratchetId: res.event.id,
+        trigger: params.trigger,
+        appliedChanges: res.appliedChanges,
+        ...(params.changedFilesCount !== undefined
+          ? { changedFilesCount: params.changedFilesCount }
+          : {}),
+        ...(params.changedLinesCount !== undefined
+          ? { changedLinesCount: params.changedLinesCount }
+          : {}),
+      },
+    });
+    return { triggered: true, run: nextRun };
+  }
+
   async function spawnStageThread(params: {
     readonly run: RunRecord;
     readonly candidate: ModelCandidate;
@@ -2292,6 +2517,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       providerId: candidate.providerId,
       model: candidate.model,
     });
+    const freshAfterSpawn = store.getRun(run.id);
+    if (freshAfterSpawn) {
+      const nextHandoffCount = (freshAfterSpawn.handoffCount ?? 0) + 1;
+      store.updateRun({
+        ...freshAfterSpawn,
+        handoffCount: nextHandoffCount,
+        updatedAt: Date.now(),
+      });
+      if (nextHandoffCount >= HANDOFF_CLIFF_WARNING_THRESHOLD) {
+        applyE3RatchetLocked({
+          runId: run.id,
+          trigger: "handoff_cliff_warning",
+          reason: `Run reached ${nextHandoffCount} stage thread spawns (Quesma 6-handoff cliff threshold is ${HANDOFF_CLIFF_WARNING_THRESHOLD}); diagnose & consolidate or replan slices instead of blind retries.`,
+        });
+      }
+    }
     return threadId;
   }
 
@@ -2369,12 +2610,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       project,
     );
 
-    const effectiveFailover = resolveEffectiveFailover(
+    let effectiveFailover = resolveEffectiveFailover(
       settings.failover,
       project,
       run.optionsOverride,
     );
-    const effectiveEfficiency = resolveEffectiveEfficiency(
+    let effectiveEfficiency = resolveEffectiveEfficiency(
       settings.efficiency,
       project?.efficiencyOverride,
       run.optionsOverride?.efficiency,
@@ -2382,9 +2623,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     // Parallel heterogeneous blind review panel for stage === "review"
     if (run.stage === "review") {
-      const desiredPanelSize =
-        run.track === "lite" ? 1 : effectiveFailover.parallelReviewers;
-      const panel = selectParallelReviewPanel({
+      let desiredPanelSize =
+        run.optionsOverride?.parallelReviewers !== undefined
+          ? run.optionsOverride.parallelReviewers
+          : run.track === "lite"
+            ? 1
+            : effectiveFailover.parallelReviewers;
+      let panel = selectParallelReviewPanel({
         panelSize: desiredPanelSize,
         hostId: run.hostId,
         cascades,
@@ -2415,7 +2660,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         return run;
       }
 
-      const reviewRun = run;
+      let reviewRun = run;
       const targetRound = reviewRun.reviewRound + 1;
       const now = Date.now();
 
@@ -2460,6 +2705,57 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         },
         { hostId: reviewRun.hostId, timeoutMs: 30_000 },
       );
+
+      // E3 Monotonic Runtime Upgrade Ratchet: if actual diff size exceeds optimistic starting
+      // profile thresholds, monotonically upgrade reviewer count / delivery sign-off / simplify
+      // BEFORE selecting the Round 1 blind-review panel so dual review takes effect immediately.
+      if (!diff.baseRefInvalid && !diff.lineMetricsIncomplete) {
+        const changedFilesCount = diff.changedFiles.length;
+        const changedLinesCount = diff.addedLines + diff.deletedLines;
+        const diffRatchet = applyE3RatchetLocked({
+          runId: reviewRun.id,
+          trigger: "diff_size_exceeded",
+          reason: `Actual diff reached ${changedFilesCount} file(s) and ${changedLinesCount} changed line(s) prior to Review #${targetRound}.`,
+          changedFilesCount,
+          changedLinesCount,
+        });
+        if (diffRatchet.triggered && diffRatchet.run) {
+          reviewRun = diffRatchet.run;
+          run = diffRatchet.run;
+          effectiveFailover = resolveEffectiveFailover(
+            settings.failover,
+            project,
+            reviewRun.optionsOverride,
+          );
+          effectiveEfficiency = resolveEffectiveEfficiency(
+            settings.efficiency,
+            project?.efficiencyOverride,
+            reviewRun.optionsOverride?.efficiency,
+          );
+          const upgradedPanelSize =
+            reviewRun.optionsOverride?.parallelReviewers !== undefined
+              ? reviewRun.optionsOverride.parallelReviewers
+              : reviewRun.track === "lite"
+                ? 1
+                : effectiveFailover.parallelReviewers;
+          if (upgradedPanelSize > desiredPanelSize) {
+            desiredPanelSize = upgradedPanelSize;
+            const upgradedPanel = selectParallelReviewPanel({
+              panelSize: desiredPanelSize,
+              hostId: reviewRun.hostId,
+              cascades,
+              healthRecords: health,
+              catalog,
+              lastWorkerSignature,
+              heterogeneousReview: effectiveFailover.heterogeneousReview,
+              now: Date.now(),
+            });
+            if (upgradedPanel.members.length > 0) {
+              panel = upgradedPanel;
+            }
+          }
+        }
+      }
       const waves = store.listWaves(reviewRun.id);
       const findings = store.listFindings(reviewRun.id);
       const lenses = assignReviewLenses(panel.members.length);
@@ -2964,8 +3260,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       // Concurrent workers edit strictly disjoint allowedScope files in run.environmentPath,
       // run only slice-scoped tests, and synchronize at the Frontier Barrier for 1x Host Fast Gate + Diff Guard.
       if (frontier.useInPlaceParallel) {
-        const picks = selectParallelWaveCandidates({
-          count: frontier.readyToDispatch.length,
+        const pickByWaveId = selectCandidatesForWaveBatch({
+          waves: frontier.readyToDispatch,
           hostId: run.hostId,
           cascades,
           healthRecords: health,
@@ -2973,7 +3269,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           now: Date.now(),
         });
 
-        if (picks.length === 0) {
+        if (pickByWaveId.size === 0) {
           run = {
             ...run,
             status: "blocked",
@@ -2991,6 +3287,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           publishRunUpdate(run.id, "model.unavailable");
           return run;
         }
+        const hasStrongInPlace = frontier.readyToDispatch.some(
+          (w) => resolveWaveModelStage(w) === "worker_strong",
+        );
+        const strongMountedSkills = hasStrongInPlace
+          ? await resolveMountedSkillsForStage(run, "worker_strong", settings, project)
+          : mountedSkills;
 
         // Capture ONE pre-frontier lossless checkpoint so whole-frontier rollback stays safe
         // and pre-existing untracked files are preserved if surgical restoreScopedFiles is needed.
@@ -3101,8 +3403,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const enabledFastGates = project?.fastGates ?? [];
 
         const spawnedInPlace = await Promise.all(
-          frontier.readyToDispatch.map(async (targetWave, i) => {
-            const pick = picks[i % picks.length];
+          frontier.readyToDispatch.map(async (targetWave) => {
+            const pick = pickByWaveId.get(targetWave.id);
             if (!pick) {
               return {
                 ok: false as const,
@@ -3126,11 +3428,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             };
             const antiGoodhartForInPlace =
               project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+            const sliceSkills =
+              pick.modelStage === "worker_strong" ? strongMountedSkills : mountedSkills;
             const prompt = buildWaveWorkerPrompt({
               run: currentRunSnapshot,
               wave: waveInPlace,
               settledDecisions,
-              mountedSkills,
+              mountedSkills: sliceSkills,
               fastGates: enabledFastGates,
               inPlaceParallel: true,
               siblingWaveKeys: allKeys.filter((k) => k !== waveKey),
@@ -3221,6 +3525,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           return run;
         }
 
+        const refreshedRunInPlace = store.getRun(run.id) ?? run;
         const lead = dispatchedRunning[0];
         const leadWave = lead?.wave ?? allRunning[0];
         const leadWaveIdx = leadWave
@@ -3228,21 +3533,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               0,
               refreshedWaves.findIndex((w) => w.id === leadWave.id),
             )
-          : run.currentWaveIndex;
+          : refreshedRunInPlace.currentWaveIndex;
 
         run = {
-          ...run,
+          ...refreshedRunInPlace,
           status: "waiting_agent",
           currentWaveIndex: leadWaveIdx,
-          activeThreadId: lead?.threadId ?? leadWave?.threadId ?? run.activeThreadId,
-          activeModelStage: "worker",
-          activeCandidateId: lead?.candidate.id ?? leadWave?.activeCandidateId ?? run.activeCandidateId,
+          activeThreadId: lead?.threadId ?? leadWave?.threadId ?? refreshedRunInPlace.activeThreadId,
+          activeModelStage: leadWave ? resolveWaveModelStage(leadWave) : "worker",
+          activeCandidateId:
+            lead?.candidate.id ?? leadWave?.activeCandidateId ?? refreshedRunInPlace.activeCandidateId,
           activeProviderId:
-            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.activeProviderId,
-          activeModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.activeModel,
+            lead?.candidate.providerId ??
+            leadWave?.activeProviderId ??
+            refreshedRunInPlace.activeProviderId,
+          activeModel: lead?.candidate.model ?? leadWave?.activeModel ?? refreshedRunInPlace.activeModel,
           lastWorkerProviderId:
-            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.lastWorkerProviderId,
-          lastWorkerModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.lastWorkerModel,
+            lead?.candidate.providerId ??
+            leadWave?.activeProviderId ??
+            refreshedRunInPlace.lastWorkerProviderId,
+          lastWorkerModel:
+            lead?.candidate.model ?? leadWave?.activeModel ?? refreshedRunInPlace.lastWorkerModel,
           blockedReason: null,
           updatedAt: Date.now(),
         };
@@ -3377,8 +3688,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
         }
 
-        const picks = selectParallelWaveCandidates({
-          count: frontier.readyToDispatch.length,
+        const pickByWaveId = selectCandidatesForWaveBatch({
+          waves: frontier.readyToDispatch,
           hostId: run.hostId,
           cascades,
           healthRecords: health,
@@ -3386,7 +3697,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           now: Date.now(),
         });
 
-        if (picks.length === 0) {
+        if (pickByWaveId.size === 0) {
           run = {
             ...run,
             status: "blocked",
@@ -3404,11 +3715,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           publishRunUpdate(run.id, "model.unavailable");
           return run;
         }
+        const hasStrongWt = frontier.readyToDispatch.some(
+          (w) => resolveWaveModelStage(w) === "worker_strong",
+        );
+        const strongMountedSkillsWt = hasStrongWt
+          ? await resolveMountedSkillsForStage(run, "worker_strong", settings, project)
+          : mountedSkills;
 
         // Sequentially prepare isolated slice worktrees on integration checkout to avoid git lock contention.
         const prepared: Array<{
           readonly wave: WaveRecord;
-          readonly pick: (typeof picks)[number];
+          readonly pick: NonNullable<ReturnType<typeof pickByWaveId.get>>;
           readonly worktreePath: string;
           readonly branchName: string | null;
           readonly baseSha: string | null;
@@ -3418,7 +3735,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
         for (let i = 0; i < frontier.readyToDispatch.length; i += 1) {
           const targetWave = frontier.readyToDispatch[i];
-          const pick = picks[i % picks.length];
+          const pick = targetWave ? pickByWaveId.get(targetWave.id) : undefined;
           if (!targetWave || !pick) continue;
           const waveKey = targetWave.waveKey || `w${targetWave.seq}`;
           try {
@@ -3513,11 +3830,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             };
             const antiGoodhartForWt =
               project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+            const sliceSkillsWt =
+              item.pick.modelStage === "worker_strong" ? strongMountedSkillsWt : mountedSkills;
             const prompt = buildWaveWorkerPrompt({
               run: currentRunSnapshot,
               wave: waveWithWt,
               settledDecisions,
-              mountedSkills,
+              mountedSkills: sliceSkillsWt,
               fastGates: project?.fastGates ?? [],
               scopeEnforcementMode: antiGoodhartForWt.scopeEnforcementMode ?? "flexible",
               protectedGlobs: antiGoodhartForWt.protectedGlobs,
@@ -3611,6 +3930,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           return run;
         }
 
+        const refreshedRunWt = store.getRun(run.id) ?? run;
         const lead = dispatchedRunning[0];
         const leadWave = lead?.wave ?? allRunning[0];
         const leadWaveIdx = leadWave
@@ -3618,21 +3938,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               0,
               refreshedWaves.findIndex((w) => w.id === leadWave.id),
             )
-          : run.currentWaveIndex;
+          : refreshedRunWt.currentWaveIndex;
 
         run = {
-          ...run,
+          ...refreshedRunWt,
           status: "waiting_agent",
           currentWaveIndex: leadWaveIdx,
-          activeThreadId: lead?.threadId ?? leadWave?.threadId ?? run.activeThreadId,
-          activeModelStage: "worker",
-          activeCandidateId: lead?.candidate.id ?? leadWave?.activeCandidateId ?? run.activeCandidateId,
+          activeThreadId: lead?.threadId ?? leadWave?.threadId ?? refreshedRunWt.activeThreadId,
+          activeModelStage: leadWave ? resolveWaveModelStage(leadWave) : "worker",
+          activeCandidateId:
+            lead?.candidate.id ?? leadWave?.activeCandidateId ?? refreshedRunWt.activeCandidateId,
           activeProviderId:
-            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.activeProviderId,
-          activeModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.activeModel,
+            lead?.candidate.providerId ??
+            leadWave?.activeProviderId ??
+            refreshedRunWt.activeProviderId,
+          activeModel: lead?.candidate.model ?? leadWave?.activeModel ?? refreshedRunWt.activeModel,
           lastWorkerProviderId:
-            lead?.candidate.providerId ?? leadWave?.activeProviderId ?? run.lastWorkerProviderId,
-          lastWorkerModel: lead?.candidate.model ?? leadWave?.activeModel ?? run.lastWorkerModel,
+            lead?.candidate.providerId ??
+            leadWave?.activeProviderId ??
+            refreshedRunWt.lastWorkerProviderId,
+          lastWorkerModel:
+            lead?.candidate.model ?? leadWave?.activeModel ?? refreshedRunWt.lastWorkerModel,
           blockedReason: null,
           updatedAt: Date.now(),
         };
@@ -3677,8 +4003,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
     }
 
+    const waves = store.listWaves(run.id);
+    let activeWave = serialTargetWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
+    const effectiveModelStage: ModelStage =
+      run.stage === "waves" ? resolveWaveModelStage(activeWave) : modelStage;
+    const effectiveMountedSkills =
+      effectiveModelStage !== modelStage
+        ? await resolveMountedSkillsForStage(run, effectiveModelStage, settings, project)
+        : mountedSkills;
+
     const selection = selectModelCandidate({
-      stage: modelStage,
+      stage: effectiveModelStage,
       hostId: run.hostId,
       cascades,
       healthRecords: health,
@@ -3692,7 +4027,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       run = {
         ...run,
         status: "blocked",
-        blockedReason: `No healthy model candidate configured for stage "${modelStage}". Add or enable a model in Spec Harness Model Cascades, or reset cooldowns.`,
+        blockedReason: `No healthy model candidate configured for stage "${effectiveModelStage}". Add or enable a model in Spec Harness Model Cascades, or reset cooldowns.`,
         updatedAt: Date.now(),
       };
       store.updateRun(run);
@@ -3701,15 +4036,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "model.unavailable",
         stage: run.stage,
         message: run.blockedReason ?? "No model candidate available",
-        payload: { modelStage, skippedReasons: selection.skippedReasons },
+        payload: { modelStage: effectiveModelStage, skippedReasons: selection.skippedReasons },
       });
       publishRunUpdate(run.id, "model.unavailable");
       return run;
     }
 
     const candidate = selection.candidate;
-    const waves = store.listWaves(run.id);
-    let activeWave = serialTargetWave ?? waves[run.currentWaveIndex] ?? waves[0] ?? null;
     const findings = store.listFindings(run.id);
 
     // Pre-wave Git checkpoint before worker/remediation writes.
@@ -3843,7 +4176,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         run,
         wave,
         settledDecisions,
-        mountedSkills,
+        mountedSkills: effectiveMountedSkills,
         fastGates: project?.fastGates ?? [],
         scopeEnforcementMode: antiGoodhartForSerial.scopeEnforcementMode ?? "flexible",
         protectedGlobs: antiGoodhartForSerial.protectedGlobs,
@@ -3941,17 +4274,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     const isWorkerWriteStage = run.stage === "waves" || run.stage === "remediation";
     const now = Date.now();
+    const refreshedAfterSpawn = store.getRun(run.id) ?? run;
     run = {
-      ...run,
+      ...refreshedAfterSpawn,
       status: "waiting_agent",
       activeThreadId: threadId,
-      activeModelStage: modelStage,
+      activeModelStage: effectiveModelStage,
       activeCandidateId: candidate.id,
       activeProviderId: candidate.providerId,
       activeModel: candidate.model,
       attemptedCandidateIds: [candidate.id],
-      lastWorkerProviderId: isWorkerWriteStage ? candidate.providerId : run.lastWorkerProviderId,
-      lastWorkerModel: isWorkerWriteStage ? candidate.model : run.lastWorkerModel,
+      lastWorkerProviderId: isWorkerWriteStage
+        ? candidate.providerId
+        : refreshedAfterSpawn.lastWorkerProviderId,
+      lastWorkerModel: isWorkerWriteStage ? candidate.model : refreshedAfterSpawn.lastWorkerModel,
       reviewPreFingerprint,
       blockedReason: null,
       updatedAt: now,
@@ -4111,6 +4447,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         nextStatus: decision.nextStatus,
       },
     });
+    if (
+      decision.nextStatus === "blocked" &&
+      decision.blockedReason &&
+      /2-strike/i.test(decision.blockedReason)
+    ) {
+      const rat = applyE3RatchetLocked({
+        runId: run.id,
+        trigger: "two_strike_breaker",
+        reason: decision.blockedReason ?? "2-strike premise circuit breaker tripped.",
+      });
+      if (rat.triggered && rat.run) {
+        run = rat.run;
+      }
+    }
     publishRunUpdate(run.id, "stage.transition");
 
     if (options?.autoDrive !== false && run.status === "running") {
@@ -4336,7 +4686,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       stage: "waves",
       status: "waiting_agent",
       activeThreadId: elig.threadId,
-      activeModelStage: "worker",
+      activeModelStage: resolveWaveModelStage(activeWave),
       activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
       activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
       activeModel: activeWave.activeModel ?? run.activeModel,
@@ -4789,6 +5139,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             files: serialJustifiedWarns.map((v) => v.file),
           },
         });
+        applyE3RatchetLocked({
+          runId: run.id,
+          trigger: "tier2_out_of_scope",
+          reason: `Declared Tier-2 out-of-scope edit(s): ${serialJustifiedWarns.map((v) => v.file).slice(0, 4).join(", ")}.`,
+        });
+      }
+      const serialTypeEscapes = report.violations.filter(
+        (v) => v.ruleId === "type-escape-added",
+      );
+      if (serialTypeEscapes.length > 0) {
+        applyE3RatchetLocked({
+          runId: run.id,
+          trigger: "type_escape_detected",
+          reason: `Type-escape signal(s) detected in diff (${serialTypeEscapes.map((v) => v.file).slice(0, 4).join(", ")}).`,
+        });
       }
       // P1-R3-1: Consume frozen postSubmitFileHashes once Barrier diff_guard runs (or once serial
       // retry of a shared-checkpoint slice passes) so later remediation edits are never falsely blocked.
@@ -5228,6 +5593,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly changeId: string;
     readonly title?: string;
     readonly track?: Track;
+    readonly entryMode?: EntryMode;
+    readonly ephemeralProfile?: EphemeralRunProfileInput;
     readonly autoDispatch?: boolean;
     readonly autoApprovePlan?: boolean;
     readonly skipPlan?: boolean;
@@ -5253,6 +5620,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly exemplars?: readonly string[];
       readonly negativeCases?: readonly string[];
       readonly verifyCommands?: readonly string[];
+      readonly workerTier?: WaveWorkerTier;
+      readonly shapeReason?: string;
     }>;
   }): Promise<RunDetail> {
     const resolved = await resolveProjectContext({
@@ -5260,9 +5629,31 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       environmentId: input.environmentId,
     });
     const settings = store.getSettings();
-    const track: Track =
-      input.track ?? resolved.project.defaultTrack ?? settings.defaultTrack;
     const now = Date.now();
+    const entryMode: EntryMode =
+      input.entryMode ??
+      (!input.track && input.ephemeralProfile ? "auto" : "explicit");
+    let track: Track =
+      input.track ??
+      (entryMode === "auto"
+        ? "standard"
+        : (resolved.project.defaultTrack ?? settings.defaultTrack));
+    let effectiveOptionsOverride: RunOptionsOverride | null = input.optionsOverride ?? null;
+    let initialEphemeralProfile: EphemeralRunProfile | null = null;
+    if (input.ephemeralProfile) {
+      const sanitized = sanitizeAndClampEphemeralProfile({
+        input: input.ephemeralProfile,
+        source: "parent_chat",
+        entryMode,
+        currentTrack: track,
+        existingOptionsOverride: effectiveOptionsOverride,
+        allowTrackChange: entryMode === "auto" || !input.track,
+        now,
+      });
+      track = sanitized.nextTrack;
+      effectiveOptionsOverride = sanitized.mergedOptionsOverride;
+      initialEphemeralProfile = sanitized.profile;
+    }
     const runId = `run_${randomUUID().slice(0, 10)}`;
 
     let baseSha: string | null = null;
@@ -5300,11 +5691,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const hasPlanStage = trackHasStage(track, "plan");
     const requestedSkipPlan = Boolean(input.skipPlan);
 
-    if (requestedSkipPlan && track !== "standard") {
+    if (requestedSkipPlan && track === "strict") {
       throw new Error(
-        track === "strict"
-          ? 'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.'
-          : 'skipPlan is only supported on "standard" track ("lite" already skips planning and starts directly at "waves"). Omit skipPlan on "lite".',
+        'skipPlan is not allowed on "strict" track (strict enforces spec_review + preflight + plan). Use "standard" with pre-validated waves[] or "lite" for fast execution.',
+      );
+    }
+    if (requestedSkipPlan && track === "lite" && entryMode !== "auto") {
+      throw new Error(
+        'skipPlan is only supported on "standard" track ("lite" already skips planning and starts directly at "waves"). Omit skipPlan on "lite".',
       );
     }
 
@@ -5355,6 +5749,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             ? [...def.negativeCases]
             : [...(initialPreflight?.negativeCases ?? [])],
         verifyCommands: [...(def.verifyCommands ?? [])],
+        ...(def.workerTier ? { workerTier: def.workerTier } : {}),
+        ...(def.shapeReason ? { shapeReason: def.shapeReason } : {}),
       }));
       const dagValidation = validateWaveDag(candidateWaves);
       if (!dagValidation.ok) {
@@ -5380,7 +5776,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const effectiveFailoverAtStart = resolveEffectiveFailover(
       settings.failover,
       resolved.project,
-      input.optionsOverride,
+      effectiveOptionsOverride,
     );
     const run: RunRecord = {
       id: runId,
@@ -5395,6 +5791,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       changeId: input.changeId,
       title: input.title?.trim() || changeInfo?.title || input.changeId,
       track,
+      entryMode,
+      ephemeralProfile: initialEphemeralProfile,
+      handoffCount: 0,
       stage: initialStage,
       status: "running",
       baseSha,
@@ -5431,7 +5830,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       blockedReason: null,
       activeDurationMs: 0,
       activeSince: now,
-      optionsOverride: input.optionsOverride ?? null,
+      optionsOverride: effectiveOptionsOverride,
       wipCommitCount: 0,
       startedAt: now,
       updatedAt: now,
@@ -5480,6 +5879,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             ? [...def.negativeCases]
             : [...(initialPreflight?.negativeCases ?? [])],
         verifyCommands: [...(def.verifyCommands ?? [])],
+        ...("workerTier" in def && def.workerTier ? { workerTier: def.workerTier } : {}),
+        ...("shapeReason" in def && def.shapeReason ? { shapeReason: def.shapeReason } : {}),
+        replanCount: 0,
         status: "pending",
         threadId: null,
         checkpointId: null,
@@ -5582,6 +5984,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           ? [...def.negativeCases]
           : [...(run.preflight?.negativeCases ?? [])],
       verifyCommands: [...def.verifyCommands],
+      ...(def.workerTier ? { workerTier: def.workerTier } : {}),
+      ...(def.shapeReason ? { shapeReason: def.shapeReason } : {}),
+      replanCount: 0,
       status: "pending",
       threadId: null,
       checkpointId: null,
@@ -5645,8 +6050,41 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         };
       })();
 
+      let nextTrack: Track = run.track;
+      let nextOptionsOverride: RunOptionsOverride | null = run.optionsOverride ?? null;
+      let nextEphemeralProfile: EphemeralRunProfile | null = run.ephemeralProfile ?? null;
+      let nextMaxWaveConcurrency = run.maxWaveConcurrency;
+      let nextEffectiveConcurrency = run.effectiveConcurrency;
+      if (input.plan.ephemeralProfile) {
+        const sanitized = sanitizeAndClampEphemeralProfile({
+          input: input.plan.ephemeralProfile,
+          source: "plan_agent",
+          entryMode: run.entryMode ?? "explicit",
+          currentTrack: run.track,
+          existingOptionsOverride: run.optionsOverride,
+          existingProfile: run.ephemeralProfile,
+          allowTrackChange: true,
+          now,
+        });
+        nextTrack = sanitized.nextTrack;
+        nextOptionsOverride = sanitized.mergedOptionsOverride;
+        nextEphemeralProfile = sanitized.profile;
+        if (nextOptionsOverride?.maxWaveConcurrency !== undefined) {
+          nextMaxWaveConcurrency = nextOptionsOverride.maxWaveConcurrency;
+          nextEffectiveConcurrency = Math.min(
+            nextMaxWaveConcurrency,
+            nextOptionsOverride.maxWaveConcurrency,
+          );
+        }
+      }
+
       const updated: RunRecord = {
         ...run,
+        track: nextTrack,
+        ephemeralProfile: nextEphemeralProfile,
+        optionsOverride: nextOptionsOverride,
+        maxWaveConcurrency: nextMaxWaveConcurrency,
+        effectiveConcurrency: Math.max(1, nextEffectiveConcurrency),
         currentWaveIndex: 0,
         planStatus: run.autoApprovePlan ? "approved" : "draft",
         planSummary: input.plan.summary.trim(),
@@ -5656,6 +6094,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const nextWaves = buildWavesFromPlan(updated, validation.orderedWaves, now);
       store.replaceRunWaves(run.id, nextWaves);
       store.updateRun(updated);
+      if (input.plan.ephemeralProfile && nextEphemeralProfile) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "workflow.ephemeral_profile_proposed",
+          stage: "plan",
+          message: `Planner proposed ephemeral workflow profile (tier=${nextEphemeralProfile.difficultyTier}, track=${nextTrack}${nextEphemeralProfile.floorClamps.length ? `, clamps=${nextEphemeralProfile.floorClamps.length}` : ""}).`,
+          payload: {
+            difficultyTier: nextEphemeralProfile.difficultyTier,
+            track: nextTrack,
+            floorClamps: nextEphemeralProfile.floorClamps,
+            profileOverrides: nextEphemeralProfile.profileOverrides,
+          },
+        });
+      }
       store.appendEvent({
         runId: run.id,
         kind: "plan.submitted",
@@ -5680,6 +6132,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly runId: string;
     readonly note?: string;
     readonly waves?: readonly PlannedWaveInput[];
+    readonly ephemeralProfile?: EphemeralRunProfileInput;
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
@@ -5703,15 +6156,54 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
       }
       const now = Date.now();
+      let nextRun: RunRecord = { ...run };
+      if (input.ephemeralProfile) {
+        const sanitized = sanitizeAndClampEphemeralProfile({
+          input: input.ephemeralProfile,
+          source: "operator_override",
+          entryMode: run.entryMode ?? "explicit",
+          currentTrack: run.track,
+          existingOptionsOverride: run.optionsOverride,
+          existingProfile: run.ephemeralProfile,
+          allowTrackChange: true,
+          now,
+        });
+        const nextMaxConc =
+          sanitized.mergedOptionsOverride?.maxWaveConcurrency ?? run.maxWaveConcurrency;
+        nextRun = {
+          ...nextRun,
+          track: sanitized.nextTrack,
+          ephemeralProfile: sanitized.profile,
+          optionsOverride: sanitized.mergedOptionsOverride,
+          maxWaveConcurrency: nextMaxConc,
+          effectiveConcurrency: Math.max(
+            1,
+            sanitized.mergedOptionsOverride?.maxWaveConcurrency !== undefined
+              ? Math.min(nextMaxConc, sanitized.mergedOptionsOverride.maxWaveConcurrency)
+              : Math.min(run.effectiveConcurrency, nextMaxConc),
+          ),
+        };
+        store.appendEvent({
+          runId: run.id,
+          kind: "workflow.ephemeral_profile_updated",
+          stage: "plan",
+          message: `Operator updated ephemeral workflow profile during plan approval (tier=${sanitized.profile.difficultyTier}, track=${sanitized.nextTrack}).`,
+          payload: {
+            difficultyTier: sanitized.profile.difficultyTier,
+            track: sanitized.nextTrack,
+            floorClamps: sanitized.profile.floorClamps,
+          },
+        });
+      }
       if (input.waves && input.waves.length > 0) {
         const validation = validateWaveDag(input.waves);
         if (!validation.ok) {
           throw new Error(`Edited Wave DAG is invalid: ${validation.errors.join(" | ")}`);
         }
-        store.replaceRunWaves(run.id, buildWavesFromPlan(run, validation.orderedWaves, now));
+        store.replaceRunWaves(run.id, buildWavesFromPlan(nextRun, validation.orderedWaves, now));
       }
       store.updateRun({
-        ...run,
+        ...nextRun,
         planStatus: "approved",
         updatedAt: now,
       });
@@ -6748,10 +7240,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
 
         // 3. Conditional Per-Slice Out-of-Scope Architectural Judge (ONLY when justified cross-boundary edits exist)
+        const wtTypeEscapes = diffGuard.violations.filter(
+          (v) => v.ruleId === "type-escape-added",
+        );
+        if (wtTypeEscapes.length > 0) {
+          applyE3RatchetLocked({
+            runId: run.id,
+            trigger: "type_escape_detected",
+            reason: `Slice ${waveKey} introduced type-escape signal(s) (${wtTypeEscapes.map((v) => v.file).slice(0, 4).join(", ")}).`,
+          });
+        }
         const justifiedViolations = diffGuard.violations.filter(
           (v) => v.ruleId === "out-of-scope-justified",
         );
         if (justifiedViolations.length > 0) {
+          applyE3RatchetLocked({
+            runId: run.id,
+            trigger: "tier2_out_of_scope",
+            reason: `Slice ${waveKey} declared Tier-2 out-of-scope edit(s): ${justifiedViolations.map((v) => v.file).slice(0, 4).join(", ")}.`,
+          });
           const justifiedFilePaths = Array.from(
             new Set(justifiedViolations.map((v) => normalizeRepoRelativePath(v.file))),
           );
@@ -7303,6 +7810,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     for (const revokedId of aggregated.revokedWaiverIds) {
       store.deleteSettledDecisionBySourceId(run.id, revokedId);
     }
+    const openP0AfterPanel = store
+      .listFindings(run.id)
+      .filter((f) => f.status === "open" && f.severity === "P0");
+    if (openP0AfterPanel.length > 0) {
+      applyE3RatchetLocked({
+        runId: run.id,
+        trigger: "p0_finding_detected",
+        reason: `Review panel #${targetRound} raised ${openP0AfterPanel.length} open P0 finding(s) (${openP0AfterPanel.map((f) => f.id).slice(0, 3).join(", ")}).`,
+      });
+    }
 
     store.appendEvent({
       runId: run.id,
@@ -7555,6 +8072,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       for (const revokedId of applied.revokedWaiverIds) {
         store.deleteSettledDecisionBySourceId(run.id, revokedId);
+      }
+      if (run.stage === "review") {
+        const openP0Single = store
+          .listFindings(run.id)
+          .filter((f) => f.status === "open" && f.severity === "P0");
+        if (openP0Single.length > 0) {
+          applyE3RatchetLocked({
+            runId: run.id,
+            trigger: "p0_finding_detected",
+            reason: `Review #${run.reviewRound + 1} raised ${openP0Single.length} open P0 finding(s) (${openP0Single.map((f) => f.id).slice(0, 3).join(", ")}).`,
+          });
+        }
       }
 
       store.appendEvent({
@@ -9049,7 +9578,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           run.optionsOverride,
         );
         const cascades = resolveEffectiveCascades(settings.cascades, project);
-        const workerPool = cascades.worker;
+        const sliceStage = resolveWaveModelStage(activeWave);
+        const workerPool = resolveCandidateLookupPool(cascades, sliceStage);
         const currentCandidate =
           workerPool.find((c) => c.id === activeWave.activeCandidateId) ??
           workerPool.find(
@@ -9076,13 +9606,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const sliceRunView: RunRecord = {
           ...run,
           activeThreadId: signal.threadId,
+          activeModelStage: sliceStage,
           activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
           activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
           activeModel: activeWave.activeModel ?? run.activeModel,
         };
         const slicePlan = planFailover({
           run: sliceRunView,
-          stage: "worker",
+          stage: sliceStage,
           currentCandidate,
           signal,
           cascades,
@@ -9308,6 +9839,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ...(sliceWorktreePath ? { worktreePath: sliceWorktreePath } : {}),
               waveId: activeWave.id,
             });
+            run = store.getRun(run.id) ?? run;
             const ts = Date.now();
             store.upsertWave({
               ...activeWave,
@@ -9463,6 +9995,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               prompt,
               title: `[SH:${run.changeId}] Review #${activeVote.reviewRound} [${activeVote.slotIndex + 1}/${roundVotes.length} ${activeVote.lens} failover]`,
             });
+            run = store.getRun(run.id) ?? run;
             store.upsertReviewVote({
               ...activeVote,
               threadId: newThreadId,
@@ -9569,8 +10102,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const settings = store.getSettings();
       const project = store.getProject(run.projectKey);
       const cascades = resolveEffectiveCascades(settings.cascades, project);
-      const stagePool =
-        cascades[modelStage].length > 0 ? cascades[modelStage] : cascades.worker;
+      const stagePool = resolveCandidateLookupPool(cascades, modelStage);
       const currentCandidate =
         stagePool.find((c) => c.id === run?.activeCandidateId) ??
         stagePool.find(
@@ -9763,6 +10295,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             prompt: capsule,
             title: `[SH:${run.changeId}] Handoff -> ${plan.toCandidate.providerId}/${plan.toCandidate.model}`,
           });
+          run = store.getRun(run.id) ?? run;
 
           const isWorkerStage = run.stage === "waves" || run.stage === "remediation";
           run = {
@@ -10800,6 +11333,435 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  /**
+   * 2-Strike Diagnostic Slice Replan (M2):
+   * Instead of blind retries after a failed or stuck slice, requires an explicit root-cause
+   * `diagnosis` (>= 10 chars) and atomically revises the slice brief / workerTier OR splits it
+   * into 2-3 smaller slices with downstream `dependsOn` rewiring — validated Fail-Closed before
+   * touching disk or SQLite.
+   */
+  async function replanWaveSlice(input: {
+    readonly runId: string;
+    readonly waveId?: string;
+    readonly waveKey?: string;
+    readonly diagnosis: string;
+    readonly title?: string;
+    readonly taskItems?: readonly string[];
+    readonly allowedScope?: readonly string[];
+    readonly exemplars?: readonly string[];
+    readonly negativeCases?: readonly string[];
+    readonly verifyCommands?: readonly string[];
+    readonly workerTier?: WaveWorkerTier;
+    readonly shapeReason?: string | null;
+    readonly isolationHint?: ParallelIsolationMode;
+    readonly splitIntoWaves?: readonly PlannedWaveInput[];
+    readonly autoDispatch?: boolean;
+  }): Promise<RunDetail> {
+    await withRunLock(input.runId, async () => {
+      const run = store.getRun(input.runId);
+      if (!run) throw new Error(`Run not found: ${input.runId}`);
+      if (run.status === "completed" || run.stage === "completed") {
+        throw new Error(`Cannot replan wave on completed run: ${input.runId}`);
+      }
+      if (
+        run.stage === "spec_review" ||
+        run.stage === "preflight" ||
+        run.stage === "plan" ||
+        run.stage === "archive_commit"
+      ) {
+        throw new Error(
+          `Cannot replan wave while run ${run.id} is in stage "${run.stage}".`,
+        );
+      }
+      if (
+        run.status === "waiting_approval" ||
+        hasPendingFindingApproval(run.id) ||
+        hasPendingParentOversight(run)
+      ) {
+        throw new Error(
+          `Cannot replan wave while run ${run.id} is awaiting approval, pending finding arbitration / P0 waiver, or parent oversight. Resolve pending approval(s) first.`,
+        );
+      }
+
+      const diagnosis = input.diagnosis.trim();
+      if (diagnosis.length < 10) {
+        throw new Error(
+          "wave.replan_slice requires a concrete root-cause `diagnosis` (>= 10 chars) before revising or splitting a slice.",
+        );
+      }
+
+      const existingWaves = store.listWaves(run.id);
+      if (existingWaves.some((w) => w.mergeStatus === "merging")) {
+        throw new Error(
+          `Cannot replan wave while a slice merge is in progress for run ${run.id}.`,
+        );
+      }
+
+      const rawKey = input.waveId?.trim() || input.waveKey?.trim() || "";
+      const targetWave = rawKey
+        ? (existingWaves.find((w) => w.id === rawKey || w.waveKey === rawKey) ?? null)
+        : (existingWaves.find((w) => w.status === "failed" || w.status === "rolled_back") ??
+          existingWaves[run.currentWaveIndex] ??
+          null);
+      if (!targetWave) {
+        throw new Error(
+          rawKey
+            ? `Wave "${rawKey}" not found in run ${run.id}.`
+            : `No target wave found to replan in run ${run.id}.`,
+        );
+      }
+      if (
+        targetWave.status !== "failed" &&
+        targetWave.status !== "rolled_back" &&
+        targetWave.status !== "pending"
+      ) {
+        throw new Error(
+          `Cannot replan wave "${targetWave.waveKey || `w${targetWave.seq}`}" in status "${targetWave.status}" (only failed, rolled_back, or pending waves can be replanned).`,
+        );
+      }
+
+      const isSplit = Boolean(input.splitIntoWaves && input.splitIntoWaves.length > 0);
+      if (isSplit && existingWaves.some((w) => w.status === "running")) {
+        throw new Error(
+          "Cannot split a wave into multiple replacement slices while sibling waves are still running. Pause safely or wait for running siblings first.",
+        );
+      }
+
+      const hasRevisionField =
+        input.title !== undefined ||
+        input.taskItems !== undefined ||
+        input.allowedScope !== undefined ||
+        input.exemplars !== undefined ||
+        input.negativeCases !== undefined ||
+        input.verifyCommands !== undefined ||
+        input.workerTier !== undefined ||
+        input.shapeReason !== undefined ||
+        input.isolationHint !== undefined;
+      if (!isSplit && !hasRevisionField) {
+        throw new Error(
+          "wave.replan_slice requires at least one revision field (title, taskItems, allowedScope, workerTier, verifyCommands, etc.) or splitIntoWaves (2-3 smaller waves).",
+        );
+      }
+
+      const settings = store.getSettings();
+      const project = store.getProject(run.projectKey);
+      const validateScopeList = (rawPaths: readonly string[]): string[] =>
+        rawPaths.length === 0
+          ? []
+          : sanitizeAndValidateScopeAdditions({
+              run,
+              project,
+              settings,
+              waves: existingWaves,
+              targetWave,
+              rawPaths,
+            });
+
+      const validatedRevisionScope =
+        input.allowedScope !== undefined ? validateScopeList(input.allowedScope) : undefined;
+      const validatedSplitWaves: PlannedWaveInput[] | undefined = isSplit
+        ? (input.splitIntoWaves ?? []).map((sw) => ({
+            ...sw,
+            allowedScope: validateScopeList(sw.allowedScope),
+          }))
+        : undefined;
+
+      const rewritten = buildReplannedWavePlan({
+        existingWaves,
+        targetWaveId: targetWave.id,
+        revision: hasRevisionField
+          ? {
+              ...(input.title !== undefined ? { title: input.title } : {}),
+              ...(input.taskItems !== undefined ? { taskItems: input.taskItems } : {}),
+              ...(validatedRevisionScope !== undefined
+                ? { allowedScope: validatedRevisionScope }
+                : {}),
+              ...(input.exemplars !== undefined ? { exemplars: input.exemplars } : {}),
+              ...(input.negativeCases !== undefined
+                ? { negativeCases: input.negativeCases }
+                : {}),
+              ...(input.verifyCommands !== undefined
+                ? { verifyCommands: input.verifyCommands }
+                : {}),
+              ...(input.workerTier !== undefined ? { workerTier: input.workerTier } : {}),
+              ...(input.shapeReason !== undefined ? { shapeReason: input.shapeReason } : {}),
+              ...(input.isolationHint !== undefined
+                ? { isolationHint: input.isolationHint }
+                : {}),
+            }
+          : undefined,
+        splitIntoWaves: validatedSplitWaves,
+      });
+      if (!rewritten.ok) {
+        throw new Error(`Invalid replanned Wave DAG: ${rewritten.errors.join(" | ")}`);
+      }
+
+      const now = Date.now();
+      // Fail-Closed (P1-10): restore failed in-place slice files before mutating SQLite or dispatching.
+      if (targetWave.isolationMode === "in_place" && !targetWave.worktreePath) {
+        const restoreRes = await restoreInPlaceWaveFilesLocked(
+          run,
+          targetWave,
+          `replan of in-place wave ${targetWave.waveKey || `w${targetWave.seq}`}`,
+        );
+        if (!restoreRes.ok) {
+          const reason = `Cannot replan in-place wave ${targetWave.waveKey || `w${targetWave.seq}`}: scoped restore failed (${restoreRes.error ?? "unknown error"}). Clean workspace manually before replanning.`;
+          store.updateRun({
+            ...run,
+            status: "blocked",
+            activeThreadId: null,
+            blockedReason: reason,
+            updatedAt: now,
+          });
+          publishRunUpdate(run.id, "wave.scope_restore_failed");
+          return;
+        }
+      }
+
+      // If switching an existing worktree wave to in_place via in-place revision, clean the old worktree Fail-Closed.
+      let clearedWorktreeOnInPlaceRevision = false;
+      if (!isSplit && targetWave.worktreePath && input.isolationHint === "in_place") {
+        const cleanRes = await hostClient.call(
+          "cleanupSliceWorktree",
+          {
+            cwd: run.environmentPath,
+            worktreePath: targetWave.worktreePath,
+            branchName: targetWave.branchName,
+            force: false,
+          },
+          { hostId: run.hostId, timeoutMs: 25_000 },
+        );
+        if (!cleanRes.ok) {
+          throw new Error(
+            `Cannot switch worktree wave "${targetWave.waveKey || `w${targetWave.seq}`}" to isolationHint="in_place": existing slice worktree cleanup refused (${cleanRes.retainedReason ?? "dirty worktree"}). Clean or commit the slice worktree first.`,
+          );
+        }
+        clearedWorktreeOnInPlaceRevision = true;
+      }
+
+      // If splitting a failed worktree slice into brand-new slices, best-effort clean the old worktree.
+      if (isSplit && targetWave.worktreePath) {
+        try {
+          await hostClient.call(
+            "cleanupSliceWorktree",
+            {
+              cwd: run.environmentPath,
+              worktreePath: targetWave.worktreePath,
+              branchName: targetWave.branchName,
+              force: false,
+            },
+            { hostId: run.hostId, timeoutMs: 25_000 },
+          );
+        } catch {
+          // Non-fatal: retain dirty worktree on disk if cleanup refuses
+        }
+      }
+
+      // Stop any non-sibling active stage thread (e.g. an active remediation thread) before re-entering waves.
+      const runningSiblingThreadIds = new Set(
+        existingWaves
+          .filter((w) => w.id !== targetWave.id && w.status === "running" && w.threadId)
+          .map((w) => w.threadId as string),
+      );
+      if (run.activeThreadId && !runningSiblingThreadIds.has(run.activeThreadId)) {
+        try {
+          await bb.sdk.threads.stop({ threadId: run.activeThreadId });
+        } catch {
+          // Best-effort stop if thread already finished
+        }
+      }
+
+      const targetKey = targetWave.waveKey || `w${targetWave.seq}`;
+      const existingByKey = new Map(
+        existingWaves.map((w) => [w.waveKey || `w${w.seq}`, w] as const),
+      );
+      const replacementKeySet = new Set(rewritten.replacementKeys);
+      const nextReplanCount = (targetWave.replanCount ?? 0) + 1;
+
+      const nextWaveRecords: WaveRecord[] = rewritten.plannedWaves.map((pw, idx) => {
+        if (!isSplit && pw.waveKey === targetKey) {
+          return {
+            ...targetWave,
+            seq: idx + 1,
+            waveKey: pw.waveKey,
+            title: pw.title,
+            dependsOn: [...pw.dependsOn],
+            executionMode: pw.executionMode,
+            ...(pw.isolationHint ? { isolationHint: pw.isolationHint } : {}),
+            maxConcurrency: pw.maxConcurrency,
+            taskItems: [...pw.taskItems],
+            allowedScope: [...pw.allowedScope],
+            exemplars: [...pw.exemplars],
+            negativeCases: [...pw.negativeCases],
+            verifyCommands: [...pw.verifyCommands],
+            workerTier: pw.workerTier ?? "standard",
+            shapeReason:
+              input.shapeReason !== undefined
+                ? input.shapeReason
+                : (pw.shapeReason ?? null),
+            replanCount: nextReplanCount,
+            status: "pending",
+            isolationMode: null,
+            ...(clearedWorktreeOnInPlaceRevision
+              ? { worktreePath: null, branchName: null, baseSha: null }
+              : {}),
+            checkpointId: targetWave.checkpointId,
+            postSubmitFileHashes: null,
+            mergeStatus: "none",
+            threadId: null,
+            stalledAt: null,
+            warmFixAttempts: 0,
+            fastGate: null,
+            diffGuard: null,
+            summary: null,
+            updatedAt: now,
+          };
+        }
+        if (isSplit && replacementKeySet.has(pw.waveKey)) {
+          const dependsOnReplacement = pw.dependsOn.some((d) => replacementKeySet.has(d));
+          return {
+            id: `wave_${randomUUID().slice(0, 8)}`,
+            runId: run.id,
+            seq: idx + 1,
+            waveKey: pw.waveKey,
+            title: pw.title,
+            dependsOn: [...pw.dependsOn],
+            executionMode: pw.executionMode,
+            ...(pw.isolationHint ? { isolationHint: pw.isolationHint } : {}),
+            maxConcurrency: pw.maxConcurrency,
+            taskItems: [...pw.taskItems],
+            allowedScope: [...pw.allowedScope],
+            exemplars:
+              pw.exemplars.length > 0
+                ? [...pw.exemplars]
+                : [...(run.preflight?.exemplars ?? [])],
+            negativeCases:
+              pw.negativeCases.length > 0
+                ? [...pw.negativeCases]
+                : [...(run.preflight?.negativeCases ?? [])],
+            verifyCommands: [...pw.verifyCommands],
+            workerTier: pw.workerTier ?? "standard",
+            shapeReason: pw.shapeReason ?? null,
+            replanCount: nextReplanCount,
+            status: "pending",
+            threadId: null,
+            checkpointId: dependsOnReplacement ? null : targetWave.checkpointId,
+            ...defaultWaveM2Fields(),
+            fastGate: null,
+            diffGuard: null,
+            summary: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+        const untouched = existingByKey.get(pw.waveKey);
+        if (untouched) {
+          return {
+            ...untouched,
+            seq: idx + 1,
+            dependsOn: [...pw.dependsOn],
+            updatedAt:
+              untouched.seq !== idx + 1 ||
+              untouched.dependsOn.join(",") !== pw.dependsOn.join(",")
+                ? now
+                : untouched.updatedAt,
+          };
+        }
+        return {
+          id: `wave_${randomUUID().slice(0, 8)}`,
+          runId: run.id,
+          seq: idx + 1,
+          waveKey: pw.waveKey,
+          title: pw.title,
+          dependsOn: [...pw.dependsOn],
+          executionMode: pw.executionMode,
+          ...(pw.isolationHint ? { isolationHint: pw.isolationHint } : {}),
+          maxConcurrency: pw.maxConcurrency,
+          taskItems: [...pw.taskItems],
+          allowedScope: [...pw.allowedScope],
+          exemplars: [...pw.exemplars],
+          negativeCases: [...pw.negativeCases],
+          verifyCommands: [...pw.verifyCommands],
+          ...(pw.workerTier ? { workerTier: pw.workerTier } : {}),
+          ...(pw.shapeReason ? { shapeReason: pw.shapeReason } : {}),
+          replanCount: 0,
+          status: "pending",
+          threadId: null,
+          checkpointId: null,
+          ...defaultWaveM2Fields(),
+          fastGate: null,
+          diffGuard: null,
+          summary: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+
+      store.replaceRunWaves(run.id, nextWaveRecords);
+      store.insertSettledDecision({
+        id: `dec_${randomUUID().slice(0, 8)}`,
+        runId: run.id,
+        topic: `Slice Replan (${targetKey}${isSplit ? ` -> ${rewritten.replacementKeys.join(", ")}` : ""})`,
+        decision: isSplit
+          ? `Split "${targetKey}" into [${rewritten.replacementKeys.join(", ")}] after diagnosis.`
+          : `Revised "${targetKey}" brief${input.workerTier ? ` (workerTier=${input.workerTier})` : ""} after diagnosis.`,
+        rationale: diagnosis,
+        source: "operator",
+        sourceId: targetWave.id,
+        decisionClass: "user-directed",
+        createdAt: now,
+      });
+
+      const firstTargetIdx = nextWaveRecords.findIndex((w) =>
+        replacementKeySet.has(w.waveKey || `w${w.seq}`),
+      );
+      const hasRunningSiblings = runningSiblingThreadIds.size > 0;
+      const preservedActiveThreadId =
+        run.activeThreadId && runningSiblingThreadIds.has(run.activeThreadId)
+          ? run.activeThreadId
+          : (Array.from(runningSiblingThreadIds)[0] ?? null);
+      const nextStatus: RunRecord["status"] =
+        input.autoDispatch === false
+          ? hasRunningSiblings
+            ? "waiting_agent"
+            : "paused"
+          : "running";
+      store.setRunLastParentNoticeKey(run.id, null);
+      store.updateRun({
+        ...run,
+        stage: "waves",
+        status: nextStatus,
+        activeThreadId: preservedActiveThreadId,
+        currentWaveIndex: firstTargetIdx >= 0 ? firstTargetIdx : run.currentWaveIndex,
+        premiseStrikes: 0,
+        lastPremiseHash: null,
+        blockedReason: null,
+        updatedAt: now,
+      });
+      store.appendEvent({
+        runId: run.id,
+        kind: "wave.replanned",
+        stage: "waves",
+        message: isSplit
+          ? `Replanned wave "${targetKey}" -> split into ${rewritten.replacementKeys.length} slice(s) [${rewritten.replacementKeys.join(", ")}] (replan #${nextReplanCount}): ${diagnosis.slice(0, 180)}`
+          : `Replanned wave "${targetKey}" in-place (replan #${nextReplanCount}${input.workerTier ? `, tier=${input.workerTier}` : ""}): ${diagnosis.slice(0, 180)}`,
+        payload: {
+          waveId: targetWave.id,
+          waveKey: targetKey,
+          split: isSplit,
+          replacementKeys: rewritten.replacementKeys,
+          replanCount: nextReplanCount,
+          diagnosis,
+        },
+      });
+      publishRunUpdate(run.id, "wave.replanned");
+      if (input.autoDispatch !== false) {
+        await driveRunLocked(run.id, { forceDispatch: true });
+      }
+    });
+    return getRunDetail(input.runId);
+  }
+
   // Periodic side-effect liveness sweep & throttled progress heartbeat every 60s (unreffed so tests exit cleanly).
   const livenessTimer = setInterval(() => {
     const activeRuns = store
@@ -11039,6 +12001,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     probeWaveLiveness,
     cleanupWaveWorktree,
     retryFailedWave,
+    replanWaveSlice,
     handleTurnFailed,
     handleThreadIdle,
     reconcileOnStartup,
@@ -11513,9 +12476,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
         if (sameProvider && run.activeThreadId) {
           const sameThreadId = run.activeThreadId;
+          const isEscalationStage =
+            modelStage === "worker_strong" || modelStage === "remediation";
+          const modelChanged = nextCandidate.model !== run.activeModel;
           const compactFirst =
-            Boolean(nextCandidate.compactOnSwitch) ||
-            settings.failover.compactOnSameProviderSwitch;
+            nextCandidate.compactOnSwitch !== undefined
+              ? Boolean(nextCandidate.compactOnSwitch)
+              : Boolean(settings.failover.compactOnSameProviderSwitch) ||
+                (isEscalationStage && modelChanged);
           await sendSameProviderSwitch({
             threadId: sameThreadId,
             candidate: nextCandidate,
@@ -11648,6 +12616,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           worktreePath: run.stage === "waves" ? (activeWave?.worktreePath ?? null) : null,
           waveId: run.stage === "waves" ? (activeWave?.id ?? null) : null,
         });
+        run = store.getRun(run.id) ?? run;
 
         run = {
           ...run,

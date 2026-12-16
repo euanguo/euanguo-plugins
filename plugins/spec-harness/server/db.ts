@@ -11,6 +11,8 @@ import {
   type ClarificationStatus,
   DEFAULT_GLOBAL_SETTINGS,
   type DecisionClass,
+  type EntryMode,
+  type EphemeralRunProfile,
   type FindingRecord,
   type FindingStatus,
   type GateRunSummary,
@@ -40,6 +42,7 @@ import {
   type WaveMergeStatus,
   type WaveRecord,
   type WaveStatus,
+  type WaveWorkerTier,
   globalSettingsSchema,
   projectConfigSchema,
 } from "../lib/schemas.ts";
@@ -348,6 +351,12 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_runs ADD COLUMN parent_review_focus_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE sh_runs ADD COLUMN parent_oversight_note TEXT`,
   `ALTER TABLE sh_runs ADD COLUMN parent_oversight_updated_at INTEGER`,
+  `ALTER TABLE sh_runs ADD COLUMN entry_mode TEXT NOT NULL DEFAULT 'explicit'`,
+  `ALTER TABLE sh_runs ADD COLUMN ephemeral_profile_json TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN handoff_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_waves ADD COLUMN worker_tier TEXT NOT NULL DEFAULT 'standard'`,
+  `ALTER TABLE sh_waves ADD COLUMN shape_reason TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN replan_count INTEGER NOT NULL DEFAULT 0`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -412,6 +421,9 @@ interface RawRunRow {
   active_duration_ms?: number | null;
   active_since?: number | null;
   options_override_json?: string | null;
+  entry_mode?: EntryMode | null;
+  ephemeral_profile_json?: string | null;
+  handoff_count?: number | null;
   wip_commit_count?: number | null;
   openspec_archived_at?: number | null;
   started_at: number;
@@ -476,6 +488,9 @@ function mapRunRow(row: RawRunRow): RunRecord {
     activeDurationMs: row.active_duration_ms ?? 0,
     activeSince: row.active_since ?? null,
     optionsOverride: safeParseJson<RunOptionsOverride | null>(row.options_override_json, null),
+    entryMode: row.entry_mode ?? "explicit",
+    ephemeralProfile: safeParseJson<EphemeralRunProfile | null>(row.ephemeral_profile_json, null),
+    handoffCount: row.handoff_count ?? 0,
     wipCommitCount: row.wip_commit_count ?? 0,
     openspecArchivedAt: row.openspec_archived_at ?? null,
     startedAt: row.started_at,
@@ -500,6 +515,9 @@ interface RawWaveRow {
   exemplars_json: string;
   negative_cases_json: string;
   verify_commands_json?: string;
+  worker_tier?: WaveWorkerTier | null;
+  shape_reason?: string | null;
+  replan_count?: number | null;
   status: WaveStatus;
   thread_id: string | null;
   checkpoint_id: string | null;
@@ -546,6 +564,9 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     exemplars: safeParseJson<string[]>(row.exemplars_json, []),
     negativeCases: safeParseJson<string[]>(row.negative_cases_json, []),
     verifyCommands: safeParseJson<string[]>(row.verify_commands_json, []),
+    workerTier: row.worker_tier ?? "standard",
+    shapeReason: row.shape_reason ?? null,
+    replanCount: row.replan_count ?? 0,
     status: row.status,
     threadId: row.thread_id,
     checkpointId: row.checkpoint_id,
@@ -981,11 +1002,11 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            max_wave_concurrency, effective_concurrency,
            preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
-           active_duration_ms, active_since, options_override_json, wip_commit_count,
+           active_duration_ms, active_since, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, wip_commit_count,
            openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -1040,6 +1061,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         initialActiveDurationMs,
         initialActiveSince,
         run.optionsOverride ? JSON.stringify(run.optionsOverride) : null,
+        run.entryMode ?? "explicit",
+        run.ephemeralProfile ? JSON.stringify(run.ephemeralProfile) : null,
+        run.handoffCount ?? 0,
         run.wipCommitCount ?? 0,
         run.openspecArchivedAt ?? null,
         run.startedAt,
@@ -1051,7 +1075,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -1062,6 +1086,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             updated_at: number;
             base_branch?: string | null;
             options_override_json?: string | null;
+            entry_mode?: EntryMode | null;
+            ephemeral_profile_json?: string | null;
+            handoff_count?: number | null;
             wip_commit_count?: number | null;
             openspec_archived_at?: number | null;
             last_review_snapshot_json?: string | null;
@@ -1102,6 +1129,18 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             ? JSON.stringify(run.optionsOverride)
             : null
           : (prev?.options_override_json ?? null);
+      const nextEntryMode: EntryMode =
+        run.entryMode !== undefined ? run.entryMode : (prev?.entry_mode ?? "explicit");
+      const nextEphemeralProfileJson =
+        run.ephemeralProfile !== undefined
+          ? run.ephemeralProfile
+            ? JSON.stringify(run.ephemeralProfile)
+            : null
+          : (prev?.ephemeral_profile_json ?? null);
+      const nextHandoffCount =
+        run.handoffCount !== undefined
+          ? Math.max(0, run.handoffCount)
+          : Math.max(0, prev?.handoff_count ?? 0);
       const nextWipCommitCount =
         run.wipCommitCount !== undefined
           ? Math.max(0, run.wipCommitCount)
@@ -1137,6 +1176,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         `UPDATE sh_runs SET
            openspec_root = ?,
            spec_location = ?,
+           track = ?,
            stage = ?,
            status = ?,
            base_sha = ?,
@@ -1174,6 +1214,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_duration_ms = ?,
            active_since = ?,
            options_override_json = ?,
+           entry_mode = ?,
+           ephemeral_profile_json = ?,
+           handoff_count = ?,
            wip_commit_count = ?,
            openspec_archived_at = ?,
            updated_at = ?,
@@ -1182,6 +1225,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       ).run(
         run.openspecRoot ?? null,
         run.specLocation ?? null,
+        run.track,
         run.stage,
         run.status,
         run.baseSha,
@@ -1219,6 +1263,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         nextActiveDurationMs,
         nextActiveSince,
         nextOptionsOverrideJson,
+        nextEntryMode,
+        nextEphemeralProfileJson,
+        nextHandoffCount,
         nextWipCommitCount,
         nextOpenspecArchivedAt,
         run.updatedAt,
@@ -1507,13 +1554,14 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            isolation_hint, isolation_mode, max_concurrency,
            task_items_json, allowed_scope_json,
            exemplars_json, negative_cases_json, verify_commands_json,
+           worker_tier, shape_reason, replan_count,
            status, thread_id, checkpoint_id,
            worktree_path, branch_name, base_sha, merged_sha, merge_status,
            active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
            last_activity_at, last_side_effect_hash, stalled_at, warm_fix_attempts, post_submit_hashes_json,
            out_of_scope_justifications_json, scope_judge_thread_id, scope_judge_status, scope_judge_pre_fp_json, scope_judge_summary,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
@@ -1528,6 +1576,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            exemplars_json = excluded.exemplars_json,
            negative_cases_json = excluded.negative_cases_json,
            verify_commands_json = excluded.verify_commands_json,
+           worker_tier = excluded.worker_tier,
+           shape_reason = excluded.shape_reason,
+           replan_count = excluded.replan_count,
            status = excluded.status,
            thread_id = excluded.thread_id,
            checkpoint_id = excluded.checkpoint_id,
@@ -1570,6 +1621,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         JSON.stringify(wave.exemplars),
         JSON.stringify(wave.negativeCases),
         JSON.stringify(wave.verifyCommands ?? []),
+        wave.workerTier ?? "standard",
+        wave.shapeReason ?? null,
+        wave.replanCount ?? 0,
         wave.status,
         wave.threadId,
         wave.checkpointId,
@@ -1601,9 +1655,21 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     },
 
     replaceRunWaves(runId: string, waves: readonly WaveRecord[]): void {
-      db.prepare("DELETE FROM sh_waves WHERE run_id = ?").run(runId);
-      for (const wave of waves) {
-        this.upsertWave(wave);
+      db.prepare("SAVEPOINT sh_replace_waves").run();
+      try {
+        db.prepare("DELETE FROM sh_waves WHERE run_id = ?").run(runId);
+        for (const wave of waves) {
+          this.upsertWave(wave);
+        }
+        db.prepare("RELEASE SAVEPOINT sh_replace_waves").run();
+      } catch (err) {
+        try {
+          db.prepare("ROLLBACK TO SAVEPOINT sh_replace_waves").run();
+          db.prepare("RELEASE SAVEPOINT sh_replace_waves").run();
+        } catch {
+          // Best-effort savepoint cleanup
+        }
+        throw err;
       }
     },
 

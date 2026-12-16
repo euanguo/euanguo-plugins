@@ -40,6 +40,7 @@ export function resolveEffectiveStageSkills(
     spec_review: pick("spec_review"),
     preflight: pick("preflight"),
     worker: pick("worker"),
+    worker_strong: pick("worker_strong"),
     diff_review: pick("diff_review"),
     simplify: pick("simplify"),
     remediation: pick("remediation"),
@@ -61,6 +62,7 @@ export function resolveEffectiveCascades(
     spec_review: pick("spec_review"),
     preflight: pick("preflight"),
     worker: pick("worker"),
+    worker_strong: pick("worker_strong"),
     diff_review: pick("diff_review"),
     simplify: pick("simplify"),
     remediation: pick("remediation"),
@@ -226,8 +228,16 @@ export function selectModelCandidate(params: {
   }
 
   let sourceStage: ModelStage = stage;
-  let pool = cascades[stage];
-  if (pool.length === 0 && stage !== "worker" && cascades.worker.length > 0) {
+  let pool = cascades[stage] ?? [];
+  if (stage === "worker_strong" && !pool.some((c) => c.enabled)) {
+    if (cascades.remediation.some((c) => c.enabled)) {
+      sourceStage = "remediation";
+      pool = cascades.remediation;
+    } else if (cascades.worker.length > 0) {
+      sourceStage = "worker";
+      pool = cascades.worker;
+    }
+  } else if (pool.length === 0 && stage !== "worker" && cascades.worker.length > 0) {
     sourceStage = "worker";
     pool = cascades.worker;
   }

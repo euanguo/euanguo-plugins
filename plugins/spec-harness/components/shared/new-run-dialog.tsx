@@ -113,7 +113,7 @@ export function NewRunDialog({
   const [changeId, setChangeId] = useState("");
   const [manualChangeInput, setManualChangeInput] = useState(false);
   const [title, setTitle] = useState("");
-  const [track, setTrack] = useState<Track>(defaultTrack);
+  const [trackChoice, setTrackChoice] = useState<"auto" | Track>("auto");
   const [efficiencyChoice, setEfficiencyChoice] = useState<
     "inherit" | EfficiencyPresetId
   >("inherit");
@@ -146,7 +146,6 @@ export function NewRunDialog({
     if (!justOpened) return;
     const {
       defaultBbProjectId: initProj,
-      defaultTrack: initTrack,
       defaultAutoApprovePlan: initAuto,
     } = defaultsRef.current;
     const nextProj = initProj ?? choicesRef.current[0]?.id ?? "";
@@ -157,7 +156,7 @@ export function NewRunDialog({
     setManualChangeInput(false);
     setTitle("");
     setScopeText("");
-    setTrack(initTrack);
+    setTrackChoice("auto");
     setEfficiencyChoice("inherit");
     setAutoApprovePlan(initAuto);
     setError(null);
@@ -273,7 +272,9 @@ export function NewRunDialog({
         bbProjectId: bbProjectId.trim(),
         changeId: changeId.trim(),
         title: title.trim() || selectedChange?.title || changeId.trim(),
-        track,
+        ...(trackChoice === "auto"
+          ? { entryMode: "auto" as const }
+          : { entryMode: "explicit" as const, track: trackChoice }),
         autoApprovePlan,
         ...(efficiencyChoice !== "inherit"
           ? {
@@ -533,12 +534,33 @@ export function NewRunDialog({
         </div>
 
         <div className="space-y-1.5">
-          <Label>自适应交付轨</Label>
+          <Label>工作流入口与交付轨</Label>
           <RadioGroup
-            value={track}
-            onValueChange={(v) => setTrack(v as Track)}
+            value={trackChoice}
+            onValueChange={(v) => setTrackChoice(v as "auto" | Track)}
             className="space-y-2"
           >
+            <label
+              htmlFor="sh-track-auto"
+              className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border p-3 transition-colors hover:bg-accent/30 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-accent/45"
+            >
+              <RadioGroupItem
+                id="sh-track-auto"
+                value="auto"
+                className="mt-0.5 shrink-0"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
+                  <span>智能动态规划 (Auto)</span>
+                  <Pill variant="secondary" size="sm" className="sh-badge-info">
+                    推荐单一入口
+                  </Pill>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  由强模型读仓后动态合成「临时工作流预设 + 按波分档 DAG」，随 Plan 一次确认；全程受 Host 安全底线钳制与 E3 运行期自动升档保护。
+                </div>
+              </div>
+            </label>
             {TRACKS.map((t) => {
               const radioId = `sh-track-${t}`;
               return (
@@ -566,14 +588,14 @@ export function NewRunDialog({
           </RadioGroup>
         </div>
 
-        {track !== "lite" ? (
+        {trackChoice !== "lite" ? (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
             <div className="min-w-0 space-y-0.5">
               <div className="text-sm font-medium text-foreground">
                 Plan 拆波后自动放行（跳过 DAG 审阅暂停）
               </div>
               <div className="text-xs text-muted-foreground">
-                默认关闭：Plan 生成无环 Wave DAG 后暂停，等你确认依赖与范围后再开始消耗写 Token。
+                默认关闭：Plan 生成无环 Wave DAG{trackChoice === "auto" ? "与临时工作流预设" : ""}后暂停，等你确认依赖与范围后再开始消耗写 Token。
               </div>
             </div>
             <Switch
@@ -624,7 +646,7 @@ export function NewRunDialog({
           <PipelineFlowPreview
             efficiency={previewEfficiency}
             p0WaiverPolicy={p0WaiverPolicy}
-            defaultTrack={track}
+            defaultTrack={trackChoice === "auto" ? "standard" : trackChoice}
             autoApprovePlan={autoApprovePlan}
             compact
             lockTrack

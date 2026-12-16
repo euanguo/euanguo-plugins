@@ -23,7 +23,7 @@ function sanitizeSingleLine(value: string, maxLen = 200): string {
 
 export type DecodedHarnessMention =
   | { readonly kind: "overview" }
-  | { readonly kind: "flow"; readonly track: Track }
+  | { readonly kind: "flow"; readonly track: Track | "auto" }
   | { readonly kind: "run"; readonly runId: string }
   | {
       readonly kind: "change";
@@ -49,7 +49,9 @@ export function decodeHarnessMentionId(raw: string): DecodedHarnessMention | nul
   if (!trimmed) return null;
   if (trimmed === "overview") return { kind: "overview" };
   if (trimmed.startsWith("flow:")) {
-    const parsed = trackSchema.safeParse(trimmed.slice("flow:".length));
+    const mode = trimmed.slice("flow:".length);
+    if (mode === "auto") return { kind: "flow", track: "auto" };
+    const parsed = trackSchema.safeParse(mode);
     return parsed.success ? { kind: "flow", track: parsed.data } : null;
   }
   if (trimmed.startsWith("run:")) {
@@ -81,27 +83,33 @@ export function decodeHarnessMentionId(raw: string): DecodedHarnessMention | nul
 }
 
 const FLOW_STARTERS: ReadonlyArray<{
-  readonly track: Track;
+  readonly track: Track | "auto";
   readonly title: string;
   readonly subtitle: string;
   readonly keywords: string;
 }> = [
   {
+    track: "auto",
+    title: "Spec Harness · 智能动态交付 (auto，推荐)",
+    subtitle: "单一入口：由强模型按真实代码难度动态生成临时工作流预设 + 按波分档，随 Plan 一次确认并受 Host 安全底线与 E3 棘轮兜底",
+    keywords: "spec harness auto 智能 动态 临时 预设 自适应 交付 流程 openspec plan dag",
+  },
+  {
     track: "standard",
     title: "Spec Harness · 启动标准交付 (standard)",
-    subtitle: "中大型并行(5–15文件)：单轮 Plan 拆波 → 并行 Worktree 波次 → 并行异构盲审 → 里程碑提交",
+    subtitle: "显式指定中大型并行(5–15文件)：单轮 Plan 拆波 → 并行波次 → 并行异构盲审 → 里程碑提交",
     keywords: "spec harness standard 标准 交付 流程 openspec plan dag worktree",
   },
   {
     track: "lite",
     title: "Spec Harness · 启动轻量交付 (lite)",
-    subtitle: "中小改快跑(2–5文件/2步零审批)：单波实现 → Fast Gate / Diff 守卫 → 异构单盲审 → 本地提交",
+    subtitle: "显式指定中小改快跑(2–5文件/2步零审批)：单波实现 → Fast Gate / Diff 守卫 → 异构单盲审 → 本地提交",
     keywords: "spec harness lite 轻量 小改 快速 交付 流程",
   },
   {
     track: "strict",
     title: "Spec Harness · 启动严苛交付 (strict)",
-    subtitle: "高危/过夜大工程(15+文件)：Spec Review → Preflight → Plan → Holdout → 多盲审 → Simplify",
+    subtitle: "显式指定高危/过夜大工程(15+文件)：Spec Review → Plan → Holdout → 多盲审 → Simplify（强底线不可降级）",
     keywords: "spec harness strict 严苛 严格 完整 交付 流程 holdout",
   },
 ];
@@ -340,7 +348,7 @@ export function registerSpecHarnessMentionProvider(
             "",
             "Execution instructions (prefer `bb spec-harness ... --json` CLI when shell works, or universal `spec_harness_call` tool otherwise):",
             '1. Inspect current project status via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` (returns active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, effective model cascades, and active cooldowns).',
-            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all 55 actions).',
+            '2. Present a concise summary and fulfill any follow-up action directly via `bb spec-harness <subcommand>` or `spec_harness_call({ action, params })` (call `action: "help"` to discover all 60 actions).',
           ].join("\n"),
         };
       }
@@ -372,7 +380,7 @@ export function registerSpecHarnessMentionProvider(
             "",
             "Execution instructions (prefer `bb spec-harness` CLI or universal `spec_harness_call` tool):",
             `1. Inspect full run details if needed via \`bb spec-harness status ${detail.run.id} --json\` or \`spec_harness_call(${statusCall})\`.`,
-            "2. Fulfill the user's request directly via `bb spec-harness` or `spec_harness_call` (`plan.approve`, `plan.reject`, `clarify.answer`, `amendment.approve`, `amendment.reject`, `finding.uphold`, `finding.waive`, `finding.approve_p0_waiver`, `finding.reject_p0_waiver`, `run.pause`, `run.resume`, `run.advance`, `run.switch_model`, `wave.retry`, `run.run_gates`, `run.probe_liveness`, `run.rollback`, `cascade.*`, `project.*`, `settings.*`).",
+            "2. Fulfill the user's request directly via `bb spec-harness` or `spec_harness_call` (`plan.approve`, `plan.reject`, `clarify.answer`, `amendment.approve`, `amendment.reject`, `finding.uphold`, `finding.waive`, `finding.approve_p0_waiver`, `finding.reject_p0_waiver`, `run.pause`, `run.resume`, `run.advance`, `run.switch_model`, `wave.replan_slice`, `wave.retry`, `run.run_gates`, `run.probe_liveness`, `run.rollback`, `cascade.*`, `project.*`, `settings.*`).",
             "3. Never bypass Spec Harness gates manually; let the harness state machine orchestrate execution.",
           ].join("\n"),
         };
@@ -409,15 +417,20 @@ export function registerSpecHarnessMentionProvider(
       }
 
       // decoded.kind === "flow"
+      const isAutoFlow = decoded.track === "auto";
       return {
         context: [
-          `[Spec Harness — Chat Delivery Router (Default Track: ${decoded.track})]`,
-          `- Default Track: ${decoded.track} | Default Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage Mode: ${settings.specStorageMode}`,
+          isAutoFlow
+            ? `[Spec Harness — Chat Delivery Router (Entry Mode: auto — Dynamic Ephemeral Workflow)]`
+            : `[Spec Harness — Chat Delivery Router (Default Track: ${decoded.track})]`,
+          `- Mode: ${isAutoFlow ? "auto (single entrypoint; lead synthesizes bounded ephemeralProfile + Wave DAG clamped by Host Safety Floor & E3 ratchets)" : `explicit track=${decoded.track}`} | Default Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage Mode: ${settings.specStorageMode}`,
           "",
           "Execution instructions (auto-route based on the user's message; prefer `bb spec-harness ... --json` CLI or universal `spec_harness_call` tool):",
           '1. First inspect the current project via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` to see active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, and effective cascades.',
-          "2. If the user's message controls or responds to an existing run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, retrying a failed wave, or changing settings/gates/holdouts/cascades), execute the matching `bb spec-harness` subcommand or `spec_harness_call` action directly.",
-          `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match proportional rigor (for tiny 1–2 file fixes suggest direct chat edit unless user explicitly insists on Harness; use \`lite\` for 2–5 file single-module work; \`standard\` for multi-module parallel work; \`strict\` for high-risk/overnight work). Match an existing change or create a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks } })\` (NEVER pollute a clean target repo with \`openspec/\` unless the project already uses in-repo \`openspec/\`), then start delivery via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades first via \`cascade.seed\` if empty). Express Handoff: when this chat already explored the repo and finalized the exact Wave DAG with the user on \`standard\`, pass pre-validated \`waves[]\` + \`skipPlan: true\` (and optional \`preflight\`) into \`run.start\` to jump straight into \`waves\` without redundant planning.`,
+          "2. If the user's message controls or responds to an existing run (approving/rejecting a Plan DAG, answering a clarification, deciding an amendment, pausing/resuming, switching models, diagnosing & replanning a failed slice via `wave.replan_slice`, retrying a wave, or changing settings/gates/holdouts/cascades), execute the matching `bb spec-harness` subcommand or `spec_harness_call` action directly.",
+          isAutoFlow
+            ? `3. If the user's message describes a feature/fix to deliver: for tiny 1–2 file trivial fixes suggest direct chat edit unless user explicitly insists on Harness. Otherwise create/match a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", ... })\` and start with the single dynamic entrypoint \`bb spec-harness start <changeId> --entry-mode auto --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", entryMode: "auto" } })})\` (if this chat already grounded the repo, attach a bounded \`ephemeralProfile\` and optionally pre-validated \`waves[]\` + \`skipPlan: true\` with per-wave \`workerTier: "standard"|"strong"\` routed strictly by task shape).`
+            : `3. If the user's message describes a feature/fix to deliver (or names an OpenSpec change): match proportional rigor (for tiny 1–2 file fixes suggest direct chat edit unless user explicitly insists on Harness; use \`lite\` for 2–5 file single-module work; \`standard\` for multi-module parallel work; \`strict\` for high-risk/overnight work). Match an existing change or create a zero-intrusion external OpenSpec change via \`spec_harness_call({ action: "spec.create", params: { changeId, title, proposal, design, tasks } })\` (NEVER pollute a clean target repo with \`openspec/\` unless the project already uses in-repo \`openspec/\`), then start delivery via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades first via \`cascade.seed\` if empty). Express Handoff: when this chat already explored the repo and finalized the exact Wave DAG with the user on \`standard\`, pass pre-validated \`waves[]\` + \`skipPlan: true\` (and optional \`preflight\`) into \`run.start\` to jump straight into \`waves\` without redundant planning.`,
           "4. Do NOT implement the feature manually in this chat thread once the user invokes Spec Harness — let the deterministic Spec Harness state machine orchestrate planning, worktrees, gates, and blind review.",
         ].join("\n"),
       };

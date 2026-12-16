@@ -6,6 +6,8 @@ import {
   dashboardDataSchema,
   detectedGateSuggestionSchema,
   efficiencyPatchSchema,
+  entryModeSchema,
+  ephemeralRunProfileInputSchema,
   findingDimensionSchema,
   gateCommandSchema,
   gateRunSummarySchema,
@@ -27,6 +29,7 @@ import {
   threadHarnessSnapshotSchema,
   trackSchema,
   waveExecutionModeSchema,
+  waveWorkerTierSchema,
 } from "./schemas.ts";
 
 export const specHarnessRpcContract = defineRpcContract({
@@ -170,6 +173,8 @@ export const specHarnessRpcContract = defineRpcContract({
       changeId: z.string().min(1),
       title: z.string().min(1).optional(),
       track: trackSchema.optional(),
+      entryMode: entryModeSchema.optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
       autoDispatch: z.boolean().optional(),
       autoApprovePlan: z.boolean().optional(),
       skipPlan: z.boolean().optional(),
@@ -200,6 +205,8 @@ export const specHarnessRpcContract = defineRpcContract({
             exemplars: z.array(z.string()).default([]),
             negativeCases: z.array(z.string()).default([]),
             verifyCommands: z.array(z.string()).default([]),
+            workerTier: waveWorkerTierSchema.optional(),
+            shapeReason: z.string().trim().max(240).optional(),
           }),
         )
         .optional(),
@@ -286,9 +293,12 @@ export const specHarnessRpcContract = defineRpcContract({
             exemplars: z.array(z.string()).default([]),
             negativeCases: z.array(z.string()).default([]),
             verifyCommands: z.array(z.string()).default([]),
+            workerTier: waveWorkerTierSchema.optional(),
+            shapeReason: z.string().trim().max(240).optional(),
           }),
         )
         .optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
     }),
     output: runDetailSchema,
   },
@@ -588,6 +598,7 @@ export const specHarnessRpcContract = defineRpcContract({
         spec_review: [],
         preflight: [],
         worker: [],
+        worker_strong: [],
         diff_review: [],
         simplify: [],
         remediation: [],
@@ -633,6 +644,46 @@ export const specHarnessRpcContract = defineRpcContract({
     input: z.object({
       runId: z.string().min(1),
       waveId: z.string().min(1),
+    }),
+    output: runDetailSchema,
+  },
+  replanWaveSlice: {
+    input: z.object({
+      runId: z.string().min(1),
+      waveId: z.string().min(1).optional(),
+      waveKey: z.string().min(1).optional(),
+      diagnosis: z.string().trim().min(10).max(2000),
+      title: z.string().trim().min(2).max(160).optional(),
+      taskItems: z.array(z.string().trim().min(1)).optional(),
+      allowedScope: z.array(z.string().trim().min(1)).optional(),
+      exemplars: z.array(z.string().trim().min(1)).optional(),
+      negativeCases: z.array(z.string().trim().min(1)).optional(),
+      verifyCommands: z.array(z.string().trim().min(1)).optional(),
+      workerTier: waveWorkerTierSchema.optional(),
+      shapeReason: z.string().trim().max(240).nullable().optional(),
+      isolationHint: parallelIsolationModeSchema.optional(),
+      splitIntoWaves: z
+        .array(
+          z.object({
+            waveKey: z.string().trim().min(1).max(48),
+            title: z.string().trim().min(2).max(160),
+            dependsOn: z.array(z.string()).default([]),
+            executionMode: waveExecutionModeSchema.default("serial"),
+            isolationHint: parallelIsolationModeSchema.optional(),
+            maxConcurrency: z.number().int().min(1).max(4).default(1),
+            taskItems: z.array(z.string()).default([]),
+            allowedScope: z.array(z.string()).default([]),
+            exemplars: z.array(z.string()).default([]),
+            negativeCases: z.array(z.string()).default([]),
+            verifyCommands: z.array(z.string()).default([]),
+            workerTier: waveWorkerTierSchema.optional(),
+            shapeReason: z.string().trim().max(240).optional(),
+          }),
+        )
+        .min(2)
+        .max(3)
+        .optional(),
+      autoDispatch: z.boolean().optional(),
     }),
     output: runDetailSchema,
   },

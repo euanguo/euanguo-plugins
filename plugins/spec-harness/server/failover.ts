@@ -289,10 +289,17 @@ export function planFailover(params: {
   const currentProviderId = currentCandidate?.providerId ?? run.activeProviderId;
 
   // Same provider -> seamlessly reuse the exact same thread with explicit model override.
+  // Compaction-aligned tier escalation: when rotating to a different model inside high-complexity
+  // stages (`worker_strong` / `remediation`), compact first by default unless explicitly opted out.
   if (currentProviderId && nextCandidate.providerId === currentProviderId) {
-    const compactFirst = Boolean(
-      nextCandidate.compactOnSwitch ?? policy.compactOnSameProviderSwitch,
-    );
+    const isEscalationStage = stage === "worker_strong" || stage === "remediation";
+    const modelChanged =
+      nextCandidate.model !== (currentCandidate?.model ?? run.activeModel);
+    const compactFirst =
+      nextCandidate.compactOnSwitch !== undefined
+        ? Boolean(nextCandidate.compactOnSwitch)
+        : Boolean(policy.compactOnSameProviderSwitch) ||
+          (isEscalationStage && modelChanged);
     return {
       action: "switch_same_provider_same_thread",
       threadId: signal.threadId,
@@ -309,7 +316,7 @@ export function planFailover(params: {
   if (
     signal.inputAccepted &&
     policy.pauseOnMidTurnDirtyFailover &&
-    (stage === "worker" || stage === "remediation")
+    (stage === "worker" || stage === "worker_strong" || stage === "remediation")
   ) {
     return {
       action: "pause_for_human",

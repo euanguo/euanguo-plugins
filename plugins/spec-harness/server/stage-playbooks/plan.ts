@@ -65,6 +65,12 @@ Inspect \`Preflight Context\` (if provided — otherwise inspect the repository 
 - **\`"worktree"\`** (default under \`auto\`, mandatory on \`strict\`): Isolated Git worktrees + auto WIP foundation commit & archive squash; strict OS per-slice directory isolation.
 - **\`"in_place"\`** (honored under \`auto\` on \`standard\`/\`lite\`): Shared-checkout zero-worktree parallel for disjoint files & fast slice tests; enforces frontier scope + post-submit sibling hash freeze.
 
+#### 3b. Ephemeral Workflow Profile & Shape-Based \`workerTier\`
+
+When \`entryMode === "auto"\` (or refining rigor), attach \`ephemeralProfile\` alongside \`waves[]\`:
+- \`difficultyTier\`: \`"trivial_direct"\` (1–2 files, \`recommendedDirectEdit: true\`), \`"focused"\` (2–5 files -> \`lite\`), \`"multi_module"\` (5–15 files -> \`standard\`), or \`"high_risk_arch"\` (auth/migrations/state machines -> \`strict\`), with 2–4 grounded \`difficultySignals[]\`. Host enforces the immutable Safety Floor and E3 monotonic upgrade ratchets.
+- \`workerTier\`: route strictly by **task shape**, never risk alone — \`"standard"\` (default) for CRUD/UI/tests/exemplar-following slices; \`"strong"\` (with \`shapeReason\`) ONLY for cross-module contracts, async/lock invariants, or complex refactors (auto de-escalates on next slice).
+
 ---
 
 #### 4. Per-Wave Self-Containment Contract (Workers Have ZERO Memory of This Thread)
@@ -105,7 +111,7 @@ Before calling \`spec_harness_submit_plan\`, check whether any **irreversible pr
 **GOOD (Valid Acyclic Multi-Wave DAG):**
 \`\`\`json
 {
-  "summary": "Foundation contract in w1 (serial), two scope-disjoint vertical slices w2a/w2b (parallel_slices, each owning its implementation + unit tests), and convergence wiring + integration tests in w3 (serial).",
+  "summary": "Foundation contract in w1 (serial), two scope-disjoint parallel_slices w2a/w2b, and convergence wiring in w3 (serial).",
   "waves": [
     {
       "waveKey": "w1",
@@ -113,12 +119,9 @@ Before calling \`spec_harness_submit_plan\`, check whether any **irreversible pr
       "executionMode": "serial",
       "dependsOn": [],
       "allowedScope": ["src/retry/types.ts", "test/retry-types.test.ts"],
-      "taskItems": [
-        "Define RetryPolicy, RetryDecision, and RetryExhaustedError types in src/retry/types.ts",
-        "Add boundary validation tests in test/retry-types.test.ts"
-      ],
-      "exemplars": ["src/http/errors.ts", "test/http-errors.test.ts"],
-      "negativeCases": ["maxAttempts <= 0 or NaN throws RangeError", "baseDelayMs < 0 rejected"],
+      "taskItems": ["Define RetryPolicy & RetryExhaustedError in src/retry/types.ts", "Add boundary tests in test/retry-types.test.ts"],
+      "exemplars": ["src/http/errors.ts"],
+      "negativeCases": ["maxAttempts <= 0 or NaN throws RangeError"],
       "verifyCommands": ["node --test test/retry-types.test.ts"]
     },
     {
@@ -127,12 +130,9 @@ Before calling \`spec_harness_submit_plan\`, check whether any **irreversible pr
       "executionMode": "parallel_slices",
       "dependsOn": ["w1"],
       "allowedScope": ["src/retry/backoff.ts", "test/retry-backoff.test.ts"],
-      "taskItems": [
-        "Implement computeBackoffDelay(attempt, policy, rng) with cap and jitter in src/retry/backoff.ts",
-        "Add deterministic table-driven unit tests with seeded rng in test/retry-backoff.test.ts"
-      ],
-      "exemplars": ["src/retry/types.ts", "test/retry-types.test.ts"],
-      "negativeCases": ["attempt=0 returns baseDelayMs", "delay never exceeds maxDelayMs even at attempt=30"],
+      "taskItems": ["Implement computeBackoffDelay with cap & jitter", "Add seeded table-driven tests"],
+      "exemplars": ["src/retry/types.ts"],
+      "negativeCases": ["delay never exceeds maxDelayMs at attempt=30"],
       "verifyCommands": ["node --test test/retry-backoff.test.ts"]
     },
     {
@@ -141,26 +141,22 @@ Before calling \`spec_harness_submit_plan\`, check whether any **irreversible pr
       "executionMode": "parallel_slices",
       "dependsOn": ["w1"],
       "allowedScope": ["src/retry/classifier.ts", "test/retry-classifier.test.ts"],
-      "taskItems": [
-        "Implement isRetryableResponse(status, headers) respecting Retry-After in src/retry/classifier.ts",
-        "Add unit tests covering 429/5xx/4xx and malformed Retry-After in test/retry-classifier.test.ts"
-      ],
-      "exemplars": ["src/http/errors.ts", "test/retry-types.test.ts"],
-      "negativeCases": ["400/401/403/404 never retried", "invalid Retry-After header falls back cleanly"],
+      "taskItems": ["Implement isRetryableResponse respecting Retry-After", "Test 429/5xx/4xx and malformed Retry-After"],
+      "exemplars": ["src/http/errors.ts"],
+      "negativeCases": ["400/401/403/404 never retried"],
       "verifyCommands": ["node --test test/retry-classifier.test.ts"]
     },
     {
       "waveKey": "w3",
       "title": "Wire retry middleware into HTTP client and run full suite",
       "executionMode": "serial",
+      "workerTier": "strong",
+      "shapeReason": "Async abort + retry loop seam across HTTP client",
       "dependsOn": ["w2a", "w2b"],
       "allowedScope": ["src/retry/index.ts", "src/http/client.ts", "test/http-client-retry.test.ts"],
-      "taskItems": [
-        "Export retry primitives from src/retry/index.ts and wire retry loop into src/http/client.ts",
-        "Add real-seam HTTP integration test covering 503->200 recovery and RetryExhaustedError in test/http-client-retry.test.ts"
-      ],
-      "exemplars": ["src/http/client.ts", "test/http-client.test.ts"],
-      "negativeCases": ["AbortSignal cancels in-flight retry sleep immediately", "non-idempotent POST without opt-in is not retried"],
+      "taskItems": ["Export retry primitives and wire loop into src/http/client.ts", "Add real-seam HTTP recovery integration test"],
+      "exemplars": ["src/http/client.ts"],
+      "negativeCases": ["AbortSignal cancels in-flight retry sleep immediately"],
       "verifyCommands": ["npm test", "npm run typecheck"]
     }
   ]

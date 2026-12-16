@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import {
   EFFICIENCY_PRESET_IDS,
+  ENTRY_MODES,
   MODEL_STAGES,
   OUT_OF_SCOPE_REVIEW_MODES,
   P0_WAIVER_POLICIES,
@@ -24,6 +25,7 @@ import {
   SPEC_STORAGE_MODES,
   TRACKS,
   WARM_WORKER_FIX_MODES,
+  WAVE_WORKER_TIERS,
 } from "../lib/schemas.ts";
 import {
   OperatorActionError,
@@ -743,7 +745,17 @@ export function registerSpecHarnessCli(
             change: { type: "string", description: "OpenSpec change ID (alternative to positional)" },
             project: { type: "string", description: "Target BB project ID" },
             environment: { type: "string", description: "Optional environment/worktree ID" },
-            track: { type: "enum", values: TRACKS, description: "Delivery track: lite | standard | strict" },
+            track: { type: "enum", values: TRACKS, description: "Explicit delivery track: lite | standard | strict" },
+            "entry-mode": {
+              type: "enum",
+              values: ENTRY_MODES,
+              description: "Entry mode: auto (dynamic ephemeral profile) | explicit (default when --track is set)",
+            },
+            profile: {
+              type: "string",
+              stdin: true,
+              description: "Optional JSON ephemeralProfile object { difficultyTier, difficultySignals, rationale, profileOverrides? } (supports --profile-stdin)",
+            },
             title: { type: "string", description: "Optional display title" },
             "auto-approve-plan": { type: "boolean", description: "Auto-approve generated Wave DAG plan" },
             "skip-plan": {
@@ -810,6 +822,10 @@ export function registerSpecHarnessCli(
               input.options.preflight !== undefined
                 ? parseJsonObjectOption(input.options.preflight, "preflight")
                 : undefined;
+            const parsedProfile =
+              input.options.profile !== undefined
+                ? parseJsonObjectOption(input.options.profile, "profile")
+                : undefined;
             const parsedOptions =
               input.options.options !== undefined
                 ? parseJsonObjectOption(input.options.options, "options")
@@ -830,6 +846,8 @@ export function registerSpecHarnessCli(
                 ...(input.options.project ? { bbProjectId: input.options.project } : {}),
                 ...(input.options.environment ? { environmentId: input.options.environment } : {}),
                 ...(input.options.track ? { track: input.options.track } : {}),
+                ...(input.options["entry-mode"] ? { entryMode: input.options["entry-mode"] } : {}),
+                ...(parsedProfile !== undefined ? { ephemeralProfile: parsedProfile } : {}),
                 ...(input.options.title ? { title: input.options.title } : {}),
                 ...(input.options["auto-approve-plan"] ? { autoApprovePlan: true } : {}),
                 ...(input.options["skip-plan"] ? { skipPlan: true } : {}),
@@ -857,9 +875,18 @@ export function registerSpecHarnessCli(
           options: {
             run: { type: "string", description: "Explicit run ID" },
             note: { type: "string", description: "Optional approval note" },
+            profile: {
+              type: "string",
+              stdin: true,
+              description: "Optional JSON ephemeralProfile override applied during plan approval (supports --profile-stdin)",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
+            const parsedProfile =
+              input.options.profile !== undefined
+                ? parseJsonObjectOption(input.options.profile, "profile")
+                : undefined;
             return runCliAction({
               action: "plan.approve",
               params: {
@@ -867,6 +894,7 @@ export function registerSpecHarnessCli(
                   ? { runId: input.options.run ?? input.positionals.runId }
                   : {}),
                 ...(input.options.note ? { note: input.options.note } : {}),
+                ...(parsedProfile !== undefined ? { ephemeralProfile: parsedProfile } : {}),
               },
               ctx,
               asJson: input.options.json,
@@ -1413,6 +1441,120 @@ export function registerSpecHarnessCli(
               ctx,
               asJson: input.options.json,
               formatText: (res) => formatRunSummaryLine(res, "Expanded wave scope on"),
+            });
+          },
+        }),
+
+        "wave replan": cliCommand({
+          summary:
+            "2-Strike Diagnostic Slice Replan: revise a failed/rolled_back/pending slice brief/tier or split into 2-3 smaller slices",
+          positionals: [{ name: "runId", description: "Run ID", required: false }],
+          options: {
+            run: { type: "string", description: "Explicit run ID" },
+            wave: { type: "string", description: "Target waveKey (e.g. w2) or waveId" },
+            diagnosis: {
+              type: "string",
+              required: true,
+              stdin: true,
+              description: "Root-cause diagnosis (>=10 chars; supports --diagnosis-stdin)",
+            },
+            title: { type: "string", description: "Revised wave title (in-place revision)" },
+            "worker-tier": {
+              type: "enum",
+              values: WAVE_WORKER_TIERS,
+              description: "Target worker tier: standard | strong",
+            },
+            "shape-reason": {
+              type: "string",
+              description: "Short rationale for workerTier selection",
+            },
+            "isolation-hint": {
+              type: "enum",
+              values: PARALLEL_ISOLATION_MODES,
+              description: "Optional isolation hint: auto | in_place | worktree",
+            },
+            scope: {
+              type: "string",
+              description: "Comma-separated replacement allowedScope paths",
+            },
+            tasks: {
+              type: "string",
+              stdin: true,
+              description: "JSON string[] of revised taskItems (supports --tasks-stdin)",
+            },
+            verify: {
+              type: "string",
+              stdin: true,
+              description: "JSON string[] of revised verifyCommands (supports --verify-stdin)",
+            },
+            split: {
+              type: "string",
+              stdin: true,
+              description: "JSON array of 2-3 replacement PlannedWaveInput objects (supports --split-stdin)",
+            },
+            "no-dispatch": {
+              type: "boolean",
+              description: "Update the DAG without immediately dispatching",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const parseJsonArrayOption = (raw: string | undefined, name: string): unknown[] | undefined => {
+              if (raw === undefined) return undefined;
+              try {
+                const decoded = JSON.parse(raw);
+                if (!Array.isArray(decoded)) throw new Error("expected a JSON array");
+                return decoded;
+              } catch (err) {
+                throw new PluginCliError(
+                  `Invalid --${name} JSON: ${err instanceof Error ? err.message : String(err)}`,
+                  { code: "invalid_value" },
+                );
+              }
+            };
+            const waveTarget = input.options.wave?.trim();
+            const isWaveId = Boolean(waveTarget?.startsWith("wave_"));
+            const parsedTasks = parseJsonArrayOption(input.options.tasks, "tasks");
+            const parsedVerify = parseJsonArrayOption(input.options.verify, "verify");
+            const parsedSplit = parseJsonArrayOption(input.options.split, "split");
+            const parsedScope =
+              input.options.scope !== undefined
+                ? input.options.scope
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                : undefined;
+            return runCliAction({
+              action: "wave.replan_slice",
+              params: {
+                ...(input.options.run ?? input.positionals.runId
+                  ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(waveTarget
+                  ? isWaveId
+                    ? { waveId: waveTarget }
+                    : { waveKey: waveTarget }
+                  : {}),
+                diagnosis: input.options.diagnosis,
+                ...(input.options.title ? { title: input.options.title } : {}),
+                ...(input.options["worker-tier"]
+                  ? { workerTier: input.options["worker-tier"] }
+                  : {}),
+                ...(input.options["shape-reason"]
+                  ? { shapeReason: input.options["shape-reason"] }
+                  : {}),
+                ...(input.options["isolation-hint"]
+                  ? { isolationHint: input.options["isolation-hint"] }
+                  : {}),
+                ...(parsedScope !== undefined ? { allowedScope: parsedScope } : {}),
+                ...(parsedTasks !== undefined ? { taskItems: parsedTasks } : {}),
+                ...(parsedVerify !== undefined ? { verifyCommands: parsedVerify } : {}),
+                ...(parsedSplit !== undefined ? { splitIntoWaves: parsedSplit } : {}),
+                ...(input.options["no-dispatch"] ? { autoDispatch: false } : {}),
+              },
+              ctx,
+              asJson: input.options.json,
+              formatText: (res) => formatRunSummaryLine(res, "Replanned wave slice on"),
             });
           },
         }),

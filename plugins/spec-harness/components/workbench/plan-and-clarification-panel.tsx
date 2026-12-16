@@ -28,8 +28,11 @@ import type {
   SettledDecisionRecord,
 } from "../../lib/schemas.ts";
 import {
+  DifficultyTierBadge,
   REVIEW_LENS_LABELS,
+  TrackBadge,
   WAVE_EXECUTION_MODE_LABELS,
+  WaveWorkerTierBadge,
   formatRelativeTime,
 } from "../shared/status-badges.tsx";
 
@@ -251,6 +254,66 @@ export function PlanAndClarificationPanel({
               </Alert>
             ) : null}
 
+            {run.ephemeralProfile ? (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-foreground">
+                      临时工作流预设（随本 Plan 一次确认）
+                    </span>
+                    <DifficultyTierBadge tier={run.ephemeralProfile.difficultyTier} />
+                    <TrackBadge track={run.track} />
+                    <Pill variant="outline" size="sm">
+                      {run.ephemeralProfile.source === "plan_agent"
+                        ? "Plan 动态规划"
+                        : run.ephemeralProfile.source === "parent_chat"
+                          ? "主对话预生成"
+                          : "人工覆写"}
+                    </Pill>
+                  </div>
+                  {run.ephemeralProfile.profileOverrides.parallelReviewers ? (
+                    <Pill variant="outline" size="sm" className="sh-tabular">
+                      盲审 {run.ephemeralProfile.profileOverrides.parallelReviewers} 位
+                    </Pill>
+                  ) : null}
+                </div>
+                {run.ephemeralProfile.recommendedDirectEdit ? (
+                  <Alert className="sh-surface-warning">
+                    <Icon name="AlertTriangle" className="size-4" />
+                    <AlertDescription className="sh-wrap-safe">
+                      强模型判断本次改动仅涉及极小范围（1–2 文件），通常更适合在主对话直接修改并跑测试；若仍希望走完整硬闸门，点击下方批准即可继续。
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <p className="sh-wrap-safe text-xs text-muted-foreground">
+                  {run.ephemeralProfile.rationale}
+                </p>
+                {run.ephemeralProfile.difficultySignals.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {run.ephemeralProfile.difficultySignals.map((sig) => (
+                      <Pill key={sig} variant="outline" size="sm" className="max-w-full truncate">
+                        {sig}
+                      </Pill>
+                    ))}
+                  </div>
+                ) : null}
+                {run.ephemeralProfile.floorClamps.length > 0 ? (
+                  <div className="space-y-1 rounded-md border border-border/80 bg-background/80 p-2 text-xs text-muted-foreground">
+                    <div className="font-medium text-foreground">
+                      Host 安全底线已自动钳制 ({run.ephemeralProfile.floorClamps.length})
+                    </div>
+                    <ul className="list-disc space-y-0.5 pl-4">
+                      {run.ephemeralProfile.floorClamps.map((clamp) => (
+                        <li key={clamp} className="sh-wrap-safe">
+                          {clamp}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className="space-y-2">
               {waves.map((w) => (
                 <div
@@ -267,6 +330,7 @@ export function PlanAndClarificationPanel({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <WaveWorkerTierBadge tier={w.workerTier} />
                       <Pill
                         variant="secondary"
                         size="sm"
@@ -294,6 +358,11 @@ export function PlanAndClarificationPanel({
                       )}
                     </div>
                   </div>
+                  {w.shapeReason ? (
+                    <div className="sh-wrap-safe text-xs text-muted-foreground">
+                      分档依据：{w.shapeReason}
+                    </div>
+                  ) : null}
                   {w.allowedScope.length > 0 ? (
                     <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
                       Scope: {w.allowedScope.join(", ")}
@@ -386,7 +455,11 @@ export function PlanAndClarificationPanel({
                     }
                   >
                     <Icon name="Play" />
-                    {busy === "approve-plan" ? "启动中..." : "批准 DAG 并开始执行"}
+                    {busy === "approve-plan"
+                      ? "启动中..."
+                      : run.ephemeralProfile
+                        ? "批准预设与 DAG 并开始执行"
+                        : "批准 DAG 并开始执行"}
                   </Button>
                 </div>
               </div>

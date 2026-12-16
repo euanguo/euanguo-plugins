@@ -77,6 +77,7 @@ const CORE_MODEL_STAGES: readonly ModelStage[] = [
 ];
 
 const ADVANCED_MODEL_STAGES: readonly ModelStage[] = [
+  "worker_strong",
   "spec_review",
   "preflight",
   "simplify",
@@ -520,7 +521,9 @@ export function ModelCascadeEditor({
               </Pill>
             ) : null}
             <span>
-              按序从 #1 回退；同供应商复用原线程，跨供应商携带 Handoff 接力。
+              {stage === "worker_strong"
+                ? "仅供高复杂度形态切片按波调用；留空自动回退「定向修复 -> 主实现 Worker」，普通切片自动回落标准档。"
+                : "按序从 #1 回退；同供应商复用原线程，跨供应商携带 Handoff 接力。"}
             </span>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">

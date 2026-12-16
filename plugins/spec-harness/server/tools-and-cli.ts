@@ -18,7 +18,11 @@ import {
   buildToolResult,
   toolDetailModeSchema,
 } from "./tool-io.ts";
-import { planPreflightInputSchema, plannedWaveInputSchema } from "./wave-dag.ts";
+import {
+  ephemeralRunProfileInputSchema,
+  planPreflightInputSchema,
+  plannedWaveInputSchema,
+} from "./wave-dag.ts";
 
 export const SPEC_HARNESS_TOOL_NAMES = [
   "spec_harness_status",
@@ -65,7 +69,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator tool covering all 55 backend capabilities (external-first OpenSpec CRUD, runs, Wave DAG approvals, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
+      "Universal Spec Harness operator tool covering all 60 backend capabilities (external-first OpenSpec CRUD, dynamic auto-entry runs & ephemeral workflow profiles, Wave DAG approvals, 2-strike diagnostic slice replanning, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
     presentation: {
       label: {
         pending: "Running Spec Harness action",
@@ -237,7 +241,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_plan",
     description:
-      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings run concurrently in-place in the shared workspace or in isolated Git worktrees according to parallelIsolation/isolationHint; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding when `preflight` was merged into single-pass planning (e.g. `standard` track).",
+      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings run concurrently in-place in the shared workspace or in isolated Git worktrees according to parallelIsolation/isolationHint; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding and a bounded `ephemeralProfile` (difficulty tier, grounded signals, rationale, and Host-clamped workflow knobs) plus per-wave `workerTier` ('standard'|'strong') routed strictly by task shape.",
     parameters: z.object({
       runId: z
         .string()
@@ -252,9 +256,10 @@ export function registerSpecHarnessToolsAndCli(
         .min(1)
         .max(20)
         .describe(
-          "Ordered acyclic array of waves (1-12 recommended, 3-6 cohesive waves ideal). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel slices (in-place or worktree per parallelIsolation/isolationHint).",
+          "Ordered acyclic array of waves (1-12 recommended, 3-6 cohesive waves ideal). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel slices (in-place or worktree per parallelIsolation/isolationHint). Set workerTier='strong' ONLY for structurally complex slices (cross-module contracts, async locks, subtle invariants).",
         ),
       preflight: planPreflightInputSchema.optional(),
+      ephemeralProfile: ephemeralRunProfileInputSchema.optional(),
     }),
     async execute(params, ctx) {
       try {
@@ -266,15 +271,25 @@ export function registerSpecHarnessToolsAndCli(
             summary: params.summary,
             waves: params.waves,
             ...(params.preflight ? { preflight: params.preflight } : {}),
+            ...(params.ephemeralProfile ? { ephemeralProfile: params.ephemeralProfile } : {}),
           },
         });
         return buildToolResult({
           ok: true,
           runId: detail.run.id,
+          track: detail.run.track,
           planStatus: detail.run.planStatus,
           stage: detail.run.stage,
           status: detail.run.status,
           wavesCount: detail.waves.length,
+          ...(detail.run.ephemeralProfile
+            ? {
+                ephemeralProfile: {
+                  difficultyTier: detail.run.ephemeralProfile.difficultyTier,
+                  floorClamps: detail.run.ephemeralProfile.floorClamps,
+                },
+              }
+            : {}),
         });
       } catch (err) {
         return buildToolErrorResult(err, { toolName: "spec_harness_submit_plan" });

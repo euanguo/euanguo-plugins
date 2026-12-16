@@ -40,6 +40,7 @@ const STAGE_SKILL_HINTS: Record<ModelStage, string> = {
   spec_review: "例如: software-design-philosophy",
   preflight: "例如: research",
   worker: "例如: oil-frontend, property-based-testing",
+  worker_strong: "例如: software-design-philosophy（留空自动继承主实现 Worker）",
   diff_review: "例如: ce-code-review",
   simplify: "例如: ce-simplify-code",
   remediation: "例如: property-based-testing",

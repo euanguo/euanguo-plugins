@@ -168,8 +168,8 @@ function buildParentReviewFocusBlock(
   if (cleaned.length === 0) return [];
   return [
     "",
-    `### Mandatory Architectural Audit Focus (${cleaned.length} item(s))`,
-    "Inspect each architectural checkpoint below against actual repository files and diffs. If any checkpoint is violated (e.g., dirty workaround, bypassed repository layer, mutated read-only gate script, or type-escape shortcut), raise a concrete P0/P1 finding:",
+    `### Mandatory Architectural Audit Focus (${cleaned.length} item(s) — Verify Independently, Anti-Anchoring)`,
+    "Treat each checkpoint below as an area to audit independently against actual repository files and diffs — NEVER as a foregone conclusion. Raise a concrete P0/P1 finding ONLY if you verify a genuine violation directly in code or tests (e.g., dirty workaround, bypassed repository layer, mutated read-only gate script, or type-escape shortcut); do NOT fabricate findings to confirm a suspicion:",
     ...cleaned.map((item, idx) => `${idx + 1}. ${item}`),
   ];
 }
@@ -291,7 +291,7 @@ export function buildPlanPrompt(params: {
   const enabledFastGates = fastGates.filter((g) => g.enabled);
   const lines: string[] = [
     `[Spec Harness — Stage: Wave DAG Planning (Read-Only)]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Max Parallel Slices: ${run.maxWaveConcurrency} | Parallel Isolation Policy: ${parallelIsolation}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Entry Mode: ${run.entryMode ?? "explicit"} | Max Parallel Slices: ${run.maxWaveConcurrency} | Parallel Isolation Policy: ${parallelIsolation}`,
     ``,
     `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
@@ -365,17 +365,25 @@ export function buildPlanPrompt(params: {
     "",
     ...(builtInPlaybookEnabled
       ? [
-          "Follow the Wave DAG Planning Playbook in your system instructions (target 3–6 cohesive waves, coalesce consecutive serial edits to the same hotspot files, choose `isolationHint: 'in_place'` vs `'worktree'` intentionally for `parallel_slices`, verify real enum/symbol literals in source code, keep intermediate waves compatible with repo-wide Fast Gates, and inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
+          "Follow the Wave DAG Planning Playbook in your system instructions (target 3–6 cohesive waves, coalesce consecutive serial edits to the same hotspot files, choose `isolationHint: 'in_place'` vs `'worktree'` intentionally for `parallel_slices`, assign per-wave `workerTier: 'standard' | 'strong'` strictly by task shape, verify real enum/symbol literals in source code, keep intermediate waves compatible with repo-wide Fast Gates, and inspect codebase facts directly before ever calling `spec_harness_ask_clarification`).",
         ]
       : [
           "### Wave DAG Design Rules",
           "1. **1 Wave Object = 1 Fresh Worker Thread (Target 3–6 Cohesive Waves)**: Emit separate sibling `parallel_slices` waves with identical `dependsOn` and strictly disjoint, non-empty `allowedScope` (including BOTH source and test files; cap <=4 concurrent slices). Coalesce consecutive serial edits to the same hotspot files into 1–2 waves instead of paying N× cold-start/gate overhead.",
           "2. **Parallel Isolation Choice (`isolationHint`)**: Under `auto`, Host defaults to isolated Git worktrees (strict per-slice OS directory isolation + auto WIP foundation commit & archive squash; mandatory on `strict` track). On `standard`/`lite`, set `isolationHint: 'in_place'` when slices edit strictly disjoint files and verify via fast slice-scoped tests (zero worktree overhead, frontier-level scope isolation + post-submit sibling hash freeze, 1× Host Fast Gate at barrier); set `isolationHint: 'worktree'` (or omit) whenever strict per-slice filesystem isolation or independent repo-wide builds are required.",
           "3. **Shared Foundations & Exclusive Singletons**: Quarantine shared schemas/types, barrels, and convergence wiring in `serial` waves; use `exclusive_singleton` for DB migrations, lockfile updates, shared build artifacts, or browser/E2E suites.",
-          "4. **Symbol Grounding & Gate Compatibility**: Verify every existing prop/enum literal/testID in real source files; include compile-time callers or dead-export cleanups in the same wave whenever Host Fast Gates enforce repo-wide `typecheck` or zero dead exports.",
-          "5. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
+          "4. **Shape-Based `workerTier` & Bounded `ephemeralProfile`**: Route `workerTier: 'strong'` ONLY by task shape (cross-module contracts, async/lock invariants, subtle refactors), keeping exemplar-following slices on `'standard'`. When `entryMode === 'auto'` (or refining run rigor), attach a grounded `ephemeralProfile` (`difficultyTier`, `difficultySignals[]`, `rationale`, `profileOverrides?`); Host enforces the non-negotiable Safety Floor and E3 monotonic upgrade ratchets.",
+          "5. **Symbol Grounding & Gate Compatibility**: Verify every existing prop/enum literal/testID in real source files; include compile-time callers or dead-export cleanups in the same wave whenever Host Fast Gates enforce repo-wide `typecheck` or zero dead exports.",
+          "6. **Facts vs Decisions**: Inspect codebase facts directly; call `spec_harness_ask_clarification` ONLY for unresolvable product/API/compatibility decisions (2–3 concrete options, 1 recommended).",
         ]),
-    "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves, preflight? }`.",
+    ...(run.entryMode === "auto"
+      ? [
+          "",
+          "### Dynamic Entrypoint Requirement (`entryMode: auto`)",
+          "Because this run started via the unified dynamic entrypoint, include `ephemeralProfile: { difficultyTier, difficultySignals, rationale, recommendedDirectEdit?, profileOverrides? }` in `spec_harness_submit_plan` grounded in real repo facts (files touched, cross-module coupling, state/migration risk). Host clamps all knobs against the immutable Safety Floor and upgrades rigor monotonically via E3 ratchets if runtime evidence exceeds estimates.",
+        ]
+      : []),
+    "When your DAG plan is ready, call `spec_harness_submit_plan` with `{ summary, waves, preflight?, ephemeralProfile? }`.",
   );
 
   return lines.join("\n");
@@ -486,10 +494,14 @@ export function buildWaveWorkerPrompt(params: {
   } = params;
   const isFlexibleScope = scopeEnforcementMode === "flexible";
   const enabledFastGates = fastGates.filter((g) => g.enabled);
+  const workerTier = wave.workerTier ?? "standard";
   const sections: string[] = [
     `[Spec Harness — Stage: Wave #${wave.seq} (${wave.waveKey || `w${wave.seq}`}) Implementation]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Worker Tier: ${workerTier}${wave.shapeReason ? ` (${sanitizePromptInline(wave.shapeReason)})` : ""}`,
     `Wave Title: ${wave.title} | Mode: ${wave.executionMode}${wave.isolationMode ? ` (${wave.isolationMode})` : ""}`,
+    workerTier === "strong"
+      ? "Execution Posture (Strong-Shape Slice): Deeply inspect cross-module seams, concurrency/lock ordering, and all affected callers BEFORE editing; design minimal structural invariants rather than surface patches."
+      : "Execution Posture (Standard Slice): Follow the prescriptive slice brief, locked Settled Decisions, and cited repository exemplars faithfully; avoid inventing unrequested abstractions or architectural redesigns.",
   ];
 
   if (wave.dependsOn.length > 0) {

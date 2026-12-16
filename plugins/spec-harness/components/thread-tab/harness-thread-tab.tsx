@@ -40,6 +40,7 @@ import { NewRunDialog } from "../shared/new-run-dialog.tsx";
 import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
 import { ResponsiveModal } from "../shared/responsive-modal.tsx";
 import {
+  DifficultyTierBadge,
   FindingDisputeBadge,
   FindingStatusBadge,
   RUN_STAGE_LABELS,
@@ -284,6 +285,30 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     {run.originThreadId && run.originThreadId === threadId ? (
                       <Pill variant="secondary" size="sm" className="sh-badge-info">
                         已绑定本主对话
+                      </Pill>
+                    ) : null}
+                    {run.ephemeralProfile ? (
+                      <DifficultyTierBadge
+                        tier={run.ephemeralProfile.difficultyTier}
+                      />
+                    ) : null}
+                    {run.ephemeralProfile &&
+                    run.ephemeralProfile.ratchets.length > 0 ? (
+                      <Pill
+                        variant="secondary"
+                        size="sm"
+                        className="sh-badge-warning"
+                      >
+                        E3 升档 ×{run.ephemeralProfile.ratchets.length}
+                      </Pill>
+                    ) : null}
+                    {(run.handoffCount ?? 0) >= 5 ? (
+                      <Pill
+                        variant="secondary"
+                        size="sm"
+                        className="sh-badge-warning"
+                      >
+                        交接 {run.handoffCount} 次
                       </Pill>
                     ) : null}
                   </div>
