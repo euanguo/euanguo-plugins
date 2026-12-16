@@ -61,8 +61,8 @@ Inspect \`Preflight Context\` (if provided — otherwise inspect the repository 
 | \`exclusive_singleton\` | DB schema migrations, lockfile/dependency-graph updates, fixed-port dev servers, real browser/E2E suites, hardware/device runners | Forces \`maxConcurrency: 1\` exclusive execution; never shares a frontier with concurrent writers |
 
 **Choosing \`isolationHint\` on \`parallel_slices\` waves (\`"auto"\` default):**
-- **\`isolationHint: "in_place"\`** (or leave \`"auto"\` after a \`serial\` foundation wave): Preferred when slices edit strictly disjoint source/test files in the same repo (especially monorepos or mobile/Node/Rust repos with heavy \`node_modules\` / native caches), need zero worktree setup latency, and run fast slice-scoped tests while Host verifies full Fast Gates once at the Frontier Barrier.
-- **\`isolationHint: "worktree"\`**: Request explicit Git worktree isolation ONLY when a slice needs an isolated branch/build directory, mutates shared build outputs/caches, or performs a risky speculative refactor that should not share the live working tree with siblings.
+- **\`"worktree"\`** (default under \`auto\`, mandatory on \`strict\`): Isolated Git worktrees + auto WIP foundation commit & archive squash; strict OS per-slice directory isolation.
+- **\`"in_place"\`** (honored under \`auto\` on \`standard\`/\`lite\`): Shared-checkout zero-worktree parallel for disjoint files & fast slice tests; enforces frontier scope + post-submit sibling hash freeze.
 
 ---
 
@@ -174,7 +174,7 @@ Before calling \`spec_harness_submit_plan\`, verify every item:
 - [ ] Every \`tasks.md\` item and delta spec requirement is covered by at least one wave (zero silent drops).
 - [ ] Every \`dependsOn\` points to an earlier \`waveKey\`; zero cycles; zero dangling refs.
 - [ ] Every concurrent \`parallel_slices\` frontier has \`<= 4\` waves and strictly disjoint, non-empty \`allowedScope\` (including each wave's test files, with shared barrels/configs quarantined into \`serial\` waves).
-- [ ] Every wave's \`verifyCommands\` are fast, deterministic, and worktree-safe.
+- [ ] Every wave's \`verifyCommands\` are fast, deterministic, and isolation-safe (safe to run either in an isolated worktree without global state/port clashes OR slice-scoped in-place without racing sibling slices).
 - [ ] Any \`Operator Revision Feedback\` (from a rejected prior draft) has been explicitly addressed.
 - [ ] Repository working tree is 100% untouched (strict read-only).
 

@@ -309,6 +309,12 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_checkpoints ADD COLUMN untracked_hashes_json TEXT NOT NULL DEFAULT '{}'`,
   `UPDATE sh_runs SET active_since = COALESCE(updated_at, started_at)
      WHERE active_since IS NULL AND status IN ('running', 'waiting_agent')`,
+  `ALTER TABLE sh_runs ADD COLUMN openspec_archived_at INTEGER`,
+  `UPDATE sh_runs SET openspec_archived_at = (
+     SELECT MAX(created_at) FROM sh_events
+     WHERE sh_events.run_id = sh_runs.id AND sh_events.kind = 'archive.openspec_archived'
+   ) WHERE openspec_archived_at IS NULL`,
+  `ALTER TABLE sh_waves ADD COLUMN post_submit_hashes_json TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -369,6 +375,7 @@ interface RawRunRow {
   active_since?: number | null;
   options_override_json?: string | null;
   wip_commit_count?: number | null;
+  openspec_archived_at?: number | null;
   started_at: number;
   updated_at: number;
   completed_at: number | null;
@@ -424,6 +431,7 @@ function mapRunRow(row: RawRunRow): RunRecord {
     activeSince: row.active_since ?? null,
     optionsOverride: safeParseJson<RunOptionsOverride | null>(row.options_override_json, null),
     wipCommitCount: row.wip_commit_count ?? 0,
+    openspecArchivedAt: row.openspec_archived_at ?? null,
     startedAt: row.started_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at,
@@ -461,6 +469,7 @@ interface RawWaveRow {
   last_activity_at?: number | null;
   last_side_effect_hash?: string | null;
   stalled_at?: number | null;
+  post_submit_hashes_json?: string | null;
   fast_gate_json: string | null;
   diff_guard_json: string | null;
   summary: string | null;
@@ -500,6 +509,10 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     lastActivityAt: row.last_activity_at ?? null,
     lastSideEffectHash: row.last_side_effect_hash ?? null,
     stalledAt: row.stalled_at ?? null,
+    postSubmitFileHashes: safeParseJson<Record<string, string> | null>(
+      row.post_submit_hashes_json,
+      null,
+    ),
     fastGate: safeParseJson<GateRunSummary | null>(row.fast_gate_json, null),
     diffGuard: safeParseJson<AntiGoodhartReport | null>(row.diff_guard_json, null),
     summary: row.summary,
@@ -871,9 +884,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            active_duration_ms, active_since, options_override_json, wip_commit_count,
+           openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -924,6 +938,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         initialActiveSince,
         run.optionsOverride ? JSON.stringify(run.optionsOverride) : null,
         run.wipCommitCount ?? 0,
+        run.openspecArchivedAt ?? null,
         run.startedAt,
         run.updatedAt,
         run.completedAt,
@@ -933,7 +948,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -945,6 +960,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             base_branch?: string | null;
             options_override_json?: string | null;
             wip_commit_count?: number | null;
+            openspec_archived_at?: number | null;
           }
         | undefined;
       const nowTs = run.updatedAt || Date.now();
@@ -982,6 +998,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.wipCommitCount !== undefined
           ? Math.max(0, run.wipCommitCount)
           : Math.max(0, prev?.wip_commit_count ?? 0);
+      const nextOpenspecArchivedAt =
+        run.openspecArchivedAt !== undefined
+          ? run.openspecArchivedAt
+          : (prev?.openspec_archived_at ?? null);
 
       db.prepare(
         `UPDATE sh_runs SET
@@ -1020,6 +1040,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_since = ?,
            options_override_json = ?,
            wip_commit_count = ?,
+           openspec_archived_at = ?,
            updated_at = ?,
            completed_at = ?
          WHERE id = ?`,
@@ -1059,6 +1080,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         nextActiveSince,
         nextOptionsOverrideJson,
         nextWipCommitCount,
+        nextOpenspecArchivedAt,
         run.updatedAt,
         run.completedAt,
         run.id,
@@ -1338,9 +1360,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            status, thread_id, checkpoint_id,
            worktree_path, branch_name, base_sha, merged_sha, merge_status,
            active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
-           last_activity_at, last_side_effect_hash, stalled_at,
+           last_activity_at, last_side_effect_hash, stalled_at, post_submit_hashes_json,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
@@ -1370,6 +1392,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            last_activity_at = excluded.last_activity_at,
            last_side_effect_hash = excluded.last_side_effect_hash,
            stalled_at = excluded.stalled_at,
+           post_submit_hashes_json = excluded.post_submit_hashes_json,
            fast_gate_json = excluded.fast_gate_json,
            diff_guard_json = excluded.diff_guard_json,
            summary = excluded.summary,
@@ -1405,6 +1428,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.lastActivityAt ?? null,
         wave.lastSideEffectHash ?? null,
         wave.stalledAt ?? null,
+        wave.postSubmitFileHashes ? JSON.stringify(wave.postSubmitFileHashes) : null,
         wave.fastGate ? JSON.stringify(wave.fastGate) : null,
         wave.diffGuard ? JSON.stringify(wave.diffGuard) : null,
         wave.summary,

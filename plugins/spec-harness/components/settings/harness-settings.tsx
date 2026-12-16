@@ -462,7 +462,7 @@ export function HarnessSettingsSection() {
           <SettingsRow>
             <SettingsWithControl
               label="并行波次隔离策略 (parallelIsolation)"
-              description="auto 自动判断：前置串行基座已改文件时默认同目录零拷贝并行（并在边界统一跑 1 次门禁）；干净分支或波次显式要求隔离时使用 Worktree"
+              description="auto 默认按 Worktree 严格每切片目录隔离执行（自动处理前置串行基座 WIP 提交与归档压缩）；standard/lite 下若 Plan 显式标注 isolationHint=in_place 或关闭 Worktree，则自动切为同目录零拷贝并行"
             >
               <Select
                 value={draft.failover.parallelIsolation ?? "auto"}

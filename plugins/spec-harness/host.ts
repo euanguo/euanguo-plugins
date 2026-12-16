@@ -1,5 +1,5 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { evaluateAntiGoodhartDiff } from "./host/anti-goodhart.ts";
+import { evaluateAntiGoodhartDiff, matchesAnyGlob } from "./host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
   detectProjectGates,
@@ -9,10 +9,12 @@ import {
   saveHostHoldout,
 } from "./host/gate-runner.ts";
 import {
+  captureScopedFileHashes,
   captureTreeFingerprint,
   checkCommitReady,
   createCheckpoint,
   inspectGitWorkspace,
+  listChangedPathsSinceBase,
   localCommitOnly,
   readWorkspaceDiff,
   restoreScopedFiles,
@@ -149,6 +151,14 @@ export default experimental_defineHostEntry({
     async captureTreeFingerprint(input) {
       return captureTreeFingerprint(input.cwd);
     },
+    async captureScopedFileHashes(input) {
+      return captureScopedFileHashes({
+        cwd: input.cwd,
+        baseSha: input.baseSha,
+        scopeFilter: input.scopeFilter,
+        ignoreUntrackedHashes: input.ignoreUntrackedHashes,
+      });
+    },
     async createCheckpoint(input) {
       return createCheckpoint(input.cwd);
     },
@@ -228,7 +238,7 @@ export default experimental_defineHostEntry({
         scopeFilter: input.scopeFilter,
         ignoreUntrackedHashes: input.ignoreUntrackedHashes,
       });
-      return evaluateAntiGoodhartDiff({
+      const report = evaluateAntiGoodhartDiff({
         unifiedDiff: diff.unifiedDiff,
         changedFiles: diff.changedFiles,
         deletedFiles: diff.deletedFiles,
@@ -237,6 +247,85 @@ export default experimental_defineHostEntry({
         truncated: diff.truncated,
         config: input.config,
       });
+      if (!input.config.enabled) {
+        return report;
+      }
+
+      const extraViolations = [...report.violations];
+      // P0-R2-1: When slice-level scopeFilter is active AND frontierAllowedScope is provided,
+      // immediately reject any modification/deletion outside the active frontier (including
+      // historical passed waves and deleted pre-frontier untracked files) without reading huge sibling diffs.
+      if (
+        input.scopeFilter &&
+        input.scopeFilter.length > 0 &&
+        input.frontierAllowedScope &&
+        input.frontierAllowedScope.length > 0 &&
+        !input.config.disabledBuiltins.includes("out-of-scope")
+      ) {
+        const allPaths = await listChangedPathsSinceBase({
+          cwd: input.cwd,
+          baseSha: input.baseSha,
+          ignoreUntrackedHashes: input.ignoreUntrackedHashes,
+        });
+        for (const file of allPaths.changedFiles) {
+          if (!matchesAnyGlob(file, input.frontierAllowedScope)) {
+            extraViolations.push({
+              ruleId: "out-of-scope",
+              severity: "error",
+              file,
+              line: null,
+              message: `Modified or deleted file "${file}" outside active frontier allowedScope (${input.frontierAllowedScope.join(", ")}).`,
+              excerpt: file,
+            });
+          }
+        }
+      }
+
+      // P0-R2-1: Enforce post-submit immutability of already-passed in-place frontier siblings.
+      if (input.frozenSiblingScopes && input.frozenSiblingScopes.length > 0) {
+        for (const sibling of input.frozenSiblingScopes) {
+          if (sibling.allowedScope.length === 0) continue;
+          const live = await captureScopedFileHashes({
+            cwd: input.cwd,
+            baseSha: input.baseSha,
+            scopeFilter: sibling.allowedScope,
+            ignoreUntrackedHashes: input.ignoreUntrackedHashes,
+          });
+          for (const [file, expectedHash] of Object.entries(sibling.expectedHashes)) {
+            if (live.fileHashes[file] !== expectedHash) {
+              extraViolations.push({
+                ruleId: "sibling-scope-tampered",
+                severity: "error",
+                file,
+                line: null,
+                message: `File "${file}" belonging to already-passed in-place sibling wave "${sibling.waveKey}" was modified or deleted after submission.`,
+                excerpt: file,
+              });
+            }
+          }
+          for (const file of Object.keys(live.fileHashes)) {
+            if (!Object.hasOwn(sibling.expectedHashes, file)) {
+              extraViolations.push({
+                ruleId: "sibling-scope-tampered",
+                severity: "error",
+                file,
+                line: null,
+                message: `File "${file}" inside already-passed in-place sibling wave "${sibling.waveKey}" scope was created or modified after submission.`,
+                excerpt: file,
+              });
+            }
+          }
+        }
+      }
+
+      if (extraViolations.length === report.violations.length) {
+        return report;
+      }
+      return {
+        ...report,
+        violations: extraViolations,
+        passed: !extraViolations.some((v) => v.severity === "error"),
+      };
     },
     async listHoldouts(input, context) {
       return {

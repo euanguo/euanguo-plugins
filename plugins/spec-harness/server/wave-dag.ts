@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type ParallelIsolationMode,
   type PlanPreflightInput,
+  type Track,
   type WaveExecutionMode,
   type WaveRecord,
   parallelIsolationModeSchema,
@@ -427,12 +428,14 @@ export function computeReadyWaveFrontier(params: {
   readonly effectiveConcurrency: number;
   readonly enableParallelWorktrees: boolean;
   readonly parallelIsolation?: ParallelIsolationMode;
+  readonly track?: Track;
 }): WaveFrontierResult {
   const {
     waves,
     effectiveConcurrency,
     enableParallelWorktrees,
     parallelIsolation = "worktree",
+    track,
   } = params;
   const runningWaves = waves.filter((w) => w.status === "running");
   const passedKeys = new Set(
@@ -581,12 +584,18 @@ export function computeReadyWaveFrontier(params: {
     if (picked.length >= 2) {
       const anyHintsWorktree = picked.some((w) => w.isolationHint === "worktree");
       const anyHintsInPlace = picked.some((w) => w.isolationHint === "in_place");
-      const hasPriorPassedWaves = passedKeys.size > 0;
+      // P0-R2-1 Fail-Closed isolation policy:
+      // - Explicit `parallelIsolation === "in_place"` runs shared-directory in-place parallel.
+      // - Under `auto`, default to isolated Git `worktree`s (strict OS per-slice directory
+      //   isolation + auto WIP foundation commit & archive squash), and ALWAYS prefer `worktree`
+      //   on `strict` track when worktrees are enabled. Use `in_place` under `auto` on
+      //   `standard`/`lite` only when Planner explicitly opts in via `isolationHint: "in_place"`
+      //   (without any sibling requesting `worktree`) or when `enableParallelWorktrees` is off.
       const chooseInPlace =
         parallelIsolation === "in_place" ||
         (parallelIsolation === "auto" &&
           !anyHintsWorktree &&
-          (anyHintsInPlace || hasPriorPassedWaves || !enableParallelWorktrees));
+          ((track !== "strict" && anyHintsInPlace) || !enableParallelWorktrees));
       if (chooseInPlace) {
         return {
           runningWaves,

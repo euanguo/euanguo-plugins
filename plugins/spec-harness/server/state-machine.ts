@@ -205,16 +205,8 @@ function postDiffGuardStage(
   readonly nextWaveIndex: number;
   readonly blockedReason: string | null;
 } {
-  // Move to the next remaining pending/rolled_back wave before holdout/review.
-  const nextPendingIndex = waves.findIndex(
-    (w, idx) =>
-      idx !== run.currentWaveIndex &&
-      (w.status === "pending" || w.status === "rolled_back"),
-  );
-  if (nextPendingIndex >= 0) {
-    return { nextStage: "waves", nextWaveIndex: nextPendingIndex, blockedReason: null };
-  }
-  // Fail-Closed (P0-2): NEVER advance past `waves` if ANY wave is still `failed` or `running`!
+  // Fail-Closed (P0-2 & P2-R2-4): Check for ANY remaining failed or running wave BEFORE
+  // dispatching unrelated pending waves so failures halt immediately instead of wasting budget.
   const failedWaves = waves.filter(
     (w, idx) => idx !== run.currentWaveIndex && w.status === "failed",
   );
@@ -224,7 +216,7 @@ function postDiffGuardStage(
     return {
       nextStage: "waves",
       nextWaveIndex: failedIdx >= 0 ? failedIdx : run.currentWaveIndex,
-      blockedReason: `Fail-Closed: cannot advance past waves while failed wave(s) remain (${failedKeys}). Retry failed wave(s) via wave.retry before proceeding.`,
+      blockedReason: `Fail-Closed: cannot advance while failed wave(s) remain (${failedKeys}). Retry failed wave(s) via wave.retry before proceeding.`,
     };
   }
   const runningWaves = waves.filter(
@@ -236,6 +228,15 @@ function postDiffGuardStage(
       nextWaveIndex: run.currentWaveIndex,
       blockedReason: `Fail-Closed: wave(s) still running (${runningWaves.map((w) => w.waveKey || `w${w.seq}`).join(", ")}). Wait for all waves to finish before advancing.`,
     };
+  }
+  // Move to the next remaining pending/rolled_back wave before holdout/review.
+  const nextPendingIndex = waves.findIndex(
+    (w, idx) =>
+      idx !== run.currentWaveIndex &&
+      (w.status === "pending" || w.status === "rolled_back"),
+  );
+  if (nextPendingIndex >= 0) {
+    return { nextStage: "waves", nextWaveIndex: nextPendingIndex, blockedReason: null };
   }
   if (trackHasStage(run.track, "holdout_gate")) {
     return {

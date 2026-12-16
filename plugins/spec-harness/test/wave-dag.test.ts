@@ -287,19 +287,46 @@ describe("wave-dag", () => {
       allowedScope: ["src/docs/**"],
     });
 
-    // 1. auto after passed serial foundation -> chooses in_place parallel (zero worktree overhead)
-    const fAutoAfterSerial = computeReadyWaveFrontier({
+    // 1. P0-R2-1 Fail-Closed default: auto without explicit in_place hint defaults to worktree (strict OS per-slice isolation)
+    const fAutoDefault = computeReadyWaveFrontier({
       waves: [w1Clean, w2, w3, w4],
       effectiveConcurrency: 4,
       enableParallelWorktrees: true,
       parallelIsolation: "auto",
+      track: "standard",
     });
-    assert.equal(fAutoAfterSerial.useInPlaceParallel, true);
-    assert.equal(fAutoAfterSerial.useWorktree, false);
+    assert.equal(fAutoDefault.useWorktree, true);
+    assert.equal(fAutoDefault.useInPlaceParallel, false);
     assert.deepEqual(
-      fAutoAfterSerial.readyToDispatch.map((w) => w.waveKey),
+      fAutoDefault.readyToDispatch.map((w) => w.waveKey),
       ["w2", "w3"],
     );
+
+    // 1b. auto on standard WITH Planner isolationHint="in_place" chooses in_place parallel (zero worktree overhead)
+    const fAutoHintInPlace = computeReadyWaveFrontier({
+      waves: [w1Clean, { ...w2, isolationHint: "in_place" }, { ...w3, isolationHint: "in_place" }, w4],
+      effectiveConcurrency: 4,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+      track: "standard",
+    });
+    assert.equal(fAutoHintInPlace.useInPlaceParallel, true);
+    assert.equal(fAutoHintInPlace.useWorktree, false);
+    assert.deepEqual(
+      fAutoHintInPlace.readyToDispatch.map((w) => w.waveKey),
+      ["w2", "w3"],
+    );
+
+    // 1c. auto on strict ALWAYS chooses worktree when worktrees enabled (even if waves hint in_place)
+    const fStrictAuto = computeReadyWaveFrontier({
+      waves: [w1Clean, { ...w2, isolationHint: "in_place" }, { ...w3, isolationHint: "in_place" }, w4],
+      effectiveConcurrency: 4,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+      track: "strict",
+    });
+    assert.equal(fStrictAuto.useWorktree, true);
+    assert.equal(fStrictAuto.useInPlaceParallel, false);
 
     // 2. Frontier Barrier: while w3 is still running in_place, w4 waits (no partial-frontier mixing)
     const fBarrier = computeReadyWaveFrontier({
@@ -330,16 +357,17 @@ describe("wave-dag", () => {
     assert.equal(fExplicitInPlace.useWorktree, false);
     assert.equal(fExplicitInPlace.readyToDispatch.length, 2);
 
-    // 4. Per-wave isolationHint="worktree" overrides auto heuristic
+    // 4. Per-wave isolationHint="worktree" overrides sibling in_place hint under auto
     const fHintWorktree = computeReadyWaveFrontier({
       waves: [
         w1Clean,
         { ...w2, isolationHint: "worktree" },
-        w3,
+        { ...w3, isolationHint: "in_place" },
       ],
       effectiveConcurrency: 2,
       enableParallelWorktrees: true,
       parallelIsolation: "auto",
+      track: "standard",
     });
     assert.equal(fHintWorktree.useWorktree, true);
     assert.equal(fHintWorktree.useInPlaceParallel, false);

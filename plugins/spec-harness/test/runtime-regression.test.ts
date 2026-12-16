@@ -12,6 +12,7 @@ import {
   buildSpecReviewPrompt,
   buildWaveWorkerPrompt,
 } from "../server/prompts.ts";
+import { summarizeRunDetail } from "../server/operator-actions.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
 
 interface RecordedCalls {
@@ -26,6 +27,10 @@ interface RecordedCalls {
   spawnNonceVerifiedInsideSpawn: boolean;
   nextFastGatePassed: boolean;
   nextRollbackCheckpointOk: boolean;
+  nextRestoreScopedOk: boolean;
+  nextScanAntiGoodhartPassed: boolean;
+  nextLocalCommitOk: boolean;
+  scopedHashValue: string;
   sideEffectHashByWorktree: Record<string, string>;
   mockThreads: Record<
     string,
@@ -74,6 +79,10 @@ function createMockEnv(options?: {
     spawnNonceVerifiedInsideSpawn: false,
     nextFastGatePassed: true,
     nextRollbackCheckpointOk: true,
+    nextRestoreScopedOk: true,
+    nextScanAntiGoodhartPassed: true,
+    nextLocalCommitOk: true,
+    scopedHashValue: "scoped_hash_v1",
     sideEffectHashByWorktree: {},
     mockThreads: {},
   };
@@ -101,6 +110,15 @@ function createMockEnv(options?: {
                 statusHash: calls.fingerprintHash,
                 diffHash: calls.fingerprintHash,
                 combinedHash: calls.fingerprintHash,
+              };
+            }
+            if (method === "captureScopedFileHashes") {
+              const scopeFilter = Array.isArray(input.scopeFilter)
+                ? input.scopeFilter.map(String)
+                : [];
+              return {
+                combinedHash: `${calls.scopedHashValue}:${scopeFilter.join(",")}`,
+                fileHashes: scopeFilter.length > 0 ? { [`${scopeFilter[0]}/file.ts`]: calls.scopedHashValue } : {},
               };
             }
             if (method === "readDiff") {
@@ -145,10 +163,22 @@ function createMockEnv(options?: {
               };
             }
             if (method === "scanAntiGoodhart") {
+              const passed = calls.nextScanAntiGoodhartPassed;
               return {
-                passed: true,
+                passed,
                 scannedFiles: 1,
-                violations: [],
+                violations: passed
+                  ? []
+                  : [
+                      {
+                        ruleId: "out-of-scope",
+                        severity: "error",
+                        file: "src/b/tampered.ts",
+                        line: null,
+                        message: "Simulated anti-goodhart violation",
+                        excerpt: "src/b/tampered.ts",
+                      },
+                    ],
                 ranAt: Date.now(),
               };
             }
@@ -156,6 +186,9 @@ function createMockEnv(options?: {
               return { passed: true, output: "ok" };
             }
             if (method === "localCommit") {
+              if (!calls.nextLocalCommitOk) {
+                return { ok: false, commitSha: null, squashed: false, error: "pre-commit hook failed" };
+              }
               calls.dirtyCount = 0;
               return {
                 ok: true,
@@ -172,6 +205,14 @@ function createMockEnv(options?: {
               return { ok: true, restoredSha: String(input.baseSha ?? "abc1234"), unwound: true, error: null };
             }
             if (method === "restoreScopedFiles") {
+              if (!calls.nextRestoreScopedOk) {
+                return {
+                  ok: false,
+                  restoredFiles: [],
+                  removedUntrackedFiles: [],
+                  error: "git checkout failed on locked file",
+                };
+              }
               return { ok: true, restoredFiles: ["src/a.ts"], removedUntrackedFiles: [], error: null };
             }
             if (method === "createCheckpoint") {
@@ -2262,8 +2303,8 @@ describe("runtime regression suite", () => {
       };
       env.store.replaceRunWaves(inPlaceRun.id, [
         { ...baseW, id: "w_ip_1", seq: 1, waveKey: "w1", title: "Foundation", dependsOn: [], executionMode: "serial", maxConcurrency: 1, allowedScope: ["src/shared/**"], status: "passed" },
-        { ...baseW, id: "w_ip_2a", seq: 2, waveKey: "w2a", title: "Slice A", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending" },
-        { ...baseW, id: "w_ip_2b", seq: 3, waveKey: "w2b", title: "Slice B", dependsOn: ["w1"], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending" },
+        { ...baseW, id: "w_ip_2a", seq: 2, waveKey: "w2a", title: "Slice A", dependsOn: ["w1"], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending" },
+        { ...baseW, id: "w_ip_2b", seq: 3, waveKey: "w2b", title: "Slice B", dependsOn: ["w1"], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending" },
       ]);
 
       const d1 = await env.runtime.advanceRun(inPlaceRun.id, true);
@@ -2766,6 +2807,320 @@ describe("runtime regression suite", () => {
         env.calls.hostCalls.filter((c) => c.method === "unwindWipCommits").length,
         unwindBefore + 1,
       );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("Round-2 runtime regressions (P0-R2-1, P1-R2-2..P1-R2-5, P2-R2-1..P2-R2-2, P2-R2-5): frozen sibling hashes, serial baseline, maxReviewRounds >=, passed-sibling scope guard, Fail-Closed restore, un-wakeable proposing wave, single-counted duration, durable openspecArchivedAt & scoped hash liveness", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoCommitOnArchive: true,
+        budget: { ...DEFAULT_GLOBAL_SETTINGS.budget, maxReviewRounds: 1 },
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          parallelIsolation: "auto",
+          parallelReviewers: 1,
+          maxWaveConcurrency: 4,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_cx", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-cx", enabled: true },
+          ],
+          diff_review: [{ id: "r_g", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true }],
+        },
+      });
+      const now = Date.now();
+      const baseW = {
+        taskItems: ["Work"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: now,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        postSubmitFileHashes: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // 1. P0-R2-1 + P1-R2-3 + P2-R2-5: in_place slice B freezes postSubmitFileHashes, slice A submit passes frontierAllowedScope + frozenSiblingScopes,
+      // expandWaveScope rejects overlapping already-passed in_place sibling, and probeWaveLiveness uses captureScopedFileHashes (untruncated)!
+      const ipRun = seedActiveRun(env.store, {
+        id: "run_r2_inplace_guard",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(ipRun.id, [
+        { ...baseW, runId: ipRun.id, id: "w_r2_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: ipRun.id, id: "w_r2_b", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const ipDispatched = await env.runtime.advanceRun(ipRun.id, true);
+      const wA = ipDispatched.waves.find((w) => w.waveKey === "w2a");
+      const wB = ipDispatched.waves.find((w) => w.waveKey === "w2b");
+      assert.equal(wA?.isolationMode, "in_place");
+      assert.ok(wA?.threadId && wB?.threadId);
+
+      // P2-R2-5: probeWaveLiveness uses captureScopedFileHashes (NOT truncated readDiff)
+      const scopedCallsBefore = env.calls.hostCalls.filter((c) => c.method === "captureScopedFileHashes").length;
+      const readDiffBefore = env.calls.hostCalls.filter((c) => c.method === "readDiff").length;
+      await env.runtime.probeWaveLiveness(ipRun.id);
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "captureScopedFileHashes").length,
+        scopedCallsBefore + 2,
+      );
+      assert.equal(env.calls.hostCalls.filter((c) => c.method === "readDiff").length, readDiffBefore);
+
+      // Submit w2a -> freezes postSubmitFileHashes on w2a
+      const afterA = await env.runtime.submitWave({
+        runId: ipRun.id,
+        callerThreadId: wA.threadId,
+        summary: "A done",
+      });
+      assert.ok(afterA.waves.find((w) => w.waveKey === "w2a")?.postSubmitFileHashes);
+
+      // P1-R2-3: expandWaveScope on w2b into already-passed same-frontier in_place sibling w2a MUST be rejected!
+      await assert.rejects(
+        () =>
+          env.runtime.expandWaveScope({
+            runId: ipRun.id,
+            waveKey: "w2b",
+            paths: ["src/a/stolen.ts"],
+          }),
+        /already-passed in-place frontier sibling/i,
+      );
+
+      // Submit w2b -> scanAntiGoodhart receives BOTH frontierAllowedScope AND frozenSiblingScopes for w2a!
+      const scansBeforeB = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      await env.runtime.submitWave({
+        runId: ipRun.id,
+        callerThreadId: wB.threadId,
+        summary: "B done",
+      });
+      const bSliceScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeB];
+      assert.ok(bSliceScan);
+      assert.ok(Array.isArray(bSliceScan.input.frontierAllowedScope));
+      assert.ok(Array.isArray(bSliceScan.input.frozenSiblingScopes));
+      assert.equal(
+        (bSliceScan.input.frozenSiblingScopes as Array<{ waveKey: string }>)[0]?.waveKey,
+        "w2a",
+      );
+
+      // 2. P0-R2-1: Serial wave W2 with pre-wave checkpoint diffs against cp2 + ONLY W2.allowedScope (never re-opening W1!)
+      const serialRun = seedActiveRun(env.store, {
+        id: "run_r2_serial_baseline",
+        track: "lite",
+        stage: "waves",
+        status: "running",
+        specLocation: "external_managed",
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_serial_w2",
+        runId: serialRun.id,
+        waveId: "w_ser_2",
+        headSha: "head_w2_sha",
+        stashTreeSha: "stash_w2_sha",
+        branchName: "main",
+        untrackedFiles: ["src/w1/untracked.txt"],
+        untrackedHashes: { "src/w1/untracked.txt": "hash_w1" },
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(serialRun.id, [
+        { ...baseW, runId: serialRun.id, id: "w_ser_1", seq: 1, waveKey: "w1", title: "W1", dependsOn: [], executionMode: "serial", isolationMode: "serial", maxConcurrency: 1, allowedScope: ["src/w1/**"], status: "passed", threadId: "thr_ser_1" },
+        { ...baseW, runId: serialRun.id, id: "w_ser_2", seq: 2, waveKey: "w2", title: "W2", dependsOn: ["w1"], executionMode: "serial", isolationMode: "serial", maxConcurrency: 1, allowedScope: ["src/w2/**"], status: "running", threadId: "thr_ser_2", checkpointId: "cp_serial_w2" },
+      ]);
+      env.store.updateRun({
+        ...serialRun,
+        stage: "diff_guard",
+        status: "running",
+        currentWaveIndex: 1,
+        updatedAt: now,
+      });
+      const scansBeforeSerial = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      await env.runtime.advanceRun(serialRun.id, true);
+      const serialScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeSerial];
+      assert.equal(serialScan?.input.baseSha, "stash_w2_sha");
+      assert.deepEqual(serialScan?.input.allowedScope, ["src/w2/**"]);
+
+      // 3. P1-R2-2: reviewRound === maxReviewRounds (1/1) blocks resumeRun AND advanceRun until maxReviewRounds is raised
+      const revCapRun = seedActiveRun(env.store, {
+        id: "run_r2_rev_cap",
+        track: "lite",
+        stage: "review",
+        status: "blocked",
+        reviewRound: 1,
+        activeThreadId: null,
+        blockedReason: "Review failed and reached maxReviewRounds (1/1).",
+      });
+      const spawnsBeforeCap = env.calls.spawns.length;
+      const capResume = await env.runtime.resumeRun(revCapRun.id);
+      assert.equal(capResume.run.status, "blocked");
+      assert.match(capResume.run.blockedReason ?? "", /Maximum review rounds reached/i);
+      const capAdvance = await env.runtime.advanceRun(revCapRun.id, true);
+      assert.equal(capAdvance.run.status, "blocked");
+      assert.equal(env.calls.spawns.length, spawnsBeforeCap);
+      await env.runtime.updateRunOptions({ runId: revCapRun.id, options: { maxReviewRounds: 2 } });
+      const capRaised = await env.runtime.resumeRun(revCapRun.id);
+      assert.equal(capRaised.run.status, "waiting_agent");
+      assert.equal(env.calls.spawns.length, spawnsBeforeCap + 1);
+
+      // 4. P1-R2-4: Failed restoreScopedFiles MUST fail closed on retryFailedWave, resumeRun, and report failure on slice_guard_failed
+      env.calls.nextRestoreScopedOk = false;
+      const dirtyRun = seedActiveRun(env.store, {
+        id: "run_r2_restore_fail",
+        track: "standard",
+        stage: "waves",
+        status: "blocked",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(dirtyRun.id, [
+        { ...baseW, runId: dirtyRun.id, id: "w_rf_1", seq: 1, waveKey: "w2a", title: "Dirty IP", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "failed", threadId: null },
+      ]);
+      const spawnsBeforeDirty = env.calls.spawns.length;
+      const failedRetry = await env.runtime.retryFailedWave({ runId: dirtyRun.id, waveId: "w_rf_1" });
+      assert.equal(failedRetry.run.status, "blocked");
+      assert.match(failedRetry.run.blockedReason ?? "", /scoped restore failed/i);
+      assert.equal(failedRetry.waves[0]?.status, "failed");
+      assert.equal(env.calls.spawns.length, spawnsBeforeDirty);
+      // Pause -> resume with failing restoreScopedFiles also fails closed!
+      const dirtyWave = failedRetry.waves[0];
+      assert.ok(dirtyWave);
+      env.store.upsertWave({ ...dirtyWave, status: "running", threadId: "thr_paused_ip" });
+      env.store.updateRun({ ...failedRetry.run, status: "paused", updatedAt: Date.now() });
+      const failedResume = await env.runtime.resumeRun(dirtyRun.id);
+      assert.equal(failedResume.run.status, "blocked");
+      assert.match(failedResume.run.blockedReason ?? "", /failed to restore in-place wave/i);
+      assert.equal(env.calls.spawns.length, spawnsBeforeDirty);
+      // slice_guard_failed must NOT falsely claim "surgically restored" when restore fails!
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.store.updateRun({ ...failedResume.run, status: "waiting_agent", activeThreadId: "thr_paused_ip", updatedAt: Date.now() });
+      const failedGuard = await env.runtime.submitWave({
+        runId: dirtyRun.id,
+        callerThreadId: "thr_paused_ip",
+        summary: "bad slice",
+      });
+      assert.equal(failedGuard.run.status, "blocked");
+      assert.match(failedGuard.run.blockedReason ?? "", /scoped restore FAILED/i);
+      assert.doesNotMatch(failedGuard.run.blockedReason ?? "", /surgically restored/i);
+      env.calls.nextRestoreScopedOk = true;
+      env.calls.nextScanAntiGoodhartPassed = true;
+
+      // 5. P1-R2-5: decideAmendment when proposing wave thread is un-wakeable (status="error") resets & re-dispatches proposing wave + sibling (zero deadlock!)
+      const unwakeRun = seedActiveRun(env.store, {
+        id: "run_r2_unwake_proposer",
+        track: "standard",
+        stage: "waves",
+        status: "waiting_approval",
+        activeThreadId: "thr_dead_prop",
+      });
+      env.calls.mockThreads.thr_dead_prop = { status: "error" };
+      env.calls.mockThreads.thr_dead_sib = { status: "error" };
+      env.store.replaceRunWaves(unwakeRun.id, [
+        { ...baseW, runId: unwakeRun.id, id: "w_unw_a", seq: 1, waveKey: "w2a", title: "Proposer", dependsOn: [], executionMode: "parallel_slices", isolationMode: "worktree", worktreePath: "/work/wt/w2a", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "running", threadId: "thr_dead_prop" },
+        { ...baseW, runId: unwakeRun.id, id: "w_unw_b", seq: 2, waveKey: "w2b", title: "Sibling", dependsOn: [], executionMode: "parallel_slices", isolationMode: "worktree", worktreePath: "/work/wt/w2b", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "running", threadId: "thr_dead_sib" },
+      ]);
+      env.store.insertAmendment({
+        id: "amd_unw_1",
+        runId: unwakeRun.id,
+        waveId: "w_unw_a",
+        targetFile: "tasks.md",
+        reason: "Need extra file",
+        proposedChange: "Add helper",
+        impact: "low",
+        scopeAdditions: ["src/a/extra.ts"],
+        targetWaveKey: "w2a",
+        status: "pending",
+        decisionNote: null,
+        createdAt: now,
+        decidedAt: null,
+      });
+      const afterUnwakeAmd = await env.runtime.decideAmendment({
+        runId: unwakeRun.id,
+        amendmentId: "amd_unw_1",
+        status: "approved",
+      });
+      const redispA = afterUnwakeAmd.waves.find((w) => w.waveKey === "w2a");
+      const redispB = afterUnwakeAmd.waves.find((w) => w.waveKey === "w2b");
+      assert.equal(afterUnwakeAmd.run.status, "waiting_agent");
+      assert.equal(redispA?.status, "running");
+      assert.equal(redispB?.status, "running");
+      assert.notEqual(redispA?.threadId, "thr_dead_prop");
+      assert.notEqual(redispB?.threadId, "thr_dead_sib");
+
+      // 6. P2-R2-1: summarizeRunDetail(await getRunDetail(id)) MUST NOT double-count activeDurationMs!
+      const clockStart = Date.now() - 60_000;
+      const clockRun = seedActiveRun(env.store, {
+        id: "run_r2_clock_idempotent",
+        track: "lite",
+        stage: "waves",
+        status: "waiting_agent",
+        activeDurationMs: 0,
+        activeSince: clockStart,
+        startedAt: clockStart,
+        updatedAt: clockStart,
+      });
+      const liveDetail = await env.runtime.getRunDetail(clockRun.id);
+      const summary = summarizeRunDetail(liveDetail, "concise");
+      // Must be ~60,000ms (single-counted), NEVER ~120,000ms (double-counted)!
+      assert.ok(summary.activeDurationMs >= 59_000 && summary.activeDurationMs < 75_000);
+
+      // 7. P2-R2-2: Durable openspecArchivedAt survives >100 audit events during archive_commit retries!
+      const archRun = seedActiveRun(env.store, {
+        id: "run_r2_durable_archive",
+        track: "lite",
+        stage: "archive_commit",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.calls.nextLocalCommitOk = false;
+      const firstArchAttempt = await env.runtime.advanceRun(archRun.id, true);
+      assert.equal(firstArchAttempt.run.status, "blocked");
+      assert.ok(firstArchAttempt.run.openspecArchivedAt);
+      // Append 120 unrelated audit events so archive.openspec_archived falls past listEvents(100) window
+      for (let i = 0; i < 120; i += 1) {
+        env.store.appendEvent({
+          runId: archRun.id,
+          kind: "heartbeat.tick",
+          stage: "archive_commit",
+          message: `noise event #${i}`,
+        });
+      }
+      env.calls.nextLocalCommitOk = true;
+      const validateBeforeRetry = env.calls.hostCalls.filter((c) => c.method === "validateOpenSpec").length;
+      const archCallsBeforeRetry = env.calls.hostCalls.filter((c) => c.method === "archiveOpenSpec").length;
+      const secondArchAttempt = await env.runtime.resumeRun(archRun.id);
+      assert.equal(secondArchAttempt.run.stage, "completed");
+      assert.equal(secondArchAttempt.run.status, "completed");
+      // Must NOT re-run validateOpenSpec and MUST pass allowAlreadyArchived: true!
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "validateOpenSpec").length,
+        validateBeforeRetry,
+      );
+      const retryArchCall = env.calls.hostCalls.filter((c) => c.method === "archiveOpenSpec")[archCallsBeforeRetry];
+      assert.equal(retryArchCall?.input.allowAlreadyArchived, true);
     } finally {
       env.runtime.dispose();
       env.db.close();

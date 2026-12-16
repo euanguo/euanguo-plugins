@@ -92,7 +92,11 @@ function hasSymlinkParentUnderRoot(repoRootReal: string, absTarget: string): boo
   return false;
 }
 
-function hashUntrackedFileSafe(repoRootReal: string, relPath: string): string | null {
+function hashUntrackedFileSafe(
+  repoRootReal: string,
+  relPath: string,
+  maxContentBytes = 512_000,
+): string | null {
   const absTarget = path.resolve(repoRootReal, relPath);
   if (absTarget === repoRootReal || !absTarget.startsWith(`${repoRootReal}${path.sep}`)) {
     return null;
@@ -104,10 +108,10 @@ function hashUntrackedFileSafe(repoRootReal: string, relPath: string): string | 
       return `symlink:${sha256(readlinkSync(absTarget))}`;
     }
     if (!st.isFile()) return null;
-    if (st.size > 512_000) {
+    if (st.size > maxContentBytes) {
       return `large:${st.size}:${Math.trunc(st.mtimeMs)}`;
     }
-    return `file:${sha256(readFileSync(absTarget))}`;
+    return `file:${st.size}:${sha256(readFileSync(absTarget))}`;
   } catch {
     return null;
   }
@@ -123,6 +127,35 @@ export function appendHarnessRunTrailer(message: string, runId?: string | null):
   const trailer = formatHarnessRunTrailer(cleanId);
   if (message.includes(trailer)) return message;
   return `${message.trimEnd()}\n\n${trailer}`;
+}
+
+/**
+ * Verifies commit provenance before squashing/unwinding `baseSha..HEAD`.
+ * Accepts commits stamped with `Spec-Harness-Run: <runId>`, and preserves backward compatibility
+ * for pre-trailer runs whose intermediate commits match exact Spec Harness single-line subjects
+ * (while rejecting any commit stamped by a different run or any external user commit).
+ */
+function isHarnessOwnedCommit(body: string, runId: string): boolean {
+  const trailer = formatHarnessRunTrailer(runId);
+  if (body.includes(trailer)) return true;
+  if (/^Spec-Harness-Run:\s*\S+/m.test(body)) return false;
+  const trimmed = body.trim();
+  if (
+    trimmed ===
+    `chore(spec-harness): wip foundation checkpoint before parallel worktrees [run:${runId}]`
+  ) {
+    return true;
+  }
+  if (/^chore\(spec-harness\): slice [a-zA-Z0-9_-]{1,48} snapshot$/.test(trimmed)) {
+    return true;
+  }
+  if (/^merge\(spec-harness\): reverse-merge integration [0-9a-f]{7,40}$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^feat\(spec-harness\): merge slice [a-zA-Z0-9_-]{1,48}$/.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 export async function inspectGitWorkspace(cwd: string): Promise<{
@@ -227,6 +260,182 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
     diffHash,
     combinedHash,
   };
+}
+
+/**
+ * Lightweight path-only scan of all tracked changes, untracked additions/modifications, and
+ * deleted pre-frontier untracked files relative to `baseSha` (zero unified-diff size limit).
+ */
+export async function listChangedPathsSinceBase(params: {
+  readonly cwd: string;
+  readonly baseSha?: string | null;
+  readonly ignoreUntrackedHashes?: Readonly<Record<string, string>>;
+}): Promise<{
+  readonly changedFiles: string[];
+  readonly deletedFiles: string[];
+}> {
+  const info = await inspectGitWorkspace(params.cwd);
+  if (!info.isGit) {
+    return { changedFiles: [], deletedFiles: [] };
+  }
+  const ref = params.baseSha?.trim() || info.headSha;
+  const nameStatusArgs = ref ? ["diff", "-z", "--name-status", ref] : ["diff", "-z", "--name-status"];
+  const [nameStatusRes, untrackedRes] = await Promise.all([
+    runGit(params.cwd, nameStatusArgs),
+    runGit(params.cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
+  ]);
+  const changedFiles = new Set<string>();
+  const deletedFiles = new Set<string>();
+  const tokens = splitNulDelimited(nameStatusRes.stdout);
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i] ?? "";
+    if (!status) {
+      i += 1;
+      continue;
+    }
+    const isRenameOrCopy = status.startsWith("R") || status.startsWith("C");
+    const filePath = isRenameOrCopy ? (tokens[i + 2] ?? "") : (tokens[i + 1] ?? "");
+    const oldPath = isRenameOrCopy ? (tokens[i + 1] ?? "") : "";
+    i += isRenameOrCopy ? 3 : 2;
+    if (filePath) {
+      const normPath = filePath.replace(/\\/g, "/");
+      changedFiles.add(normPath);
+      if (status.startsWith("D")) {
+        deletedFiles.add(normPath);
+      }
+    }
+    if (isRenameOrCopy && oldPath) {
+      const normOld = oldPath.replace(/\\/g, "/");
+      changedFiles.add(normOld);
+      deletedFiles.add(normOld);
+    }
+  }
+
+  const repoRootReal = realpathSync(path.resolve(params.cwd));
+  const ignoreUntracked = params.ignoreUntrackedHashes ?? null;
+  const currentUntrackedSet = new Set<string>();
+  for (const rawRel of splitNulDelimited(untrackedRes.stdout)) {
+    const norm = rawRel.replace(/\\/g, "/");
+    currentUntrackedSet.add(norm);
+    if (ignoreUntracked && Object.hasOwn(ignoreUntracked, norm)) {
+      const currentHash = hashUntrackedFileSafe(repoRootReal, rawRel);
+      if (currentHash !== null && currentHash === ignoreUntracked[norm]) {
+        continue;
+      }
+    }
+    changedFiles.add(norm);
+  }
+
+  if (ignoreUntracked) {
+    for (const [preNorm, preHash] of Object.entries(ignoreUntracked)) {
+      if (currentUntrackedSet.has(preNorm) || changedFiles.has(preNorm)) continue;
+      const absTarget = path.resolve(repoRootReal, preNorm);
+      const insideRoot =
+        absTarget !== repoRootReal &&
+        absTarget.startsWith(`${repoRootReal}${path.sep}`) &&
+        !hasSymlinkParentUnderRoot(repoRootReal, absTarget);
+      let stillExists = false;
+      if (insideRoot) {
+        try {
+          lstatSync(absTarget);
+          stillExists = true;
+        } catch {
+          stillExists = false;
+        }
+      }
+      if (!stillExists) {
+        changedFiles.add(preNorm);
+        deletedFiles.add(preNorm);
+      } else {
+        const currentHash = hashUntrackedFileSafe(repoRootReal, preNorm);
+        if (currentHash === null || currentHash !== preHash) {
+          changedFiles.add(preNorm);
+        }
+      }
+    }
+  }
+
+  return {
+    changedFiles: Array.from(changedFiles).sort(),
+    deletedFiles: Array.from(deletedFiles).sort(),
+  };
+}
+
+/**
+ * Untruncated per-file SHA-256 fingerprint restricted strictly to `scopeFilter`.
+ * Used for both (a) in-place liveness probing (immune to 16KB diff truncation, P2-R2-5) and
+ * (b) post-submit sibling scope freeze verification (P0-R2-1).
+ */
+export async function captureScopedFileHashes(params: {
+  readonly cwd: string;
+  readonly baseSha?: string | null;
+  readonly scopeFilter: readonly string[];
+  readonly ignoreUntrackedHashes?: Readonly<Record<string, string>>;
+}): Promise<{
+  readonly combinedHash: string;
+  readonly fileHashes: Record<string, string>;
+}> {
+  const scopeFilter = params.scopeFilter.map((s) => s.trim()).filter(Boolean);
+  const info = await inspectGitWorkspace(params.cwd);
+  if (!info.isGit || scopeFilter.length === 0) {
+    return {
+      combinedHash: sha256(`scoped:${params.cwd}:${scopeFilter.join(",")}`),
+      fileHashes: {},
+    };
+  }
+  const [paths, statusRes] = await Promise.all([
+    listChangedPathsSinceBase({
+      cwd: params.cwd,
+      baseSha: params.baseSha,
+      ignoreUntrackedHashes: params.ignoreUntrackedHashes,
+    }),
+    runGit(params.cwd, ["status", "--porcelain=v1", "-z", "-uall"]),
+  ]);
+  const repoRootReal = realpathSync(path.resolve(params.cwd));
+  const deletedSet = new Set(paths.deletedFiles);
+  const matched = paths.changedFiles.filter((rel) => matchesAnyGlob(rel, scopeFilter));
+  const fileHashes: Record<string, string> = {};
+  for (const rel of matched) {
+    const hashed = hashUntrackedFileSafe(repoRootReal, rel, 4 * 1024 * 1024);
+    if (hashed !== null) {
+      fileHashes[rel] = hashed;
+    } else if (deletedSet.has(rel)) {
+      fileHashes[rel] = "deleted";
+    } else {
+      fileHashes[rel] = "missing";
+    }
+  }
+
+  // Filter NUL-delimited status entries to scopeFilter so index-only changes also move combinedHash.
+  const filteredStatus: string[] = [];
+  const rawTokens = splitNulDelimited(statusRes.stdout);
+  for (let i = 0; i < rawTokens.length; ) {
+    const entry = rawTokens[i] ?? "";
+    if (entry.length < 4) {
+      i += 1;
+      continue;
+    }
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3).replace(/\\/g, "/");
+    const isRename = xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C";
+    const oldPath = isRename ? (rawTokens[i + 1] ?? "").replace(/\\/g, "/") : "";
+    i += isRename ? 2 : 1;
+    if (
+      matchesAnyGlob(filePath, scopeFilter) ||
+      (oldPath && matchesAnyGlob(oldPath, scopeFilter))
+    ) {
+      filteredStatus.push(isRename ? `${xy} ${oldPath}->${filePath}` : `${xy} ${filePath}`);
+    }
+  }
+  filteredStatus.sort();
+
+  const sortedFileEntries = Object.keys(fileHashes)
+    .sort()
+    .map((k) => `${k}=${fileHashes[k]}`);
+  const combinedHash = sha256(
+    `${info.headSha ?? "unborn"}::${sortedFileEntries.join("\n")}::${filteredStatus.join("\n")}`,
+  );
+  return { combinedHash, fileHashes };
 }
 
 export async function createCheckpoint(cwd: string): Promise<{
@@ -416,26 +625,33 @@ export async function readWorkspaceDiff(params: {
     const filePath = isRenameOrCopy ? (tokens[i + 2] ?? "") : (tokens[i + 1] ?? "");
     const oldPath = isRenameOrCopy ? (tokens[i + 1] ?? "") : "";
     i += isRenameOrCopy ? 3 : 2;
-    if (!filePath) continue;
-    const normPath = filePath.replace(/\\/g, "/");
-    if (hasScopeFilter && !matchesAnyGlob(normPath, scopeFilter)) {
-      continue;
+    if (filePath) {
+      const normPath = filePath.replace(/\\/g, "/");
+      if (!hasScopeFilter || matchesAnyGlob(normPath, scopeFilter)) {
+        changedFiles.add(normPath);
+        matchedTrackedFiles.push(filePath);
+        if (status.startsWith("D")) {
+          deletedFiles.add(normPath);
+        }
+      }
     }
-    changedFiles.add(normPath);
-    matchedTrackedFiles.push(filePath);
     if (isRenameOrCopy && oldPath) {
-      matchedTrackedFiles.push(oldPath);
-    }
-    if (status.startsWith("D")) {
-      deletedFiles.add(normPath);
+      const normOld = oldPath.replace(/\\/g, "/");
+      if (!hasScopeFilter || matchesAnyGlob(normOld, scopeFilter)) {
+        changedFiles.add(normOld);
+        deletedFiles.add(normOld);
+        matchedTrackedFiles.push(oldPath);
+      }
     }
   }
 
   const repoRootReal = realpathSync(path.resolve(params.cwd));
   const rawUntracked = splitNulDelimited(untrackedRes.stdout);
+  const currentUntrackedSet = new Set<string>();
   const untrackedFiles: string[] = [];
   for (const rawRel of rawUntracked) {
     const norm = rawRel.replace(/\\/g, "/");
+    currentUntrackedSet.add(norm);
     if (hasScopeFilter && !matchesAnyGlob(norm, scopeFilter)) {
       continue;
     }
@@ -448,6 +664,41 @@ export async function readWorkspaceDiff(params: {
     }
     changedFiles.add(norm);
     untrackedFiles.push(rawRel);
+  }
+
+  // P1-R2-1: Detect pre-frontier untracked files that were deleted (or mutated outside
+  // `ls-files --others`) so Frontier Barrier Diff Guard NEVER misses deleted user files.
+  if (ignoreUntracked) {
+    for (const [preNorm, preHash] of Object.entries(ignoreUntracked)) {
+      if (currentUntrackedSet.has(preNorm)) continue;
+      if (hasScopeFilter && !matchesAnyGlob(preNorm, scopeFilter)) {
+        continue;
+      }
+      if (changedFiles.has(preNorm)) continue;
+      const absTarget = path.resolve(repoRootReal, preNorm);
+      const insideRoot =
+        absTarget !== repoRootReal &&
+        absTarget.startsWith(`${repoRootReal}${path.sep}`) &&
+        !hasSymlinkParentUnderRoot(repoRootReal, absTarget);
+      let stillExists = false;
+      if (insideRoot) {
+        try {
+          lstatSync(absTarget);
+          stillExists = true;
+        } catch {
+          stillExists = false;
+        }
+      }
+      if (!stillExists) {
+        changedFiles.add(preNorm);
+        deletedFiles.add(preNorm);
+      } else {
+        const currentHash = hashUntrackedFileSafe(repoRootReal, preNorm);
+        if (currentHash === null || currentHash !== preHash) {
+          changedFiles.add(preNorm);
+        }
+      }
+    }
   }
 
   // When `scopeFilter` is active, request git diff strictly for the matched paths so
@@ -607,11 +858,11 @@ async function validateSquashPreconditions(params: {
     };
   }
 
-  // Provenance check (P1-9): verify EVERY commit in targetBase..HEAD carries this run's
-  // Spec-Harness trailer so external user commits are NEVER silently folded or rewritten.
+  // Provenance check (P1-9 + P2-R2-3): verify EVERY commit in targetBase..HEAD carries this
+  // run's Spec-Harness trailer (or matches legacy pre-trailer Harness subjects) so external user
+  // commits are NEVER silently folded or rewritten while upgraded runs remain archiveable.
   const runId = params.runId?.trim() || null;
   if (runId) {
-    const trailer = formatHarnessRunTrailer(runId);
     const logRes = await runGit(params.cwd, [
       "log",
       "--format=%H%x00%B%x1e",
@@ -633,7 +884,7 @@ async function validateSquashPreconditions(params: {
       const sepIdx = entry.indexOf("\0");
       const sha = sepIdx >= 0 ? entry.slice(0, sepIdx).trim() : entry.slice(0, 12);
       const body = sepIdx >= 0 ? entry.slice(sepIdx + 1) : "";
-      if (!body.includes(trailer)) {
+      if (!isHarnessOwnedCommit(body, runId)) {
         return {
           ok: false,
           preHead,

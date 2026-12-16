@@ -173,6 +173,19 @@ export const specHarnessHostContract = defineRpcContract({
     output: treeFingerprintSchema,
     experimental_retryable: true,
   },
+  captureScopedFileHashes: {
+    input: z.object({
+      cwd: z.string().min(1),
+      baseSha: z.string().nullable().optional(),
+      scopeFilter: z.array(z.string().min(1)).min(1),
+      ignoreUntrackedHashes: z.record(z.string(), z.string()).optional(),
+    }),
+    output: z.object({
+      combinedHash: z.string(),
+      fileHashes: z.record(z.string(), z.string()),
+    }),
+    experimental_retryable: true,
+  },
   createCheckpoint: {
     input: z.object({
       cwd: z.string().min(1),
@@ -292,6 +305,16 @@ export const specHarnessHostContract = defineRpcContract({
       baseSha: z.string().nullable().optional(),
       allowedScope: z.array(z.string()).default([]),
       scopeFilter: z.array(z.string()).optional(),
+      frontierAllowedScope: z.array(z.string()).optional(),
+      frozenSiblingScopes: z
+        .array(
+          z.object({
+            waveKey: z.string().min(1),
+            allowedScope: z.array(z.string().min(1)),
+            expectedHashes: z.record(z.string(), z.string()),
+          }),
+        )
+        .optional(),
       ignoreUntrackedHashes: z.record(z.string(), z.string()).optional(),
       config: antiGoodhartConfigSchema,
     }),

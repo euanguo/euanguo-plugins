@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
+import hostEntry from "../host.ts";
 import { evaluateAntiGoodhartDiff } from "../host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
@@ -23,9 +24,11 @@ import {
   saveHostHoldout,
 } from "../host/gate-runner.ts";
 import {
+  captureScopedFileHashes,
   captureTreeFingerprint,
   checkCommitReady,
   createCheckpoint,
+  listChangedPathsSinceBase,
   localCommitOnly,
   readWorkspaceDiff,
   restoreScopedFiles,
@@ -735,6 +738,112 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 2;\n", "utf8");
       writeFileSync(path.join(repo, "src", "shared", "tampered.txt"), "w1-orig\n", "utf8");
 
+      // 1b. P1-R2-1: Deleting a pre-frontier untracked file MUST be visible in readWorkspaceDiff & listChangedPathsSinceBase
+      rmSync(path.join(repo, "src", "shared", "untouched.txt"));
+      const deletedUntrackedDiff = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+        maxBytes: 1_048_576,
+      });
+      assert.ok(deletedUntrackedDiff.changedFiles.includes("src/shared/untouched.txt"));
+      assert.ok(deletedUntrackedDiff.deletedFiles.includes("src/shared/untouched.txt"));
+      const deletedPathsOnly = await listChangedPathsSinceBase({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+      });
+      assert.ok(deletedPathsOnly.changedFiles.includes("src/shared/untouched.txt"));
+      assert.ok(deletedPathsOnly.deletedFiles.includes("src/shared/untouched.txt"));
+      const delGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: deletedUntrackedDiff.unifiedDiff,
+        changedFiles: deletedUntrackedDiff.changedFiles,
+        deletedFiles: deletedUntrackedDiff.deletedFiles,
+        allowedScope: ["src/a/**", "src/b/**"],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(delGuard.passed, false);
+      assert.ok(
+        delGuard.violations.some(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/untouched.txt",
+        ),
+      );
+      // Restore untouched.txt before continuing
+      writeFileSync(path.join(repo, "src", "shared", "untouched.txt"), "keep-me\n", "utf8");
+
+      // 1c. P2-R2-5 & P0-R2-1: captureScopedFileHashes detects edits past byte 32,000 while ignoring sibling edits,
+      // and freezes post-submit file hashes to detect post-submit tampering of a passed sibling.
+      writeFileSync(path.join(repo, "src", "a", "large.ts"), `${"a".repeat(36_000)}END1\n`, "utf8");
+      const snapA1 = await captureScopedFileHashes({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        scopeFilter: ["src/a/**"],
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+      });
+      // Unrelated edit in sibling src/b/** must NOT move src/a/** combinedHash
+      writeFileSync(path.join(repo, "src", "b", "other.ts"), "export const b = 1;\n", "utf8");
+      const snapA1AfterSibling = await captureScopedFileHashes({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        scopeFilter: ["src/a/**"],
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+      });
+      assert.equal(snapA1AfterSibling.combinedHash, snapA1.combinedHash);
+      // Edit byte 36,003 (well past 16KB!) inside src/a/large.ts -> MUST change combinedHash & fileHashes!
+      writeFileSync(path.join(repo, "src", "a", "large.ts"), `${"a".repeat(36_000)}END2\n`, "utf8");
+      const snapA2 = await captureScopedFileHashes({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        scopeFilter: ["src/a/**"],
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+      });
+      assert.notEqual(snapA2.combinedHash, snapA1.combinedHash);
+      assert.notEqual(snapA2.fileHashes["src/a/large.ts"], snapA1.fileHashes["src/a/large.ts"]);
+
+      // 1d. Real-Host scanAntiGoodhart: frozenSiblingScopes catches post-submit tampering of passed slice A by slice B,
+      // AND frontierAllowedScope immediately catches out-of-frontier edits during slice submit!
+      const hostCtx = {
+        experimental_paths: { dataDir: outsideDir },
+        experimental_emitSignal: async () => {},
+      } as never;
+      // Slice A passed with snapA2.fileHashes; now slice B tampers with src/a/large.ts AND touches src/shared/core.ts!
+      writeFileSync(path.join(repo, "src", "a", "large.ts"), `${"a".repeat(36_000)}TAMPERED\n`, "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 777;\n", "utf8");
+      const hostSliceReport = await hostEntry.handlers.scanAntiGoodhart(
+        {
+          cwd: repo,
+          baseSha: frontierCp.stashTreeSha,
+          allowedScope: ["src/b/**"],
+          scopeFilter: ["src/b/**"],
+          frontierAllowedScope: ["src/a/**", "src/b/**"],
+          frozenSiblingScopes: [
+            {
+              waveKey: "w2a",
+              allowedScope: ["src/a/**"],
+              expectedHashes: snapA2.fileHashes,
+            },
+          ],
+          ignoreUntrackedHashes: frontierCp.untrackedHashes,
+          config: DEFAULT_ANTI_GOODHART_CONFIG,
+        },
+        hostCtx,
+      );
+      assert.equal(hostSliceReport.passed, false);
+      assert.ok(
+        hostSliceReport.violations.some(
+          (v) => v.ruleId === "sibling-scope-tampered" && v.file === "src/a/large.ts",
+        ),
+      );
+      assert.ok(
+        hostSliceReport.violations.some(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/core.ts",
+        ),
+      );
+      // Restore tampered files back
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 2;\n", "utf8");
+      rmSync(path.join(repo, "src", "a", "large.ts"));
+      rmSync(path.join(repo, "src", "b", "other.ts"));
+
       // 2. P2-2: Huge sibling diff in src/b/** MUST NOT trigger false diff-truncated on scopeFilter=["src/a/**"]
       writeFileSync(path.join(repo, "src", "b", "huge.ts"), `${"x".repeat(40_000)}\n`, "utf8");
       const scopedSmall = await readWorkspaceDiff({
@@ -822,6 +931,52 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         baseSha,
       );
       assert.equal(readFileSync(path.join(repo, "src", "b", "mod.ts"), "utf8"), "export const b = 99;\n");
+
+      // 4b. P2-R2-3: Legacy pre-trailer Harness WIP & merge commits pass provenance check,
+      // while a commit stamped by a DIFFERENT runId is strictly rejected!
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync(
+        "git",
+        [
+          "commit",
+          "-m",
+          "chore(spec-harness): wip foundation checkpoint before parallel worktrees [run:run_legacy_ok]",
+        ],
+        { cwd: repo },
+      );
+      writeFileSync(path.join(repo, "src", "a", "merged.ts"), "export const m = 1;\n", "utf8");
+      execFileSync("git", ["add", "src/a/merged.ts"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "feat(spec-harness): merge slice w2a"], { cwd: repo });
+      const legacyReady = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_legacy_ok",
+      });
+      assert.equal(legacyReady.ok, true, legacyReady.error ?? undefined);
+      // Different runId must REJECT the legacy WIP commit bearing [run:run_legacy_ok]
+      const wrongRunLegacy = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_other_999",
+      });
+      assert.equal(wrongRunLegacy.ok, false);
+      // Commit explicitly stamped with another run's trailer must ALWAYS be rejected
+      writeFileSync(path.join(repo, "src", "a", "other-run.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "src/a/other-run.ts"], { cwd: repo });
+      execFileSync(
+        "git",
+        ["commit", "-m", "feat(spec-harness): merge slice w2b\n\nSpec-Harness-Run: run_other_999"],
+        { cwd: repo },
+      );
+      const otherTrailerBlocked = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_legacy_ok",
+      });
+      assert.equal(otherTrailerBlocked.ok, false);
 
       // 5. P1-8: Idempotent archive retry returns passed=true & alreadyArchived=true when already archived
       const extHost = mkdtempSync(path.join(os.tmpdir(), "sh-r1-spec-"));

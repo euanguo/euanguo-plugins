@@ -55,7 +55,7 @@ You are implementing ONE bounded wave of an OpenSpec delivery. Stay strictly ins
 
 1. **Orient (Read Before Writing)**:
    - Read the external/in-repo OpenSpec files from the exact path in your prompt, every locked \`Settled Decision\`, your \`allowedScope\`, and the wave's \`exemplars\`.
-   - Confirm you are working inside the assigned checkout/worktree (for parallel slices, stay strictly inside your slice worktree and never touch the integration checkout).
+   - Confirm your assigned execution mode from the prompt: for isolated worktree parallel slices, stay strictly inside your slice worktree and never touch the integration checkout; for shared-directory in-place parallel slices, follow Section 3.4 below inside the shared checkout and never edit files outside your \`allowedScope\`.
 2. **Red → Green → Refactor**:
    - Write minimal failing tests covering each assigned deliverable AND every listed \`negativeCases\` boundary; run the test command and verify it fails for the expected missing-behavior reason.
    - Implement minimal, cohesive, explicit code matching the repository's exemplars (keep module responsibilities separated; avoid unrelated refactors outside \`allowedScope\`; respect \`Settled Decisions\` without overriding them).

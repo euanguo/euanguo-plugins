@@ -538,7 +538,24 @@ describe("state-machine", () => {
     assert.equal(failedRemaining.nextStatus, "blocked");
     assert.match(failedRemaining.blockedReason ?? "", /failed wave/i);
 
-    // 4. P2-5: Legacy active row with activeSince=null falls back to updatedAt (not ancient startedAt)
+    // 4. P2-R2-4: diff_guard_finished MUST block IMMEDIATELY when BOTH a failed wave AND a pending wave exist (failed checked BEFORE pending)
+    const failedAndPending = evaluateTransition({
+      run: diffGuardRun,
+      waves: [makeWave(1, "passed"), makeWave(2, "failed"), makeWave(3, "pending")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: {
+        type: "diff_guard_finished",
+        report: { passed: true, scannedFiles: 1, violations: [], ranAt: start + 2500 },
+      },
+      now: start + 2500,
+    });
+    assert.equal(failedAndPending.nextStage, "waves");
+    assert.equal(failedAndPending.nextStatus, "blocked");
+    assert.match(failedAndPending.blockedReason ?? "", /failed wave/i);
+
+    // 5. P2-5: Legacy active row with activeSince=null falls back to updatedAt (not ancient startedAt)
     const legacyActive = makeRun({
       startedAt: start - 10 * 3_600_000,
       updatedAt: start,
