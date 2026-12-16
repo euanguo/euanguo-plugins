@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { Card } from "@bb-ui/card";
 import {
   Collapsible,
   CollapsibleContent,
@@ -165,21 +166,22 @@ export function PipelineFlowPreview({
             const isSelected = selectedNode?.id === node.id;
             return (
               <div key={node.id} className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSelectedNodeId(node.id)}
-                  className={`h-auto min-w-[136px] max-w-[180px] flex-col items-stretch justify-between gap-1 whitespace-normal py-2 text-left font-normal hover:border-primary/50 ${nodeToneClasses(
+                <Card
+                  className={`flex min-w-[144px] max-w-[188px] flex-col justify-between gap-1.5 p-2 transition-colors ${nodeToneClasses(
                     node.tone,
                     isSelected,
                     node.skipped,
                   )}`}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate font-semibold">
-                      {node.label}
-                    </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isSelected ? "secondary" : "ghost"}
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedNodeId(node.id)}
+                    className="w-full justify-between"
+                  >
+                    <span className="truncate font-semibold">{node.label}</span>
                     {node.badge ? (
                       <Badge
                         variant={node.skipped ? "outline" : "secondary"}
@@ -188,11 +190,11 @@ export function PipelineFlowPreview({
                         {node.badge}
                       </Badge>
                     ) : null}
-                  </div>
-                  <span className="line-clamp-2 leading-snug text-muted-foreground">
+                  </Button>
+                  <span className="line-clamp-2 px-1 text-xs leading-snug text-muted-foreground">
                     {node.sublabel}
                   </span>
-                </Button>
+                </Card>
                 {idx < sim.nodes.length - 1 ? (
                   <Icon
                     name="ChevronRight"

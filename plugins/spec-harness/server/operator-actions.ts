@@ -2650,7 +2650,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       specStorageMode: "external | repo? — Default external (zero target repo intrusion).",
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
       p0WaiverPolicy:
-        "'human_ui_only' (default tamper-proof guardrail: AI cannot waive P0 directly) | 'ui_or_explicit_chat' (cannot be weakened from inside an AI thread).",
+        "'human_ui_only' (default tamper-proof guardrail: non-UI callers cannot waive P0 directly) | 'ui_or_explicit_chat' (relaxing from human_ui_only is restricted strictly to BB Settings UI RPC; blocked across agent tools and CLI).",
       autoApprovePlan: "boolean?",
       enableBuiltInStagePlaybooks:
         "boolean? — Inject built-in Spec Harness stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads (default true).",

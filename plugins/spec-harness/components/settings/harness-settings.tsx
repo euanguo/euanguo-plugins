@@ -3,6 +3,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { Card } from "@bb-ui/card";
 import {
   Collapsible,
   CollapsibleContent,
@@ -267,20 +268,15 @@ export function HarnessSettingsSection() {
               const meta = EFFICIENCY_PRESET_META[presetId];
               const isSelected = activePreset === presetId;
               return (
-                <Button
+                <Card
                   key={presetId}
-                  type="button"
-                  variant="outline"
-                  onClick={() => patchEfficiency(EFFICIENCY_PRESETS[presetId])}
-                  className={`h-auto w-full flex-col items-stretch justify-between gap-2 whitespace-normal py-3 text-left font-normal hover:border-primary/60 ${
-                    isSelected
-                      ? "border-primary bg-accent/45"
-                      : "bg-card hover:bg-accent/20"
+                  className={`flex flex-col justify-between gap-2.5 p-3 transition-colors ${
+                    isSelected ? "border-primary bg-accent/45" : "bg-card"
                   }`}
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-foreground">
+                      <span className="text-sm font-semibold text-foreground">
                         {meta.title}
                       </span>
                       {isSelected ? (
@@ -293,14 +289,25 @@ export function HarnessSettingsSection() {
                       {meta.subtitle}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {meta.highlights.map((tag) => (
-                      <Pill key={tag} variant="outline" size="sm">
-                        {tag}
-                      </Pill>
-                    ))}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1">
+                      {meta.highlights.map((tag) => (
+                        <Pill key={tag} variant="outline" size="sm">
+                          {tag}
+                        </Pill>
+                      ))}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isSelected ? "secondary" : "outline"}
+                      className="w-full"
+                      onClick={() => patchEfficiency(EFFICIENCY_PRESETS[presetId])}
+                    >
+                      {isSelected ? "当前已选中" : "应用此预设"}
+                    </Button>
                   </div>
-                </Button>
+                </Card>
               );
             })}
           </div>
