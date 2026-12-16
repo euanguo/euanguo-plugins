@@ -1,5 +1,9 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { evaluateAntiGoodhartDiff, matchesAnyGlob } from "./host/anti-goodhart.ts";
+import {
+  evaluateAntiGoodhartDiff,
+  findMatchingOutOfScopeJustification,
+  matchesAnyGlob,
+} from "./host/anti-goodhart.ts";
 import {
   deleteHostHoldout,
   detectProjectGates,
@@ -244,6 +248,9 @@ export default experimental_defineHostEntry({
         deletedFiles: diff.deletedFiles,
         allowedScope: input.allowedScope,
         scopeFilter: input.scopeFilter,
+        outOfScopeJustifications: input.outOfScopeJustifications,
+        activeSiblingScopes: input.activeSiblingScopes,
+        enforceSiblingScopeIsolation: input.enforceSiblingScopeIsolation,
         truncated: diff.truncated,
         config: input.config,
       });
@@ -252,9 +259,13 @@ export default experimental_defineHostEntry({
       }
 
       const extraViolations = [...report.violations];
-      // P0-R2-1: When slice-level scopeFilter is active AND frontierAllowedScope is provided,
-      // immediately reject any modification/deletion outside the active frontier (including
-      // historical passed waves and deleted pre-frontier untracked files) without reading huge sibling diffs.
+      const scopeMode = input.config.scopeEnforcementMode ?? "flexible";
+      // P0-R2-1 + 3-Tier Flexible Scope: When slice-level scopeFilter is active AND frontierAllowedScope
+      // is provided, check any modification/deletion outside the active frontier:
+      // - Tier 1 (protectedGlobs) -> ALWAYS hard error.
+      // - Tier 3 (activeSiblingScopes / frozenSiblingScopes) -> ALWAYS hard error in in-place mode.
+      // - Tier 2 (unowned non-protected files): under `flexible`, declared outOfScopeJustifications
+      //   pass with `warn` (`out-of-scope-justified`); undeclared edits fail closed with `out-of-scope`.
       if (
         input.scopeFilter &&
         input.scopeFilter.length > 0 &&
@@ -268,16 +279,52 @@ export default experimental_defineHostEntry({
           ignoreUntrackedHashes: input.ignoreUntrackedHashes,
         });
         for (const file of allPaths.changedFiles) {
-          if (!matchesAnyGlob(file, input.frontierAllowedScope)) {
+          if (matchesAnyGlob(file, input.frontierAllowedScope)) continue;
+          const isProtected =
+            !input.config.disabledBuiltins.includes("protected-path") &&
+            input.config.protectedGlobs.length > 0 &&
+            matchesAnyGlob(file, input.config.protectedGlobs);
+          if (isProtected) {
             extraViolations.push({
-              ruleId: "out-of-scope",
+              ruleId: "protected-path",
               severity: "error",
               file,
               line: null,
-              message: `Modified or deleted file "${file}" outside active frontier allowedScope (${input.frontierAllowedScope.join(", ")}).`,
+              message: `Modified or deleted protected path "${file}" outside active frontier (Tier 1 redline).`,
               excerpt: file,
             });
+            continue;
           }
+          if (scopeMode === "flexible") {
+            const justification = findMatchingOutOfScopeJustification(
+              file,
+              input.outOfScopeJustifications,
+            );
+            const overlapsSibling = Boolean(
+              input.activeSiblingScopes &&
+                input.activeSiblingScopes.length > 0 &&
+                matchesAnyGlob(file, input.activeSiblingScopes),
+            );
+            if (justification && !overlapsSibling) {
+              extraViolations.push({
+                ruleId: "out-of-scope-justified",
+                severity: "warn",
+                file,
+                line: null,
+                message: `Declared out-of-scope architectural edit (${justification.category}): ${justification.reason.trim().slice(0, 260)}`,
+                excerpt: justification.reason.trim().slice(0, 140),
+              });
+              continue;
+            }
+          }
+          extraViolations.push({
+            ruleId: "out-of-scope",
+            severity: "error",
+            file,
+            line: null,
+            message: `Modified or deleted file "${file}" outside active frontier allowedScope (${input.frontierAllowedScope.join(", ")}).`,
+            excerpt: file,
+          });
         }
       }
 

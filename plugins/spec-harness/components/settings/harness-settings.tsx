@@ -39,6 +39,8 @@ import {
   EFFICIENCY_PRESET_IDS,
   type EfficiencyConfig,
   type GlobalSettings,
+  OUT_OF_SCOPE_REVIEW_MODES,
+  type OutOfScopeReviewMode,
   P0_WAIVER_POLICIES,
   type P0WaiverPolicy,
   PARALLEL_ISOLATION_MODES,
@@ -53,6 +55,8 @@ import {
   type ReviewReuseMode,
   REVIEW_REVERIFY_PANEL_MODES,
   type ReviewReverifyPanelMode,
+  SCOPE_ENFORCEMENT_MODES,
+  type ScopeEnforcementMode,
   SIMPLIFY_POLICIES,
   type SimplifyPolicy,
   SPEC_STORAGE_MODES,
@@ -79,8 +83,9 @@ const RULE_LABELS: Record<AntiGoodhartRuleId, string> = {
   "test-file-deleted": "拦截删除测试文件",
   "assertion-drop": "拦截测试断言净减少",
   "threshold-downgrade": "拦截清零门槛与 lint/类型禁用注释暴增",
-  "protected-path": "拦截受保护路径改动",
-  "out-of-scope": "拦截超出波次声明范围的文件改动",
+  "protected-path": "拦截受保护路径改动（Tier 1 硬红线）",
+  "out-of-scope": "范围治理：柔性模式下拦截未申报越界，严格模式下拦截全部越界",
+  "type-escape-added": "标记生产代码新增 as unknown as / as any 类型逃逸（仅告警供审）",
 };
 
 export function HarnessSettingsSection() {
@@ -544,7 +549,7 @@ export function HarnessSettingsSection() {
                     <SettingsRow>
                       <SettingsWithControl
                         label="单波次热修尝试上限"
-                        description="超出后强制切换全新修复线程防上下文惯性（0–3，默认 1）"
+                        description="超出后强制切换全新修复线程防上下文惯性（0–3，默认 2；重复同因仍受 2-Strike 熔断约束）"
                       >
                         <Input
                           type="number"
@@ -564,6 +569,49 @@ export function HarnessSettingsSection() {
                       </SettingsWithControl>
                     </SettingsRow>
                   ) : null}
+
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="跨范围架构改动审查策略"
+                      description="在三层柔性边界下，Worker 申报了范围外底层改动时的把关方式"
+                    >
+                      <Select
+                        value={eff.outOfScopeReviewMode}
+                        onValueChange={(v) =>
+                          patchEfficiency({
+                            outOfScopeReviewMode: v as OutOfScopeReviewMode,
+                          })
+                        }
+                      >
+                        <SelectTrigger className="w-full sm:w-64">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent data-bb-plugin="spec-harness">
+                          {OUT_OF_SCOPE_REVIEW_MODES.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {mode === "per_slice_judge"
+                                ? "合入前轻量只读 Judge 快审（推荐）"
+                                : "汇入终审 Review 面板集中审计"}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </SettingsWithControl>
+                  </SettingsRow>
+
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="Host 独立复跑波次 verifyCommands"
+                      description="合入验证时由 Host 独立执行去重后的切片验证命令（先构建/单测再跑只读静态门禁），不盲信自报"
+                    >
+                      <Switch
+                        checked={eff.runWaveVerifyCommands}
+                        onCheckedChange={(checked) =>
+                          patchEfficiency({ runWaveVerifyCommands: checked })
+                        }
+                      />
+                    </SettingsWithControl>
+                  </SettingsRow>
 
                   <SettingsRow>
                     <SettingsWithControl
@@ -1186,7 +1234,7 @@ export function HarnessSettingsSection() {
             <SettingsRow>
               <SettingsWithControl
                 label="启用 Anti-Goodhart 静态 Diff 防作弊守卫"
-                description="Host 零 Token 拦截测试跳过、删测试、断言缩水、门槛清零与越界改动"
+                description="Host 零 Token 拦截测试跳过、删测试、断言缩水、门槛清零与未申报越界改动"
               >
                 <Switch
                   checked={draft.antiGoodhart.enabled}
@@ -1197,6 +1245,40 @@ export function HarnessSettingsSection() {
                     })
                   }
                 />
+              </SettingsWithControl>
+            </SettingsRow>
+
+            <SettingsRow>
+              <SettingsWithControl
+                label="文件范围执行策略（三层边界）"
+                description="柔性边界允许为保持架构洁净修改非受保护共享层，但必须结构化申报并接受把关；严格模式一律阻断越界"
+              >
+                <Select
+                  value={draft.antiGoodhart.scopeEnforcementMode ?? "flexible"}
+                  disabled={!draft.antiGoodhart.enabled}
+                  onValueChange={(v) =>
+                    patchDraft({
+                      ...draft,
+                      antiGoodhart: {
+                        ...draft.antiGoodhart,
+                        scopeEnforcementMode: v as ScopeEnforcementMode,
+                      },
+                    })
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="spec-harness">
+                    {SCOPE_ENFORCEMENT_MODES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {mode === "flexible"
+                          ? "三层柔性边界：架构优先 + 必申报（推荐）"
+                          : "严格硬边界：禁止一切范围外改动"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </SettingsWithControl>
             </SettingsRow>
           </SettingsRowList>

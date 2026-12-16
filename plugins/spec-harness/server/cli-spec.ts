@@ -9,6 +9,7 @@ import {
 import {
   EFFICIENCY_PRESET_IDS,
   MODEL_STAGES,
+  OUT_OF_SCOPE_REVIEW_MODES,
   P0_WAIVER_POLICIES,
   PARALLEL_ISOLATION_MODES,
   PARENT_NOTIFICATION_MODES,
@@ -130,6 +131,16 @@ const EFFICIENCY_CLI_OPTIONS = {
     values: REVIEW_ARBITRATION_MODES,
     description: "Review single-round arbitration trigger: on_dispute (default) | split_and_dispute | off",
   },
+  "out-of-scope-review-mode": {
+    type: "enum",
+    values: OUT_OF_SCOPE_REVIEW_MODES,
+    description: "Audit strategy for declared out-of-scope edits: per_slice_judge (default) | review_panel",
+  },
+  "run-wave-verify-commands": {
+    type: "enum",
+    values: ["true", "false"] as const,
+    description: "Independently run deduplicated wave verifyCommands on Host before Fast Gates (default true)",
+  },
 } as const;
 
 function extractEfficiencyPatchFromCli(
@@ -180,6 +191,16 @@ function extractEfficiencyPatchFromCli(
       : {}),
     ...(options["review-arbitration-mode"]
       ? { reviewArbitrationMode: options["review-arbitration-mode"] }
+      : {}),
+    ...(options["out-of-scope-review-mode"]
+      ? { outOfScopeReviewMode: options["out-of-scope-review-mode"] }
+      : {}),
+    ...(options["run-wave-verify-commands"] !== undefined
+      ? {
+          runWaveVerifyCommands: parseBoolEnum(
+            options["run-wave-verify-commands"] as string | undefined,
+          ),
+        }
       : {}),
   };
 }

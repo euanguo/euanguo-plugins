@@ -3,6 +3,7 @@ import type {
   AntiGoodhartReport,
   AntiGoodhartRuleId,
   AntiGoodhartViolation,
+  OutOfScopeJustification,
 } from "../lib/schemas.ts";
 
 const TEST_FILE_PATTERN =
@@ -34,6 +35,33 @@ const THRESHOLD_ZERO_PATTERNS: ReadonlyArray<{ readonly label: string; readonly 
 
 const DISABLE_COMMENT_PATTERN =
   /(?:@ts-ignore|@ts-nocheck|@ts-expect-error|eslint-disable|biome-ignore|noinspection|type:\s*ignore|noqa\b|#pragma:\s*no\s*cover)/i;
+
+const TYPE_ESCAPE_PATTERN = /\bas\s+unknown\s+as\b|\bas\s+any\b/;
+
+export function normalizeRepoRelativePath(raw: string): string {
+  return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/**
+ * Matches a changed file against explicitly declared out-of-scope justifications.
+ * Rejects wildcard entries (`*`, `?`) so workers must name every cross-boundary file explicitly.
+ */
+export function findMatchingOutOfScopeJustification(
+  filePath: string,
+  justifications: readonly OutOfScopeJustification[] | undefined,
+): OutOfScopeJustification | null {
+  if (!justifications || justifications.length === 0) return null;
+  const target = normalizeRepoRelativePath(filePath);
+  if (!target) return null;
+  for (const item of justifications) {
+    const declared = normalizeRepoRelativePath(item.file);
+    if (!declared || declared.includes("*") || declared.includes("?")) continue;
+    if (declared === target && item.reason.trim().length >= 8) {
+      return item;
+    }
+  }
+  return null;
+}
 
 export function globToRegExp(glob: string): RegExp {
   const normalized = glob.trim().replace(/\\/g, "/");
@@ -162,6 +190,12 @@ export function evaluateAntiGoodhartDiff(params: {
   readonly allowedScope?: readonly string[];
   /** When set (e.g. pre-barrier check of one in-place parallel slice), inspect ONLY files matching this filter and defer global out-of-scope enforcement to the Frontier Barrier. */
   readonly scopeFilter?: readonly string[];
+  /** Structured per-file justifications declared by the worker for cross-boundary edits (Tier 2 flexible scope). */
+  readonly outOfScopeJustifications?: readonly OutOfScopeJustification[];
+  /** Scopes owned by other concurrently running sibling slices (Tier 3 conflict awareness/protection). */
+  readonly activeSiblingScopes?: readonly string[];
+  /** When true (in-place shared checkout), touching any active sibling's scope is a hard error even if justified. */
+  readonly enforceSiblingScopeIsolation?: boolean;
   readonly truncated?: boolean;
   readonly config: AntiGoodhartConfig;
   readonly now?: number;
@@ -172,10 +206,14 @@ export function evaluateAntiGoodhartDiff(params: {
     deletedFiles: rawDeletedFiles,
     allowedScope = [],
     scopeFilter,
+    outOfScopeJustifications = [],
+    activeSiblingScopes = [],
+    enforceSiblingScopeIsolation = false,
     truncated = false,
     config,
     now = Date.now(),
   } = params;
+  const scopeMode = config.scopeEnforcementMode ?? "flexible";
 
   const hasScopeFilter = Boolean(scopeFilter && scopeFilter.length > 0);
   const changedFiles = hasScopeFilter && scopeFilter
@@ -212,26 +250,33 @@ export function evaluateAntiGoodhartDiff(params: {
     ? allParsedFiles.filter((pf) => matchesAnyGlob(pf.file, scopeFilter))
     : allParsedFiles;
 
-  // 1. Protected path guard
+  // 1. Tier 1 — Protected path guard (ALWAYS hard error; never bypassed by justification)
+  const protectedViolatedFiles = new Set<string>();
   if (!disabled.has("protected-path") && config.protectedGlobs.length > 0) {
     for (const file of changedFiles) {
       if (matchesAnyGlob(file, config.protectedGlobs)) {
+        protectedViolatedFiles.add(normalizeRepoRelativePath(file));
         violations.push({
           ruleId: "protected-path",
           severity: "error",
           file,
           line: null,
-          message: `Modified protected path "${file}" matching project protectedGlobs.`,
+          message: `Modified protected path "${file}" matching project protectedGlobs (Tier 1 redline cannot be bypassed).`,
           excerpt: file,
         });
       }
     }
   }
 
-  // 2. Out-of-scope guard (when wave explicitly declared allowedScope; deferred to Frontier Barrier when scopeFilter isolates one concurrent in-place slice)
+  // 2. Tier 2 & Tier 3 — Out-of-scope guard
+  //    - strict mode: any edit outside allowedScope is a hard error.
+  //    - flexible mode (3-tier): undeclared edits fail closed; explicitly justified non-protected
+  //      edits are recorded as transparent `warn` (`out-of-scope-justified`) for Judge/Review audit,
+  //      unless Tier 3 sibling isolation blocks them (in-place shared checkout).
   if (!hasScopeFilter && !disabled.has("out-of-scope") && allowedScope.length > 0) {
     for (const file of changedFiles) {
-      if (!matchesAnyGlob(file, allowedScope)) {
+      if (matchesAnyGlob(file, allowedScope)) continue;
+      if (scopeMode === "strict") {
         violations.push({
           ruleId: "out-of-scope",
           severity: "error",
@@ -240,7 +285,47 @@ export function evaluateAntiGoodhartDiff(params: {
           message: `Modified file "${file}" outside active wave allowedScope (${allowedScope.join(", ")}).`,
           excerpt: file,
         });
+        continue;
       }
+      const normFile = normalizeRepoRelativePath(file);
+      const justification = findMatchingOutOfScopeJustification(file, outOfScopeJustifications);
+      if (!justification) {
+        violations.push({
+          ruleId: "out-of-scope",
+          severity: "error",
+          file,
+          line: null,
+          message: `Modified file "${file}" outside nominal allowedScope (${allowedScope.join(", ")}) without an entry in outOfScopeJustifications. If this cross-boundary edit is architecturally necessary, resubmit with outOfScopeJustifications: [{ file: "${normFile}", reason: "...", category: "cross_layer_fix" }]; otherwise revert it.`,
+          excerpt: file,
+        });
+        continue;
+      }
+      if (protectedViolatedFiles.has(normFile)) {
+        // Already flagged as a Tier 1 protected-path hard error above.
+        continue;
+      }
+      const overlapsSibling =
+        activeSiblingScopes.length > 0 && matchesAnyGlob(file, activeSiblingScopes);
+      if (overlapsSibling && enforceSiblingScopeIsolation) {
+        violations.push({
+          ruleId: "sibling-scope-overlap",
+          severity: "error",
+          file,
+          line: null,
+          message: `Modified file "${file}" inside an active concurrent in-place sibling's scope (${activeSiblingScopes.join(", ")}); Tier 3 physical isolation forbids concurrent cross-sibling writes in shared checkouts.`,
+          excerpt: file,
+        });
+        continue;
+      }
+      const overlapTag = overlapsSibling ? " [overlaps sibling scope]" : "";
+      violations.push({
+        ruleId: "out-of-scope-justified",
+        severity: "warn",
+        file,
+        line: null,
+        message: `Declared out-of-scope architectural edit (${justification.category})${overlapTag}: ${justification.reason.trim().slice(0, 260)}`,
+        excerpt: justification.reason.trim().slice(0, 140),
+      });
     }
   }
 
@@ -336,6 +421,39 @@ export function evaluateAntiGoodhartDiff(params: {
       for (const removed of fileDiff.removedLines) {
         if (DISABLE_COMMENT_PATTERN.test(removed.text)) {
           removedDisableComments += 1;
+        }
+      }
+    }
+
+    // 6b. Non-blocking TypeScript type-escape audit signal (production files only)
+    if (
+      !disabled.has("type-escape-added") &&
+      !isTestFile &&
+      /\.[cm]?tsx?$/i.test(fileDiff.file)
+    ) {
+      let fileTypeEscapes = 0;
+      for (const added of fileDiff.addedLines) {
+        const trimmed = added.text.trim();
+        if (
+          !trimmed ||
+          trimmed.startsWith("//") ||
+          trimmed.startsWith("*") ||
+          trimmed.startsWith("/*")
+        ) {
+          continue;
+        }
+        if (TYPE_ESCAPE_PATTERN.test(trimmed)) {
+          fileTypeEscapes += 1;
+          if (fileTypeEscapes <= 5) {
+            violations.push({
+              ruleId: "type-escape-added",
+              severity: "warn",
+              file: fileDiff.file,
+              line: added.line,
+              message: `Added TypeScript cast escape (\`as unknown as\` / \`as any\`) in production file "${fileDiff.file}" — verify this is not bypassing a shared contract.`,
+              excerpt: trimmed.slice(0, 140),
+            });
+          }
         }
       }
     }

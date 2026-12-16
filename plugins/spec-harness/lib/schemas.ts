@@ -247,9 +247,47 @@ export const ANTI_GOODHART_RULE_IDS = [
   "threshold-downgrade",
   "protected-path",
   "out-of-scope",
+  "type-escape-added",
 ] as const;
 export const antiGoodhartRuleIdSchema = z.enum(ANTI_GOODHART_RULE_IDS);
 export type AntiGoodhartRuleId = z.infer<typeof antiGoodhartRuleIdSchema>;
+
+export const SCOPE_ENFORCEMENT_MODES = ["flexible", "strict"] as const;
+export const scopeEnforcementModeSchema = z.enum(SCOPE_ENFORCEMENT_MODES);
+export type ScopeEnforcementMode = z.infer<typeof scopeEnforcementModeSchema>;
+
+export const OUT_OF_SCOPE_CATEGORIES = [
+  "shared_contract",
+  "db_repository",
+  "cross_layer_fix",
+  "consumer_test",
+  "other",
+] as const;
+export const outOfScopeCategorySchema = z.enum(OUT_OF_SCOPE_CATEGORIES);
+export type OutOfScopeCategory = z.infer<typeof outOfScopeCategorySchema>;
+
+export const outOfScopeJustificationSchema = z.object({
+  file: z
+    .string()
+    .trim()
+    .min(1)
+    .describe(
+      "Exact repo-relative path of the edited file outside nominal allowedScope (no wildcards).",
+    ),
+  reason: z
+    .string()
+    .trim()
+    .min(8)
+    .describe(
+      "Concrete architectural justification (>= 8 chars) explaining why editing this file directly is cleaner than working around it inside nominal allowedScope.",
+    ),
+  category: outOfScopeCategorySchema
+    .default("cross_layer_fix")
+    .describe(
+      "Category of the cross-boundary edit: 'shared_contract', 'db_repository', 'cross_layer_fix', 'consumer_test', or 'other'.",
+    ),
+});
+export type OutOfScopeJustification = z.infer<typeof outOfScopeJustificationSchema>;
 
 export const antiGoodhartCustomRuleSchema = z.object({
   id: z.string().min(1),
@@ -265,6 +303,7 @@ export type AntiGoodhartCustomRule = z.infer<typeof antiGoodhartCustomRuleSchema
 
 export const antiGoodhartConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  scopeEnforcementMode: scopeEnforcementModeSchema.default("flexible"),
   disabledBuiltins: z.array(antiGoodhartRuleIdSchema).default([]),
   protectedGlobs: z.array(z.string()).default([]),
   maxDisableCommentDelta: z.number().int().min(0).max(50).default(2),
@@ -361,6 +400,10 @@ export const P0_WAIVER_POLICIES = ["human_ui_only", "ui_or_explicit_chat"] as co
 export const p0WaiverPolicySchema = z.enum(P0_WAIVER_POLICIES);
 export type P0WaiverPolicy = z.infer<typeof p0WaiverPolicySchema>;
 
+export const OUT_OF_SCOPE_REVIEW_MODES = ["per_slice_judge", "review_panel"] as const;
+export const outOfScopeReviewModeSchema = z.enum(OUT_OF_SCOPE_REVIEW_MODES);
+export type OutOfScopeReviewMode = z.infer<typeof outOfScopeReviewModeSchema>;
+
 export const EFFICIENCY_PRESET_IDS = ["balanced", "fast", "strict_audit"] as const;
 export const efficiencyPresetIdSchema = z.enum(EFFICIENCY_PRESET_IDS);
 export type EfficiencyPresetId = z.infer<typeof efficiencyPresetIdSchema>;
@@ -371,7 +414,7 @@ export const efficiencyConfigSchema = z.object({
   reviewReuseMaxDeltaBytes: z.number().int().min(0).max(200_000).default(40_000),
   reviewReverifyPanelMode: reviewReverifyPanelModeSchema.default("full_panel"),
   warmWorkerFixMode: warmWorkerFixModeSchema.default("first_failure"),
-  warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).default(1),
+  warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).default(2),
   reviewDiffMode: reviewDiffModeSchema.default("auto"),
   reviewDiffInlineMaxBytes: z.number().int().min(4_000).max(120_000).default(20_000),
   strictSeparatePreflight: z.boolean().default(false),
@@ -379,6 +422,8 @@ export const efficiencyConfigSchema = z.object({
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).default(200),
   simplifyMinChangedFiles: z.number().int().min(0).max(500).default(5),
   reviewArbitrationMode: reviewArbitrationModeSchema.default("on_dispute"),
+  outOfScopeReviewMode: outOfScopeReviewModeSchema.default("per_slice_judge"),
+  runWaveVerifyCommands: z.boolean().default(true),
 });
 export type EfficiencyConfig = z.infer<typeof efficiencyConfigSchema>;
 
@@ -398,6 +443,8 @@ export const efficiencyPatchSchema = z.object({
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).optional(),
   simplifyMinChangedFiles: z.number().int().min(0).max(500).optional(),
   reviewArbitrationMode: reviewArbitrationModeSchema.optional(),
+  outOfScopeReviewMode: outOfScopeReviewModeSchema.optional(),
+  runWaveVerifyCommands: z.boolean().optional(),
 });
 export type EfficiencyPatch = z.infer<typeof efficiencyPatchSchema>;
 
@@ -408,7 +455,7 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     reviewReuseMaxDeltaBytes: 40_000,
     reviewReverifyPanelMode: "full_panel",
     warmWorkerFixMode: "first_failure",
-    warmWorkerFixMaxAttempts: 1,
+    warmWorkerFixMaxAttempts: 2,
     reviewDiffMode: "auto",
     reviewDiffInlineMaxBytes: 20_000,
     strictSeparatePreflight: false,
@@ -416,6 +463,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyMinChangedLines: 200,
     simplifyMinChangedFiles: 5,
     reviewArbitrationMode: "on_dispute",
+    outOfScopeReviewMode: "per_slice_judge",
+    runWaveVerifyCommands: true,
   },
   fast: {
     reviewReuseMode: "incremental_reuse",
@@ -431,6 +480,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyMinChangedLines: 400,
     simplifyMinChangedFiles: 8,
     reviewArbitrationMode: "split_and_dispute",
+    outOfScopeReviewMode: "review_panel",
+    runWaveVerifyCommands: false,
   },
   strict_audit: {
     reviewReuseMode: "fresh_per_round",
@@ -446,6 +497,8 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     simplifyMinChangedLines: 0,
     simplifyMinChangedFiles: 0,
     reviewArbitrationMode: "off",
+    outOfScopeReviewMode: "per_slice_judge",
+    runWaveVerifyCommands: true,
   },
 };
 
@@ -594,6 +647,7 @@ export const globalSettingsSchema = z.object({
   efficiency: efficiencyConfigSchema.default(DEFAULT_EFFICIENCY_CONFIG),
   antiGoodhart: antiGoodhartConfigSchema.default({
     enabled: true,
+    scopeEnforcementMode: "flexible",
     disabledBuiltins: [],
     protectedGlobs: [],
     maxDisableCommentDelta: 2,
@@ -852,12 +906,22 @@ export type WaveStatus = z.infer<typeof waveStatusSchema>;
 export const WAVE_MERGE_STATUSES = [
   "none",
   "merging",
+  "pending_scope_review",
   "merged",
   "conflict",
   "rolled_back",
 ] as const;
 export const waveMergeStatusSchema = z.enum(WAVE_MERGE_STATUSES);
 export type WaveMergeStatus = z.infer<typeof waveMergeStatusSchema>;
+
+export const SCOPE_JUDGE_STATUSES = [
+  "none",
+  "running",
+  "approved",
+  "rejected",
+] as const;
+export const scopeJudgeStatusSchema = z.enum(SCOPE_JUDGE_STATUSES);
+export type ScopeJudgeStatus = z.infer<typeof scopeJudgeStatusSchema>;
 
 export const waveRecordSchema = z.object({
   id: z.string(),
@@ -892,6 +956,11 @@ export const waveRecordSchema = z.object({
   stalledAt: z.number().int().nullable().default(null),
   warmFixAttempts: z.number().int().nonnegative().optional(),
   postSubmitFileHashes: z.record(z.string(), z.string()).nullable().optional(),
+  outOfScopeJustifications: z.array(outOfScopeJustificationSchema).default([]).optional(),
+  scopeJudgeThreadId: z.string().nullable().optional(),
+  scopeJudgeStatus: scopeJudgeStatusSchema.optional(),
+  scopeJudgePreFingerprint: treeFingerprintSchema.nullable().optional(),
+  scopeJudgeSummary: z.string().nullable().optional(),
   fastGate: gateRunSummarySchema.nullable().default(null),
   diffGuard: antiGoodhartReportSchema.nullable().default(null),
   summary: z.string().nullable().default(null),
@@ -1185,6 +1254,7 @@ export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
 
 export const DEFAULT_ANTI_GOODHART_CONFIG: AntiGoodhartConfig = {
   enabled: true,
+  scopeEnforcementMode: "flexible",
   disabledBuiltins: [],
   protectedGlobs: [],
   maxDisableCommentDelta: 2,

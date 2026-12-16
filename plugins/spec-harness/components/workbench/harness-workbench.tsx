@@ -1552,7 +1552,35 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
                             {w.allowedScope.length > 0 ? (
                               <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
-                                允许范围：{w.allowedScope.join(", ")}
+                                名义范围：{w.allowedScope.join(", ")}
+                              </div>
+                            ) : null}
+
+                            {w.outOfScopeJustifications && w.outOfScopeJustifications.length > 0 ? (
+                              <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-xs">
+                                <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                                  <span>
+                                    跨范围架构改动申报（{w.outOfScopeJustifications.length} 项）
+                                  </span>
+                                  {w.scopeJudgeStatus && w.scopeJudgeStatus !== "none" ? (
+                                    <Pill variant="outline" size="sm">
+                                      Scope Judge:{" "}
+                                      {w.scopeJudgeStatus === "running"
+                                        ? "快审中"
+                                        : w.scopeJudgeStatus === "approved"
+                                          ? "已放行"
+                                          : "已打回"}
+                                    </Pill>
+                                  ) : null}
+                                </div>
+                                <ul className="space-y-0.5 text-muted-foreground">
+                                  {w.outOfScopeJustifications.map((j) => (
+                                    <li key={j.file} className="sh-wrap-safe">
+                                      <span className="font-mono text-foreground">{j.file}</span>{" "}
+                                      ({j.category}): {j.reason}
+                                    </li>
+                                  ))}
+                                </ul>
                               </div>
                             ) : null}
 

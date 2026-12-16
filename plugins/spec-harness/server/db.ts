@@ -17,6 +17,7 @@ import {
   type GlobalSettings,
   type ModelHealthRecord,
   type ModelStage,
+  type OutOfScopeJustification,
   type ParallelIsolationMode,
   type PlanStatus,
   type PreflightReport,
@@ -30,6 +31,7 @@ import {
   type RunStage,
   type RunStatus,
   type RunThreadRecord,
+  type ScopeJudgeStatus,
   type SettledDecisionRecord,
   type SettledDecisionSource,
   type TreeFingerprint,
@@ -337,6 +339,11 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_findings ADD COLUMN pending_waiver_reason TEXT`,
   `ALTER TABLE sh_findings ADD COLUMN pending_waiver_by_thread_id TEXT`,
   `ALTER TABLE sh_findings ADD COLUMN pending_waiver_at INTEGER`,
+  `ALTER TABLE sh_waves ADD COLUMN out_of_scope_justifications_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_waves ADD COLUMN scope_judge_thread_id TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN scope_judge_status TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE sh_waves ADD COLUMN scope_judge_pre_fp_json TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN scope_judge_summary TEXT`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -498,6 +505,11 @@ interface RawWaveRow {
   stalled_at?: number | null;
   warm_fix_attempts?: number | null;
   post_submit_hashes_json?: string | null;
+  out_of_scope_justifications_json?: string | null;
+  scope_judge_thread_id?: string | null;
+  scope_judge_status?: ScopeJudgeStatus | null;
+  scope_judge_pre_fp_json?: string | null;
+  scope_judge_summary?: string | null;
   fast_gate_json: string | null;
   diff_guard_json: string | null;
   summary: string | null;
@@ -542,6 +554,17 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
       row.post_submit_hashes_json,
       null,
     ),
+    outOfScopeJustifications: safeParseJson<OutOfScopeJustification[]>(
+      row.out_of_scope_justifications_json,
+      [],
+    ),
+    scopeJudgeThreadId: row.scope_judge_thread_id ?? null,
+    scopeJudgeStatus: row.scope_judge_status ?? "none",
+    scopeJudgePreFingerprint: safeParseJson<TreeFingerprint | null>(
+      row.scope_judge_pre_fp_json,
+      null,
+    ),
+    scopeJudgeSummary: row.scope_judge_summary ?? null,
     fastGate: safeParseJson<GateRunSummary | null>(row.fast_gate_json, null),
     diffGuard: safeParseJson<AntiGoodhartReport | null>(row.diff_guard_json, null),
     summary: row.summary,
@@ -1294,17 +1317,27 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .prepare(
           `SELECT r.* FROM sh_runs r
            INNER JOIN sh_waves w ON w.run_id = r.id
-           WHERE w.thread_id = ? AND w.status = 'running'
+           WHERE (w.thread_id = ? OR (w.scope_judge_thread_id = ? AND w.scope_judge_status = 'running'))
+             AND w.status = 'running'
              AND r.stage = 'waves' AND r.status = 'waiting_agent'
            LIMIT 1`,
         )
-        .get(threadId) as RawRunRow | undefined;
+        .get(threadId, threadId) as RawRunRow | undefined;
       return parallelWave ? mapRunRow(parallelWave) : null;
     },
 
     findRunningWaveByThread(threadId: string): WaveRecord | null {
       const row = db
         .prepare("SELECT * FROM sh_waves WHERE thread_id = ? AND status = 'running' LIMIT 1")
+        .get(threadId) as RawWaveRow | undefined;
+      return row ? mapWaveRow(row) : null;
+    },
+
+    findRunningScopeJudgeWaveByThread(threadId: string): WaveRecord | null {
+      const row = db
+        .prepare(
+          "SELECT * FROM sh_waves WHERE scope_judge_thread_id = ? AND scope_judge_status = 'running' AND status = 'running' LIMIT 1",
+        )
         .get(threadId) as RawWaveRow | undefined;
       return row ? mapWaveRow(row) : null;
     },
@@ -1433,8 +1466,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            worktree_path, branch_name, base_sha, merged_sha, merge_status,
            active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
            last_activity_at, last_side_effect_hash, stalled_at, warm_fix_attempts, post_submit_hashes_json,
+           out_of_scope_justifications_json, scope_judge_thread_id, scope_judge_status, scope_judge_pre_fp_json, scope_judge_summary,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
@@ -1466,6 +1500,11 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            stalled_at = excluded.stalled_at,
            warm_fix_attempts = excluded.warm_fix_attempts,
            post_submit_hashes_json = excluded.post_submit_hashes_json,
+           out_of_scope_justifications_json = excluded.out_of_scope_justifications_json,
+           scope_judge_thread_id = excluded.scope_judge_thread_id,
+           scope_judge_status = excluded.scope_judge_status,
+           scope_judge_pre_fp_json = excluded.scope_judge_pre_fp_json,
+           scope_judge_summary = excluded.scope_judge_summary,
            fast_gate_json = excluded.fast_gate_json,
            diff_guard_json = excluded.diff_guard_json,
            summary = excluded.summary,
@@ -1503,6 +1542,11 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.stalledAt ?? null,
         wave.warmFixAttempts ?? 0,
         wave.postSubmitFileHashes ? JSON.stringify(wave.postSubmitFileHashes) : null,
+        JSON.stringify(wave.outOfScopeJustifications ?? []),
+        wave.scopeJudgeThreadId ?? null,
+        wave.scopeJudgeStatus ?? "none",
+        wave.scopeJudgePreFingerprint ? JSON.stringify(wave.scopeJudgePreFingerprint) : null,
+        wave.scopeJudgeSummary ?? null,
         wave.fastGate ? JSON.stringify(wave.fastGate) : null,
         wave.diffGuard ? JSON.stringify(wave.diffGuard) : null,
         wave.summary,

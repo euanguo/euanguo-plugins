@@ -71,7 +71,8 @@ Apply your assigned **Primary Lens** deeply (from the stage prompt: \`spec-and-e
    - Trace untrusted input from entry to sink: SQL/command/XSS/template injection (CWE-89/78/79), path traversal & symlink/dangling-symlink escape (CWE-22), SSRF (CWE-918), auth/authz/IDOR/privilege escalation (CWE-284/639), secrets/tokens in code or logs (CWE-798/532), feature-gate leaks, or disabled protections in production paths.
 3. **Reliability & Stand-In Guard Fidelity (\`dimension: "code"\` / \`"goodhart"\`)**:
    - Missing timeouts on I/O/RPC/subprocess calls; unbounded retry loops without backoff/caps; resource/handle/listener leaks on error paths; \`catch () {}\` error swallowing.
-   - **Stand-In Guard Fidelity (Green-While-Red)**: When the diff touches CI checks, gates, scripts, or test harnesses, verify the guard mirrors real production context (working dir, env, inputs, command sequence) and cannot pass green while production fails.
+   - **Stand-In Guard Fidelity (Green-While-Red)**: When the diff touches CI checks, gates, scripts, or test harnesses, verify the guard mirrors real production context (working dir, env, inputs, command sequence), remains strictly read-only (never injects hidden auto-rebuild/mutation side effects into a static verifier), and cannot pass green while production fails.
+   - **Architecture-Bypass & Workaround Audit**: Actively flag dirty scope workarounds such as raw DB/SQL queries in business services bypassing the repository layer, \`as unknown as\` / \`as any\` casts circumventing shared error/protocol schemas, or hijacking unrelated message/event kinds instead of extending the proper contract.
 4. **Adversarial Chaos Construction**:
    - Violate assumptions (unexpected data shapes, empty collections, max bounds, out-of-order events, concurrent mutations, repetition bursts).
    - Trace **recovery-induced cascades**: Does a retry create duplicates? Does a failed rollback leave the system wedged or double-mutated? Does a half-applied state corrupt downstream readers?
@@ -79,7 +80,7 @@ Apply your assigned **Primary Lens** deeply (from the stage prompt: \`spec-and-e
 ##### Lens C · \`convergence\` (Cross-Wave Contracts, Wiring & Architecture)
 1. **Producer/Consumer Contract Parity**: Verify shared IDs, schemas, error shapes, defaults, nullability, and serialization formats match across all waves via one SSOT (flag Hyrum's Law undocumented semantic shifts and sentinel contract overloads).
 2. **Entry-Point Reachability**: Confirm every new module, route, RPC method, CLI subcommand, or UI slot added across waves is actually wired into the live runtime — not orphaned dead code.
-3. **Cross-Wave Integration & Persistence**: Check migration/upgrade compatibility for existing persisted SQLite/JSON/localStorage state, duplicated sources of truth across sibling slices, and hidden coupling.
+3. **Cross-Wave Integration, Declared Out-of-Scope Edits & Persistence**: Check migration/upgrade compatibility for existing persisted SQLite/JSON/localStorage state, duplicated sources of truth across sibling slices (e.g. two separate uncoordinated mutexes or unforwarded basePath/config seams), and **audit every file listed under \`Declared Out-of-Scope Architectural Edits\`** to verify it is genuinely cleaner, minimal, and free of unintended regressions or scope creep.
 
 ---
 

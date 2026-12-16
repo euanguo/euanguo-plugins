@@ -87,7 +87,8 @@ export default function register(bb: BbPluginApi): void {
       managedDescendantThreads.has(id) ||
       store.isManagedThread(id) ||
       Boolean(store.findRunByCurrentActiveThread(id)) ||
-      Boolean(store.findRunningWaveByThread(id))
+      Boolean(store.findRunningWaveByThread(id)) ||
+      Boolean(store.findRunningScopeJudgeWaveByThread(id))
     );
   };
 
@@ -122,6 +123,10 @@ export default function register(bb: BbPluginApi): void {
     const metaWaveId =
       typeof ctx.pluginMetadata.waveId === "string"
         ? ctx.pluginMetadata.waveId
+        : null;
+    const metaRole =
+      typeof ctx.pluginMetadata.role === "string"
+        ? ctx.pluginMetadata.role
         : null;
 
     const activeRun = store.findRunByCurrentActiveThread(ctx.thread.id);
@@ -167,7 +172,11 @@ export default function register(bb: BbPluginApi): void {
     }
 
     const waves = store.listWaves(run.id);
-    const threadWave = store.findRunningWaveByThread(ctx.thread.id);
+    const scopeJudgeWave = store.findRunningScopeJudgeWaveByThread(ctx.thread.id);
+    const isScopeJudge =
+      Boolean(scopeJudgeWave) ||
+      (Boolean(metaRun) && metaRole === "scope_judge" && run.stage === "waves");
+    const threadWave = scopeJudgeWave ?? store.findRunningWaveByThread(ctx.thread.id);
     const metaWave =
       !threadWave && metaRun && metaWaveId
         ? (waves.find((w) => w.id === metaWaveId) ?? null)
@@ -180,13 +189,13 @@ export default function register(bb: BbPluginApi): void {
     const pendingClarificationsCount = store
       .listClarifications(run.id)
       .filter((c) => c.status === "pending").length;
-    const modelStage = stageToModelStage(run.stage);
+    const modelStage = isScopeJudge ? "diff_review" : stageToModelStage(run.stage);
     const settings = store.getSettings();
     const project = store.getProject(run.projectKey);
     const effectiveSkills = resolveEffectiveStageSkills(settings.stageSkills, project);
     const mountedSkillNames = modelStage ? (effectiveSkills[modelStage] ?? []) : [];
     const builtInPlaybook = getBuiltInStagePlaybook(
-      run.stage,
+      isScopeJudge ? "review" : run.stage,
       settings.enableBuiltInStagePlaybooks,
     );
 
@@ -194,7 +203,9 @@ export default function register(bb: BbPluginApi): void {
     // external stage skills are injected via dynamic prompt/instructions, and built-in stage
     // playbooks ride strictly on managed thread instructions so user `/` menus stay clean.
     return {
-      tools: toolsForStage(run.stage),
+      tools: isScopeJudge
+        ? ["spec_harness_status", "spec_harness_submit_review"]
+        : toolsForStage(run.stage),
       skills: ["spec-harness"],
       instructions: buildManagedThreadInstructions({
         run,
@@ -204,6 +215,7 @@ export default function register(bb: BbPluginApi): void {
         pendingClarificationsCount,
         mountedSkillNames,
         builtInPlaybook,
+        ...(isScopeJudge ? { role: "scope_judge" as const } : {}),
       }),
     };
   });

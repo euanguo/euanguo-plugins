@@ -159,4 +159,131 @@ describe("anti-goodhart diff guard", () => {
     // Normal business variable `const threshold = 0` must NOT false-positive
     assert.ok(!rules.includes("threshold-downgrade"));
   });
+
+  it("enforces 3-tier flexible scope (Tier 1 protected redline, Tier 2 justified cross-layer edit, Tier 3 sibling isolation, wildcard anti-cheat, strict fallback, and type-escape warn signal)", () => {
+    const diff = [
+      "diff --git a/packages/db/src/document-ops.ts b/packages/db/src/document-ops.ts",
+      "--- a/packages/db/src/document-ops.ts",
+      "+++ b/packages/db/src/document-ops.ts",
+      "@@ -1,1 +1,4 @@",
+      "+export function restoreTimestamps(id: string) {",
+      "+  return id as unknown as string;",
+      "+}",
+      "diff --git a/scripts/check-artifacts.ts b/scripts/check-artifacts.ts",
+      "--- a/scripts/check-artifacts.ts",
+      "+++ b/scripts/check-artifacts.ts",
+      "@@ -1,1 +1,2 @@",
+      "+runRebuild();",
+    ].join("\n");
+
+    // 1. Justified non-protected cross-layer edit passes flexible mode with warn + type-escape warn
+    const justifiedReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["packages/db/src/document-ops.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "packages/db/src/document-ops.ts",
+          reason: "Add repository seam for timestamp restoration instead of raw SQL in importer",
+          category: "db_repository",
+        },
+      ],
+      activeSiblingScopes: ["packages/db/**"],
+      enforceSiblingScopeIsolation: false,
+      config: DEFAULT_ANTI_GOODHART_CONFIG,
+    });
+    assert.equal(justifiedReport.passed, true);
+    const justifiedWarn = justifiedReport.violations.find(
+      (v) => v.ruleId === "out-of-scope-justified",
+    );
+    assert.ok(justifiedWarn);
+    assert.equal(justifiedWarn.severity, "warn");
+    assert.match(justifiedWarn.message, /\[overlaps sibling scope\]/);
+    const typeEscapeWarn = justifiedReport.violations.find(
+      (v) => v.ruleId === "type-escape-added",
+    );
+    assert.ok(typeEscapeWarn);
+    assert.equal(typeEscapeWarn.severity, "warn");
+
+    // 2. Wildcard justification ("**") MUST NOT bypass undeclared out-of-scope check
+    const wildcardReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["packages/db/src/document-ops.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "**",
+          reason: "Try to justify everything with wildcard",
+          category: "other",
+        },
+      ],
+      config: DEFAULT_ANTI_GOODHART_CONFIG,
+    });
+    assert.equal(wildcardReport.passed, false);
+    assert.ok(wildcardReport.violations.some((v) => v.ruleId === "out-of-scope"));
+
+    // 3. Tier 1 protectedGlobs CANNOT be bypassed even with explicit justification
+    const protectedReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["scripts/check-artifacts.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "scripts/check-artifacts.ts",
+          reason: "Attempting to mutate check script with justification",
+          category: "other",
+        },
+      ],
+      config: {
+        ...DEFAULT_ANTI_GOODHART_CONFIG,
+        protectedGlobs: ["scripts/check-*.ts"],
+      },
+    });
+    assert.equal(protectedReport.passed, false);
+    assert.ok(protectedReport.violations.some((v) => v.ruleId === "protected-path"));
+
+    // 4. Tier 3 in-place sibling isolation blocks justified cross-sibling edit
+    const inPlaceSiblingReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["packages/db/src/document-ops.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "packages/db/src/document-ops.ts",
+          reason: "Add repository seam for timestamp restoration",
+          category: "db_repository",
+        },
+      ],
+      activeSiblingScopes: ["packages/db/**"],
+      enforceSiblingScopeIsolation: true,
+      config: DEFAULT_ANTI_GOODHART_CONFIG,
+    });
+    assert.equal(inPlaceSiblingReport.passed, false);
+    assert.ok(inPlaceSiblingReport.violations.some((v) => v.ruleId === "sibling-scope-overlap"));
+
+    // 5. Legacy strict mode blocks ALL out-of-scope edits even when justified
+    const strictReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["packages/db/src/document-ops.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "packages/db/src/document-ops.ts",
+          reason: "Add repository seam for timestamp restoration",
+          category: "db_repository",
+        },
+      ],
+      config: {
+        ...DEFAULT_ANTI_GOODHART_CONFIG,
+        scopeEnforcementMode: "strict",
+      },
+    });
+    assert.equal(strictReport.passed, false);
+    assert.ok(strictReport.violations.some((v) => v.ruleId === "out-of-scope"));
+  });
 });

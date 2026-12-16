@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { clarificationOptionSchema } from "../lib/schemas.ts";
+import {
+  clarificationOptionSchema,
+  outOfScopeJustificationSchema,
+} from "../lib/schemas.ts";
 import { registerSpecHarnessCli } from "./cli-spec.ts";
 import { findingClosureSchema, incomingFindingSchema } from "./findings.ts";
 import {
@@ -334,7 +337,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_wave",
     description:
-      "Submit completion of the current implementation wave, remediation pass, or simplify pass so Host commits/merges the slice and runs independent Fast Gates and Anti-Goodhart Diff Guard.",
+      "Submit completion of the current implementation wave, remediation pass, or simplify pass so Host verifies Diff Guard, optional out-of-scope architectural justifications, slice verification commands, and Fast Gates. When an architecturally clean fix required touching a non-protected file outside nominal allowedScope (e.g. shared core/DB/contract layer), declare each exact file and rationale in `outOfScopeJustifications` instead of writing workarounds.",
     parameters: z.object({
       runId: z
         .string()
@@ -346,6 +349,13 @@ export function registerSpecHarnessToolsAndCli(
         .describe(
           "Factual summary listing changed files, tests/checks run with exact exit outcomes (or 'no changes needed' in simplify), and findingId->file:line mappings during remediation.",
         ),
+      outOfScopeJustifications: z
+        .array(outOfScopeJustificationSchema)
+        .max(30)
+        .optional()
+        .describe(
+          "Required under 3-tier flexible scope whenever you intentionally edited non-protected file(s) outside nominal allowedScope for clean architectural reasons (never wildcards; one concrete entry per file).",
+        ),
     }),
     async execute(params, ctx) {
       try {
@@ -354,6 +364,9 @@ export function registerSpecHarnessToolsAndCli(
           runId,
           callerThreadId: ctx.threadId,
           summary: params.summary,
+          ...(params.outOfScopeJustifications && params.outOfScopeJustifications.length > 0
+            ? { outOfScopeJustifications: params.outOfScopeJustifications }
+            : {}),
         });
         return buildToolResult({
           ok: true,

@@ -4055,10 +4055,10 @@ describe("runtime regression suite", () => {
       const wtWarmText = String(
         ((env.calls.sends[sendsBeforeWtWarm]?.input as Array<{ text?: string }>) ?? [])[0]?.text ?? "",
       );
-      assert.match(wtWarmText, /Warm-Thread In-Place Fix \(Wave w1a \| Attempt 1\/1\)/);
+      assert.match(wtWarmText, /Warm-Thread In-Place Fix \(Wave w1a \| Attempt 1\/2\)/);
       assert.ok(wtWarmText.includes(sliceA.worktreePath));
 
-      // 2nd failure on Slice A exceeds warmWorkerFixMaxAttempts=1 -> marks failed with preserved worktree!
+      // 2nd identical failure on Slice A trips 2-Strike circuit breaker (maxPremiseStrikes=2) -> marks failed with preserved worktree!
       const afterWtWarm2 = await env.runtime.submitWave({
         runId: warmWtRun.id,
         callerThreadId: sliceA.threadId,

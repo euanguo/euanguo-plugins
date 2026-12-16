@@ -9,6 +9,7 @@ import {
   gateRunSummarySchema,
   holdoutSlotSchema,
   openspecChangeInfoSchema,
+  outOfScopeJustificationSchema,
   specLocationSchema,
   specStorageModeSchema,
   treeFingerprintSchema,
@@ -311,6 +312,9 @@ export const specHarnessHostContract = defineRpcContract({
       allowedScope: z.array(z.string()).default([]),
       scopeFilter: z.array(z.string()).optional(),
       frontierAllowedScope: z.array(z.string()).optional(),
+      outOfScopeJustifications: z.array(outOfScopeJustificationSchema).optional(),
+      activeSiblingScopes: z.array(z.string()).optional(),
+      enforceSiblingScopeIsolation: z.boolean().optional(),
       frozenSiblingScopes: z
         .array(
           z.object({

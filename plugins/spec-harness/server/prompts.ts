@@ -4,13 +4,15 @@ import type {
   FindingRecord,
   GateCommand,
   GateRunSummary,
+  OutOfScopeJustification,
   ParallelIsolationMode,
   ReviewLens,
   RunRecord,
+  ScopeEnforcementMode,
   SettledDecisionRecord,
   WaveRecord,
 } from "../lib/schemas.ts";
-import { listBlockingFindings } from "./findings.ts";
+import { type IncomingFinding, listBlockingFindings } from "./findings.ts";
 import type { BuiltInStagePlaybook } from "./stage-playbooks.ts";
 
 export interface MountedSkillDirective {
@@ -364,6 +366,87 @@ export function buildPlanPrompt(params: {
   return lines.join("\n");
 }
 
+function buildDeclaredOutOfScopeBlock(waves: readonly WaveRecord[]): string[] {
+  const entries: Array<{
+    readonly waveKey: string;
+    readonly item: OutOfScopeJustification;
+  }> = [];
+  for (const w of waves) {
+    const list = w.outOfScopeJustifications ?? [];
+    for (const item of list) {
+      entries.push({ waveKey: w.waveKey || `w${w.seq}`, item });
+    }
+  }
+  if (entries.length === 0) return [];
+  return [
+    "",
+    `### Declared Out-of-Scope Architectural Edits (${entries.length} — Audit Carefully)`,
+    "Under 3-Tier Flexible Scope, workers declared the following cross-boundary edits rather than hacking around nominal scope. Verify each edit is architecturally clean, minimal, backward-compatible, and introduces zero gate weakening or unintended regressions:",
+    ...entries.map(
+      ({ waveKey, item }) =>
+        `- [${sanitizePromptInline(waveKey)}] \`${sanitizePromptInline(item.file)}\` (${item.category}): ${sanitizePromptInline(item.reason)}`,
+    ),
+  ];
+}
+
+export function buildScopeJudgePrompt(params: {
+  readonly run: RunRecord;
+  readonly wave: WaveRecord;
+  readonly justifiedEdits: readonly OutOfScopeJustification[];
+  readonly diffStat: string;
+  readonly unifiedDiff: string;
+  readonly diffTruncated: boolean;
+  readonly siblingOverlaps?: readonly string[];
+}): string {
+  const {
+    run,
+    wave,
+    justifiedEdits,
+    diffStat,
+    unifiedDiff,
+    diffTruncated,
+    siblingOverlaps = [],
+  } = params;
+  const waveKey = wave.waveKey || `w${wave.seq}`;
+  const lines: string[] = [
+    `[Spec Harness — Per-Slice Out-of-Scope Architectural Judge (Wave ${waveKey}, STRICT READ-ONLY)]`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    ``,
+    `CRITICAL READ-ONLY INVARIANT: Do NOT modify, create, or delete any file in this worktree. Host verifies the Git tree fingerprint before and after your turn.`,
+    ``,
+    `### Your Narrow Mandate (Enable Good Architecture — Block Only Real Abuse/Regressions)`,
+    `Wave \`${waveKey}\` ("${sanitizePromptInline(wave.title)}") intentionally edited ${justifiedEdits.length} non-protected file(s) outside its nominal \`allowedScope\` under 3-Tier Flexible Scope.`,
+    `- **Do NOT reject merely because a file is outside nominal \`allowedScope\`** — clean cross-layer additions (DB repository helpers, shared core error/protocol types, contract extensions, affected consumer tests) are GOOD and strongly preferred over dirty in-scope workarounds!`,
+    `- **Vote \`verdict: "pass"\`** when the out-of-scope edits are minimal, architecturally sound, faithful to the repo's design, and safe to merge.`,
+    `- **Vote \`verdict: "fail"\`** with concrete P0/P1 findings ONLY if an out-of-scope edit weakens checks/gates (e.g. injecting build side effects into a read-only verifier), breaks callers/invariants, introduces unrelated scope creep, or hides a defective shortcut.`,
+    ...buildSpecLocationBlock(run),
+    ``,
+    `### Nominal Wave Scope`,
+    ...(wave.allowedScope.length > 0
+      ? wave.allowedScope.map((s) => `- \`${sanitizePromptInline(s)}\``)
+      : ["- (unscoped)"]),
+    ``,
+    `### Worker's Declared Out-of-Scope Justifications`,
+    ...justifiedEdits.map(
+      (j) =>
+        `- \`${sanitizePromptInline(j.file)}\` (${j.category})${siblingOverlaps.includes(j.file) ? " [OVERLAPS ACTIVE SIBLING SCOPE]" : ""}: ${sanitizePromptInline(j.reason)}`,
+    ),
+    ``,
+    `### Out-of-Scope Diff Summary`,
+    "```text",
+    diffStat.trim() || "(no diff stat)",
+    "```",
+    ``,
+    `### Out-of-Scope Unified Diff${diffTruncated ? " (truncated — inspect the listed files directly read-only)" : ""}`,
+    "```diff",
+    unifiedDiff.trim() || "(empty diff)",
+    "```",
+    ``,
+    `### Submission Protocol`,
+    `Call \`spec_harness_submit_review\` with \`{ verdict: "pass" | "fail", summary, findings, closures: [] }\`. Be fast, decisive, and evidence-backed.`,
+  ];
+  return lines.join("\n");
+}
 export function buildWaveWorkerPrompt(params: {
   readonly run: RunRecord;
   readonly wave: WaveRecord;
@@ -372,6 +455,8 @@ export function buildWaveWorkerPrompt(params: {
   readonly fastGates?: readonly GateCommand[];
   readonly inPlaceParallel?: boolean;
   readonly siblingWaveKeys?: readonly string[];
+  readonly scopeEnforcementMode?: ScopeEnforcementMode;
+  readonly protectedGlobs?: readonly string[];
 }): string {
   const {
     run,
@@ -381,7 +466,10 @@ export function buildWaveWorkerPrompt(params: {
     fastGates = [],
     inPlaceParallel = wave.isolationMode === "in_place",
     siblingWaveKeys = [],
+    scopeEnforcementMode = "flexible",
+    protectedGlobs = [],
   } = params;
+  const isFlexibleScope = scopeEnforcementMode === "flexible";
   const enabledFastGates = fastGates.filter((g) => g.enabled);
   const sections: string[] = [
     `[Spec Harness — Stage: Wave #${wave.seq} (${wave.waveKey || `w${wave.seq}`}) Implementation]`,
@@ -399,9 +487,11 @@ export function buildWaveWorkerPrompt(params: {
       "### Isolated Slice Worktree (Parallel Execution)",
       `- Worktree Checkout: \`${wave.worktreePath}\``,
       ...(wave.branchName ? [`- Slice Branch: \`${wave.branchName}\``] : []),
-      "- Edit ONLY files inside this isolated worktree within your declared Allowed File Scope.",
+      isFlexibleScope
+        ? "- Work inside this isolated worktree. Treat your nominal Allowed File Scope below as your primary surface, and prioritize clean architecture over file-boundary hacks: if a proper fix requires editing a non-protected shared file outside nominal scope (e.g. core types, DB repository seam, or consumer test), make the clean minimal edit and declare EVERY out-of-scope file in `outOfScopeJustifications` on `spec_harness_submit_wave`."
+        : "- Edit ONLY files inside this isolated worktree within your declared Allowed File Scope.",
       "- Do NOT touch the main integration checkout and NEVER run `git push`.",
-      "- When you call `spec_harness_submit_wave`, Host will commit your slice, reverse-merge the latest integration tip, merge into integration, and run Fast Gate + Anti-Goodhart Diff Guard sequentially. If a merge conflict occurs, Host will return the conflict file list to this thread so you can resolve it inside your worktree.",
+      "- When you call `spec_harness_submit_wave`, Host will commit your slice, reverse-merge the latest integration tip, run Diff Guard (plus a targeted read-only Scope Judge if you declared out-of-scope edits), merge into integration, and independently run your slice `verifyCommands` + Host Fast Gates. If a merge conflict occurs, Host will return the conflict file list to this thread so you can resolve it inside your worktree.",
     );
   } else if (inPlaceParallel) {
     sections.push(
@@ -421,8 +511,17 @@ export function buildWaveWorkerPrompt(params: {
   if (wave.allowedScope.length > 0) {
     sections.push(
       "",
-      "### Allowed File Scope (Enforced by Host Diff Guard)",
+      isFlexibleScope
+        ? "### Nominal Allowed File Scope (3-Tier Flexible Scope — Undeclared Edits Blocked, Justified Cross-Layer Edits Audited)"
+        : "### Allowed File Scope (Strict — Enforced by Host Diff Guard)",
       ...wave.allowedScope.map((s) => `- \`${s}\``),
+    );
+  }
+  if (protectedGlobs.length > 0) {
+    sections.push(
+      "",
+      "### Tier 1 Protected Paths (Hard Redline — Never Edit)",
+      ...protectedGlobs.map((g) => `- \`${g}\``),
     );
   }
   if (wave.verifyCommands.length > 0) {
@@ -461,10 +560,12 @@ export function buildWaveWorkerPrompt(params: {
     ...buildMountedSkillsBlock(mountedSkills),
     "",
     "### Non-Negotiable Harness Invariants",
-    "1. Never add `.skip` / `.only` / `xit`, never delete existing tests, never weaken coverage/lint/type thresholds (Anti-Goodhart Diff Guard runs on Host).",
-    "2. Never run `git push` or silently bypass OpenSpec requirements. Do NOT introduce unrequested behavior rules outside the spec; if the spec conflicts with reality or a legitimate file outside `allowedScope` must be edited, call `spec_harness_propose_amendment` WITH structured `scopeAdditions: [\"path/to/file\"]` and `targetWaveKey` so Host atomically expands your wave scope upon approval.",
+    "1. Never add `.skip` / `.only` / `xit`, never delete existing tests, never weaken coverage/lint/type thresholds, and never inject build/mutation side effects into read-only check scripts (Anti-Goodhart Diff Guard runs on Host).",
+    isFlexibleScope
+      ? "2. **Architecture First (3-Tier Flexible Scope)**: Never bypass repository architecture (raw SQL outside DB repo, `as unknown as` / `as any` contract hacks) just to stay in-scope. If a clean fix needs a non-protected file outside nominal scope, edit it cleanly and declare every exact file + reason in `outOfScopeJustifications` on `spec_harness_submit_wave` (never wildcards; undeclared edits fail closed). Reserve `spec_harness_propose_amendment` for genuine OpenSpec requirement contradictions or operator product decisions. Never run `git push`."
+      : "2. Never run `git push` or silently bypass OpenSpec requirements. Do NOT introduce unrequested behavior rules outside the spec; if the spec conflicts with reality or a legitimate file outside `allowedScope` must be edited, call `spec_harness_propose_amendment` WITH structured `scopeAdditions: [\"path/to/file\"]` and `targetWaveKey` so Host atomically expands your wave scope upon approval.",
     "3. Prefer real-seam tests over mock-only tests when verifying cross-module behavior.",
-    "4. When your wave edits and local checks are complete, call `spec_harness_submit_wave` with a factual summary of changed files and tests written. Host will independently run Fast Gates and Diff Guard.",
+    "4. When your wave edits and local checks are complete, call `spec_harness_submit_wave` with a factual summary (plus `outOfScopeJustifications` if you edited non-protected files outside nominal scope). Host will independently run Diff Guard, slice verification commands, and Fast Gates.",
   );
 
   return sections.join("\n");
@@ -590,6 +691,8 @@ export function buildDiffReviewPrompt(params: {
     );
   }
 
+  lines.push(...buildDeclaredOutOfScopeBlock(waves));
+
   lines.push(
     "",
     "### Diff Summary (`git diff --stat`)",
@@ -706,6 +809,8 @@ export function buildIncrementalReverifyPrompt(params: {
     );
   }
 
+  lines.push(...buildDeclaredOutOfScopeBlock(waves));
+
   lines.push(
     "",
     `### Incremental Delta Since Round #${targetRound - 1} (\`git diff --stat\`)`,
@@ -773,6 +878,10 @@ export function buildWarmWorkerFixPrompt(params: {
   readonly maxAttempts: number;
   readonly fastGateFailure: GateRunSummary | null;
   readonly diffGuardFailure: AntiGoodhartReport | null;
+  readonly scopeJudgeFailure?: {
+    readonly summary: string;
+    readonly findings: readonly IncomingFinding[];
+  } | null;
   readonly worktreePath?: string | null;
 }): string {
   const {
@@ -782,6 +891,7 @@ export function buildWarmWorkerFixPrompt(params: {
     maxAttempts,
     fastGateFailure,
     diffGuardFailure,
+    scopeJudgeFailure = null,
     worktreePath,
   } = params;
   const waveKey = wave.waveKey || `w${wave.seq}`;
@@ -790,7 +900,7 @@ export function buildWarmWorkerFixPrompt(params: {
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
     `Host verification failed right after your wave submission. Fix the exact failure(s) below in-place while your context is warm, then re-verify locally and call \`spec_harness_submit_wave\` again.`,
-    `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, bypass gates, edit outside Allowed Scope, or run \`git push\`. If the failure repeats after warm repair, Host will escalate to a fresh remediation thread.`,
+    `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, mutate read-only check scripts into builders, bypass Tier 1 protected paths, or run \`git push\`. If you intentionally edited a non-protected file outside nominal Allowed Scope for clean architectural reasons, pass an explicit entry in \`outOfScopeJustifications\` on \`spec_harness_submit_wave\`. If the failure repeats after warm repair, Host will escalate.`,
   ];
 
   if (worktreePath) {
@@ -828,14 +938,26 @@ export function buildWarmWorkerFixPrompt(params: {
     );
   }
 
+  if (scopeJudgeFailure) {
+    lines.push(
+      "",
+      "### Per-Slice Out-of-Scope Architectural Judge Feedback (Rejected Before Merge)",
+      `Summary: ${scopeJudgeFailure.summary}`,
+      ...scopeJudgeFailure.findings.map(
+        (f) =>
+          `- [${f.severity}/${f.dimension}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}${f.fix ? ` | Suggested fix: ${f.fix}` : ""}`,
+      ),
+    );
+  }
+
   if (wave.allowedScope.length > 0) {
-    lines.push("", `Allowed Wave Scope: ${wave.allowedScope.join(", ")}`);
+    lines.push("", `Nominal Allowed Wave Scope: ${wave.allowedScope.join(", ")}`);
   }
 
   lines.push(
     "",
     "### Submission Protocol",
-    "Fix the root cause(s), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary.",
+    "Fix the root cause(s), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary (and `outOfScopeJustifications` for any retained cross-boundary architectural edits).",
   );
 
   return lines.join("\n");
@@ -977,6 +1099,7 @@ export function buildManagedThreadInstructions(params: {
   readonly pendingClarificationsCount?: number;
   readonly mountedSkillNames?: readonly string[];
   readonly builtInPlaybook?: BuiltInStagePlaybook | null;
+  readonly role?: "scope_judge";
 }): string {
   const {
     run,
@@ -986,14 +1109,17 @@ export function buildManagedThreadInstructions(params: {
     pendingClarificationsCount = 0,
     mountedSkillNames = [],
     builtInPlaybook = null,
+    role,
   } = params;
   const specChangeDir = formatChangeDirectory(run);
   const isExternalSpec =
     run.specLocation === "external_managed" ||
     run.specLocation === "external_custom";
   return [
-    `[Spec Harness Managed Thread Context]`,
-    `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage} | Status: ${run.status}`,
+    role === "scope_judge"
+      ? `[Spec Harness Managed Thread Context — Per-Slice Scope Judge (STRICT READ-ONLY)]`
+      : `[Spec Harness Managed Thread Context]`,
+    `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage}${role ? ` (${role})` : ""} | Status: ${run.status}`,
     specChangeDir
       ? `- OpenSpec Change Path (${isExternalSpec ? "EXTERNAL, do not create openspec/ in target repo" : "in-repo"}): ${sanitizePromptInline(specChangeDir)}`
       : null,
@@ -1004,7 +1130,9 @@ export function buildManagedThreadInstructions(params: {
     mountedSkillNames.length > 0
       ? `- Mounted Stage Skills: ${mountedSkillNames.map(sanitizePromptInline).join(", ")} (read their SKILL.md paths from the stage prompt before acting)`
       : null,
-    `- Hard Rules: Never run \`git push\`. Never add skipped tests or weaken gate thresholds. Report completion strictly through \`spec_harness_*\` tools; Host verifies all checks independently.`,
+    role === "scope_judge"
+      ? `- Hard Rules: STRICT READ-ONLY (do not modify any file). Evaluate ONLY the declared out-of-scope architectural edits and submit via \`spec_harness_submit_review\`.`
+      : `- Hard Rules: Never run \`git push\`. Never add skipped tests or weaken gate thresholds. Report completion strictly through \`spec_harness_*\` tools; Host verifies all checks independently.`,
     builtInPlaybook ? `\n${builtInPlaybook.content}` : null,
   ]
     .filter((line): line is string => line !== null)

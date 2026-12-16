@@ -51,6 +51,7 @@ export const WAVE_MERGE_STATUS_META: Record<
 > = {
   none: { label: "未合并", className: "" },
   merging: { label: "合并验证中", className: "sh-badge-info" },
+  pending_scope_review: { label: "越界架构快审中", className: "sh-badge-warning" },
   merged: { label: "已合并通过", className: "sh-badge-success" },
   conflict: { label: "合并冲突", className: "sh-badge-warning" },
   rolled_back: { label: "门禁失败已回退", className: "sh-badge-danger" },

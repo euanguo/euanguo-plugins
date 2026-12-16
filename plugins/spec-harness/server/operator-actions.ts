@@ -7,6 +7,7 @@ import {
   antiGoodhartConfigSchema,
   antiGoodhartCustomRuleSchema,
   antiGoodhartRuleIdSchema,
+  scopeEnforcementModeSchema,
   efficiencyPatchSchema,
   efficiencyPresetIdSchema,
   gateCommandSchema,
@@ -47,6 +48,7 @@ const failoverPatchSchema = z.object({
 
 const antiGoodhartPatchSchema = z.object({
   enabled: z.boolean().optional(),
+  scopeEnforcementMode: scopeEnforcementModeSchema.optional(),
   disabledBuiltins: z.array(antiGoodhartRuleIdSchema).optional(),
   protectedGlobs: z.array(z.string()).optional(),
   maxDisableCommentDelta: z.number().int().min(0).max(50).optional(),
@@ -352,6 +354,16 @@ export function summarizeRunDetail(
       model: w.activeModel ? `${w.activeProviderId}/${w.activeModel}` : null,
       worktreePath: w.worktreePath,
       stalledAt: w.stalledAt,
+      ...(w.outOfScopeJustifications && w.outOfScopeJustifications.length > 0
+        ? { outOfScopeJustifications: w.outOfScopeJustifications }
+        : {}),
+      ...(w.scopeJudgeStatus && w.scopeJudgeStatus !== "none"
+        ? {
+            scopeJudgeStatus: w.scopeJudgeStatus,
+            ...(w.scopeJudgeThreadId ? { scopeJudgeThreadId: w.scopeJudgeThreadId } : {}),
+            ...(w.scopeJudgeSummary ? { scopeJudgeSummary: w.scopeJudgeSummary } : {}),
+          }
+        : {}),
       ...(w.checkpointId ? { checkpointId: w.checkpointId } : {}),
       ...(w.summary ? { summary: w.summary } : {}),
       ...(expandForWavesStage
