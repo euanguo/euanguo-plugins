@@ -128,37 +128,50 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
   if (requireHighRiskFloor) {
     const floorReason = difficultyTier === "high_risk_arch" ? "high_risk_arch" : "strict";
 
+    // P1-R1: Unconditionally PIN every safety-floor field into run optionsOverride (preserving any
+    // stronger setting, recording floorClamps only when raising a weaker effective value) so later
+    // global/project settings changes (e.g. `settings.update` -> fast) can NEVER weaken an active
+    // strict or high_risk_arch run.
     const effReviewers = next.parallelReviewers ?? effectiveFailover.parallelReviewers;
     if (effReviewers < 2) {
       floorClamps.push(
         `parallelReviewers raised ${effReviewers} -> 2 (safety floor for ${floorReason})`,
       );
       next.parallelReviewers = 2;
+    } else {
+      next.parallelReviewers = effReviewers;
     }
+
+    const effEnableWorktrees =
+      next.enableParallelWorktrees ?? effectiveFailover.enableParallelWorktrees;
+    if (effEnableWorktrees === false) {
+      floorClamps.push(`enableParallelWorktrees forced true (safety floor for ${floorReason})`);
+    }
+    next.enableParallelWorktrees = true;
 
     const effIsolation = next.parallelIsolation ?? effectiveFailover.parallelIsolation;
     if (effIsolation !== "worktree") {
       floorClamps.push(
         `parallelIsolation pinned "${effIsolation}" -> "worktree" (safety floor for ${floorReason})`,
       );
-      next.parallelIsolation = "worktree";
     }
+    next.parallelIsolation = "worktree";
 
     const effRunWaveVerify =
       nextEff.runWaveVerifyCommands ?? effectiveEfficiency.runWaveVerifyCommands;
     if (effRunWaveVerify === false) {
-      nextEff.runWaveVerifyCommands = true;
       floorClamps.push(`runWaveVerifyCommands forced true (safety floor for ${floorReason})`);
     }
+    nextEff.runWaveVerifyCommands = true;
 
     const effOutOfScope =
       nextEff.outOfScopeReviewMode ?? effectiveEfficiency.outOfScopeReviewMode;
     if (effOutOfScope !== "per_slice_judge") {
-      nextEff.outOfScopeReviewMode = "per_slice_judge";
       floorClamps.push(
         `outOfScopeReviewMode pinned "${effOutOfScope}" -> "per_slice_judge" (safety floor for ${floorReason})`,
       );
     }
+    nextEff.outOfScopeReviewMode = "per_slice_judge";
 
     const effSignOff =
       nextEff.parentDeliverySignOff ?? effectiveEfficiency.parentDeliverySignOff;
@@ -168,6 +181,8 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
       floorClamps.push(
         `parentDeliverySignOff pinned "off" -> "${targetSignOff}" (safety floor for ${floorReason})`,
       );
+    } else {
+      nextEff.parentDeliverySignOff = effSignOff;
     }
 
     const effOversight =
@@ -177,6 +192,8 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
       floorClamps.push(
         `parentMilestoneReviewMode pinned "off" -> "advisory" (safety floor for ${floorReason})`,
       );
+    } else {
+      nextEff.parentMilestoneReviewMode = effOversight;
     }
   }
 
@@ -492,9 +509,14 @@ export function evaluateE3UpgradeRatchet(params: {
 
   const ensureWorktreeIsolation = () => {
     const curIso = nextOptions.parallelIsolation ?? effectiveFailover.parallelIsolation;
-    if (curIso === "in_place" && effectiveFailover.enableParallelWorktrees !== false) {
+    // P2-R2: Upgrade BOTH explicit "in_place" AND "auto" (which permits per-wave isolationHint:"in_place"
+    // on standard/lite) to pinned "worktree" so subsequent frontier layers always use worktrees and per_slice_judge.
+    if (
+      (curIso === "in_place" || curIso === "auto") &&
+      effectiveFailover.enableParallelWorktrees !== false
+    ) {
       nextOptions.parallelIsolation = "worktree";
-      appliedChanges.push("parallelIsolation: in_place -> worktree");
+      appliedChanges.push(`parallelIsolation: ${curIso} -> worktree`);
     }
   };
 

@@ -598,11 +598,12 @@ export function detectEfficiencyPreset(
  * preflight or conditionally skipped simplify stages are never falsely shown as completed).
  */
 export function getDisplayedTrackStages(
-  run: Pick<RunRecord, "track" | "stage">,
+  run: Pick<RunRecord, "track" | "stage"> & { readonly skippedStages?: readonly RunStage[] },
   efficiency: EfficiencyConfig = DEFAULT_EFFICIENCY_CONFIG,
   events?: ReadonlyArray<{ readonly kind: string; readonly stage: RunStage | null }>,
 ): RunStage[] {
   const stages: RunStage[] = [...TRACK_STAGES[run.track]];
+  const skippedSet = new Set<RunStage>(run.skippedStages ?? []);
   if (
     run.track === "lite" &&
     !stages.includes("plan") &&
@@ -613,9 +614,9 @@ export function getDisplayedTrackStages(
   const specReviewRan =
     run.stage === "spec_review" ||
     Boolean(events?.some((e) => e.stage === "spec_review"));
-  const specReviewSkipped = Boolean(
-    events?.some((e) => e.kind === "spec_review.skipped"),
-  );
+  const specReviewSkipped =
+    skippedSet.has("spec_review") ||
+    Boolean(events?.some((e) => e.kind === "spec_review.skipped"));
   if (run.track === "strict" && specReviewSkipped && !specReviewRan) {
     const idx = stages.indexOf("spec_review");
     if (idx >= 0) stages.splice(idx, 1);
@@ -625,15 +626,17 @@ export function getDisplayedTrackStages(
     Boolean(events?.some((e) => e.stage === "preflight"));
   if (
     run.track === "strict" &&
-    (!efficiency.strictSeparatePreflight || specReviewSkipped) &&
+    (!efficiency.strictSeparatePreflight ||
+      specReviewSkipped ||
+      skippedSet.has("preflight")) &&
     !preflightStageRan
   ) {
     const idx = stages.indexOf("preflight");
     if (idx >= 0) stages.splice(idx, 1);
   }
-  const simplifySkipped = Boolean(
-    events?.some((e) => e.kind === "simplify.skipped"),
-  );
+  const simplifySkipped =
+    skippedSet.has("simplify") ||
+    Boolean(events?.some((e) => e.kind === "simplify.skipped"));
   if (
     run.track === "strict" &&
     run.stage !== "simplify" &&
@@ -1247,6 +1250,7 @@ export const runRecordSchema = z.object({
   entryMode: entryModeSchema.optional(),
   ephemeralProfile: ephemeralRunProfileSchema.nullable().optional(),
   handoffCount: z.number().int().nonnegative().optional(),
+  skippedStages: z.array(runStageSchema).optional(),
   wipCommitCount: z.number().int().nonnegative().optional(),
   openspecArchivedAt: z.number().int().nullable().optional(),
   startedAt: z.number().int(),

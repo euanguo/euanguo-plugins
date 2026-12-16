@@ -2168,4 +2168,146 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     assert.equal(allCliffRows.cnt, 1);
     envPlan.runtime.dispose();
   });
+
+  it("Round-2 Regressions (P1-R1, P2-R1, P2-R2): unconditional safety-floor pinning against mid-run settings.update, durable skippedStages past 100 events, and auto->worktree E3 ratchet", async () => {
+    // P1-R1: Start explicit strict run under compliant balanced settings -> ALL 7 floor keys MUST be pinned
+    const env = createDynamicTestEnv();
+    const strictRun = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      track: "strict",
+      entryMode: "explicit",
+      autoApprovePlan: false,
+    });
+    assert.equal(strictRun.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(strictRun.run.optionsOverride?.parallelIsolation, "worktree");
+    assert.equal(strictRun.run.optionsOverride?.enableParallelWorktrees, true);
+    assert.equal(strictRun.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(
+      strictRun.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+      "per_slice_judge",
+    );
+    assert.equal(strictRun.run.optionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
+    assert.equal(strictRun.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "advisory");
+
+    // Mid-run global settings.update to fast + parallelReviewers=1 + enableParallelWorktrees=false MUST NOT weaken the running strict run
+    const cur = env.store.getSettings();
+    env.runtime.updateSettings({
+      ...cur,
+      failover: {
+        ...cur.failover,
+        parallelReviewers: 1,
+        parallelIsolation: "in_place",
+        enableParallelWorktrees: false,
+      },
+      efficiency: { ...EFFICIENCY_PRESETS.fast },
+    });
+    const afterGlobalFast = await env.runtime.getRunDetail(strictRun.run.id);
+    assert.equal(afterGlobalFast.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(afterGlobalFast.run.optionsOverride?.parallelIsolation, "worktree");
+    assert.equal(afterGlobalFast.run.optionsOverride?.enableParallelWorktrees, true);
+    assert.equal(afterGlobalFast.effectiveEfficiency?.runWaveVerifyCommands, true);
+    assert.equal(afterGlobalFast.effectiveEfficiency?.outOfScopeReviewMode, "per_slice_judge");
+    assert.notEqual(afterGlobalFast.effectiveEfficiency?.parentDeliverySignOff, "off");
+    assert.notEqual(afterGlobalFast.effectiveEfficiency?.parentMilestoneReviewMode, "off");
+
+    // P2-R1: auto -> strict at submitPlan persists skippedStages durably even after 120 subsequent noise events
+    const autoRun = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      autoApprovePlan: false,
+    });
+    await env.runtime.submitPlan({
+      runId: autoRun.run.id,
+      callerThreadId: autoRun.run.activeThreadId ?? undefined,
+      plan: {
+        summary: "Upgrade to strict at plan",
+        ephemeralProfile: {
+          difficultyTier: "high_risk_arch",
+          difficultySignals: ["auth rewrite"],
+          rationale: "Needs strict track",
+          profileOverrides: { track: "strict" },
+        },
+        waves: [
+          {
+            waveKey: "w1",
+            title: "Wave 1",
+            dependsOn: [],
+            executionMode: "serial",
+            maxConcurrency: 1,
+            taskItems: ["Implement"],
+            allowedScope: ["src/a.ts"],
+            exemplars: [],
+            negativeCases: [],
+            verifyCommands: [],
+          },
+        ],
+      },
+    });
+    const noiseBaseTs = Date.now() + 10_000;
+    for (let i = 0; i < 120; i += 1) {
+      env.db
+        .prepare(
+          "INSERT INTO sh_events (id, run_id, kind, stage, message, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(`ev_noise_${i}`, autoRun.run.id, "test.noise", "waves", `Noise event ${i}`, "{}", noiseBaseTs + i);
+    }
+    const longDetail = await env.runtime.getRunDetail(autoRun.run.id);
+    assert.equal(longDetail.events.length, 100);
+    assert.equal(
+      longDetail.events.some((e) => e.kind === "spec_review.skipped"),
+      false,
+    );
+    assert.ok(longDetail.run.skippedStages?.includes("spec_review"));
+    const stagesAfter120 = getDisplayedTrackStages(
+      longDetail.run,
+      { ...DEFAULT_EFFICIENCY_CONFIG, strictSeparatePreflight: true },
+      longDetail.events,
+    );
+    assert.equal(stagesAfter120.includes("spec_review"), false);
+    assert.equal(stagesAfter120.includes("preflight"), false);
+    assert.equal(stagesAfter120.includes("plan"), true);
+
+    // P2-R2: E3 tier2_out_of_scope / type_escape_detected / p0_finding_detected upgrades parallelIsolation:"auto" -> "worktree"
+    const autoToWt = evaluateE3UpgradeRatchet({
+      trigger: "tier2_out_of_scope",
+      reason: "Auto mode slice touched cross-layer contract",
+      currentTrack: "standard",
+      existingProfile: null,
+      existingOptionsOverride: null,
+      effectiveFailover: {
+        ...DEFAULT_FAILOVER_POLICY,
+        parallelIsolation: "auto",
+        enableParallelWorktrees: true,
+      },
+      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, outOfScopeReviewMode: "review_panel" },
+      now: Date.now(),
+    });
+    assert.equal(autoToWt.triggered, true);
+    assert.equal(autoToWt.nextOptionsOverride?.parallelIsolation, "worktree");
+    assert.equal(autoToWt.nextOptionsOverride?.efficiency?.outOfScopeReviewMode, "per_slice_judge");
+    assert.ok(autoToWt.appliedChanges.includes("parallelIsolation: auto -> worktree"));
+
+    // Repeat call is strictly idempotent once pinned to "worktree"
+    const autoToWtRepeat = evaluateE3UpgradeRatchet({
+      trigger: "tier2_out_of_scope",
+      reason: "Repeat",
+      currentTrack: "standard",
+      existingProfile: autoToWt.nextProfile,
+      existingOptionsOverride: autoToWt.nextOptionsOverride,
+      effectiveFailover: {
+        ...DEFAULT_FAILOVER_POLICY,
+        parallelIsolation: "worktree",
+        enableParallelWorktrees: true,
+      },
+      effectiveEfficiency: {
+        ...DEFAULT_EFFICIENCY_CONFIG,
+        outOfScopeReviewMode: "per_slice_judge",
+      },
+      now: Date.now() + 1000,
+    });
+    assert.equal(autoToWtRepeat.triggered, false);
+    env.runtime.dispose();
+  });
 });

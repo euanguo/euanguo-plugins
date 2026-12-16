@@ -354,6 +354,7 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_runs ADD COLUMN entry_mode TEXT NOT NULL DEFAULT 'explicit'`,
   `ALTER TABLE sh_runs ADD COLUMN ephemeral_profile_json TEXT`,
   `ALTER TABLE sh_runs ADD COLUMN handoff_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_runs ADD COLUMN skipped_stages_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE sh_waves ADD COLUMN worker_tier TEXT NOT NULL DEFAULT 'standard'`,
   `ALTER TABLE sh_waves ADD COLUMN shape_reason TEXT`,
   `ALTER TABLE sh_waves ADD COLUMN replan_count INTEGER NOT NULL DEFAULT 0`,
@@ -424,6 +425,7 @@ interface RawRunRow {
   entry_mode?: EntryMode | null;
   ephemeral_profile_json?: string | null;
   handoff_count?: number | null;
+  skipped_stages_json?: string | null;
   wip_commit_count?: number | null;
   openspec_archived_at?: number | null;
   started_at: number;
@@ -491,6 +493,7 @@ function mapRunRow(row: RawRunRow): RunRecord {
     entryMode: row.entry_mode ?? "explicit",
     ephemeralProfile: safeParseJson<EphemeralRunProfile | null>(row.ephemeral_profile_json, null),
     handoffCount: row.handoff_count ?? 0,
+    skippedStages: safeParseJson<RunStage[]>(row.skipped_stages_json, []),
     wipCommitCount: row.wip_commit_count ?? 0,
     openspecArchivedAt: row.openspec_archived_at ?? null,
     startedAt: row.started_at,
@@ -1002,11 +1005,11 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            max_wave_concurrency, effective_concurrency,
            preflight_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
-           active_duration_ms, active_since, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, wip_commit_count,
+           active_duration_ms, active_since, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, skipped_stages_json, wip_commit_count,
            openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -1064,6 +1067,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.entryMode ?? "explicit",
         run.ephemeralProfile ? JSON.stringify(run.ephemeralProfile) : null,
         run.handoffCount ?? 0,
+        JSON.stringify(run.skippedStages ?? []),
         run.wipCommitCount ?? 0,
         run.openspecArchivedAt ?? null,
         run.startedAt,
@@ -1075,7 +1079,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, skipped_stages_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -1089,6 +1093,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             entry_mode?: EntryMode | null;
             ephemeral_profile_json?: string | null;
             handoff_count?: number | null;
+            skipped_stages_json?: string | null;
             wip_commit_count?: number | null;
             openspec_archived_at?: number | null;
             last_review_snapshot_json?: string | null;
@@ -1141,6 +1146,10 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.handoffCount !== undefined
           ? Math.max(0, run.handoffCount)
           : Math.max(0, prev?.handoff_count ?? 0);
+      const nextSkippedStagesJson =
+        run.skippedStages !== undefined
+          ? JSON.stringify(Array.from(new Set(run.skippedStages)))
+          : (prev?.skipped_stages_json ?? "[]");
       const nextWipCommitCount =
         run.wipCommitCount !== undefined
           ? Math.max(0, run.wipCommitCount)
@@ -1217,6 +1226,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            entry_mode = ?,
            ephemeral_profile_json = ?,
            handoff_count = ?,
+           skipped_stages_json = ?,
            wip_commit_count = ?,
            openspec_archived_at = ?,
            updated_at = ?,
@@ -1266,6 +1276,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         nextEntryMode,
         nextEphemeralProfileJson,
         nextHandoffCount,
+        nextSkippedStagesJson,
         nextWipCommitCount,
         nextOpenspecArchivedAt,
         run.updatedAt,

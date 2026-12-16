@@ -2058,8 +2058,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     } catch {
       holdouts = [];
     }
+    // P2-R1: Hydrate durable skippedStages from persistent column + indexed event fallback so
+    // long runs (>100 events) never resurrect unrun spec_review / preflight / simplify in UI.
+    const durableSkipped = new Set(run.skippedStages ?? []);
+    if (store.hasEventKind(run.id, "spec_review.skipped")) {
+      durableSkipped.add("spec_review");
+    }
+    if (store.hasEventKind(run.id, "simplify.skipped")) {
+      durableSkipped.add("simplify");
+    }
+    const hydratedRun: RunRecord =
+      durableSkipped.size !== (run.skippedStages?.length ?? 0)
+        ? { ...run, skippedStages: Array.from(durableSkipped) }
+        : run;
     return {
-      run,
+      run: hydratedRun,
       project,
       waves: store.listWaves(run.id),
       checkpoints: store.listCheckpoints(run.id),
@@ -4418,6 +4431,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
     }
     if (decision.simplifySkippedReason) {
+      const nextSkipped = Array.from(new Set([...(run.skippedStages ?? []), "simplify" as const]));
+      run = { ...run, skippedStages: nextSkipped };
+      store.updateRun(run);
       store.appendEvent({
         runId: run.id,
         kind: "simplify.skipped",
@@ -6091,9 +6107,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       let nextEphemeralProfile: EphemeralRunProfile | null = run.ephemeralProfile ?? null;
       let nextMaxWaveConcurrency = run.maxWaveConcurrency;
       let nextEffectiveConcurrency = run.effectiveConcurrency;
+      const planSettings = store.getSettings();
+      const planProject = store.getProject(run.projectKey);
+      const planBaseFailover = resolveEffectiveFailover(planSettings.failover, planProject, null);
+      const planBaseEfficiency = resolveEffectiveEfficiency(
+        planSettings.efficiency,
+        planProject?.efficiencyOverride,
+        null,
+      );
       if (input.plan.ephemeralProfile) {
-        const planSettings = store.getSettings();
-        const planProject = store.getProject(run.projectKey);
         const sanitized = sanitizeAndClampEphemeralProfile({
           input: input.plan.ephemeralProfile,
           source: "plan_agent",
@@ -6101,12 +6123,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: run.track,
           existingOptionsOverride: run.optionsOverride,
           existingProfile: run.ephemeralProfile,
-          effectiveFailover: resolveEffectiveFailover(planSettings.failover, planProject, null),
-          effectiveEfficiency: resolveEffectiveEfficiency(
-            planSettings.efficiency,
-            planProject?.efficiencyOverride,
-            null,
-          ),
+          effectiveFailover: planBaseFailover,
+          effectiveEfficiency: planBaseEfficiency,
           allowTrackChange: true,
           now,
         });
@@ -6118,14 +6136,39 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           // P2-6: Preserve active 429 concurrency backoff instead of resetting to maxWaveConcurrency.
           nextEffectiveConcurrency = Math.min(run.effectiveConcurrency, nextMaxWaveConcurrency);
         }
+      } else if (
+        nextTrack === "strict" ||
+        nextEphemeralProfile?.difficultyTier === "high_risk_arch"
+      ) {
+        // P1-R1: Even when plan omits ephemeralProfile, re-pin all safety floor keys against current effective settings.
+        const pinned = clampRunOptionsAgainstSafetyFloor({
+          track: nextTrack,
+          entryMode: run.entryMode ?? "explicit",
+          currentTrack: run.track,
+          difficultyTier: nextEphemeralProfile?.difficultyTier ?? null,
+          optionsOverride: nextOptionsOverride,
+          effectiveFailover: planBaseFailover,
+          effectiveEfficiency: planBaseEfficiency,
+        });
+        nextOptionsOverride = pinned.optionsOverride;
       }
 
       const upgradedToStrictAtPlan = run.track !== "strict" && nextTrack === "strict";
+      const nextSkippedStages = upgradedToStrictAtPlan
+        ? Array.from(
+            new Set([
+              ...(run.skippedStages ?? []),
+              "spec_review" as const,
+              ...(!run.preflight ? (["preflight"] as const) : []),
+            ]),
+          )
+        : run.skippedStages;
       const updated: RunRecord = {
         ...run,
         track: nextTrack,
         ephemeralProfile: nextEphemeralProfile,
         optionsOverride: nextOptionsOverride,
+        ...(nextSkippedStages !== undefined ? { skippedStages: nextSkippedStages } : {}),
         maxWaveConcurrency: nextMaxWaveConcurrency,
         effectiveConcurrency: Math.max(1, nextEffectiveConcurrency),
         currentWaveIndex: 0,
@@ -6212,9 +6255,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const now = Date.now();
       let nextRun: RunRecord = { ...run };
       let upgradedToStrictAtApproval = false;
+      const approveSettings = store.getSettings();
+      const approveProject = store.getProject(run.projectKey);
+      const approveBaseFailover = resolveEffectiveFailover(
+        approveSettings.failover,
+        approveProject,
+        null,
+      );
+      const approveBaseEfficiency = resolveEffectiveEfficiency(
+        approveSettings.efficiency,
+        approveProject?.efficiencyOverride,
+        null,
+      );
       if (input.ephemeralProfile) {
-        const approveSettings = store.getSettings();
-        const approveProject = store.getProject(run.projectKey);
         // P0-1: Only trusted BB App UI RPC receives source="operator_override"; agent tools and CLI
         // remain tagged as "parent_chat", and Host Safety Floor clamps unconditionally across ALL sources.
         const profileSource: EphemeralRunProfile["source"] =
@@ -6226,16 +6279,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: run.track,
           existingOptionsOverride: run.optionsOverride,
           existingProfile: run.ephemeralProfile,
-          effectiveFailover: resolveEffectiveFailover(
-            approveSettings.failover,
-            approveProject,
-            null,
-          ),
-          effectiveEfficiency: resolveEffectiveEfficiency(
-            approveSettings.efficiency,
-            approveProject?.efficiencyOverride,
-            null,
-          ),
+          effectiveFailover: approveBaseFailover,
+          effectiveEfficiency: approveBaseEfficiency,
           allowTrackChange: true,
           now,
         });
@@ -6250,6 +6295,17 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           track: sanitized.nextTrack,
           ephemeralProfile: sanitized.profile,
           optionsOverride: sanitized.mergedOptionsOverride,
+          ...(upgradedToStrictAtApproval
+            ? {
+                skippedStages: Array.from(
+                  new Set([
+                    ...(run.skippedStages ?? []),
+                    "spec_review" as const,
+                    ...(!run.preflight ? (["preflight"] as const) : []),
+                  ]),
+                ),
+              }
+            : {}),
           maxWaveConcurrency: nextMaxConc,
           // P2-6: Preserve active 429 concurrency backoff instead of resetting to maxWaveConcurrency.
           effectiveConcurrency: Math.max(1, Math.min(run.effectiveConcurrency, nextMaxConc)),
@@ -6266,6 +6322,24 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             floorClamps: sanitized.profile.floorClamps,
           },
         });
+      } else if (
+        nextRun.track === "strict" ||
+        nextRun.ephemeralProfile?.difficultyTier === "high_risk_arch"
+      ) {
+        // P1-R1: Re-pin safety floor keys even when plan approval omits ephemeralProfile.
+        const pinned = clampRunOptionsAgainstSafetyFloor({
+          track: nextRun.track,
+          entryMode: nextRun.entryMode ?? "explicit",
+          currentTrack: nextRun.track,
+          difficultyTier: nextRun.ephemeralProfile?.difficultyTier ?? null,
+          optionsOverride: nextRun.optionsOverride,
+          effectiveFailover: approveBaseFailover,
+          effectiveEfficiency: approveBaseEfficiency,
+        });
+        nextRun = {
+          ...nextRun,
+          optionsOverride: pinned.optionsOverride,
+        };
       }
       if (input.waves && input.waves.length > 0) {
         const validation = validateWaveDag(input.waves);
@@ -12341,6 +12415,38 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         externalSpecsBaseDir: rawExternalBase,
         stageSkills: cleanStageSkills,
       });
+      // P1-R1: Re-pin Host Safety Floor on all active strict / high_risk_arch runs so mid-flight
+      // global `settings.update` (e.g. switching to `fast` preset) can NEVER weaken them.
+      const nowRepin = Date.now();
+      for (const activeRun of store.listActiveRuns(200)) {
+        if (
+          activeRun.track !== "strict" &&
+          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch"
+        ) {
+          continue;
+        }
+        const activeProj = store.getProject(activeRun.projectKey);
+        const repinned = clampRunOptionsAgainstSafetyFloor({
+          track: activeRun.track,
+          entryMode: activeRun.entryMode ?? "explicit",
+          currentTrack: activeRun.track,
+          difficultyTier: activeRun.ephemeralProfile?.difficultyTier ?? null,
+          optionsOverride: activeRun.optionsOverride,
+          effectiveFailover: resolveEffectiveFailover(saved.failover, activeProj, null),
+          effectiveEfficiency: resolveEffectiveEfficiency(
+            saved.efficiency,
+            activeProj?.efficiencyOverride,
+            null,
+          ),
+        });
+        if (JSON.stringify(repinned.optionsOverride) !== JSON.stringify(activeRun.optionsOverride)) {
+          store.updateRun({
+            ...activeRun,
+            optionsOverride: repinned.optionsOverride,
+            updatedAt: nowRepin,
+          });
+        }
+      }
       publishSettingsUpdate();
       return saved;
     },
@@ -12411,6 +12517,38 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         updatedAt: Date.now(),
       };
       store.upsertProject(updated);
+      // P1-R1: Re-pin Host Safety Floor on active strict / high_risk_arch runs in this project.
+      const curSettings = store.getSettings();
+      const nowProjRepin = Date.now();
+      for (const activeRun of store.listActiveRuns(200)) {
+        if (activeRun.projectKey !== updated.projectKey) continue;
+        if (
+          activeRun.track !== "strict" &&
+          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch"
+        ) {
+          continue;
+        }
+        const repinned = clampRunOptionsAgainstSafetyFloor({
+          track: activeRun.track,
+          entryMode: activeRun.entryMode ?? "explicit",
+          currentTrack: activeRun.track,
+          difficultyTier: activeRun.ephemeralProfile?.difficultyTier ?? null,
+          optionsOverride: activeRun.optionsOverride,
+          effectiveFailover: resolveEffectiveFailover(curSettings.failover, updated, null),
+          effectiveEfficiency: resolveEffectiveEfficiency(
+            curSettings.efficiency,
+            updated.efficiencyOverride,
+            null,
+          ),
+        });
+        if (JSON.stringify(repinned.optionsOverride) !== JSON.stringify(activeRun.optionsOverride)) {
+          store.updateRun({
+            ...activeRun,
+            optionsOverride: repinned.optionsOverride,
+            updatedAt: nowProjRepin,
+          });
+        }
+      }
       publishSettingsUpdate();
       return updated;
     },
