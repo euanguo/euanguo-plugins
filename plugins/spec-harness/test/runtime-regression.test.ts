@@ -29,6 +29,7 @@ interface RecordedCalls {
   nextRollbackCheckpointOk: boolean;
   nextRestoreScopedOk: boolean;
   nextScanAntiGoodhartPassed: boolean;
+  nextScanViolationRuleId: string;
   nextLocalCommitOk: boolean;
   failNextCaptureScopedHashes: boolean;
   scopedHashValue: string;
@@ -82,6 +83,7 @@ function createMockEnv(options?: {
     nextRollbackCheckpointOk: true,
     nextRestoreScopedOk: true,
     nextScanAntiGoodhartPassed: true,
+    nextScanViolationRuleId: "out-of-scope",
     nextLocalCommitOk: true,
     failNextCaptureScopedHashes: false,
     scopedHashValue: "scoped_hash_v1",
@@ -176,7 +178,7 @@ function createMockEnv(options?: {
                   ? []
                   : [
                       {
-                        ruleId: "out-of-scope",
+                        ruleId: calls.nextScanViolationRuleId,
                         severity: "error",
                         file: "src/b/tampered.ts",
                         line: null,
@@ -3333,6 +3335,247 @@ describe("runtime regression suite", () => {
           .find((w) => w.waveKey === "w2b")
           ?.diffGuard?.violations.some((v) => v.ruleId === "sibling-freeze-missing"),
       );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("Round-4 runtime regressions (P0-R4-1, P1-R4-1, P2-R4-1): tamper-failed Barrier keeps frozen hashes through remediation & serial retry, mixed in_place frontier unifies or rejects checkpoints, and post-wave remediation preserves pre-run untracked/stash baseline", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          parallelIsolation: "auto",
+          parallelReviewers: 1,
+          maxWaveConcurrency: 4,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [
+            { id: "w_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+            { id: "w_cx", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-cx", enabled: true },
+          ],
+          remediation: [{ id: "rem_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "r_g", providerId: "antigravity-pro", model: "gemini-4-hydrogen", enabled: true }],
+        },
+      });
+      const now = Date.now();
+      const baseW = {
+        taskItems: ["Work"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: now,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        postSubmitFileHashes: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // 1. P0-R4-1 (Part A): Barrier diff_guard failing with sibling-scope-tampered MUST retain postSubmitFileHashes
+      // across remediation dispatch AND enforce frozenSiblingScopes on the post-remediation diff_guard until it passes!
+      const tamperRun = seedActiveRun(env.store, {
+        id: "run_r4_tamper_retain",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        currentWaveIndex: 1,
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r4_tamp",
+        runId: tamperRun.id,
+        waveId: "w_tamp_a",
+        headSha: "tamp_head",
+        stashTreeSha: "tamp_stash",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(tamperRun.id, [
+        { ...baseW, runId: tamperRun.id, id: "w_tamp_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "passed", threadId: "thr_ta", checkpointId: "cp_r4_tamp", postSubmitFileHashes: { "src/a/a.ts": "file:10:hash_a" } },
+        { ...baseW, runId: tamperRun.id, id: "w_tamp_b", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "passed", threadId: "thr_tb", checkpointId: "cp_r4_tamp", postSubmitFileHashes: { "src/b/b.ts": "file:10:hash_b" } },
+      ]);
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "sibling-scope-tampered";
+      const afterTamperFail = await env.runtime.advanceRun(tamperRun.id, true);
+      assert.equal(afterTamperFail.run.stage, "remediation");
+      // Passed sibling w2a MUST STILL retain its frozen postSubmitFileHashes after tamper-triggered remediation dispatch!
+      assert.deepEqual(
+        afterTamperFail.waves.find((w) => w.waveKey === "w2a")?.postSubmitFileHashes,
+        { "src/a/a.ts": "file:10:hash_a" },
+      );
+      // Submit remediation -> post-remediation diff_guard MUST STILL pass frozenSiblingScopes for w2a, and clear ONLY after passing!
+      env.calls.nextScanAntiGoodhartPassed = true;
+      env.calls.nextScanViolationRuleId = "out-of-scope";
+      const scansBeforeRemPass = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      const afterTamperRem = await env.runtime.submitWave({
+        runId: tamperRun.id,
+        callerThreadId: afterTamperFail.run.activeThreadId ?? undefined,
+        summary: "Reverted tampered file in src/a/a.ts",
+      });
+      assert.equal(afterTamperRem.run.stage, "review");
+      const postRemScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeRemPass];
+      assert.ok(postRemScan);
+      assert.ok(Array.isArray(postRemScan.input.frozenSiblingScopes));
+      assert.equal(
+        (postRemScan.input.frozenSiblingScopes as Array<{ waveKey: string }>)[0]?.waveKey,
+        "w2a",
+      );
+      // Now that Barrier diff_guard passed, postSubmitFileHashes are cleanly consumed!
+      assert.equal(afterTamperRem.waves.find((w) => w.waveKey === "w2a")?.postSubmitFileHashes, null);
+
+      // 1b. P0-R4-1 (Part B): Serial retry diff_guard MUST Fail-Closed (`sibling-freeze-missing`) if a same-checkpoint
+      // passed in-place sibling is missing postSubmitFileHashes!
+      const missingSerRun = seedActiveRun(env.store, {
+        id: "run_r4_serial_missing_freeze",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        currentWaveIndex: 1,
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r4_miss",
+        runId: missingSerRun.id,
+        waveId: "w_m_a",
+        headSha: "miss_head",
+        stashTreeSha: "miss_stash",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(missingSerRun.id, [
+        { ...baseW, runId: missingSerRun.id, id: "w_m_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "passed", threadId: "thr_ma", checkpointId: "cp_r4_miss", postSubmitFileHashes: null },
+        { ...baseW, runId: missingSerRun.id, id: "w_m_b", seq: 2, waveKey: "w2b", title: "B retry", dependsOn: [], executionMode: "parallel_slices", isolationMode: "serial", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "running", threadId: "thr_mb", checkpointId: "cp_r4_miss" },
+      ]);
+      const afterMissSer = await env.runtime.advanceRun(missingSerRun.id, true);
+      assert.equal(afterMissSer.waves.find((w) => w.waveKey === "w2b")?.status, "failed");
+      assert.ok(
+        afterMissSer.waves
+          .find((w) => w.waveKey === "w2b")
+          ?.diffGuard?.violations.some((v) => v.ruleId === "sibling-freeze-missing"),
+      );
+
+      // 2. P1-R4-1: Mixed in_place ready batch (one cp1, one null) unifies BOTH onto cp1 without creating a new checkpoint;
+      // conflicting non-null checkpoints (cp1 vs cp2) Fail-Closed (`blocked` + `checkpoint.conflict`)!
+      const mixedCpRun = seedActiveRun(env.store, {
+        id: "run_r4_mixed_cp",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r4_shared",
+        runId: mixedCpRun.id,
+        waveId: "w_mx_b",
+        headSha: "shared_head",
+        stashTreeSha: "shared_stash",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(mixedCpRun.id, [
+        { ...baseW, runId: mixedCpRun.id, id: "w_mx_b", seq: 1, waveKey: "w2b", title: "B resumed", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null, checkpointId: "cp_r4_shared" },
+        { ...baseW, runId: mixedCpRun.id, id: "w_mx_c", seq: 2, waveKey: "w2c", title: "C fresh", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/c/**"], status: "pending", threadId: null, checkpointId: null },
+      ]);
+      const cpBeforeMix = env.calls.hostCalls.filter((c) => c.method === "createCheckpoint").length;
+      const afterMixed = await env.runtime.advanceRun(mixedCpRun.id, true);
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "createCheckpoint").length,
+        cpBeforeMix,
+      );
+      assert.equal(afterMixed.waves.find((w) => w.waveKey === "w2b")?.checkpointId, "cp_r4_shared");
+      assert.equal(afterMixed.waves.find((w) => w.waveKey === "w2c")?.checkpointId, "cp_r4_shared");
+
+      // Conflicting non-null checkpoints -> Fail-Closed!
+      const conflictCpRun = seedActiveRun(env.store, {
+        id: "run_r4_conflict_cp",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(conflictCpRun.id, [
+        { ...baseW, runId: conflictCpRun.id, id: "w_cf_1", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null, checkpointId: "cp_conflict_1" },
+        { ...baseW, runId: conflictCpRun.id, id: "w_cf_2", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationHint: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null, checkpointId: "cp_conflict_2" },
+      ]);
+      const spawnsBeforeConflict = env.calls.spawns.length;
+      const afterConflict = await env.runtime.advanceRun(conflictCpRun.id, true);
+      assert.equal(afterConflict.run.status, "blocked");
+      assert.match(afterConflict.run.blockedReason ?? "", /conflicting checkpoints/i);
+      assert.equal(env.calls.spawns.length, spawnsBeforeConflict);
+
+      // 3. P2-R4-1: Post-wave remediation diff_guard (all waves passed, reviewRound=1) preserves earliest checkpoint's
+      // stashTreeSha and untrackedHashes so pre-existing user untracked files never trigger false out-of-scope!
+      const postRemRun = seedActiveRun(env.store, {
+        id: "run_r4_post_wave_rem",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        baseSha: "run_start_head",
+        reviewRound: 1,
+        currentWaveIndex: 1,
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r4_earliest",
+        runId: postRemRun.id,
+        waveId: "w_pr_1",
+        headSha: "run_start_head",
+        stashTreeSha: "run_start_stash",
+        branchName: "main",
+        untrackedFiles: ["notes/user-draft.md"],
+        untrackedHashes: { "notes/user-draft.md": "file:12:abc123" },
+        createdAt: now - 10_000,
+        restoredAt: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r4_later",
+        runId: postRemRun.id,
+        waveId: "w_pr_2",
+        headSha: "run_start_head",
+        stashTreeSha: "later_stash",
+        branchName: "main",
+        untrackedFiles: ["notes/user-draft.md", "src/w1/new.ts"],
+        untrackedHashes: { "notes/user-draft.md": "file:12:abc123", "src/w1/new.ts": "file:5:def" },
+        createdAt: now - 5_000,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(postRemRun.id, [
+        { ...baseW, runId: postRemRun.id, id: "w_pr_1", seq: 1, waveKey: "w1", title: "W1", dependsOn: [], executionMode: "serial", isolationMode: "serial", maxConcurrency: 1, allowedScope: ["src/w1/**"], status: "passed", threadId: "thr_pr1", checkpointId: "cp_r4_earliest" },
+        { ...baseW, runId: postRemRun.id, id: "w_pr_2", seq: 2, waveKey: "w2", title: "W2", dependsOn: ["w1"], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/w2/**"], status: "passed", threadId: "thr_pr2", checkpointId: "cp_r4_later" },
+      ]);
+      const scansBeforePostRem = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      await env.runtime.advanceRun(postRemRun.id, true);
+      const postWaveScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforePostRem];
+      assert.equal(postWaveScan?.input.baseSha, "run_start_stash");
+      assert.deepEqual(postWaveScan?.input.ignoreUntrackedHashes, { "notes/user-draft.md": "file:12:abc123" });
     } finally {
       env.runtime.dispose();
       env.db.close();
