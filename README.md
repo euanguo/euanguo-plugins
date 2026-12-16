@@ -32,6 +32,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 | --- | --- | --- |
 | Antigravity Pro | [`plugins/antigravity-pro`](plugins/antigravity-pro) | Runs Antigravity CLI (`agy acp`) in BB with ACP proxy session controls, 5h/7d quotas, Auto/Plan/Full modes, sticky plan progress, cache metrics, tip fork, `/compact`, live `/swarm` board, and background task tracking. |
 | Default Full Access | [`plugins/default-full-access`](plugins/default-full-access) | Lightweight helper that automatically selects **Full Access** on New Thread composers across providers while keeping Accept Edits and Approve for me selectable. |
+| Model Picker Pro | [`plugins/model-picker-pro`](plugins/model-picker-pro) | Enhances BB's desktop and mobile model picker with toggleable **Favorites** stars, **most-recently-used (MRU)** ordering inside native provider lists, and a unified **Favorites & Recent** tab backed by server-wide thread tracking. |
 | Spawn Target | [`plugins/spawn-target`](plugins/spawn-target) | Composer popup (`Mod+Shift+M`) and `!` mention picker for child-thread `providerId`, `model`, `reasoningLevel`, and `serviceTier`, resolving into verified BB child-thread spawn contracts. |
 
 ### Themes, Visuals & Rendering
@@ -79,6 +80,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin de
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin inline-mentions
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin model-picker-pro
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spawn-target
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spec-harness
 ```

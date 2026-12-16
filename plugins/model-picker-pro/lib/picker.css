@@ -1,0 +1,296 @@
+/* Dedicated mode hides the native model list and "More models" trigger cleanly.
+   Using data-mpp-dedicated ensures React re-renders on PopoverContent className
+   cannot wipe the hiding selector. */
+[data-mpp-dedicated="true"] [role="listbox"]:not([data-mpp-list]),
+.bb-mpp-dedicated-mode [role="listbox"]:not([data-mpp-list]) {
+  display: none !important;
+}
+
+[data-mpp-dedicated="true"] [data-mpp-more-trigger],
+.bb-mpp-dedicated-mode [data-mpp-more-trigger] {
+  display: none !important;
+}
+
+/* Promote recently used models inside the native provider listbox without
+   touching React-owned DOM order. Every child keeps flex-shrink: 0 so long
+   catalogs never squish inside max-h-64. */
+[data-mpp-order] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-mpp-order] > * {
+  flex-shrink: 0;
+}
+
+[data-mpp-order] > :not(button) {
+  order: -1000;
+}
+
+[data-mpp-order] > [data-mpp-more-row] {
+  order: 1000;
+}
+
+/* Keyboard highlight when rows are reordered visually or inside the Quick tab. */
+[data-mpp-kb-active="true"] {
+  background: var(--color-state-hover, rgba(127, 127, 127, 0.14));
+  color: var(--color-foreground, inherit);
+}
+
+/* Subtle "Recent" indicator badge inside native rows promoted by MRU. */
+.bb-mpp-recent-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+  font-size: 0.625rem;
+  line-height: 0.9375rem;
+  font-weight: 500;
+  color: var(--color-muted-foreground, currentColor);
+  background: var(--color-state-hover, rgba(127, 127, 127, 0.12));
+  white-space: nowrap;
+}
+
+/* Star action button embedded inside native and dedicated rows. */
+.bb-mpp-star {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-left: 0.125rem;
+  border-radius: 0.25rem;
+  color: var(--color-muted-foreground, currentColor);
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.bb-mpp-star:hover,
+.bb-mpp-star:focus-visible {
+  opacity: 1;
+  background: var(--color-state-hover, transparent);
+}
+
+.bb-mpp-star[data-mpp-active="true"] {
+  opacity: 1;
+  color: var(--color-amber-500, #f59e0b);
+}
+
+.bb-mpp-star svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* Quick tab icon aligned with native provider tabs. */
+.bb-mpp-tab-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+}
+
+.bb-mpp-tab-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.bb-mpp-list {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  max-height: 16rem;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0.25rem 0.25rem;
+}
+
+.bb-mpp-section-title {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--color-background, inherit);
+  padding: 0.5rem 0.5rem 0.3125rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--color-muted-foreground, inherit);
+}
+
+.bb-mpp-row {
+  display: flex;
+  width: 100%;
+  flex-shrink: 0;
+  cursor: default;
+  user-select: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-radius: 0.125rem;
+  padding: 0.3125rem 0.5rem;
+  text-align: start;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--color-foreground, inherit);
+  background: transparent;
+  border: 0;
+}
+
+.bb-mpp-row:hover,
+.bb-mpp-row:focus-visible {
+  background: var(--color-state-hover, rgba(127, 127, 127, 0.12));
+  color: var(--color-foreground, inherit);
+  outline: none;
+}
+
+.bb-mpp-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.bb-mpp-icon {
+  display: inline-flex;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 0.25rem;
+  color: var(--color-muted-foreground, inherit);
+}
+
+.bb-mpp-icon > * {
+  width: 100%;
+  height: 100%;
+}
+
+.bb-mpp-icon svg,
+.bb-mpp-icon img,
+.bb-mpp-icon [data-provider-logo] {
+  width: 100%;
+  height: 100%;
+}
+
+.bb-mpp-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-muted-foreground, inherit);
+  background: var(--color-state-hover, rgba(127, 127, 127, 0.14));
+}
+
+.bb-mpp-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bb-mpp-tag {
+  margin-left: 0.375rem;
+  color: var(--color-subtle-foreground, var(--color-muted-foreground, inherit));
+}
+
+.bb-mpp-gutter {
+  display: inline-flex;
+  max-width: 50%;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.bb-mpp-meta {
+  flex: none;
+  font-size: 0.6875rem;
+  color: var(--color-subtle-foreground, var(--color-muted-foreground, inherit));
+  white-space: nowrap;
+}
+
+.bb-mpp-check {
+  display: inline-flex;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-subtle-foreground, var(--color-muted-foreground, inherit));
+  opacity: 0;
+}
+
+.bb-mpp-check[data-mpp-checked="true"] {
+  opacity: 1;
+}
+
+.bb-mpp-check svg {
+  width: 100%;
+  height: 100%;
+}
+
+.bb-mpp-empty {
+  padding: 1.25rem 0.75rem;
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.1rem;
+  color: var(--color-muted-foreground, inherit);
+}
+
+/* Mobile sheet & coarse-pointer adaptations matching BB's native mobile drawer. */
+@media (max-width: 767px) {
+  .bb-mpp-list {
+    max-height: none;
+  }
+}
+
+@media (max-width: 767px) and (pointer: coarse) {
+  .bb-mpp-section-title {
+    padding-bottom: 0.375rem;
+  }
+
+  .bb-mpp-row {
+    padding: 0.5rem 0.5rem;
+    touch-action: manipulation;
+  }
+
+  .bb-mpp-check {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .bb-mpp-star {
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-left: 0.125rem;
+    touch-action: manipulation;
+  }
+
+  .bb-mpp-star svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  [data-mpp-tab] {
+    touch-action: manipulation;
+    min-height: 2.25rem;
+  }
+
+  .bb-mpp-empty {
+    padding: 2rem 1rem;
+    font-size: 0.875rem;
+  }
+}

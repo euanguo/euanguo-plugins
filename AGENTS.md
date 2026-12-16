@@ -85,6 +85,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ADDING_PACKAGES.md
    - `plugins/evolve/`: [`plugins/evolve/docs/ARCHITECTURE.md`](plugins/evolve/docs/ARCHITECTURE.md) & [`plugins/evolve/AGENTS.md`](plugins/evolve/AGENTS.md)
    - `plugins/harbor/`: [`plugins/harbor/docs/DESIGN.md`](plugins/harbor/docs/DESIGN.md) & [`plugins/harbor/PLUGIN_OVERVIEW.md`](plugins/harbor/PLUGIN_OVERVIEW.md)
    - `plugins/inline-mentions/`: [`plugins/inline-mentions/docs/ARCHITECTURE.md`](plugins/inline-mentions/docs/ARCHITECTURE.md) & [`plugins/inline-mentions/PLUGIN_OVERVIEW.md`](plugins/inline-mentions/PLUGIN_OVERVIEW.md)
+   - `plugins/model-picker-pro/`: [`plugins/model-picker-pro/docs/ARCHITECTURE.md`](plugins/model-picker-pro/docs/ARCHITECTURE.md) & [`plugins/model-picker-pro/PLUGIN_OVERVIEW.md`](plugins/model-picker-pro/PLUGIN_OVERVIEW.md)
    - `plugins/spec-harness/`: [`plugins/spec-harness/docs/ARCHITECTURE.md`](plugins/spec-harness/docs/ARCHITECTURE.md) & [`plugins/spec-harness/PLUGIN_OVERVIEW.md`](plugins/spec-harness/PLUGIN_OVERVIEW.md)
    - `labs/atmosphere/` *(archived)*: [`labs/atmosphere/docs/z2o/ARCHITECTURE.md`](labs/atmosphere/docs/z2o/ARCHITECTURE.md) & [`labs/atmosphere/PLUGIN_OVERVIEW.md`](labs/atmosphere/PLUGIN_OVERVIEW.md)
    - `labs/concierge/` *(shelved)*: [`labs/concierge/docs/ARCHITECTURE.md`](labs/concierge/docs/ARCHITECTURE.md) & [`labs/concierge/PLUGIN_OVERVIEW.md`](labs/concierge/PLUGIN_OVERVIEW.md)

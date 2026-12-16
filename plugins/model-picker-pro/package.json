@@ -1,0 +1,96 @@
+{
+  "name": "bb-plugin-model-picker-pro",
+  "version": "0.1.0",
+  "description": "Enhance BB's model picker with toggleable Favorites, most-recently-used sorting in provider lists, and a unified Quick tab.",
+  "license": "MIT",
+  "author": "euanguo",
+  "type": "module",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "model-picker",
+    "favorites",
+    "recent-models",
+    "model-picker-pro"
+  ],
+  "engines": {
+    "node": ">=22.16",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252 <0.7"
+  },
+  "bb": {
+    "name": "Model Picker Pro",
+    "description": "Star favorite models, promote recently used models to the top of provider lists, and switch quickly with per-feature toggles.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": [
+      "utilities"
+    ]
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.css",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "docs/",
+    "lib/",
+    "server/",
+    "test/",
+    "app.tsx",
+    "server.ts",
+    "tsconfig.json",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@radix-ui/react-label": "^2.1.7",
+    "@radix-ui/react-separator": "^1.1.7",
+    "@radix-ui/react-slot": "^1.2.3",
+    "@radix-ui/react-tabs": "^1.1.12",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-select": "^2.4.2",
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jsdom": "^26.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "check:ui": "node ../../scripts/sync-bb-ui.mjs --check",
+    "check": "npm run typecheck && npm test && npm run check:ui && npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "directory": "plugins/model-picker-pro"
+  },
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/model-picker-pro#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
+  }
+}

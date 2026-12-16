@@ -10,6 +10,7 @@
     { "name": "evolve", "source": "./plugins/evolve" },
     { "name": "harbor", "source": "./plugins/harbor" },
     { "name": "inline-mentions", "source": "./plugins/inline-mentions" },
+    { "name": "model-picker-pro", "source": "./plugins/model-picker-pro" },
     { "name": "spawn-target", "source": "./plugins/spawn-target" },
     { "name": "spec-harness", "source": "./plugins/spec-harness" }
   ]
