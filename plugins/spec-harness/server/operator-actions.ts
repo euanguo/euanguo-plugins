@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  EFFICIENCY_PRESETS,
   MODEL_STAGES,
   type ProjectConfig,
   antiGoodhartConfigSchema,
   antiGoodhartCustomRuleSchema,
   antiGoodhartRuleIdSchema,
+  efficiencyPatchSchema,
+  efficiencyPresetIdSchema,
   gateCommandSchema,
   holdoutSlotSchema,
   modelCandidateSchema,
@@ -14,21 +17,12 @@ import {
   parentNotificationModeSchema,
   runOptionsOverrideSchema,
   specStorageModeSchema,
+  stripUndefinedFields,
   trackSchema,
 } from "../lib/schemas.ts";
 
 // Default-free partial patch schemas for `settings.update` so omitted nested keys
 // are NEVER silently overwritten with Zod `.default(...)` values.
-function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
-  const out: Partial<T> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      (out as Record<string, unknown>)[k] = v;
-    }
-  }
-  return out;
-}
-
 const budgetPatchSchema = z.object({
   maxTokens: z.number().int().min(10_000).max(100_000_000).optional(),
   maxDurationMin: z.number().int().min(5).max(1_440).optional(),
@@ -914,6 +908,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           progressHeartbeatMin: settings.parentProgressHeartbeatMin,
         },
         parallelIsolation: settings.failover.parallelIsolation,
+        maxReviewRounds: settings.budget.maxReviewRounds,
+        efficiency: settings.efficiency,
         providers: catalog.providers.map((p) => ({
           providerId: p.providerId,
           available: p.available,
@@ -1439,7 +1435,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       waves:
         'PlannedWaveInput[]? — Pre-defined waves (REQUIRED when skipPlan=true on standard): [{ waveKey, title, executionMode: "serial"|"parallel_slices"|"exclusive_singleton", isolationHint?: "auto"|"in_place"|"worktree", dependsOn?: string[], allowedScope?: string[], taskItems: string[], verifyCommands?: string[], maxConcurrency?: number }].',
       optionsOverride:
-        'object? — Per-run budget/concurrency overrides without mutating global settings: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency? }.',
+        'object? — Per-run budget/concurrency/efficiency overrides without mutating global settings: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency?, efficiency?: EfficiencyPatch }.',
       bbProjectId: "string? — Defaults to current thread project.",
       environmentId: "string? — Defaults to current thread environment/worktree.",
     },
@@ -2117,24 +2113,37 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "run",
     mutating: true,
     summary:
-      "Update per-run budget, review panel size, or parallel isolation overrides on a single run without mutating global settings.",
+      "Update per-run budget, review panel size, parallel isolation, or context efficiency overrides on a single run without mutating global settings.",
     cliHint:
-      "bb spec-harness run options [runId] [--max-duration-min 180] [--parallel-reviewers 1] [--parallel-isolation in_place] --json",
+      "bb spec-harness run options [runId] [--max-duration-min 180] [--parallel-reviewers 1] [--parallel-isolation in_place] [--efficiency-preset balanced|fast|strict_audit] --json",
     schema: z.object({
       runId: z.string().optional(),
-      options: runOptionsOverrideSchema,
+      efficiencyPreset: efficiencyPresetIdSchema.optional(),
+      options: runOptionsOverrideSchema.default({}),
     }),
     paramsDoc: {
       runId: "string? — Run ID (auto-selected if strictly one active run in project).",
+      efficiencyPreset:
+        "balanced | fast | strict_audit? — Apply a named efficiency preset to this run (overridden by explicit options.efficiency fields).",
       options:
-        'object (required) — Partial run-scoped overrides: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency? }.',
+        'object? — Partial run-scoped overrides: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency?, efficiency?: EfficiencyPatch }.',
     },
-    example: { options: { maxDurationMin: 180, parallelIsolation: "in_place" } },
+    example: { options: { maxDurationMin: 180, parallelIsolation: "in_place", efficiency: { reviewDiffMode: "index_only" } } },
     run: async (input, ctx) => {
       const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
+      const nextEfficiency =
+        input.efficiencyPreset || input.options.efficiency
+          ? {
+              ...(input.efficiencyPreset ? EFFICIENCY_PRESETS[input.efficiencyPreset] : {}),
+              ...(input.options.efficiency ? stripUndefinedFields(input.options.efficiency) : {}),
+            }
+          : undefined;
       const detail = await ctx.runtime.updateRunOptions({
         runId,
-        options: input.options,
+        options: {
+          ...input.options,
+          ...(nextEfficiency ? { efficiency: nextEfficiency } : {}),
+        },
       });
       return { ok: true, ...summarizeRunDetail(detail) };
     },
@@ -2479,8 +2488,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "config",
     mutating: true,
     summary:
-      "Update global Spec Harness settings (defaultTrack, specStorageMode, externalSpecsBaseDir, autoApprovePlan, failover, budget, antiGoodhart, stageSkills).",
-    cliHint: "bb spec-harness settings set [--spec-storage-mode external|repo] [--default-track standard] --json",
+      "Update global Spec Harness settings (defaultTrack, specStorageMode, externalSpecsBaseDir, autoApprovePlan, failover, budget, efficiency/efficiencyPreset, antiGoodhart, stageSkills).",
+    cliHint:
+      "bb spec-harness settings set [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] --json",
     schema: z.object({
       defaultTrack: trackSchema.optional(),
       autoDispatch: z.boolean().optional(),
@@ -2495,6 +2505,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       externalSpecsBaseDir: z.string().nullable().optional(),
       budget: budgetPatchSchema.optional(),
       failover: failoverPatchSchema.optional(),
+      efficiencyPreset: efficiencyPresetIdSchema.optional(),
+      efficiency: efficiencyPatchSchema.optional(),
       antiGoodhart: antiGoodhartPatchSchema.optional(),
       stageSkills: stageSkillsPatchSchema.optional(),
     }),
@@ -2516,16 +2528,27 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       autoCommitOnArchive: "boolean?",
       budget: "Partial<BudgetConfig>?",
       failover: "Partial<FailoverPolicy>?",
+      efficiencyPreset: "balanced | fast | strict_audit? — Apply a named context & efficiency preset (overridden by any explicit efficiency fields).",
+      efficiency: "Partial<EfficiencyConfig>? — Fine-grained context & efficiency knobs (reviewReuseMode, reviewReverifyPanelMode, warmWorkerFixMode, reviewDiffMode, strictSeparatePreflight, simplifyPolicy, thresholds).",
       antiGoodhart: "Partial<AntiGoodhartConfig>?",
       stageSkills: "Partial<StageSkillsConfig>?",
     },
     example: {
       specStorageMode: "external",
       defaultTrack: "standard",
-      failover: { parallelReviewers: 2, maxWaveConcurrency: 4 },
+      budget: { maxReviewRounds: 3 },
+      efficiencyPreset: "balanced",
     },
     run: (input, ctx) => {
       const current = ctx.runtime.store.getSettings();
+      const nextEfficiency =
+        input.efficiencyPreset || input.efficiency
+          ? {
+              ...current.efficiency,
+              ...(input.efficiencyPreset ? EFFICIENCY_PRESETS[input.efficiencyPreset] : {}),
+              ...(input.efficiency ? stripUndefinedFields(input.efficiency) : {}),
+            }
+          : undefined;
       const saved = ctx.runtime.updateSettings({
         ...current,
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
@@ -2557,15 +2580,28 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         ...(input.externalSpecsBaseDir !== undefined
           ? { externalSpecsBaseDir: input.externalSpecsBaseDir }
           : {}),
-        ...(input.budget ? { budget: { ...current.budget, ...stripUndefined(input.budget) } } : {}),
-        ...(input.failover
-          ? { failover: { ...current.failover, ...stripUndefined(input.failover) } }
+        ...(input.budget
+          ? { budget: { ...current.budget, ...stripUndefinedFields(input.budget) } }
           : {}),
+        ...(input.failover
+          ? { failover: { ...current.failover, ...stripUndefinedFields(input.failover) } }
+          : {}),
+        ...(nextEfficiency ? { efficiency: nextEfficiency } : {}),
         ...(input.antiGoodhart
-          ? { antiGoodhart: { ...current.antiGoodhart, ...stripUndefined(input.antiGoodhart) } }
+          ? {
+              antiGoodhart: {
+                ...current.antiGoodhart,
+                ...stripUndefinedFields(input.antiGoodhart),
+              },
+            }
           : {}),
         ...(input.stageSkills
-          ? { stageSkills: { ...current.stageSkills, ...stripUndefined(input.stageSkills) } }
+          ? {
+              stageSkills: {
+                ...current.stageSkills,
+                ...stripUndefinedFields(input.stageSkills),
+              },
+            }
           : {}),
       });
       return { ok: true, settings: saved };
@@ -2577,14 +2613,17 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "config",
     mutating: true,
     summary:
-      "Update per-project config: defaultTrack, openspecRoot override (external path / 'external' / 'repo' / null), fastGates, milestoneGates, antiGoodhartOverride, stageSkillsOverrides.",
-    cliHint: "bb spec-harness project update [--project <bbProjectId>] [--openspec-root <path>] --json",
+      "Update per-project config: defaultTrack, openspecRoot override (external path / 'external' / 'repo' / null), parallelIsolationOverride, efficiencyOverride/efficiencyPreset, fastGates, milestoneGates, antiGoodhartOverride, stageSkillsOverrides.",
+    cliHint:
+      "bb spec-harness project update [--project <bbProjectId>] [--openspec-root <path>] [--efficiency-preset balanced|fast|strict_audit|inherit] --json",
     schema: z.object({
       projectKey: z.string().optional(),
       bbProjectId: z.string().optional(),
       defaultTrack: trackSchema.nullable().optional(),
       openspecRoot: z.string().nullable().optional(),
       parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
+      efficiencyPreset: z.union([efficiencyPresetIdSchema, z.literal("inherit")]).optional(),
+      efficiencyOverride: efficiencyPatchSchema.nullable().optional(),
       fastGates: z.array(gateCommandSchema).optional(),
       milestoneGates: z.array(gateCommandSchema).optional(),
       antiGoodhartOverride: antiGoodhartConfigSchema.nullable().optional(),
@@ -2599,6 +2638,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       openspecRoot: "string | null? — Absolute external path, 'external', 'repo', or null (auto).",
       parallelIsolationOverride:
         "auto | in_place | worktree | null? — Project-level override for parallel wave isolation mode (null inherits global).",
+      efficiencyPreset:
+        "balanced | fast | strict_audit | inherit? — Apply a named efficiency preset to this project, or 'inherit' to clear project override.",
+      efficiencyOverride:
+        "Partial<EfficiencyConfig> | null? — Partial project-level efficiency overrides (merged with existing override; pass null to inherit global).",
       fastGates: "GateCommand[]? — Replace project fast gates.",
       milestoneGates: "GateCommand[]? — Replace project milestone gates.",
       antiGoodhartOverride: "AntiGoodhartConfig | null?",
@@ -2606,15 +2649,30 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     },
     example: {
       openspecRoot: "/work/my-specs/acme-app/openspec",
+      efficiencyOverride: { reviewDiffMode: "index_only" },
       fastGates: [{ id: "gate_test", name: "Unit tests", command: "npm test", timeoutSec: 180, required: true, enabled: true }],
     },
     run: async (input, ctx) => {
       const project = await resolveProjectKeyEnsuringInit(ctx.runtime, input, ctx.projectId);
+      let nextEfficiencyOverride: ProjectConfig["efficiencyOverride"] | undefined;
+      if (input.efficiencyPreset === "inherit" || input.efficiencyOverride === null) {
+        nextEfficiencyOverride = null;
+      } else if (input.efficiencyPreset || input.efficiencyOverride) {
+        nextEfficiencyOverride = {
+          ...(input.efficiencyPreset
+            ? EFFICIENCY_PRESETS[input.efficiencyPreset]
+            : (project.efficiencyOverride ?? {})),
+          ...(input.efficiencyOverride ? stripUndefinedFields(input.efficiencyOverride) : {}),
+        };
+      }
       const updated = ctx.runtime.updateProjectConfig({
         projectKey: project.projectKey,
         defaultTrack: input.defaultTrack,
         openspecRoot: input.openspecRoot,
         parallelIsolationOverride: input.parallelIsolationOverride,
+        ...(nextEfficiencyOverride !== undefined
+          ? { efficiencyOverride: nextEfficiencyOverride }
+          : {}),
         fastGates: input.fastGates,
         milestoneGates: input.milestoneGates,
         antiGoodhartOverride: input.antiGoodhartOverride,

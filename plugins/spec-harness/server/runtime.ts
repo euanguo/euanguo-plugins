@@ -23,6 +23,8 @@ import {
   type DashboardData,
   type DecisionClass,
   type DetectedGateSuggestion,
+  type EfficiencyConfig,
+  type EfficiencyPatch,
   type FailoverPolicy,
   type FindingRecord,
   type GateRunSummary,
@@ -37,6 +39,7 @@ import {
   type PreflightReport,
   type ProjectConfig,
   type ProviderCatalogEntry,
+  type ReviewSnapshot,
   type ReviewVoteRecord,
   type RunDetail,
   type RunOptionsOverride,
@@ -54,6 +57,8 @@ import {
   type WaveRecord,
   DEFAULT_ANTI_GOODHART_CONFIG,
   globalSettingsSchema,
+  resolveEffectiveEfficiency,
+  stripUndefinedFields,
 } from "../lib/schemas.ts";
 import type { SpecHarnessStore } from "./db.ts";
 import {
@@ -83,18 +88,22 @@ import {
 import {
   type MountedSkillDirective,
   buildDiffReviewPrompt,
+  buildIncrementalReverifyPrompt,
   buildPlanPrompt,
   buildPreflightPrompt,
   buildRemediationPrompt,
   buildSimplifyPrompt,
   buildSpecReviewPrompt,
+  buildWarmWorkerFixPrompt,
   buildWaveWorkerPrompt,
 } from "./prompts.ts";
 import {
+  type ReviewVoteWithPayload,
   aggregateReviewPanel,
   assignReviewLenses,
 } from "./review-panel.ts";
 import {
+  type DiffMetrics,
   type TransitionEvent,
   computeActiveDurationMs,
   computePremiseHash,
@@ -202,6 +211,112 @@ function resolveEffectiveFailover(
       "auto",
     maxWaveConcurrency: override?.maxWaveConcurrency ?? globalFailover.maxWaveConcurrency,
   };
+}
+
+function selectReviewDiffRenderMode(
+  eff: EfficiencyConfig,
+  diff: { readonly unifiedDiff: string; readonly truncated: boolean },
+): "inline" | "indexed" {
+  if (eff.reviewDiffMode === "inline_full") return "inline";
+  if (eff.reviewDiffMode === "index_only") return "indexed";
+  if (diff.truncated) return "indexed";
+  return Buffer.byteLength(diff.unifiedDiff, "utf8") <= eff.reviewDiffInlineMaxBytes
+    ? "inline"
+    : "indexed";
+}
+
+function selectReverifyPanelSlots<
+  T extends { readonly candidate: ModelCandidate; readonly vendorFamily: string },
+>(params: {
+  readonly members: readonly T[];
+  readonly lenses: readonly ReviewVoteRecord["lens"][];
+  readonly targetRound: number;
+  readonly prevRoundVotes: readonly ReviewVoteWithPayload[];
+  readonly mode: EfficiencyConfig["reviewReverifyPanelMode"];
+}): Array<{
+  readonly origSlotIndex: number;
+  readonly member: T;
+  readonly lens: ReviewVoteRecord["lens"];
+  readonly prevVote: ReviewVoteRecord | null;
+}> {
+  const { members, lenses, targetRound, prevRoundVotes, mode } = params;
+  const matchPrevVote = (origIdx: number, member: T): ReviewVoteRecord | null => {
+    const exactSlot = prevRoundVotes.find((e) => e.vote.slotIndex === origIdx)?.vote ?? null;
+    if (
+      exactSlot &&
+      exactSlot.candidateId === member.candidate.id &&
+      exactSlot.providerId === member.candidate.providerId &&
+      exactSlot.model === member.candidate.model
+    ) {
+      return exactSlot;
+    }
+    return (
+      prevRoundVotes.find(
+        (e) =>
+          e.vote.candidateId === member.candidate.id &&
+          e.vote.providerId === member.candidate.providerId &&
+          e.vote.model === member.candidate.model,
+      )?.vote ?? null
+    );
+  };
+
+  const fullSlots = members.map((member, origSlotIndex) => {
+    const prevVote = matchPrevVote(origSlotIndex, member);
+    return {
+      origSlotIndex,
+      member,
+      lens: prevVote?.lens ?? lenses[origSlotIndex] ?? "general",
+      prevVote,
+    };
+  });
+
+  if (targetRound <= 1 || prevRoundVotes.length === 0 || members.length <= 1 || mode === "full_panel") {
+    return fullSlots;
+  }
+
+  // Score each member's prior round blocking findings so raising_plus_one / single_primary
+  // prioritize reviewers who actually raised unresolved defects.
+  const scored = fullSlots.map((slot) => {
+    const prevEntry = prevRoundVotes.find(
+      (e) =>
+        (slot.prevVote && e.vote.id === slot.prevVote.id) ||
+        e.vote.slotIndex === slot.origSlotIndex,
+    );
+    const findings = prevEntry?.payload?.findings ?? [];
+    const blockingCount = findings.filter(
+      (f) => f.severity === "P0" || f.severity === "P1",
+    ).length;
+    const failed = prevEntry?.vote.verdict === "fail" || blockingCount > 0;
+    return { slot, blockingCount, failed };
+  });
+
+  const raising = scored
+    .filter((s) => s.failed)
+    .sort((a, b) => b.blockingCount - a.blockingCount || a.slot.origSlotIndex - b.slot.origSlotIndex);
+
+  if (mode === "single_primary") {
+    const picked = raising[0]?.slot ?? fullSlots[0];
+    return picked ? [picked] : fullSlots;
+  }
+
+  // raising_plus_one
+  if (raising.length === 0) {
+    return fullSlots;
+  }
+  const chosen = raising.map((r) => r.slot);
+  const primary = chosen[0];
+  if (chosen.length === 1 && primary && fullSlots.length >= 2) {
+    const heterogeneousPartner =
+      fullSlots.find(
+        (s) =>
+          s.origSlotIndex !== primary.origSlotIndex &&
+          s.member.vendorFamily !== primary.member.vendorFamily,
+      ) ?? fullSlots.find((s) => s.origSlotIndex !== primary.origSlotIndex);
+    if (heterogeneousPartner) {
+      chosen.push(heterogeneousPartner);
+    }
+  }
+  return chosen.sort((a, b) => a.origSlotIndex - b.origSlotIndex);
 }
 
 function sanitizeAndValidateScopeAdditions(params: {
@@ -1796,6 +1911,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       project,
       run.optionsOverride,
     );
+    const effectiveEfficiency = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
 
     // Parallel heterogeneous blind review panel for stage === "review"
     if (run.stage === "review") {
@@ -1832,12 +1952,37 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         return run;
       }
 
-      let reviewPreFingerprint = run.reviewPreFingerprint;
+      const reviewRun = run;
+      const targetRound = reviewRun.reviewRound + 1;
+      const now = Date.now();
+
+      // Capture a lossless read-only tree snapshot BEFORE captureTreeFingerprint so future
+      // Round N+1 incremental re-verification can compute an exact delta without touching git log.
+      let currentReviewSnapshot: ReviewSnapshot | null = null;
+      try {
+        const snap = await hostClient.call(
+          "createCheckpoint",
+          { cwd: reviewRun.environmentPath },
+          { hostId: reviewRun.hostId, timeoutMs: 25_000 },
+        );
+        if (snap.ok && (snap.stashTreeSha || snap.headSha)) {
+          currentReviewSnapshot = {
+            round: targetRound,
+            baseSha: snap.stashTreeSha ?? snap.headSha,
+            untrackedHashes: snap.untrackedHashes ?? {},
+            capturedAt: now,
+          };
+        }
+      } catch {
+        currentReviewSnapshot = null;
+      }
+
+      let reviewPreFingerprint = reviewRun.reviewPreFingerprint;
       try {
         reviewPreFingerprint = await hostClient.call(
           "captureTreeFingerprint",
-          { cwd: run.environmentPath },
-          { hostId: run.hostId, timeoutMs: 20_000 },
+          { cwd: reviewRun.environmentPath },
+          { hostId: reviewRun.hostId, timeoutMs: 20_000 },
         );
       } catch {
         reviewPreFingerprint = null;
@@ -1846,55 +1991,267 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const diff = await hostClient.call(
         "readDiff",
         {
-          cwd: run.environmentPath,
-          baseSha: run.baseSha,
+          cwd: reviewRun.environmentPath,
+          baseSha: reviewRun.baseSha,
           maxBytes: 120_000,
         },
-        { hostId: run.hostId, timeoutMs: 30_000 },
+        { hostId: reviewRun.hostId, timeoutMs: 30_000 },
+      );
+      const waves = store.listWaves(reviewRun.id);
+      const findings = store.listFindings(reviewRun.id);
+      const lenses = assignReviewLenses(panel.members.length);
+      const prevRoundVotes =
+        targetRound > 1
+          ? store.listReviewVotesForRound(reviewRun.id, targetRound - 1)
+          : [];
+      const selectedSlots = selectReverifyPanelSlots({
+        members: panel.members,
+        lenses,
+        targetRound,
+        prevRoundVotes,
+        mode: effectiveEfficiency.reviewReverifyPanelMode,
+      });
+
+      // Evaluate Opt 1 (incremental thread reuse) escape hatches once for the round.
+      const prevSnap = reviewRun.lastReviewSnapshot ?? null;
+      let deltaDiff: Awaited<ReturnType<typeof hostClient.call<"readDiff">>> | null = null;
+      let deltaEligibleForReuse = false;
+      if (
+        targetRound > 1 &&
+        effectiveEfficiency.reviewReuseMode === "incremental_reuse" &&
+        effectiveEfficiency.reviewMaxReuseRounds > 0 &&
+        prevSnap &&
+        prevSnap.round === targetRound - 1
+      ) {
+        try {
+          const deltaMaxBytes = Math.max(
+            effectiveEfficiency.reviewReuseMaxDeltaBytes + 1_024,
+            64_000,
+          );
+          deltaDiff = await hostClient.call(
+            "readDiff",
+            {
+              cwd: reviewRun.environmentPath,
+              baseSha: prevSnap.baseSha,
+              ignoreUntrackedHashes: prevSnap.untrackedHashes,
+              maxBytes: deltaMaxBytes,
+            },
+            { hostId: reviewRun.hostId, timeoutMs: 30_000 },
+          );
+          const deltaBytes = Buffer.byteLength(deltaDiff.unifiedDiff, "utf8");
+          deltaEligibleForReuse =
+            !deltaDiff.truncated &&
+            (effectiveEfficiency.reviewReuseMaxDeltaBytes === 0 ||
+              deltaBytes <= effectiveEfficiency.reviewReuseMaxDeltaBytes);
+        } catch {
+          deltaDiff = null;
+          deltaEligibleForReuse = false;
+        }
+      }
+
+      const fullDiffRenderMode = selectReviewDiffRenderMode(effectiveEfficiency, diff);
+      const deltaDiffRenderMode = deltaDiff
+        ? selectReviewDiffRenderMode(effectiveEfficiency, deltaDiff)
+        : "inline";
+      const titlePrefix = `[SH:${reviewRun.changeId}]`;
+
+      // Pre-check per-slot thread liveness & reuse eligibility (4 escape hatches).
+      const claimedReuseThreads = new Set<string>();
+      const slotPlans = await Promise.all(
+        selectedSlots.map(async (slot, slotIndex) => {
+          const voteId = `rv_${randomUUID().slice(0, 8)}`;
+          const prevVote = slot.prevVote;
+          let reuseThreadId: string | null = null;
+          let nextReuseCount = 0;
+          if (
+            deltaEligibleForReuse &&
+            deltaDiff &&
+            prevVote &&
+            prevVote.status === "submitted" &&
+            !claimedReuseThreads.has(prevVote.threadId) &&
+            (prevVote.reuseCount ?? 0) + 1 <= effectiveEfficiency.reviewMaxReuseRounds &&
+            prevVote.candidateId === slot.member.candidate.id &&
+            prevVote.providerId === slot.member.candidate.providerId &&
+            prevVote.model === slot.member.candidate.model
+          ) {
+            try {
+              const info = await bb.sdk.threads.get({ threadId: prevVote.threadId });
+              const wakeable =
+                Boolean(info) &&
+                info.archivedAt == null &&
+                (info.status === "idle" || info.status === "active");
+              if (wakeable) {
+                reuseThreadId = prevVote.threadId;
+                nextReuseCount = (prevVote.reuseCount ?? 0) + 1;
+                claimedReuseThreads.add(prevVote.threadId);
+              }
+            } catch {
+              reuseThreadId = null;
+            }
+          }
+          return {
+            voteId,
+            slotIndex,
+            member: slot.member,
+            lens: slot.lens,
+            reuseThreadId,
+            nextReuseCount,
+          };
+        }),
       );
 
-      const reviewRun = run;
-      const findings = store.listFindings(reviewRun.id);
-      const targetRound = reviewRun.reviewRound + 1;
-      const lenses = assignReviewLenses(panel.members.length);
-      const titlePrefix = `[SH:${reviewRun.changeId}]`;
-      const now = Date.now();
+      // Clear stale targetRound votes and pre-register any reused slots BEFORE calling
+      // threads.send so synchronous bb.agents.configure / submitReview callbacks always
+      // observe status="waiting_agent" and the active Round N running vote.
+      store.deleteReviewVotesForRound(reviewRun.id, targetRound);
+      const reusablePlans = slotPlans.filter(
+        (p): p is typeof p & { readonly reuseThreadId: string } => p.reuseThreadId !== null,
+      );
+      const firstReusable = reusablePlans[0];
+      if (firstReusable) {
+        for (const p of reusablePlans) {
+          store.upsertReviewVote(
+            {
+              id: p.voteId,
+              runId: reviewRun.id,
+              reviewRound: targetRound,
+              slotIndex: p.slotIndex,
+              threadId: p.reuseThreadId,
+              candidateId: p.member.candidate.id,
+              providerId: p.member.candidate.providerId,
+              model: p.member.candidate.model,
+              vendorFamily: p.member.vendorFamily,
+              lens: p.lens,
+              status: "running",
+              verdict: null,
+              summary: null,
+              findingsCount: 0,
+              reusedFromThreadId: p.reuseThreadId,
+              reuseCount: p.nextReuseCount,
+              incrementalDelta: true,
+              error: null,
+              createdAt: now,
+              completedAt: null,
+            },
+            null,
+          );
+          store.recordRunThread({
+            threadId: p.reuseThreadId,
+            runId: reviewRun.id,
+            stage: "review",
+            providerId: p.member.candidate.providerId,
+            model: p.member.candidate.model,
+          });
+        }
+        store.updateRun({
+          ...reviewRun,
+          status: "waiting_agent",
+          activeThreadId: firstReusable.reuseThreadId,
+          activeModelStage: modelStage,
+          activeCandidateId: firstReusable.member.candidate.id,
+          activeProviderId: firstReusable.member.candidate.providerId,
+          activeModel: firstReusable.member.candidate.model,
+          reviewPreFingerprint,
+          lastReviewSnapshot: currentReviewSnapshot,
+          blockedReason: null,
+          updatedAt: now,
+        });
+      }
 
       const spawnResults = await Promise.all(
-        panel.members.map(async (member, slotIndex) => {
-          const lens = lenses[slotIndex] ?? "general";
-          const prompt = buildDiffReviewPrompt({
+        slotPlans.map(async (plan) => {
+          const fullPrompt = buildDiffReviewPrompt({
             run: reviewRun,
             findings,
             settledDecisions,
             diffStat: diff.stat,
             unifiedDiff: diff.unifiedDiff,
             diffTruncated: diff.truncated,
-            lens,
-            slotIndex,
-            panelSize: panel.members.length,
+            diffRenderMode: fullDiffRenderMode,
+            changedFiles: diff.changedFiles,
+            deletedFiles: diff.deletedFiles,
+            untrackedFiles: diff.untrackedFiles,
+            waves,
+            baseSha: diff.baseSha ?? reviewRun.baseSha,
+            lens: plan.lens,
+            slotIndex: plan.slotIndex,
+            panelSize: slotPlans.length,
             mountedSkills,
             builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
           });
           const threadTitle =
-            panel.members.length > 1
-              ? `${titlePrefix} Review #${targetRound} [${slotIndex + 1}/${panel.members.length} ${lens}]`
+            slotPlans.length > 1
+              ? `${titlePrefix} Review #${targetRound} [${plan.slotIndex + 1}/${slotPlans.length} ${plan.lens}]`
               : `${titlePrefix} Review #${targetRound}`;
+
+          if (plan.reuseThreadId && deltaDiff) {
+            const incPrompt = buildIncrementalReverifyPrompt({
+              run: reviewRun,
+              targetRound,
+              reuseCount: plan.nextReuseCount,
+              findings,
+              deltaStat: deltaDiff.stat,
+              deltaUnifiedDiff: deltaDiff.unifiedDiff,
+              deltaTruncated: deltaDiff.truncated,
+              diffRenderMode: deltaDiffRenderMode,
+              deltaChangedFiles: deltaDiff.changedFiles,
+              deltaDeletedFiles: deltaDiff.deletedFiles,
+              deltaUntrackedFiles: deltaDiff.untrackedFiles,
+              deltaBaseSha: deltaDiff.baseSha ?? prevSnap?.baseSha ?? reviewRun.baseSha,
+              waves,
+              lens: plan.lens,
+              slotIndex: plan.slotIndex,
+              panelSize: slotPlans.length,
+              builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
+            });
+            try {
+              await bb.sdk.threads.send({
+                threadId: plan.reuseThreadId,
+                mode: "auto",
+                input: [{ type: "text", text: incPrompt, mentions: [] }],
+              });
+              return {
+                ok: true as const,
+                voteId: plan.voteId,
+                slotIndex: plan.slotIndex,
+                member: plan.member,
+                lens: plan.lens,
+                threadId: plan.reuseThreadId,
+                reused: true as const,
+                reuseCount: plan.nextReuseCount,
+              };
+            } catch {
+              // Escape hatch: reused thread send failed -> transparently fall back to fresh spawn.
+            }
+          }
+
           try {
             const threadId = await spawnStageThread({
               run: reviewRun,
-              candidate: member.candidate,
-              permissionMode: member.resolvedPermissionMode,
-              prompt,
+              candidate: plan.member.candidate,
+              permissionMode: plan.member.resolvedPermissionMode,
+              prompt: fullPrompt,
               title: threadTitle,
             });
-            return { ok: true as const, slotIndex, member, lens, threadId };
+            return {
+              ok: true as const,
+              voteId: plan.voteId,
+              slotIndex: plan.slotIndex,
+              member: plan.member,
+              lens: plan.lens,
+              threadId,
+              reused: false as const,
+              reuseCount: 0,
+            };
           } catch (err) {
             return {
               ok: false as const,
-              slotIndex,
-              member,
-              lens,
+              voteId: plan.voteId,
+              slotIndex: plan.slotIndex,
+              member: plan.member,
+              lens: plan.lens,
+              reused: false as const,
+              reuseCount: 0,
               error: err instanceof Error ? err.message : String(err),
             };
           }
@@ -1903,6 +2260,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
       const spawnedRunning = spawnResults.filter((r) => r.ok);
       if (spawnedRunning.length === 0) {
+        store.deleteReviewVotesForRound(reviewRun.id, targetRound);
         const errMsg = spawnResults
           .map((r) => (!r.ok ? r.error : ""))
           .filter(Boolean)
@@ -1910,6 +2268,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         run = {
           ...reviewRun,
           status: "blocked",
+          activeThreadId: null,
           blockedReason: `Failed to spawn review panel thread(s): ${errMsg || "unknown error"}`,
           updatedAt: Date.now(),
         };
@@ -1924,63 +2283,88 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         return run;
       }
 
-      const votes: ReviewVoteRecord[] = spawnResults.map((res) => ({
-        id: `rv_${randomUUID().slice(0, 8)}`,
-        runId: reviewRun.id,
-        reviewRound: targetRound,
-        slotIndex: res.slotIndex,
-        threadId: res.ok ? res.threadId : `failed_spawn_${res.slotIndex}`,
-        candidateId: res.member.candidate.id,
-        providerId: res.member.candidate.providerId,
-        model: res.member.candidate.model,
-        vendorFamily: res.member.vendorFamily,
-        lens: res.lens,
-        status: res.ok ? "running" : "failed",
-        verdict: null,
-        summary: null,
-        findingsCount: 0,
-        error: res.ok ? null : `Spawn failed: ${res.error}`,
-        createdAt: now,
-        completedAt: res.ok ? null : now,
-      }));
-      // Clear any stale votes from a prior interrupted/blocked attempt of this exact targetRound
-      // so resuming a review round never mixes old and new votes inside the same panel.
-      store.deleteReviewVotesForRound(reviewRun.id, targetRound);
-      for (const vote of votes) {
+      // Persist votes carefully without overwriting any slot that may have already submitted synchronously.
+      const existingRoundMap = new Map(
+        store.listReviewVotesForRound(reviewRun.id, targetRound).map((e) => [e.vote.id, e.vote]),
+      );
+      const votes: ReviewVoteRecord[] = [];
+      for (const res of spawnResults) {
+        const existingVote = existingRoundMap.get(res.voteId);
+        if (res.ok && res.reused && existingVote && existingVote.status === "submitted") {
+          votes.push(existingVote);
+          continue;
+        }
+        const vote: ReviewVoteRecord = {
+          id: res.voteId,
+          runId: reviewRun.id,
+          reviewRound: targetRound,
+          slotIndex: res.slotIndex,
+          threadId: res.ok ? res.threadId : `failed_spawn_${res.slotIndex}`,
+          candidateId: res.member.candidate.id,
+          providerId: res.member.candidate.providerId,
+          model: res.member.candidate.model,
+          vendorFamily: res.member.vendorFamily,
+          lens: res.lens,
+          status: res.ok ? "running" : "failed",
+          verdict: null,
+          summary: null,
+          findingsCount: 0,
+          reusedFromThreadId: res.ok && res.reused ? res.threadId : null,
+          reuseCount: res.ok && res.reused ? res.reuseCount : 0,
+          incrementalDelta: Boolean(res.ok && res.reused),
+          error: res.ok ? null : `Spawn failed: ${res.error}`,
+          createdAt: now,
+          completedAt: res.ok ? null : now,
+        };
         store.upsertReviewVote(vote, null);
+        votes.push(vote);
       }
 
       const primary = spawnedRunning[0];
       if (!primary) return run;
-      run = {
-        ...run,
-        status: "waiting_agent",
-        activeThreadId: primary.threadId,
-        activeModelStage: modelStage,
-        activeCandidateId: primary.member.candidate.id,
-        activeProviderId: primary.member.candidate.providerId,
-        activeModel: primary.member.candidate.model,
-        attemptedCandidateIds: panel.members.map((m) => m.candidate.id),
-        reviewPreFingerprint,
-        blockedReason: null,
-        updatedAt: now,
-      };
-      store.updateRun(run);
+      const latestRunAfterDispatch = store.getRun(reviewRun.id) ?? reviewRun;
+      // Preserve stage progression if every vote already finalized synchronously during send/spawn.
+      if (latestRunAfterDispatch.stage === "review" && latestRunAfterDispatch.reviewRound === reviewRun.reviewRound) {
+        run = {
+          ...latestRunAfterDispatch,
+          status: "waiting_agent",
+          activeThreadId: primary.threadId,
+          activeModelStage: modelStage,
+          activeCandidateId: primary.member.candidate.id,
+          activeProviderId: primary.member.candidate.providerId,
+          activeModel: primary.member.candidate.model,
+          attemptedCandidateIds: slotPlans.map((p) => p.member.candidate.id),
+          reviewPreFingerprint,
+          lastReviewSnapshot: currentReviewSnapshot,
+          blockedReason: null,
+          updatedAt: now,
+        };
+        store.updateRun(run);
+      } else {
+        run = latestRunAfterDispatch;
+      }
 
+      const reusedCount = spawnedRunning.filter((r) => r.reused).length;
+      const freshCount = spawnedRunning.length - reusedCount;
       const panelDesc = votes
         .map(
           (v) =>
-            `#${v.slotIndex + 1} ${v.providerId}/${v.model} [${v.vendorFamily}, ${v.lens}]`,
+            `#${v.slotIndex + 1} ${v.providerId}/${v.model} [${v.vendorFamily}, ${v.lens}${v.incrementalDelta ? `, reused#${v.reuseCount ?? 1}` : ""}]`,
         )
         .join(" + ");
       store.appendEvent({
         runId: run.id,
         kind: "stage.dispatched",
-        stage: run.stage,
-        message: `Dispatched ${votes.length > 1 ? `parallel blind review panel (${votes.length})` : "review"}: ${panelDesc}${panel.heterogeneousCollisionAvoided ? " [heterogeneous family anti-collision]" : ""}${panel.heterogeneousFallback ? " [same-model review fallback]" : ""}.`,
+        stage: "review",
+        message: `Dispatched ${votes.length > 1 ? `parallel blind review panel (${votes.length})` : "review"}: ${panelDesc}${reusedCount > 0 ? ` [incremental reuse: ${reusedCount}/${votes.length}]` : ""}${fullDiffRenderMode === "indexed" && freshCount > 0 ? " [indexed diff]" : ""}${panel.heterogeneousCollisionAvoided ? " [heterogeneous family anti-collision]" : ""}${panel.heterogeneousFallback ? " [same-model review fallback]" : ""}.`,
         payload: {
           panelSize: votes.length,
           reviewRound: targetRound,
+          reusedCount,
+          freshCount,
+          diffRenderMode: fullDiffRenderMode,
+          deltaDiffRenderMode,
+          reverifyPanelMode: effectiveEfficiency.reviewReverifyPanelMode,
           votes: votes.map((v) => ({
             id: v.id,
             threadId: v.threadId,
@@ -1989,6 +2373,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             vendorFamily: v.vendorFamily,
             lens: v.lens,
             status: v.status,
+            reusedFromThreadId: v.reusedFromThreadId ?? null,
+            reuseCount: v.reuseCount ?? 0,
+            incrementalDelta: Boolean(v.incrementalDelta),
           })),
           heterogeneousCollisionAvoided: panel.heterogeneousCollisionAvoided,
         },
@@ -3112,16 +3499,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   async function applyTransitionLocked(
     runId: string,
     event: TransitionEvent,
-    options?: { readonly autoDrive?: boolean },
+    options?: { readonly autoDrive?: boolean; readonly diffMetrics?: DiffMetrics | null },
   ): Promise<RunRecord> {
     let run = store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     const settings = store.getSettings();
+    const project = store.getProject(run.projectKey);
     const waves = store.listWaves(run.id);
     const findings = store.listFindings(run.id);
     const amendments = store.listAmendments(run.id);
     const clarifications = store.listClarifications(run.id);
     const now = Date.now();
+    const effEfficiency = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
 
     const decision = evaluateTransition({
       run,
@@ -3130,6 +3523,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       amendments,
       clarifications,
       budget: resolveEffectiveBudget(settings.budget, run.optionsOverride),
+      efficiency: effEfficiency,
+      diffMetrics: options?.diffMetrics ?? null,
       event,
       now,
     });
@@ -3159,6 +3554,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       updatedAt: now,
     };
     store.updateRun(run);
+    if (decision.simplifySkippedReason) {
+      store.appendEvent({
+        runId: run.id,
+        kind: "simplify.skipped",
+        stage: decision.nextStage,
+        message: `Skipped simplify pass: ${decision.simplifySkippedReason}.`,
+        payload: {
+          reason: decision.simplifySkippedReason,
+          simplifyPolicy: effEfficiency.simplifyPolicy,
+          diffMetrics: options?.diffMetrics ?? null,
+        },
+      });
+    }
     store.appendEvent({
       runId: run.id,
       kind: "stage.transition",
@@ -3176,6 +3584,168 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       run = await driveRunLocked(run.id);
     }
     return run;
+  }
+
+  /**
+   * Opt 2: Wake the original worker thread for in-place repair on its first Fast Gate or
+   * Anti-Goodhart Diff Guard failure (serial waves and worktree slice merge gates only).
+   * Preserves 2-Strike circuit breaker accounting and wave checkpoint baseline strictly;
+   * transparently falls back to fresh remediation / failed-slice handling on any error.
+   */
+  async function trySerialWarmWorkerFixLocked(params: {
+    readonly run: RunRecord;
+    readonly activeWave: WaveRecord | null;
+    readonly waves: readonly WaveRecord[];
+    readonly settings: GlobalSettings;
+    readonly project: ProjectConfig | null;
+    readonly failureStage: "fast_gate" | "diff_guard";
+    readonly failureReason: string;
+    readonly fastGateFailure: GateRunSummary | null;
+    readonly diffGuardFailure: AntiGoodhartReport | null;
+  }): Promise<{ readonly handled: boolean; readonly run?: RunRecord }> {
+    const {
+      run,
+      activeWave,
+      waves,
+      settings,
+      project,
+      failureStage,
+      failureReason,
+      fastGateFailure,
+      diffGuardFailure,
+    } = params;
+    const eff = resolveEffectiveEfficiency(
+      settings.efficiency,
+      project?.efficiencyOverride,
+      run.optionsOverride?.efficiency,
+    );
+    if (eff.warmWorkerFixMode !== "first_failure" || eff.warmWorkerFixMaxAttempts <= 0) {
+      return { handled: false };
+    }
+    const isPostWaveRemediation =
+      waves.length > 0 &&
+      waves.every((w) => w.status === "passed") &&
+      (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
+    if (
+      isPostWaveRemediation ||
+      !activeWave ||
+      activeWave.status === "passed" ||
+      activeWave.isolationMode === "in_place" ||
+      !activeWave.threadId
+    ) {
+      return { handled: false };
+    }
+    if (fastGateFailure?.treeTampered) {
+      return { handled: false };
+    }
+    // Never warm-repair Fail-Closed host/cross-slice integrity violations in-place.
+    const NON_WARM_FIXABLE_RULES = new Set([
+      "sibling-freeze-missing",
+      "sibling-scope-tampered",
+      "diff-truncated",
+    ]);
+    if (
+      diffGuardFailure?.violations.some(
+        (v) => v.severity === "error" && NON_WARM_FIXABLE_RULES.has(v.ruleId),
+      )
+    ) {
+      return { handled: false };
+    }
+    const priorAttempts = activeWave.warmFixAttempts ?? 0;
+    if (priorAttempts >= eff.warmWorkerFixMaxAttempts) {
+      return { handled: false };
+    }
+
+    // Never bypass 2-Strike premise circuit breaker: compute strike identically to state-machine.ts.
+    const effBudget = resolveEffectiveBudget(settings.budget, run.optionsOverride);
+    const hash = computePremiseHash(failureStage, failureReason);
+    const nextStrikes = run.lastPremiseHash === hash ? run.premiseStrikes + 1 : 1;
+    if (nextStrikes >= effBudget.maxPremiseStrikes) {
+      return { handled: false };
+    }
+
+    try {
+      const info = await bb.sdk.threads.get({ threadId: activeWave.threadId });
+      const wakeable =
+        Boolean(info) &&
+        info.archivedAt == null &&
+        (info.status === "idle" || info.status === "active");
+      if (!wakeable) return { handled: false };
+    } catch {
+      return { handled: false };
+    }
+
+    const now = Date.now();
+    const attemptNumber = priorAttempts + 1;
+    const prevWave = { ...activeWave };
+    const prevRun = { ...run };
+
+    // Pre-register running wave & waiting_agent run state BEFORE threads.send so synchronous
+    // configure / submitWave callbacks observe consistent wave & stage authorization.
+    store.upsertWave({
+      ...activeWave,
+      status: "running",
+      warmFixAttempts: attemptNumber,
+      ...(fastGateFailure ? { fastGate: fastGateFailure } : {}),
+      ...(diffGuardFailure ? { diffGuard: diffGuardFailure } : {}),
+      lastActivityAt: now,
+      stalledAt: null,
+      updatedAt: now,
+    });
+    const nextRun: RunRecord = {
+      ...run,
+      stage: "waves",
+      status: "waiting_agent",
+      activeThreadId: activeWave.threadId,
+      activeModelStage: "worker",
+      activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
+      activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
+      activeModel: activeWave.activeModel ?? run.activeModel,
+      premiseStrikes: nextStrikes,
+      lastPremiseHash: hash,
+      blockedReason: null,
+      updatedAt: now,
+    };
+    store.updateRun(nextRun);
+
+    const prompt = buildWarmWorkerFixPrompt({
+      run: nextRun,
+      wave: activeWave,
+      attemptNumber,
+      maxAttempts: eff.warmWorkerFixMaxAttempts,
+      fastGateFailure,
+      diffGuardFailure,
+    });
+    try {
+      await bb.sdk.threads.send({
+        threadId: activeWave.threadId,
+        mode: "auto",
+        input: [{ type: "text", text: prompt, mentions: [] }],
+      });
+    } catch {
+      // Restore pre-attempt state so caller cleanly falls back to fresh remediation.
+      store.upsertWave(prevWave);
+      store.updateRun(prevRun);
+      return { handled: false };
+    }
+
+    store.appendEvent({
+      runId: run.id,
+      kind: "wave.warm_fix_dispatched",
+      stage: "waves",
+      message: `Woke warm worker thread ${activeWave.threadId} for in-place repair of wave ${activeWave.waveKey || `w${activeWave.seq}`} (attempt ${attemptNumber}/${eff.warmWorkerFixMaxAttempts}; ${failureStage} failed).`,
+      payload: {
+        waveId: activeWave.id,
+        waveKey: activeWave.waveKey || `w${activeWave.seq}`,
+        threadId: activeWave.threadId,
+        failureStage,
+        attemptNumber,
+        maxAttempts: eff.warmWorkerFixMaxAttempts,
+        premiseStrikes: nextStrikes,
+      },
+    });
+    publishRunUpdate(run.id, "wave.warm_fix_dispatched");
+    return { handled: true, run: store.getRun(run.id) ?? nextRun };
   }
 
   async function executeHostStageLocked(runId: string): Promise<RunRecord> {
@@ -3216,6 +3786,26 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           : `Fast Gate failed (tampered=${report.treeTampered}).`,
         payload: { passed: report.passed, treeTampered: report.treeTampered },
       });
+      if (!report.passed && !report.treeTampered) {
+        const reason = `Fast Gate failed (${report.results
+          .filter((r) => r.required && !r.passed)
+          .map((r) => `${r.name} exit=${r.exitCode}`)
+          .join(", ") || "check failed"}).`;
+        const warm = await trySerialWarmWorkerFixLocked({
+          run,
+          activeWave: activeWave ? { ...activeWave, fastGate: report } : null,
+          waves,
+          settings,
+          project,
+          failureStage: "fast_gate",
+          failureReason: reason,
+          fastGateFailure: report,
+          diffGuardFailure: null,
+        });
+        if (warm.handled && warm.run) {
+          return warm.run;
+        }
+      }
       return applyTransitionLocked(
         run.id,
         { type: "fast_gate_finished", report },
@@ -3467,6 +4057,30 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           : `Anti-Goodhart Diff Guard blocked (${report.violations.length} violation(s)).`,
         payload: { passed: report.passed, violationCount: report.violations.length },
       });
+      if (!report.passed) {
+        const errorViolations = report.violations.filter((v) => v.severity === "error");
+        const reason = `Anti-Goodhart Diff Guard blocked (${errorViolations.length} error violation(s): ${errorViolations
+          .slice(0, 3)
+          .map((v) => `${v.ruleId}@${v.file}`)
+          .join(", ")}).`;
+        const latestActiveWave = activeWave
+          ? (store.listWaves(run.id).find((w) => w.id === activeWave.id) ?? activeWave)
+          : null;
+        const warm = await trySerialWarmWorkerFixLocked({
+          run,
+          activeWave: latestActiveWave,
+          waves,
+          settings,
+          project,
+          failureStage: "diff_guard",
+          failureReason: reason,
+          fastGateFailure: null,
+          diffGuardFailure: report,
+        });
+        if (warm.handled && warm.run) {
+          return warm.run;
+        }
+      }
       return applyTransitionLocked(
         run.id,
         { type: "diff_guard_finished", report },
@@ -4591,6 +5205,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const diffOk = diffGuard.passed;
 
         if (!fastOk || !diffOk) {
+          let rollbackOk = !merge.beforeSha;
           let rollbackNote = "";
           if (merge.beforeSha) {
             try {
@@ -4602,10 +5217,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 },
                 { hostId: run.hostId, timeoutMs: 60_000 },
               );
+              rollbackOk = rb.ok;
               rollbackNote = rb.ok
                 ? `Integration rolled back cleanly to ${merge.beforeSha.slice(0, 8)}.`
                 : `WARNING: integration rollback error (${rb.error ?? "unknown"}).`;
             } catch (err) {
+              rollbackOk = false;
               rollbackNote = `WARNING: integration rollback threw (${err instanceof Error ? err.message : String(err)}).`;
             }
           }
@@ -4625,6 +5242,86 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               `Anti-Goodhart Diff Guard blocked (${diffGuard.violations.length} violation(s))`,
             );
           }
+
+          // Opt 2: On clean integration rollback + first slice gate failure, wake the original
+          // isolated slice worker thread in-place inside its preserved worktree.
+          const effSlice = resolveEffectiveEfficiency(
+            settings.efficiency,
+            project?.efficiencyOverride,
+            run.optionsOverride?.efficiency,
+          );
+          const priorWarmAttempts = callerWave.warmFixAttempts ?? 0;
+          if (
+            rollbackOk &&
+            !fastGate.treeTampered &&
+            effSlice.warmWorkerFixMode === "first_failure" &&
+            effSlice.warmWorkerFixMaxAttempts > 0 &&
+            priorWarmAttempts < effSlice.warmWorkerFixMaxAttempts &&
+            callerWave.threadId
+          ) {
+            let sliceWakeable = false;
+            try {
+              const info = await bb.sdk.threads.get({ threadId: callerWave.threadId });
+              sliceWakeable =
+                Boolean(info) &&
+                info.archivedAt == null &&
+                (info.status === "idle" || info.status === "active");
+            } catch {
+              sliceWakeable = false;
+            }
+            if (sliceWakeable) {
+              const attemptNumber = priorWarmAttempts + 1;
+              const warmTs = Date.now();
+              const prevSlice = { ...callerWave };
+              store.upsertWave({
+                ...callerWave,
+                status: "running",
+                mergeStatus: "rolled_back",
+                warmFixAttempts: attemptNumber,
+                fastGate,
+                diffGuard,
+                summary: input.summary,
+                lastActivityAt: warmTs,
+                stalledAt: null,
+                updatedAt: warmTs,
+              });
+              const warmPrompt = buildWarmWorkerFixPrompt({
+                run,
+                wave: callerWave,
+                attemptNumber,
+                maxAttempts: effSlice.warmWorkerFixMaxAttempts,
+                fastGateFailure: fastOk ? null : fastGate,
+                diffGuardFailure: diffOk ? null : diffGuard,
+                worktreePath: sliceWorktreePath,
+              });
+              try {
+                await bb.sdk.threads.send({
+                  threadId: callerWave.threadId,
+                  mode: "auto",
+                  input: [{ type: "text", text: warmPrompt, mentions: [] }],
+                });
+                store.appendEvent({
+                  runId: run.id,
+                  kind: "wave.warm_fix_dispatched",
+                  stage: "waves",
+                  message: `Slice ${waveKey} rolled back cleanly (${failureParts.join(" + ")}); woke warm worker thread ${callerWave.threadId} in worktree (attempt ${attemptNumber}/${effSlice.warmWorkerFixMaxAttempts}).`,
+                  payload: {
+                    waveId: callerWave.id,
+                    waveKey,
+                    threadId: callerWave.threadId,
+                    worktreePath: sliceWorktreePath,
+                    attemptNumber,
+                    maxAttempts: effSlice.warmWorkerFixMaxAttempts,
+                  },
+                });
+                publishRunUpdate(run.id, "wave.warm_fix_dispatched");
+                return;
+              } catch {
+                store.upsertWave(prevSlice);
+              }
+            }
+          }
+
           failSliceAndSyncRun({
             mergeStatus: "rolled_back",
             fastGate,
@@ -5137,13 +5834,43 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       },
     });
 
-    await applyTransitionLocked(run.id, {
-      type: "review_finished",
-      passed: aggregated.effectivePassed,
-      treeTampered,
-      parseError:
-        aggregated.gapErrors.length > 0 ? aggregated.gapErrors.join(" | ") : null,
-    });
+    let diffMetrics: DiffMetrics | null = null;
+    if (aggregated.effectivePassed && !treeTampered && run.track === "strict") {
+      const settings = store.getSettings();
+      const project = store.getProject(run.projectKey);
+      const eff = resolveEffectiveEfficiency(
+        settings.efficiency,
+        project?.efficiencyOverride,
+        run.optionsOverride?.efficiency,
+      );
+      if (eff.simplifyPolicy === "conditional") {
+        try {
+          const metricsDiff = await hostClient.call(
+            "readDiff",
+            { cwd: run.environmentPath, baseSha: run.baseSha, maxBytes: 8_192 },
+            { hostId: run.hostId, timeoutMs: 25_000 },
+          );
+          diffMetrics = {
+            changedFilesCount: metricsDiff.changedFiles.length,
+            changedLinesCount: metricsDiff.addedLines + metricsDiff.deletedLines,
+          };
+        } catch {
+          diffMetrics = null;
+        }
+      }
+    }
+
+    await applyTransitionLocked(
+      run.id,
+      {
+        type: "review_finished",
+        passed: aggregated.effectivePassed,
+        treeTampered,
+        parseError:
+          aggregated.gapErrors.length > 0 ? aggregated.gapErrors.join(" | ") : null,
+      },
+      { diffMetrics },
+    );
   }
 
   async function submitReview(input: {
@@ -5289,11 +6016,40 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           });
         }
       } else {
-        await applyTransitionLocked(run.id, {
-          type: "review_finished",
-          passed: applied.effectivePassed,
-          treeTampered,
-        });
+        let diffMetrics: DiffMetrics | null = null;
+        if (applied.effectivePassed && !treeTampered && run.track === "strict") {
+          const settings = store.getSettings();
+          const project = store.getProject(run.projectKey);
+          const eff = resolveEffectiveEfficiency(
+            settings.efficiency,
+            project?.efficiencyOverride,
+            run.optionsOverride?.efficiency,
+          );
+          if (eff.simplifyPolicy === "conditional") {
+            try {
+              const metricsDiff = await hostClient.call(
+                "readDiff",
+                { cwd: run.environmentPath, baseSha: run.baseSha, maxBytes: 8_192 },
+                { hostId: run.hostId, timeoutMs: 25_000 },
+              );
+              diffMetrics = {
+                changedFilesCount: metricsDiff.changedFiles.length,
+                changedLinesCount: metricsDiff.addedLines + metricsDiff.deletedLines,
+              };
+            } catch {
+              diffMetrics = null;
+            }
+          }
+        }
+        await applyTransitionLocked(
+          run.id,
+          {
+            type: "review_finished",
+            passed: applied.effectivePassed,
+            treeTampered,
+          },
+          { diffMetrics },
+        );
       }
     });
     return getRunDetail(input.runId);
@@ -5996,6 +6752,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         params.nextCandidate.model,
       ),
       status: "running",
+      reusedFromThreadId: null,
+      reuseCount: 0,
+      incrementalDelta: false,
       error: null,
     });
   }
@@ -6490,6 +7249,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               settings,
               project,
             );
+            const effFailoverReview = resolveEffectiveEfficiency(
+              settings.efficiency,
+              project?.efficiencyOverride,
+              run.optionsOverride?.efficiency,
+            );
             const prompt = buildDiffReviewPrompt({
               run,
               findings: store.listFindings(run.id),
@@ -6497,6 +7261,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               diffStat: diff.stat,
               unifiedDiff: diff.unifiedDiff,
               diffTruncated: diff.truncated,
+              diffRenderMode: selectReviewDiffRenderMode(effFailoverReview, diff),
+              changedFiles: diff.changedFiles,
+              deletedFiles: diff.deletedFiles,
+              untrackedFiles: diff.untrackedFiles,
+              waves: store.listWaves(run.id),
+              baseSha: diff.baseSha ?? run.baseSha,
               lens: activeVote.lens,
               slotIndex: activeVote.slotIndex,
               panelSize: roundVotes.length,
@@ -6521,6 +7291,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 replacement.candidate.model,
               ),
               status: "running",
+              reusedFromThreadId: null,
+              reuseCount: 0,
+              incrementalDelta: false,
               error: null,
             });
             const nextAttempted = Array.from(
@@ -7276,6 +8049,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           activeModel: null,
           attemptedCandidateIds: [],
           stalledAt: null,
+          warmFixAttempts: 0,
           postSubmitFileHashes: null,
           fastGate: null,
           diffGuard: null,
@@ -7291,6 +8065,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         activeThreadId: null,
         activeCandidateId: null,
         attemptedCandidateIds: [],
+        lastReviewSnapshot: null,
         blockedReason: `Rolled back workspace to checkpoint ${cp.id} (${cp.headSha.slice(0, 8)}). Stopped ${stopped.stoppedCount}/${stopped.attemptedThreads.length} thread(s).${retainedWorktrees.length ? ` Retained dirty/unmerged slice worktree(s) on disk (detached from run): ${retainedWorktrees.join("; ")}.` : ""} Resume when ready.`,
         updatedAt: now,
       });
@@ -7684,6 +8459,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         mergeStatus: "none",
         threadId: null,
         stalledAt: null,
+        warmFixAttempts: 0,
         updatedAt: now,
       });
       store.setRunLastParentNoticeKey(run.id, null);
@@ -7889,11 +8665,22 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (run.status === "completed" || run.stage === "completed") {
           throw new Error(`Cannot update runtime options on completed run: ${input.runId}`);
         }
+        const mergedEfficiency: EfficiencyPatch | undefined = input.options.efficiency
+          ? {
+              ...(run.optionsOverride?.efficiency ?? {}),
+              ...stripUndefinedFields(input.options.efficiency),
+            }
+          : run.optionsOverride?.efficiency;
         const merged: RunOptionsOverride = {
           ...(run.optionsOverride ?? {}),
           ...Object.fromEntries(
-            Object.entries(input.options).filter(([, v]) => v !== undefined),
+            Object.entries(input.options).filter(
+              ([k, v]) => k !== "efficiency" && v !== undefined,
+            ),
           ),
+          ...(mergedEfficiency && Object.keys(mergedEfficiency).length > 0
+            ? { efficiency: mergedEfficiency }
+            : {}),
         };
         const now = Date.now();
         const nextMaxConc = merged.maxWaveConcurrency ?? run.maxWaveConcurrency;
@@ -8117,6 +8904,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly projectKey: string;
       readonly defaultTrack?: Track | null;
       readonly parallelIsolationOverride?: ParallelIsolationMode | null;
+      readonly efficiencyOverride?: EfficiencyPatch | null;
       readonly openspecRoot?: string | null;
       readonly fastGates?: ProjectConfig["fastGates"];
       readonly milestoneGates?: ProjectConfig["milestoneGates"];
@@ -8125,6 +8913,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }): ProjectConfig {
       const existing = store.getProject(input.projectKey);
       if (!existing) throw new Error(`Project not found: ${input.projectKey}`);
+      const cleanEfficiencyOverride =
+        input.efficiencyOverride === undefined
+          ? undefined
+          : input.efficiencyOverride === null
+            ? null
+            : (() => {
+                const cleaned = stripUndefinedFields(input.efficiencyOverride);
+                return Object.keys(cleaned).length > 0 ? cleaned : null;
+              })();
       const cleanOverrides =
         input.stageSkillsOverrides !== undefined
           ? (Object.fromEntries(
@@ -8155,6 +8952,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
         ...(input.parallelIsolationOverride !== undefined
           ? { parallelIsolationOverride: input.parallelIsolationOverride }
+          : {}),
+        ...(cleanEfficiencyOverride !== undefined
+          ? { efficiencyOverride: cleanEfficiencyOverride }
           : {}),
         ...(cleanOpenspecRoot !== undefined ? { openspecRoot: cleanOpenspecRoot } : {}),
         ...(input.fastGates !== undefined ? { fastGates: input.fastGates } : {}),

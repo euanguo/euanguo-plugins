@@ -269,7 +269,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
                     )}
                   </span>
                   <span className="sh-tabular">
-                    审查轮次: {run.reviewRound}/{detail.budget?.maxReviewRounds ?? 4}
+                    审查轮次: {run.reviewRound}/{detail.budget?.maxReviewRounds ?? 3}
                   </span>
                 </div>
 

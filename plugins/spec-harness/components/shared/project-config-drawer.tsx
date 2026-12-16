@@ -4,6 +4,11 @@ import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
+import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
 } from "@bb-ui/confirm-delete-dialog";
@@ -36,14 +41,28 @@ import { useProjectWorkspaceInfo } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   type BbProjectOption,
+  EFFICIENCY_PRESETS,
+  EFFICIENCY_PRESET_IDS,
+  type EfficiencyPatch,
+  type EfficiencyPresetId,
   type GateCommand,
   type HoldoutSlot,
   type ModelHealthRecord,
   PARALLEL_ISOLATION_MODES,
   type ParallelIsolationMode,
   type ProjectConfig,
+  REVIEW_DIFF_MODES,
+  type ReviewDiffMode,
+  REVIEW_REUSE_MODES,
+  type ReviewReuseMode,
+  REVIEW_REVERIFY_PANEL_MODES,
+  type ReviewReverifyPanelMode,
+  SIMPLIFY_POLICIES,
+  type SimplifyPolicy,
   TRACKS,
   type Track,
+  WARM_WORKER_FIX_MODES,
+  type WarmWorkerFixMode,
 } from "../../lib/schemas.ts";
 import { HorizontalFadeStrip } from "./horizontal-fade-strip.tsx";
 import { ModelCascadeEditor } from "./model-cascade-editor.tsx";
@@ -836,6 +855,264 @@ export function ProjectConfigDrawer({
                               ))}
                             </SelectContent>
                           </Select>
+                        </SettingsWithControl>
+                      </SettingsRow>
+                      <SettingsRow>
+                        <SettingsWithControl
+                          label="本项目效率与上下文策略覆盖"
+                          description="留空继承全局效率策略；可一键套用预设，或展开下方按需覆写单项旋钮"
+                          controlPlacement="below"
+                        >
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={
+                                  !info.project.efficiencyOverride ? "default" : "outline"
+                                }
+                                disabled={busy !== null}
+                                onClick={() =>
+                                  void runMutation("proj-eff-inherit", () =>
+                                    rpc.call("updateProjectConfig", {
+                                      projectKey: info.project.projectKey,
+                                      efficiencyOverride: null,
+                                    }),
+                                  )
+                                }
+                              >
+                                继承全局默认
+                              </Button>
+                              {EFFICIENCY_PRESET_IDS.map((presetId: EfficiencyPresetId) => (
+                                <Button
+                                  key={presetId}
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy !== null}
+                                  onClick={() =>
+                                    void runMutation(`proj-eff-${presetId}`, () =>
+                                      rpc.call("updateProjectConfig", {
+                                        projectKey: info.project.projectKey,
+                                        efficiencyOverride: EFFICIENCY_PRESETS[presetId],
+                                      }),
+                                    )
+                                  }
+                                >
+                                  {presetId === "balanced"
+                                    ? "平衡提效"
+                                    : presetId === "fast"
+                                      ? "极速省 Token"
+                                      : "极致零妥协"}
+                                </Button>
+                              ))}
+                            </div>
+
+                            <Collapsible>
+                              <CollapsibleTrigger asChild>
+                                <Button type="button" variant="ghost" size="sm">
+                                  <Icon name="SlidersHorizontal" />
+                                  {info.project.efficiencyOverride
+                                    ? `展开 / 调整单项覆盖（已覆盖 ${Object.keys(info.project.efficiencyOverride).length} 项）`
+                                    : "展开项目级单项覆盖"}
+                                </Button>
+                              </CollapsibleTrigger>
+                              <CollapsibleContent className="mt-2 space-y-2.5 rounded-md border border-border p-3">
+                                {(() => {
+                                  const ov = info.project.efficiencyOverride ?? {};
+                                  const updateOv = (
+                                    key: keyof EfficiencyPatch,
+                                    raw: string,
+                                  ) => {
+                                    const next: EfficiencyPatch = { ...ov };
+                                    if (raw === "__inherit__") {
+                                      delete next[key];
+                                    } else if (key === "strictSeparatePreflight") {
+                                      next.strictSeparatePreflight = raw === "true";
+                                    } else {
+                                      (next as Record<string, unknown>)[key] = raw;
+                                    }
+                                    void runMutation(`proj-eff-${key}`, () =>
+                                      rpc.call("updateProjectConfig", {
+                                        projectKey: info.project.projectKey,
+                                        efficiencyOverride:
+                                          Object.keys(next).length > 0 ? next : null,
+                                      }),
+                                    );
+                                  };
+                                  return (
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                      <div className="space-y-1">
+                                        <Label>Review 复用策略</Label>
+                                        <Select
+                                          value={ov.reviewReuseMode ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "reviewReuseMode",
+                                              v as ReviewReuseMode | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {REVIEW_REUSE_MODES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {m === "incremental_reuse"
+                                                  ? "复用增量复验"
+                                                  : "每轮新开冷审"}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <Label>Round 2+ 复验面板</Label>
+                                        <Select
+                                          value={ov.reviewReverifyPanelMode ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "reviewReverifyPanelMode",
+                                              v as ReviewReverifyPanelMode | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {REVIEW_REVERIFY_PANEL_MODES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {m === "full_panel"
+                                                  ? "全员复验"
+                                                  : m === "raising_plus_one"
+                                                    ? "提错者 + 1 复核"
+                                                    : "单主审复验"}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <Label>波次首次失败热修</Label>
+                                        <Select
+                                          value={ov.warmWorkerFixMode ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "warmWorkerFixMode",
+                                              v as WarmWorkerFixMode | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {WARM_WORKER_FIX_MODES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {m === "first_failure"
+                                                  ? "唤醒原 Worker 热修"
+                                                  : "始终新开 Remediation"}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <Label>Review Diff 投喂</Label>
+                                        <Select
+                                          value={ov.reviewDiffMode ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "reviewDiffMode",
+                                              v as ReviewDiffMode | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {REVIEW_DIFF_MODES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {m === "auto"
+                                                  ? "按阈值自动切换"
+                                                  : m === "inline_full"
+                                                    ? "始终全量内联"
+                                                    : "始终波次索引按需读"}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <Label>Simplify 策略</Label>
+                                        <Select
+                                          value={ov.simplifyPolicy ?? "__inherit__"}
+                                          onValueChange={(v) =>
+                                            updateOv(
+                                              "simplifyPolicy",
+                                              v as SimplifyPolicy | "__inherit__",
+                                            )
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            {SIMPLIFY_POLICIES.map((m) => (
+                                              <SelectItem key={m} value={m}>
+                                                {m === "conditional"
+                                                  ? "按体量条件触发"
+                                                  : m === "always"
+                                                    ? "始终执行"
+                                                    : "关闭跳过"}
+                                              </SelectItem>
+                                            ))}
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <Label>Strict 独立 Preflight</Label>
+                                        <Select
+                                          value={
+                                            ov.strictSeparatePreflight === undefined
+                                              ? "__inherit__"
+                                              : ov.strictSeparatePreflight
+                                                ? "true"
+                                                : "false"
+                                          }
+                                          onValueChange={(v) =>
+                                            updateOv("strictSeparatePreflight", v)
+                                          }
+                                        >
+                                          <SelectTrigger>
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent data-bb-plugin="spec-harness">
+                                            <SelectItem value="__inherit__">继承全局</SelectItem>
+                                            <SelectItem value="false">合并进 Plan（推荐）</SelectItem>
+                                            <SelectItem value="true">运行独立 Preflight</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                              </CollapsibleContent>
+                            </Collapsible>
+                          </div>
                         </SettingsWithControl>
                       </SettingsRow>
                       <SettingsRow>

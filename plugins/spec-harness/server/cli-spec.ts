@@ -7,12 +7,18 @@ import {
   defineCli,
 } from "@get-bb/plugin-sdk";
 import {
+  EFFICIENCY_PRESET_IDS,
   MODEL_STAGES,
   PARALLEL_ISOLATION_MODES,
   PARENT_NOTIFICATION_MODES,
   PERMISSION_MODES,
+  REVIEW_DIFF_MODES,
+  REVIEW_REUSE_MODES,
+  REVIEW_REVERIFY_PANEL_MODES,
+  SIMPLIFY_POLICIES,
   SPEC_STORAGE_MODES,
   TRACKS,
+  WARM_WORKER_FIX_MODES,
 } from "../lib/schemas.ts";
 import {
   OperatorActionError,
@@ -48,6 +54,124 @@ function parseBoolEnum(raw: string | undefined): boolean | undefined {
   if (raw === "true") return true;
   if (raw === "false") return false;
   return undefined;
+}
+
+const EFFICIENCY_CLI_OPTIONS = {
+  "review-reuse-mode": {
+    type: "enum",
+    values: REVIEW_REUSE_MODES,
+    description: "Review Round 2+ strategy: incremental_reuse (default) | fresh_per_round",
+  },
+  "review-max-reuse-rounds": {
+    type: "integer",
+    min: 0,
+    max: 10,
+    description: "Max incremental reuse rounds per review thread before fresh spawn (0-10)",
+  },
+  "review-reuse-max-delta-bytes": {
+    type: "integer",
+    min: 0,
+    max: 200_000,
+    description: "Max delta diff bytes allowed for incremental review reuse (0 disables cap)",
+  },
+  "review-reverify-panel": {
+    type: "enum",
+    values: REVIEW_REVERIFY_PANEL_MODES,
+    description: "Round 2+ re-verify panel policy: full_panel (default) | raising_plus_one | single_primary",
+  },
+  "warm-worker-fix": {
+    type: "enum",
+    values: WARM_WORKER_FIX_MODES,
+    description: "Wave gate first-failure repair: first_failure (default) | always_fresh",
+  },
+  "warm-worker-max-attempts": {
+    type: "integer",
+    min: 0,
+    max: 3,
+    description: "Max warm-thread in-place fix attempts per wave before fresh remediation (0-3)",
+  },
+  "review-diff-mode": {
+    type: "enum",
+    values: REVIEW_DIFF_MODES,
+    description: "Review diff presentation: auto (default) | inline_full | index_only",
+  },
+  "review-diff-inline-max-bytes": {
+    type: "integer",
+    min: 4_096,
+    max: 120_000,
+    description: "Inline full diff threshold in bytes when review-diff-mode=auto (default 20000)",
+  },
+  "strict-separate-preflight": {
+    type: "enum",
+    values: ["true", "false"],
+    description: "Run separate preflight stage before plan on strict track (default false = merged into plan)",
+  },
+  "simplify-policy": {
+    type: "enum",
+    values: SIMPLIFY_POLICIES,
+    description: "Post-review simplify pass policy: conditional (default) | always | off",
+  },
+  "simplify-min-lines": {
+    type: "integer",
+    min: 0,
+    max: 20_000,
+    description: "Minimum net changed lines to trigger conditional simplify (default 200)",
+  },
+  "simplify-min-files": {
+    type: "integer",
+    min: 0,
+    max: 500,
+    description: "Minimum changed files to trigger conditional simplify (default 5)",
+  },
+} as const;
+
+function extractEfficiencyPatchFromCli(
+  options: Record<string, unknown>,
+  base?: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...(base ?? {}),
+    ...(options["review-reuse-mode"]
+      ? { reviewReuseMode: options["review-reuse-mode"] }
+      : {}),
+    ...(options["review-max-reuse-rounds"] !== undefined
+      ? { reviewMaxReuseRounds: options["review-max-reuse-rounds"] }
+      : {}),
+    ...(options["review-reuse-max-delta-bytes"] !== undefined
+      ? { reviewReuseMaxDeltaBytes: options["review-reuse-max-delta-bytes"] }
+      : {}),
+    ...(options["review-reverify-panel"]
+      ? { reviewReverifyPanelMode: options["review-reverify-panel"] }
+      : {}),
+    ...(options["warm-worker-fix"]
+      ? { warmWorkerFixMode: options["warm-worker-fix"] }
+      : {}),
+    ...(options["warm-worker-max-attempts"] !== undefined
+      ? { warmWorkerFixMaxAttempts: options["warm-worker-max-attempts"] }
+      : {}),
+    ...(options["review-diff-mode"]
+      ? { reviewDiffMode: options["review-diff-mode"] }
+      : {}),
+    ...(options["review-diff-inline-max-bytes"] !== undefined
+      ? { reviewDiffInlineMaxBytes: options["review-diff-inline-max-bytes"] }
+      : {}),
+    ...(options["strict-separate-preflight"] !== undefined
+      ? {
+          strictSeparatePreflight: parseBoolEnum(
+            options["strict-separate-preflight"] as string | undefined,
+          ),
+        }
+      : {}),
+    ...(options["simplify-policy"]
+      ? { simplifyPolicy: options["simplify-policy"] }
+      : {}),
+    ...(options["simplify-min-lines"] !== undefined
+      ? { simplifyMinChangedLines: options["simplify-min-lines"] }
+      : {}),
+    ...(options["simplify-min-files"] !== undefined
+      ? { simplifyMinChangedFiles: options["simplify-min-files"] }
+      : {}),
+  };
 }
 
 function makeCliRunner(bb: BbPluginApi, runtime: SpecHarnessRuntime) {
@@ -1055,11 +1179,25 @@ export function registerSpecHarnessCli(
               values: ["true", "false"],
               description: "Enable or disable parallel worktrees for this run",
             },
+            "efficiency-preset": {
+              type: "enum",
+              values: EFFICIENCY_PRESET_IDS,
+              description: "Per-run efficiency preset: balanced | fast | strict_audit",
+            },
+            ...EFFICIENCY_CLI_OPTIONS,
             params: { type: "string", stdin: true, description: "Additional runOptionsOverride JSON object" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
             const extra = parseJsonObjectOption(input.options.params, "params");
+            const extraEfficiency =
+              extra.efficiency && typeof extra.efficiency === "object"
+                ? (extra.efficiency as Record<string, unknown>)
+                : undefined;
+            const efficiencyPatch = extractEfficiencyPatchFromCli(
+              input.options as Record<string, unknown>,
+              extraEfficiency,
+            );
             const options: Record<string, unknown> = {
               ...extra,
               ...(input.options["max-duration-min"] !== undefined
@@ -1090,12 +1228,18 @@ export function registerSpecHarnessCli(
                     ),
                   }
                 : {}),
+              ...(Object.keys(efficiencyPatch).length > 0
+                ? { efficiency: efficiencyPatch }
+                : {}),
             };
             return runCliAction({
               action: "run.update_options",
               params: {
                 ...(input.options.run ?? input.positionals.runId
                   ? { runId: input.options.run ?? input.positionals.runId }
+                  : {}),
+                ...(input.options["efficiency-preset"]
+                  ? { efficiencyPreset: input.options["efficiency-preset"] }
                   : {}),
                 options,
               },
@@ -1634,11 +1778,28 @@ export function registerSpecHarnessCli(
               description: "Allow isolated Git worktree execution for parallel slices",
             },
             "max-wave-concurrency": { type: "integer", min: 1, max: 4, description: "Max parallel slices (1-4)" },
+            "max-review-rounds": { type: "integer", min: 1, max: 20, description: "Global max review rounds per run (default 3)" },
+            "efficiency-preset": {
+              type: "enum",
+              values: EFFICIENCY_PRESET_IDS,
+              description: "Global efficiency preset: balanced (default) | fast | strict_audit",
+            },
+            ...EFFICIENCY_CLI_OPTIONS,
             params: { type: "string", stdin: true, description: "Additional settings patch JSON object" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
             const extra = parseJsonObjectOption(input.options.params, "params");
+            const extraBudget =
+              extra.budget && typeof extra.budget === "object"
+                ? (extra.budget as Record<string, unknown>)
+                : {};
+            const budgetPatch: Record<string, unknown> = {
+              ...extraBudget,
+              ...(input.options["max-review-rounds"] !== undefined
+                ? { maxReviewRounds: input.options["max-review-rounds"] }
+                : {}),
+            };
             const extraFailover =
               extra.failover && typeof extra.failover === "object"
                 ? (extra.failover as Record<string, unknown>)
@@ -1662,6 +1823,14 @@ export function registerSpecHarnessCli(
                 ? { maxWaveConcurrency: input.options["max-wave-concurrency"] }
                 : {}),
             };
+            const extraEfficiency =
+              extra.efficiency && typeof extra.efficiency === "object"
+                ? (extra.efficiency as Record<string, unknown>)
+                : undefined;
+            const efficiencyPatch = extractEfficiencyPatchFromCli(
+              input.options as Record<string, unknown>,
+              extraEfficiency,
+            );
             const merged: Record<string, unknown> = {
               ...extra,
               ...(input.options["default-track"]
@@ -1697,7 +1866,14 @@ export function registerSpecHarnessCli(
               ...(input.options["auto-commit"] !== undefined
                 ? { autoCommitOnArchive: parseBoolEnum(input.options["auto-commit"]) }
                 : {}),
+              ...(Object.keys(budgetPatch).length > 0 ? { budget: budgetPatch } : {}),
               ...(Object.keys(failoverPatch).length > 0 ? { failover: failoverPatch } : {}),
+              ...(input.options["efficiency-preset"]
+                ? { efficiencyPreset: input.options["efficiency-preset"] }
+                : {}),
+              ...(Object.keys(efficiencyPatch).length > 0
+                ? { efficiency: efficiencyPatch }
+                : {}),
             };
             return runCliAction({
               action: "settings.update",
@@ -1744,11 +1920,25 @@ export function registerSpecHarnessCli(
               values: [...PARALLEL_ISOLATION_MODES, "inherit"],
               description: "Project parallel isolation override: auto | in_place | worktree | inherit",
             },
+            "efficiency-preset": {
+              type: "enum",
+              values: [...EFFICIENCY_PRESET_IDS, "inherit"],
+              description: "Project efficiency preset override: balanced | fast | strict_audit | inherit",
+            },
+            ...EFFICIENCY_CLI_OPTIONS,
             params: { type: "string", stdin: true, description: "Additional project.update JSON fields (e.g. fastGates, milestoneGates)" },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
             const extra = parseJsonObjectOption(input.options.params, "params");
+            const extraEffOverride =
+              extra.efficiencyOverride && typeof extra.efficiencyOverride === "object"
+                ? (extra.efficiencyOverride as Record<string, unknown>)
+                : undefined;
+            const effOverridePatch = extractEfficiencyPatchFromCli(
+              input.options as Record<string, unknown>,
+              extraEffOverride,
+            );
             const merged: Record<string, unknown> = {
               ...extra,
               ...(input.options.project ? { bbProjectId: input.options.project } : {}),
@@ -1771,6 +1961,12 @@ export function registerSpecHarnessCli(
                         ? null
                         : input.options["parallel-isolation"],
                   }
+                : {}),
+              ...(input.options["efficiency-preset"]
+                ? { efficiencyPreset: input.options["efficiency-preset"] }
+                : {}),
+              ...(Object.keys(effOverridePatch).length > 0
+                ? { efficiencyOverride: effOverridePatch }
                 : {}),
             };
             return runCliAction({

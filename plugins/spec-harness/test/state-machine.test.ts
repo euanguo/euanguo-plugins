@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEFAULT_BUDGET_CONFIG,
+  DEFAULT_EFFICIENCY_CONFIG,
+  EFFICIENCY_PRESETS,
   type AmendmentRecord,
   type AntiGoodhartReport,
   type FindingRecord,
@@ -9,6 +11,8 @@ import {
   type RunRecord,
   type Track,
   type WaveRecord,
+  detectEfficiencyPreset,
+  resolveEffectiveEfficiency,
 } from "../lib/schemas.ts";
 import {
   computeActiveDurationMs,
@@ -16,6 +20,7 @@ import {
   evaluateBudget,
   evaluateTransition,
   getInitialStage,
+  shouldRunSimplify,
 } from "../server/state-machine.ts";
 
 function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
@@ -218,8 +223,8 @@ describe("state-machine", () => {
       return dec;
     };
 
-    assert.equal(step({ type: "spec_review_passed" }).nextStage, "preflight");
-    assert.equal(step({ type: "preflight_completed" }).nextStage, "plan");
+    // By default (strictSeparatePreflight=false), strict merges preflight into single-pass plan
+    assert.equal(step({ type: "spec_review_passed" }).nextStage, "plan");
     // Plan pauses in waiting_approval by default when autoApprove=false
     const draftPlan = step({ type: "plan_submitted", autoApprove: false });
     assert.equal(draftPlan.nextStage, "plan");
@@ -564,5 +569,118 @@ describe("state-machine", () => {
       status: "waiting_agent",
     });
     assert.equal(computeActiveDurationMs(legacyActive, start + 5 * 60_000), 5 * 60_000);
+  });
+
+  it("supports configurable 3-layer efficiency resolution, strictSeparatePreflight, conditional simplify, and maxReviewRounds=3 default", () => {
+    assert.equal(DEFAULT_BUDGET_CONFIG.maxReviewRounds, 3);
+    assert.equal(detectEfficiencyPreset(DEFAULT_EFFICIENCY_CONFIG), "balanced");
+    assert.equal(detectEfficiencyPreset(EFFICIENCY_PRESETS.fast), "fast");
+    assert.equal(detectEfficiencyPreset(EFFICIENCY_PRESETS.strict_audit), "strict_audit");
+    assert.equal(
+      detectEfficiencyPreset({ ...DEFAULT_EFFICIENCY_CONFIG, reviewDiffInlineMaxBytes: 30_000 }),
+      "custom",
+    );
+
+    // 3-layer resolution: Global -> Project -> Per-Run
+    const resolved = resolveEffectiveEfficiency(
+      EFFICIENCY_PRESETS.balanced,
+      { reviewDiffMode: "index_only", simplifyPolicy: "always" },
+      { reviewDiffMode: "inline_full", warmWorkerFixMaxAttempts: 2 },
+    );
+    assert.equal(resolved.reviewDiffMode, "inline_full");
+    assert.equal(resolved.simplifyPolicy, "always");
+    assert.equal(resolved.warmWorkerFixMaxAttempts, 2);
+    assert.equal(resolved.reviewReverifyPanelMode, "full_panel");
+
+    // strictSeparatePreflight=true restores dedicated preflight stage before plan
+    const now = 1_700_000_010_000;
+    const strictSpecRun = makeRun({ track: "strict", stage: "spec_review" });
+    const separateDec = evaluateTransition({
+      run: strictSpecRun,
+      waves: [],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      efficiency: { ...DEFAULT_EFFICIENCY_CONFIG, strictSeparatePreflight: true },
+      event: { type: "spec_review_passed" },
+      now,
+    });
+    assert.equal(separateDec.nextStage, "preflight");
+
+    // Conditional simplify matrix
+    const strictReviewRun = makeRun({ track: "strict", stage: "review" });
+    const smallDiffDec = evaluateTransition({
+      run: strictReviewRun,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      diffMetrics: { changedFilesCount: 2, changedLinesCount: 80 },
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now,
+    });
+    assert.equal(smallDiffDec.nextStage, "milestone_gate");
+    assert.match(smallDiffDec.simplifySkippedReason ?? "", /below threshold/i);
+
+    const largeLinesDec = evaluateTransition({
+      run: strictReviewRun,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      diffMetrics: { changedFilesCount: 1, changedLinesCount: 240 },
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now,
+    });
+    assert.equal(largeLinesDec.nextStage, "simplify");
+    assert.equal(largeLinesDec.simplifySkippedReason, null);
+
+    const manyFilesDec = evaluateTransition({
+      run: strictReviewRun,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      diffMetrics: { changedFilesCount: 5, changedLinesCount: 25 },
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now,
+    });
+    assert.equal(manyFilesDec.nextStage, "simplify");
+
+    // standard track opts into simplify only when simplifyPolicy="always"; lite always skips
+    assert.equal(
+      shouldRunSimplify("standard", DEFAULT_EFFICIENCY_CONFIG, {
+        changedFilesCount: 20,
+        changedLinesCount: 1000,
+      }).run,
+      false,
+    );
+    assert.equal(
+      shouldRunSimplify(
+        "standard",
+        { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "always" },
+        { changedFilesCount: 1, changedLinesCount: 5 },
+      ).run,
+      true,
+    );
+    assert.equal(
+      shouldRunSimplify(
+        "strict",
+        { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "off" },
+        { changedFilesCount: 20, changedLinesCount: 1000 },
+      ).run,
+      false,
+    );
+    assert.equal(
+      shouldRunSimplify(
+        "lite",
+        { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "always" },
+        { changedFilesCount: 20, changedLinesCount: 1000 },
+      ).run,
+      false,
+    );
   });
 });

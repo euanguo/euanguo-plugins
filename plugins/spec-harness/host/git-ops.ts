@@ -607,6 +607,9 @@ export async function readWorkspaceDiff(params: {
   readonly statusShort: string;
   readonly changedFiles: string[];
   readonly deletedFiles: string[];
+  readonly untrackedFiles: string[];
+  readonly addedLines: number;
+  readonly deletedLines: number;
   readonly unifiedDiff: string;
   readonly truncated: boolean;
 }> {
@@ -623,6 +626,9 @@ export async function readWorkspaceDiff(params: {
       statusShort: "",
       changedFiles: [],
       deletedFiles: [],
+      untrackedFiles: [],
+      addedLines: 0,
+      deletedLines: 0,
       unifiedDiff: "",
       truncated: false,
     };
@@ -631,13 +637,64 @@ export async function readWorkspaceDiff(params: {
   const ref = params.baseSha?.trim() || info.headSha;
   const statArgs = ref ? ["diff", "--stat", ref] : ["diff", "--stat"];
   const nameStatusArgs = ref ? ["diff", "-z", "--name-status", ref] : ["diff", "-z", "--name-status"];
+  const numstatArgs = ref ? ["diff", "-z", "--numstat", ref] : ["diff", "-z", "--numstat"];
 
-  const [statusRes, statRes, nameStatusRes, untrackedRes] = await Promise.all([
+  const [statusRes, statRes, nameStatusRes, numstatRes, untrackedRes] = await Promise.all([
     runGit(params.cwd, ["status", "--short"]),
     runGit(params.cwd, statArgs),
     runGit(params.cwd, nameStatusArgs),
+    runGit(params.cwd, numstatArgs),
     runGit(params.cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
+
+  let addedLines = 0;
+  let deletedLines = 0;
+  if (numstatRes.ok && numstatRes.stdout) {
+    // Parse NUL-delimited `git diff -z --numstat`:
+    //   Normal entry: `<add>\t<del>\t<path>\0`
+    //   Rename/copy:  `<add>\t<del>\t\0<oldPath>\0<newPath>\0`
+    const rawParts = numstatRes.stdout.split("\0");
+    for (let i = 0; i < rawParts.length; ) {
+      const head = rawParts[i] ?? "";
+      if (!head) {
+        i += 1;
+        continue;
+      }
+      const tab1 = head.indexOf("\t");
+      const tab2 = tab1 >= 0 ? head.indexOf("\t", tab1 + 1) : -1;
+      if (tab1 < 0 || tab2 < 0) {
+        i += 1;
+        continue;
+      }
+      const addRaw = head.slice(0, tab1);
+      const delRaw = head.slice(tab1 + 1, tab2);
+      const inlinePath = head.slice(tab2 + 1);
+      let filePath = inlinePath;
+      let oldPath = "";
+      if (inlinePath.length === 0) {
+        oldPath = rawParts[i + 1] ?? "";
+        filePath = rawParts[i + 2] ?? "";
+        i += 3;
+      } else {
+        i += 1;
+      }
+      const normPath = filePath.replace(/\\/g, "/");
+      const normOld = oldPath.replace(/\\/g, "/");
+      if (
+        hasScopeFilter &&
+        !(
+          (normPath && matchesAnyGlob(normPath, scopeFilter)) ||
+          (normOld && matchesAnyGlob(normOld, scopeFilter))
+        )
+      ) {
+        continue;
+      }
+      const addNum = Number.parseInt(addRaw, 10);
+      const delNum = Number.parseInt(delRaw, 10);
+      if (Number.isFinite(addNum) && addNum > 0) addedLines += addNum;
+      if (Number.isFinite(delNum) && delNum > 0) deletedLines += delNum;
+    }
+  }
 
   const changedFiles = new Set<string>();
   const deletedFiles = new Set<string>();
@@ -754,13 +811,11 @@ export async function readWorkspaceDiff(params: {
   }
 
   // Synthesize unified diff sections for newly added/modified untracked text files so
-  // Anti-Goodhart content rules (test-skip, threshold-downgrade, custom rules) cannot be bypassed.
+  // Anti-Goodhart content rules (test-skip, threshold-downgrade, custom rules) cannot be bypassed,
+  // and accumulate untracked addedLines accurately even when unifiedDiff reaches maxBytes.
   let truncated = false;
+  let diffByteLen = Buffer.byteLength(combinedDiff, "utf8");
   for (const rel of untrackedFiles) {
-    if (Buffer.byteLength(combinedDiff, "utf8") >= maxBytes) {
-      truncated = true;
-      break;
-    }
     const absPath = path.resolve(repoRootReal, rel);
     if (
       !absPath.startsWith(`${repoRootReal}${path.sep}`) ||
@@ -793,6 +848,11 @@ export async function readWorkspaceDiff(params: {
       if (buf.includes(0)) continue;
       const content = buf.toString("utf8");
       const lines = content.split(/\r?\n/);
+      addedLines += lines.length;
+      if (diffByteLen >= maxBytes) {
+        truncated = true;
+        continue;
+      }
       const norm = rel.replace(/\\/g, "/");
       const hunk = [
         `diff --git a/${norm} b/${norm}`,
@@ -803,6 +863,7 @@ export async function readWorkspaceDiff(params: {
         ...lines.map((l) => `+${l}`),
       ].join("\n");
       combinedDiff = combinedDiff ? `${combinedDiff}\n${hunk}` : hunk;
+      diffByteLen = Buffer.byteLength(combinedDiff, "utf8");
     } catch {
       // Ignore unreadable file
     }
@@ -821,6 +882,9 @@ export async function readWorkspaceDiff(params: {
     statusShort: statusRes.stdout.trim(),
     changedFiles: Array.from(changedFiles).sort(),
     deletedFiles: Array.from(deletedFiles).sort(),
+    untrackedFiles: untrackedFiles.map((p) => p.replace(/\\/g, "/")).sort(),
+    addedLines,
+    deletedLines,
     unifiedDiff,
     truncated,
   };

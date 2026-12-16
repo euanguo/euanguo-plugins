@@ -2001,5 +2001,97 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     };
     assert.equal(cliSettingsJson.settings.parentProgressHeartbeatMin, 15);
     assert.equal(cliSettingsJson.settings.failover.parallelIsolation, "in_place");
+
+    // 3-layer efficiency CLI + Universal Tool parity (settings set, project update, run options, doctor)
+    const cliEffGlobal = await cli.run(
+      [
+        "settings",
+        "set",
+        "--max-review-rounds",
+        "3",
+        "--efficiency-preset",
+        "fast",
+        "--review-reverify-panel",
+        "full_panel",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliEffGlobal.exitCode, 0);
+    const effGlobalJson = JSON.parse(cliEffGlobal.stdout) as {
+      settings: {
+        budget: { maxReviewRounds: number; maxTokens: number };
+        efficiency: {
+          reviewDiffMode: string;
+          reviewReverifyPanelMode: string;
+          simplifyPolicy: string;
+        };
+      };
+    };
+    assert.equal(effGlobalJson.settings.budget.maxReviewRounds, 3);
+    assert.ok(effGlobalJson.settings.budget.maxTokens >= 10_000);
+    assert.equal(effGlobalJson.settings.efficiency.reviewDiffMode, "index_only");
+    assert.equal(effGlobalJson.settings.efficiency.reviewReverifyPanelMode, "full_panel");
+    assert.equal(effGlobalJson.settings.efficiency.simplifyPolicy, "off");
+
+    const cliEffProj = await cli.run(
+      [
+        "project",
+        "update",
+        "--efficiency-preset",
+        "strict_audit",
+        "--simplify-policy",
+        "conditional",
+        "--json",
+      ],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliEffProj.exitCode, 0);
+    const effProjJson = JSON.parse(cliEffProj.stdout) as {
+      project: { efficiencyOverride: { reviewReuseMode?: string; simplifyPolicy?: string } | null };
+    };
+    assert.equal(effProjJson.project.efficiencyOverride?.reviewReuseMode, "fresh_per_round");
+    assert.equal(effProjJson.project.efficiencyOverride?.simplifyPolicy, "conditional");
+
+    const cliEffProjReset = await cli.run(
+      ["project", "update", "--efficiency-preset", "inherit", "--json"],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliEffProjReset.exitCode, 0);
+    const effProjResetJson = JSON.parse(cliEffProjReset.stdout) as {
+      project: { efficiencyOverride: unknown };
+    };
+    assert.equal(effProjResetJson.project.efficiencyOverride, null);
+
+    // Per-run deep merge for optionsOverride.efficiency
+    const cliRunOpt1 = await cli.run(
+      ["run", "options", cliExplicitParsed.runId, "--review-diff-mode", "index_only", "--json"],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliRunOpt1.exitCode, 0);
+    const cliRunOpt2 = await cli.run(
+      ["run", "options", cliExplicitParsed.runId, "--simplify-policy", "always", "--json"],
+      { cwd: "/work/acme-app", projectId: "proj_sample0001" },
+    );
+    assert.equal(cliRunOpt2.exitCode, 0);
+    const runOptsRow = host.db
+      .prepare("SELECT options_override_json FROM sh_runs WHERE id = ?")
+      .get(cliExplicitParsed.runId) as { options_override_json: string | null } | undefined;
+    const parsedRunOpts = runOptsRow?.options_override_json
+      ? (JSON.parse(runOptsRow.options_override_json) as {
+          efficiency?: { reviewDiffMode?: string; simplifyPolicy?: string };
+        })
+      : null;
+    assert.equal(parsedRunOpts?.efficiency?.reviewDiffMode, "index_only");
+    assert.equal(parsedRunOpts?.efficiency?.simplifyPolicy, "always");
+
+    const doctorRes = await callTool.execute({ action: "doctor", params: {} }, userCtx);
+    assert.equal(doctorRes.isError, undefined);
+    const doctorJson = JSON.parse(doctorRes.content[0]?.text ?? "{}") as {
+      maxReviewRounds: number;
+      efficiency: { reviewDiffMode: string };
+    };
+    assert.equal(doctorJson.maxReviewRounds, 3);
+    assert.equal(doctorJson.efficiency.reviewDiffMode, "index_only");
   });
 });

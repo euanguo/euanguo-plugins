@@ -22,6 +22,7 @@ import {
   type PreflightReport,
   type ProjectConfig,
   type ReviewLens,
+  type ReviewSnapshot,
   type ReviewVoteRecord,
   type ReviewVoteStatus,
   type RunOptionsOverride,
@@ -315,6 +316,11 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
      WHERE sh_events.run_id = sh_runs.id AND sh_events.kind = 'archive.openspec_archived'
    ) WHERE openspec_archived_at IS NULL`,
   `ALTER TABLE sh_waves ADD COLUMN post_submit_hashes_json TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN last_review_snapshot_json TEXT`,
+  `ALTER TABLE sh_waves ADD COLUMN warm_fix_attempts INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_review_votes ADD COLUMN reused_from_thread_id TEXT`,
+  `ALTER TABLE sh_review_votes ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sh_review_votes ADD COLUMN incremental_delta INTEGER NOT NULL DEFAULT 0`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -355,6 +361,7 @@ interface RawRunRow {
   last_worker_provider_id: string | null;
   last_worker_model: string | null;
   review_pre_fp_json: string | null;
+  last_review_snapshot_json?: string | null;
   review_round: number;
   premise_strikes: number;
   last_premise_hash: string | null;
@@ -411,6 +418,10 @@ function mapRunRow(row: RawRunRow): RunRecord {
     lastWorkerProviderId: row.last_worker_provider_id,
     lastWorkerModel: row.last_worker_model,
     reviewPreFingerprint: safeParseJson<TreeFingerprint | null>(row.review_pre_fp_json, null),
+    lastReviewSnapshot: safeParseJson<ReviewSnapshot | null>(
+      row.last_review_snapshot_json,
+      null,
+    ),
     reviewRound: row.review_round,
     premiseStrikes: row.premise_strikes,
     lastPremiseHash: row.last_premise_hash,
@@ -469,6 +480,7 @@ interface RawWaveRow {
   last_activity_at?: number | null;
   last_side_effect_hash?: string | null;
   stalled_at?: number | null;
+  warm_fix_attempts?: number | null;
   post_submit_hashes_json?: string | null;
   fast_gate_json: string | null;
   diff_guard_json: string | null;
@@ -509,6 +521,7 @@ function mapWaveRow(row: RawWaveRow): WaveRecord {
     lastActivityAt: row.last_activity_at ?? null,
     lastSideEffectHash: row.last_side_effect_hash ?? null,
     stalledAt: row.stalled_at ?? null,
+    warmFixAttempts: row.warm_fix_attempts ?? 0,
     postSubmitFileHashes: safeParseJson<Record<string, string> | null>(
       row.post_submit_hashes_json,
       null,
@@ -744,6 +757,9 @@ interface RawReviewVoteRow {
   verdict: "pass" | "fail" | null;
   summary: string | null;
   findings_count: number;
+  reused_from_thread_id?: string | null;
+  reuse_count?: number | null;
+  incremental_delta?: number | null;
   verdict_json: string | null;
   error: string | null;
   created_at: number;
@@ -766,6 +782,9 @@ function mapReviewVoteRow(row: RawReviewVoteRow): ReviewVoteRecord {
     verdict: row.verdict,
     summary: row.summary,
     findingsCount: row.findings_count,
+    reusedFromThreadId: row.reused_from_thread_id ?? null,
+    reuseCount: row.reuse_count ?? 0,
+    incrementalDelta: Boolean(row.incremental_delta),
     error: row.error,
     createdAt: row.created_at,
     completedAt: row.completed_at,
@@ -877,6 +896,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_thread_id, origin_thread_id, last_parent_notice_key, last_parent_progress_at,
            active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
+           last_review_snapshot_json,
            review_round, premise_strikes, last_premise_hash, tokens_used,
            attempted_candidates_json, compacted_threads_json,
            auto_approve_plan, plan_status, plan_summary,
@@ -887,7 +907,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -918,6 +938,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.lastWorkerProviderId,
         run.lastWorkerModel,
         run.reviewPreFingerprint ? JSON.stringify(run.reviewPreFingerprint) : null,
+        run.lastReviewSnapshot ? JSON.stringify(run.lastReviewSnapshot) : null,
         run.reviewRound,
         run.premiseStrikes,
         run.lastPremiseHash,
@@ -948,7 +969,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -961,6 +982,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             options_override_json?: string | null;
             wip_commit_count?: number | null;
             openspec_archived_at?: number | null;
+            last_review_snapshot_json?: string | null;
           }
         | undefined;
       const nowTs = run.updatedAt || Date.now();
@@ -1002,6 +1024,12 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.openspecArchivedAt !== undefined
           ? run.openspecArchivedAt
           : (prev?.openspec_archived_at ?? null);
+      const nextLastReviewSnapshotJson =
+        run.lastReviewSnapshot !== undefined
+          ? run.lastReviewSnapshot
+            ? JSON.stringify(run.lastReviewSnapshot)
+            : null
+          : (prev?.last_review_snapshot_json ?? null);
 
       db.prepare(
         `UPDATE sh_runs SET
@@ -1020,6 +1048,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            last_worker_provider_id = ?,
            last_worker_model = ?,
            review_pre_fp_json = ?,
+           last_review_snapshot_json = ?,
            review_round = ?,
            premise_strikes = ?,
            last_premise_hash = ?,
@@ -1060,6 +1089,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.lastWorkerProviderId,
         run.lastWorkerModel,
         run.reviewPreFingerprint ? JSON.stringify(run.reviewPreFingerprint) : null,
+        nextLastReviewSnapshotJson,
         run.reviewRound,
         run.premiseStrikes,
         run.lastPremiseHash,
@@ -1360,9 +1390,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            status, thread_id, checkpoint_id,
            worktree_path, branch_name, base_sha, merged_sha, merge_status,
            active_candidate_id, active_provider_id, active_model, attempted_candidates_json,
-           last_activity_at, last_side_effect_hash, stalled_at, post_submit_hashes_json,
+           last_activity_at, last_side_effect_hash, stalled_at, warm_fix_attempts, post_submit_hashes_json,
            fast_gate_json, diff_guard_json, summary, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            seq = excluded.seq,
            wave_key = excluded.wave_key,
@@ -1392,6 +1422,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            last_activity_at = excluded.last_activity_at,
            last_side_effect_hash = excluded.last_side_effect_hash,
            stalled_at = excluded.stalled_at,
+           warm_fix_attempts = excluded.warm_fix_attempts,
            post_submit_hashes_json = excluded.post_submit_hashes_json,
            fast_gate_json = excluded.fast_gate_json,
            diff_guard_json = excluded.diff_guard_json,
@@ -1428,6 +1459,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         wave.lastActivityAt ?? null,
         wave.lastSideEffectHash ?? null,
         wave.stalledAt ?? null,
+        wave.warmFixAttempts ?? 0,
         wave.postSubmitFileHashes ? JSON.stringify(wave.postSubmitFileHashes) : null,
         wave.fastGate ? JSON.stringify(wave.fastGate) : null,
         wave.diffGuard ? JSON.stringify(wave.diffGuard) : null,
@@ -1694,8 +1726,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         `INSERT INTO sh_review_votes (
            id, run_id, review_round, slot_index, thread_id, candidate_id,
            provider_id, model, vendor_family, lens, status, verdict, summary,
-           findings_count, verdict_json, error, created_at, completed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           findings_count, reused_from_thread_id, reuse_count, incremental_delta,
+           verdict_json, error, created_at, completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            candidate_id = excluded.candidate_id,
@@ -1706,6 +1739,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            verdict = excluded.verdict,
            summary = excluded.summary,
            findings_count = excluded.findings_count,
+           reused_from_thread_id = excluded.reused_from_thread_id,
+           reuse_count = excluded.reuse_count,
+           incremental_delta = excluded.incremental_delta,
            verdict_json = COALESCE(excluded.verdict_json, sh_review_votes.verdict_json),
            error = excluded.error,
            completed_at = excluded.completed_at`,
@@ -1724,6 +1760,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         vote.verdict,
         vote.summary,
         vote.findingsCount,
+        vote.reusedFromThreadId ?? null,
+        vote.reuseCount ?? 0,
+        vote.incrementalDelta ? 1 : 0,
         verdictPayload !== undefined
           ? verdictPayload
             ? JSON.stringify(verdictPayload)

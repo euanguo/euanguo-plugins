@@ -1129,4 +1129,37 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       rmSync(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it("readWorkspaceDiff computes untrackedFiles and exact addedLines/deletedLines even when unifiedDiff is truncated", async () => {
+    const repo = mkdtempSync(path.join(os.tmpdir(), "sh-numstat-"));
+    const runGitCmd = (args: string[]) =>
+      execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+    try {
+      runGitCmd(["init"]);
+      runGitCmd(["config", "user.email", "test@example.com"]);
+      runGitCmd(["config", "user.name", "Test"]);
+      writeFileSync(path.join(repo, "base.ts"), "line1\nline2\nline3\nline4\n", "utf8");
+      runGitCmd(["add", "."]);
+      runGitCmd(["commit", "-m", "init"]);
+      const baseSha = runGitCmd(["rev-parse", "HEAD"]);
+
+      // Modify tracked file (+3/-2 lines) and create a new untracked text file (5 lines)
+      writeFileSync(path.join(repo, "base.ts"), "line1\nchangedA\nchangedB\naddedC\nline4\n", "utf8");
+      writeFileSync(
+        path.join(repo, "new-module.ts"),
+        "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;",
+        "utf8",
+      );
+
+      // Even with tight maxBytes=1024, untrackedFiles and line metrics remain exact
+      const diff = await readWorkspaceDiff({ cwd: repo, baseSha, maxBytes: 1_024 });
+      assert.deepEqual(diff.untrackedFiles, ["new-module.ts"]);
+      assert.ok(diff.changedFiles.includes("base.ts"));
+      assert.ok(diff.changedFiles.includes("new-module.ts"));
+      assert.equal(diff.addedLines, 3 + 5);
+      assert.equal(diff.deletedLines, 2);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

@@ -429,6 +429,11 @@ export function ReviewPanelVotesCard({
                   <Pill variant="outline" size="sm">
                     #{v.slotIndex + 1} · {REVIEW_LENS_LABELS[v.lens]}
                   </Pill>
+                  {v.incrementalDelta ? (
+                    <Pill variant="secondary" size="sm">
+                      增量复用 #{v.reuseCount ?? 1}
+                    </Pill>
+                  ) : null}
                   <span className="sh-wrap-safe">
                     {v.providerId} / {v.model}
                   </span>

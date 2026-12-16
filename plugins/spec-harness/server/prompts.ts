@@ -22,6 +22,89 @@ function sanitizePromptInline(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
 }
 
+const HIGH_RISK_PATH_RE =
+  /(^|\/)(auth|security|permission|policy|migration|migrations|schema|schemas|crypto|token|secret|contract|db|database|lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)/i;
+
+function matchSimpleGlob(filePath: string, pattern: string): boolean {
+  const normFile = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normPat = pattern.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+  if (!normPat) return false;
+  if (normPat === "*" || normPat === "**") return true;
+  if (normPat.endsWith("/**")) {
+    const prefix = normPat.slice(0, -3);
+    return normFile === prefix || normFile.startsWith(`${prefix}/`);
+  }
+  const escaped = normPat
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, "\u0000")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0000/g, ".*");
+  return new RegExp(`^${escaped}$`).test(normFile);
+}
+
+function buildWaveGroupedFileIndex(params: {
+  readonly changedFiles: readonly string[];
+  readonly deletedFiles: readonly string[];
+  readonly untrackedFiles: readonly string[];
+  readonly waves: readonly WaveRecord[];
+  readonly baseSha: string | null;
+}): string[] {
+  const { changedFiles, deletedFiles, untrackedFiles, waves, baseSha } = params;
+  if (changedFiles.length === 0) {
+    return ["(no changed files detected)"];
+  }
+  const deletedSet = new Set(deletedFiles);
+  const untrackedSet = new Set(untrackedFiles);
+
+  const grouped = new Map<string, string[]>();
+  const sharedGroup: string[] = [];
+
+  for (const file of changedFiles) {
+    const tags: string[] = [];
+    if (untrackedSet.has(file)) tags.push("[NEW UNTRACKED]");
+    if (deletedSet.has(file)) tags.push("[DELETED]");
+    if (HIGH_RISK_PATH_RE.test(file)) tags.push("[HIGH-RISK]");
+    const entry = tags.length > 0 ? `- \`${file}\` ${tags.join(" ")}` : `- \`${file}\``;
+
+    const owner = waves.find(
+      (w) =>
+        w.allowedScope.length > 0 &&
+        w.allowedScope.some((pat) => matchSimpleGlob(file, pat)),
+    );
+    if (owner) {
+      const label = `${owner.waveKey || `w${owner.seq}`} — ${sanitizePromptInline(owner.title)}`;
+      const bucket = grouped.get(label) ?? [];
+      bucket.push(entry);
+      grouped.set(label, bucket);
+    } else {
+      sharedGroup.push(entry);
+    }
+  }
+
+  const out: string[] = [];
+  for (const [label, items] of grouped) {
+    out.push(`#### Wave ${label} (${items.length} file(s))`, ...items);
+  }
+  if (sharedGroup.length > 0) {
+    out.push(
+      grouped.size > 0
+        ? `#### Shared / Unscoped Files (${sharedGroup.length} file(s))`
+        : `#### Changed Files (${sharedGroup.length} file(s))`,
+      ...sharedGroup,
+    );
+  }
+  const inspectRef = baseSha?.trim() || "HEAD";
+  out.push(
+    "",
+    "#### On-Demand Read-Only Inspection Guide",
+    `- For tracked changes, inspect exact hunks read-only with: \`git diff --no-ext-diff ${sanitizePromptInline(inspectRef)} -- <file>\``,
+    `- For \`[NEW UNTRACKED]\` files, read the file directly (read-only) — \`git diff\` does NOT show untracked files.`,
+    `- Prioritize \`[HIGH-RISK]\` files, boundary/contract seams, and files matching your assigned review lens first.`,
+  );
+  return out;
+}
+
 function formatChangeDirectory(run: RunRecord): string | null {
   if (!run.openspecRoot?.trim()) return null;
   const trimmed = run.openspecRoot.trim().replace(/[\\/]+$/, "");
@@ -453,6 +536,12 @@ export function buildDiffReviewPrompt(params: {
   readonly diffStat: string;
   readonly unifiedDiff: string;
   readonly diffTruncated: boolean;
+  readonly diffRenderMode?: "inline" | "indexed";
+  readonly changedFiles?: readonly string[];
+  readonly deletedFiles?: readonly string[];
+  readonly untrackedFiles?: readonly string[];
+  readonly waves?: readonly WaveRecord[];
+  readonly baseSha?: string | null;
   readonly lens?: ReviewLens;
   readonly slotIndex?: number;
   readonly panelSize?: number;
@@ -466,6 +555,12 @@ export function buildDiffReviewPrompt(params: {
     diffStat,
     unifiedDiff,
     diffTruncated,
+    diffRenderMode = "inline",
+    changedFiles = [],
+    deletedFiles = [],
+    untrackedFiles = [],
+    waves = [],
+    baseSha = run.baseSha,
     lens = "general",
     slotIndex = 0,
     panelSize = 1,
@@ -507,16 +602,214 @@ export function buildDiffReviewPrompt(params: {
     "```text",
     diffStat.trim() || "(no diff stat)",
     "```",
-    "",
-    `### Unified Diff${diffTruncated ? " (truncated — read workspace files directly for omitted hunks)" : ""}`,
-    "```diff",
-    unifiedDiff.trim() || "(empty diff)",
-    "```",
+  );
+
+  if (diffRenderMode === "indexed") {
+    lines.push(
+      "",
+      `### Wave-Grouped Changed Files Index (Indexed Mode — ${changedFiles.length} file(s), read on demand)`,
+      ...buildWaveGroupedFileIndex({
+        changedFiles,
+        deletedFiles,
+        untrackedFiles,
+        waves,
+        baseSha,
+      }),
+    );
+  } else {
+    lines.push(
+      "",
+      `### Unified Diff${diffTruncated ? " (truncated — read workspace files directly for omitted hunks)" : ""}`,
+      "```diff",
+      unifiedDiff.trim() || "(empty diff)",
+      "```",
+    );
+  }
+
+  lines.push(
     "",
     "### Submission Protocol",
     builtInPlaybookEnabled
       ? "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; re-raise unresolved prior findings with their `findingId` & `chainKey`, and close fixed ones via `closures` with concrete `proof`)."
       : "Call `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }` (`verdict: 'pass'` ONLY if zero open P0/P1 defects remain; silence never closes an open finding).",
+  );
+
+  return lines.join("\n");
+}
+
+export function buildIncrementalReverifyPrompt(params: {
+  readonly run: RunRecord;
+  readonly targetRound: number;
+  readonly reuseCount: number;
+  readonly findings: readonly FindingRecord[];
+  readonly deltaStat: string;
+  readonly deltaUnifiedDiff: string;
+  readonly deltaTruncated: boolean;
+  readonly diffRenderMode: "inline" | "indexed";
+  readonly deltaChangedFiles: readonly string[];
+  readonly deltaDeletedFiles: readonly string[];
+  readonly deltaUntrackedFiles: readonly string[];
+  readonly deltaBaseSha: string | null;
+  readonly waves: readonly WaveRecord[];
+  readonly lens?: ReviewLens;
+  readonly slotIndex?: number;
+  readonly panelSize?: number;
+  readonly builtInPlaybookEnabled?: boolean;
+}): string {
+  const {
+    run,
+    targetRound,
+    reuseCount,
+    findings,
+    deltaStat,
+    deltaUnifiedDiff,
+    deltaTruncated,
+    diffRenderMode,
+    deltaChangedFiles,
+    deltaDeletedFiles,
+    deltaUntrackedFiles,
+    deltaBaseSha,
+    waves,
+    lens = "general",
+    slotIndex = 0,
+    panelSize = 1,
+    builtInPlaybookEnabled = true,
+  } = params;
+  const openFindings = findings.filter((f) => f.status === "open");
+  const panelHeader =
+    panelSize > 1 ? ` | Panel Reviewer #${slotIndex + 1}/${panelSize} (Lens: ${lens})` : "";
+
+  const lines: string[] = [
+    `[Spec Harness — Incremental Re-Verification (Round #${targetRound} | Reused Thread #${reuseCount}${panelHeader}, STRICT READ-ONLY)]`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    ``,
+    `Remediation completed and passed Host Fast Gates + Anti-Goodhart Diff Guard. Re-verify ONLY what changed since Round #${targetRound - 1} plus every still-open finding below, while checking for regressions around touched seams.`,
+    `CRITICAL READ-ONLY INVARIANT: Do NOT modify, create, or delete any file in the workspace. Host verifies the Git tree fingerprint before and after your turn.`,
+  ];
+
+  if (openFindings.length > 0) {
+    lines.push(
+      "",
+      `### Open Findings Requiring Explicit Verification (${openFindings.length})`,
+      "Silence NEVER closes a finding. For each fixed finding, include `{ findingId, proof }` in `closures`. For any finding still unresolved or newly regressed, re-raise it in `findings` carrying its `findingId` (and `chainKey`):",
+      ...openFindings.map(
+        (f) =>
+          `- [${f.id} | chainKey=${f.chainKey}] (${f.severity}/${f.dimension}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.title}: ${f.detail}`,
+      ),
+    );
+  }
+
+  lines.push(
+    "",
+    `### Incremental Delta Since Round #${targetRound - 1} (\`git diff --stat\`)`,
+    "```text",
+    deltaStat.trim() || "(no tracked diff stat)",
+    "```",
+  );
+
+  if (diffRenderMode === "indexed") {
+    lines.push(
+      "",
+      `### Incremental Delta File Index (${deltaChangedFiles.length} file(s), read on demand)`,
+      ...buildWaveGroupedFileIndex({
+        changedFiles: deltaChangedFiles,
+        deletedFiles: deltaDeletedFiles,
+        untrackedFiles: deltaUntrackedFiles,
+        waves,
+        baseSha: deltaBaseSha,
+      }),
+    );
+  } else {
+    lines.push(
+      "",
+      `### Incremental Unified Diff Since Round #${targetRound - 1}${deltaTruncated ? " (truncated — inspect workspace files directly)" : ""}`,
+      "```diff",
+      deltaUnifiedDiff.trim() || "(no file delta since previous review round)",
+      "```",
+    );
+  }
+
+  lines.push(
+    "",
+    "### Submission Protocol",
+    builtInPlaybookEnabled
+      ? "Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY if every P0/P1 finding is explicitly closed with concrete `proof` and no new P0/P1 regressions were introduced)."
+      : "Call `spec_harness_submit_review` with `{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }`.",
+  );
+
+  return lines.join("\n");
+}
+
+export function buildWarmWorkerFixPrompt(params: {
+  readonly run: RunRecord;
+  readonly wave: WaveRecord;
+  readonly attemptNumber: number;
+  readonly maxAttempts: number;
+  readonly fastGateFailure: GateRunSummary | null;
+  readonly diffGuardFailure: AntiGoodhartReport | null;
+  readonly worktreePath?: string | null;
+}): string {
+  const {
+    run,
+    wave,
+    attemptNumber,
+    maxAttempts,
+    fastGateFailure,
+    diffGuardFailure,
+    worktreePath,
+  } = params;
+  const waveKey = wave.waveKey || `w${wave.seq}`;
+  const lines: string[] = [
+    `[Spec Harness — Warm-Thread In-Place Fix (Wave ${waveKey} | Attempt ${attemptNumber}/${maxAttempts})]`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
+    ``,
+    `Host verification failed right after your wave submission. Fix the exact failure(s) below in-place while your context is warm, then re-verify locally and call \`spec_harness_submit_wave\` again.`,
+    `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, bypass gates, edit outside Allowed Scope, or run \`git push\`. If the failure repeats after warm repair, Host will escalate to a fresh remediation thread.`,
+  ];
+
+  if (worktreePath) {
+    lines.push(
+      ``,
+      `Worktree Directory (integration merge was cleanly rolled back; fix and commit/save inside this worktree): \`${sanitizePromptInline(worktreePath)}\``,
+    );
+  }
+
+  if (fastGateFailure && (!fastGateFailure.passed || fastGateFailure.treeTampered)) {
+    lines.push("", `### Failed Host Fast Gate`);
+    if (fastGateFailure.treeTampered) {
+      lines.push("- Workspace tree changed unexpectedly during read-only check execution.");
+    }
+    for (const r of fastGateFailure.results.filter((item) => !item.passed)) {
+      lines.push(
+        `- ${r.name} (\`${r.command}\`) exit=${r.exitCode}${r.timedOut ? " [TIMED OUT]" : ""}:`,
+        "```text",
+        r.outputTail.slice(-1500) || "(no output)",
+        "```",
+      );
+    }
+  }
+
+  if (diffGuardFailure && !diffGuardFailure.passed) {
+    lines.push(
+      "",
+      "### Anti-Goodhart Diff Guard Violations",
+      ...diffGuardFailure.violations
+        .filter((v) => v.severity === "error")
+        .map(
+          (v) =>
+            `- [${v.ruleId}] ${v.file}${v.line ? `:${v.line}` : ""} — ${v.message}${v.excerpt ? ` (${v.excerpt})` : ""}`,
+        ),
+    );
+  }
+
+  if (wave.allowedScope.length > 0) {
+    lines.push("", `Allowed Wave Scope: ${wave.allowedScope.join(", ")}`);
+  }
+
+  lines.push(
+    "",
+    "### Submission Protocol",
+    "Fix the root cause(s), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary.",
   );
 
   return lines.join("\n");

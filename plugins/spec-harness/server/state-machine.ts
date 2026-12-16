@@ -4,6 +4,8 @@ import {
   type AntiGoodhartReport,
   type BudgetConfig,
   type ClarificationRecord,
+  DEFAULT_EFFICIENCY_CONFIG,
+  type EfficiencyConfig,
   type FindingRecord,
   type GateRunSummary,
   type ModelStage,
@@ -152,6 +154,51 @@ export type TransitionEvent =
       readonly reason?: string | null;
     };
 
+export interface DiffMetrics {
+  readonly changedFilesCount: number;
+  readonly changedLinesCount: number;
+}
+
+export function shouldRunSimplify(
+  track: Track,
+  efficiency: EfficiencyConfig = DEFAULT_EFFICIENCY_CONFIG,
+  diffMetrics?: DiffMetrics | null,
+): { readonly run: boolean; readonly reason: string } {
+  if (track === "lite") {
+    return { run: false, reason: "lite track skips simplify pass" };
+  }
+  if (efficiency.simplifyPolicy === "off") {
+    return { run: false, reason: "simplifyPolicy=off" };
+  }
+  if (efficiency.simplifyPolicy === "always") {
+    return { run: true, reason: "simplifyPolicy=always" };
+  }
+  if (track !== "strict") {
+    return {
+      run: false,
+      reason: "standard track skips conditional simplify by default (set simplifyPolicy=always to opt in)",
+    };
+  }
+  if (!diffMetrics) {
+    return {
+      run: true,
+      reason: "strict conditional simplify (metrics unavailable; defaulting to run)",
+    };
+  }
+  const linesHit = diffMetrics.changedLinesCount >= efficiency.simplifyMinChangedLines;
+  const filesHit = diffMetrics.changedFilesCount >= efficiency.simplifyMinChangedFiles;
+  if (linesHit || filesHit) {
+    return {
+      run: true,
+      reason: `changedLines=${diffMetrics.changedLinesCount} (min ${efficiency.simplifyMinChangedLines}), changedFiles=${diffMetrics.changedFilesCount} (min ${efficiency.simplifyMinChangedFiles})`,
+    };
+  }
+  return {
+    run: false,
+    reason: `below threshold (changedLines=${diffMetrics.changedLinesCount} < ${efficiency.simplifyMinChangedLines} and changedFiles=${diffMetrics.changedFilesCount} < ${efficiency.simplifyMinChangedFiles})`,
+  };
+}
+
 export interface TransitionDecision {
   readonly nextStage: RunStage;
   readonly nextStatus: RunStatus;
@@ -161,6 +208,7 @@ export interface TransitionDecision {
   readonly nextPremiseHash: string | null;
   readonly blockedReason: string | null;
   readonly auditMessage: string;
+  readonly simplifySkippedReason?: string | null;
 }
 
 function recordFailureStrike(
@@ -191,10 +239,23 @@ function hasPendingClarifications(
   return Boolean(clarifications?.some((c) => c.status === "pending"));
 }
 
-function postReviewPassedStage(track: Track): RunStage {
-  if (trackHasStage(track, "simplify")) return "simplify";
-  if (trackHasStage(track, "milestone_gate")) return "milestone_gate";
-  return "archive_commit";
+function postReviewPassedStage(
+  track: Track,
+  efficiency: EfficiencyConfig,
+  diffMetrics?: DiffMetrics | null,
+): { readonly nextStage: RunStage; readonly simplifySkippedReason: string | null } {
+  const simplifyDecision = shouldRunSimplify(track, efficiency, diffMetrics);
+  if (simplifyDecision.run) {
+    return { nextStage: "simplify", simplifySkippedReason: null };
+  }
+  const skippedNotice =
+    trackHasStage(track, "simplify") || efficiency.simplifyPolicy === "off"
+      ? simplifyDecision.reason
+      : null;
+  if (trackHasStage(track, "milestone_gate")) {
+    return { nextStage: "milestone_gate", simplifySkippedReason: skippedNotice };
+  }
+  return { nextStage: "archive_commit", simplifySkippedReason: skippedNotice };
 }
 
 function postDiffGuardStage(
@@ -255,10 +316,23 @@ export function evaluateTransition(params: {
   readonly amendments: readonly AmendmentRecord[];
   readonly clarifications?: readonly ClarificationRecord[];
   readonly budget: BudgetConfig;
+  readonly efficiency?: EfficiencyConfig;
+  readonly diffMetrics?: DiffMetrics | null;
   readonly event: TransitionEvent;
   readonly now: number;
 }): TransitionDecision {
-  const { run, waves, findings, amendments, clarifications, budget, event, now } = params;
+  const {
+    run,
+    waves,
+    findings,
+    amendments,
+    clarifications,
+    budget,
+    efficiency = DEFAULT_EFFICIENCY_CONFIG,
+    diffMetrics = null,
+    event,
+    now,
+  } = params;
 
   const base = {
     nextWaveIndex: run.currentWaveIndex,
@@ -306,6 +380,8 @@ export function evaluateTransition(params: {
     waves,
     findings,
     budget,
+    efficiency,
+    diffMetrics,
     event,
     base,
   });
@@ -346,6 +422,8 @@ function evaluateStageTransition(params: {
   readonly waves: readonly WaveRecord[];
   readonly findings: readonly FindingRecord[];
   readonly budget: BudgetConfig;
+  readonly efficiency: EfficiencyConfig;
+  readonly diffMetrics: DiffMetrics | null;
   readonly event: TransitionEvent;
   readonly base: {
     readonly nextWaveIndex: number;
@@ -354,7 +432,7 @@ function evaluateStageTransition(params: {
     readonly nextPremiseHash: string | null;
   };
 }): TransitionDecision {
-  const { run, waves, findings, budget, event, base } = params;
+  const { run, waves, findings, budget, efficiency, diffMetrics, event, base } = params;
   switch (event.type) {
     case "spec_review_passed": {
       if (run.stage !== "spec_review") {
@@ -366,7 +444,13 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid transition spec_review_passed from ${run.stage}.`,
         };
       }
-      const nextStage = trackHasStage(run.track, "preflight") ? "preflight" : "waves";
+      const runSeparatePreflight =
+        efficiency.strictSeparatePreflight && trackHasStage(run.track, "preflight");
+      const nextStage = runSeparatePreflight
+        ? "preflight"
+        : trackHasStage(run.track, "plan")
+          ? "plan"
+          : "waves";
       return {
         ...base,
         nextStage,
@@ -374,7 +458,10 @@ function evaluateStageTransition(params: {
         nextPremiseStrikes: 0,
         nextPremiseHash: null,
         blockedReason: null,
-        auditMessage: `Spec review passed; advancing to ${nextStage}.`,
+        auditMessage:
+          nextStage === "plan" && trackHasStage(run.track, "preflight")
+            ? "Spec review passed; advancing directly to single-pass Plan (preflight merged; set strictSeparatePreflight=true to separate)."
+            : `Spec review passed; advancing to ${nextStage}.`,
       };
     }
 
@@ -731,16 +818,19 @@ function evaluateStageTransition(params: {
         };
       }
 
-      const nextStage = postReviewPassedStage(run.track);
+      const postReview = postReviewPassedStage(run.track, efficiency, diffMetrics);
       return {
         ...base,
-        nextStage,
+        nextStage: postReview.nextStage,
         nextStatus: "running",
         nextReviewRound: nextRound,
         nextPremiseStrikes: 0,
         nextPremiseHash: null,
         blockedReason: null,
-        auditMessage: `Review round #${nextRound} passed with zero blocking P0/P1 findings; advancing to ${nextStage}.`,
+        simplifySkippedReason: postReview.simplifySkippedReason,
+        auditMessage: postReview.simplifySkippedReason
+          ? `Review round #${nextRound} passed with zero blocking P0/P1 findings; skipped simplify (${postReview.simplifySkippedReason}) and advancing to ${postReview.nextStage}.`
+          : `Review round #${nextRound} passed with zero blocking P0/P1 findings; advancing to ${postReview.nextStage}.`,
       };
     }
 

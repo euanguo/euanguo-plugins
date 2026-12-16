@@ -30,7 +30,7 @@ Match delivery ceremony to the actual blast radius before starting a run:
 - **Tiny / Trivial (`1–2` files, `<100` LOC, obvious bugfix / copy / styling)**: Do **NOT** force Spec Harness unless the user explicitly asked for it — tell the user it is faster to edit directly in chat and run local tests.
 - **Small / Medium Single-Module (`2–5` files, `100–400` LOC, clear scope)**: Default to **`lite`** (`waves` → Host Fast Gate / Anti-Goodhart → 1 heterogeneous blind review → local commit; **2 LLM steps, 0 approval pauses**).
 - **Medium / Large Multi-Module (`5–15` files, parallelizable slices)**: Use **`standard`** (single-pass `plan` with built-in grounding → concurrent `in_place` or isolated `worktree` `waves` → parallel blind review → `milestone_gate` → archive & commit). **Express Handoff**: when you and the user already explored the repo and agreed on the concrete slice split in this chat, pass pre-planned `waves[]` + `skipPlan: true` (and optional `preflight: { exemplars, callers, risks, negativeCases }`) to `run.start` so Host validates the DAG and jumps straight into `waves` without re-reading the repo.
-- **Large / High-Risk / Core Architecture / Overnight (`15+` files, auth/data/migrations/state machine)**: Use **`strict`** (`spec_review` → `preflight` → `plan` → `waves` → `holdout_gate` → parallel review → `simplify` → `milestone_gate`).
+- **Large / High-Risk / Core Architecture / Overnight (`15+` files, auth/data/migrations/state machine)**: Use **`strict`** (`spec_review` → single-pass `plan` [or dedicated `preflight` when `strictSeparatePreflight: true`] → `waves` → `holdout_gate` → parallel review → conditional `simplify` → `milestone_gate`).
 
 ### Standard Chat Operator Flow
 
@@ -52,7 +52,7 @@ Match delivery ceremony to the actual blast radius before starting a run:
    - Waves & Run Control: `run.advance`, `run.pause`, `run.resume`, `run.update_options` (`bb spec-harness run options` — per-run budget/concurrency/isolation overrides without mutating global settings), `run.switch_model`, `run.run_gates`, `run.probe_liveness`, `wave.retry`, `wave.cleanup`, `run.rollback`, `run.delete`, `run.preview`. Before destructive `run.rollback`, `run.delete`, or `wave.cleanup(force: true)`, confirm with the user unless explicitly instructed.
 4. **Full Configuration, Cascades, Gates, Skills & Holdouts**:
    - Model cascades: `cascade.list`, `cascade.seed`, `cascade.upsert`, `cascade.move`, `cascade.toggle`, `cascade.remove`, `cascade.copy`, `cascade.reset_override`, `cascade.reset_cooldown`.
-   - Global & project config: `settings.get`, `settings.update` (including `specStorageMode`, `externalSpecsBaseDir`), `project.info`, `project.update` (including `openspecRoot`, `fastGates`, `milestoneGates`, `antiGoodhartOverride`), `project.detect_gates`, `skills.list`, `skills.set`, `holdout.list`, `holdout.save`, `holdout.delete`.
+   - Global & project config: `settings.get`, `settings.update` (including `specStorageMode`, `externalSpecsBaseDir`, `efficiencyPreset`, `efficiency`, `budget`), `project.info`, `project.update` (including `openspecRoot`, `efficiencyPreset`, `efficiencyOverride`, `fastGates`, `milestoneGates`, `antiGoodhartOverride`), `project.detect_gates`, `skills.list`, `skills.set`, `holdout.list`, `holdout.save`, `holdout.delete`.
 
 ---
 

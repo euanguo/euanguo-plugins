@@ -305,7 +305,7 @@ export type HoldoutSlot = z.infer<typeof holdoutSlotSchema>;
 export const budgetConfigSchema = z.object({
   maxTokens: z.number().int().min(10_000).max(100_000_000).default(1_500_000),
   maxDurationMin: z.number().int().min(5).max(1_440).default(120),
-  maxReviewRounds: z.number().int().min(1).max(20).default(4),
+  maxReviewRounds: z.number().int().min(1).max(20).default(3),
   maxPremiseStrikes: z.number().int().min(1).max(10).default(2),
 });
 export type BudgetConfig = z.infer<typeof budgetConfigSchema>;
@@ -324,6 +324,151 @@ export const failoverPolicySchema = z.object({
   handoffTranscriptMaxChars: z.number().int().min(1_000).max(24_000).default(8_000),
 });
 export type FailoverPolicy = z.infer<typeof failoverPolicySchema>;
+
+export const REVIEW_REUSE_MODES = ["incremental_reuse", "fresh_per_round"] as const;
+export const reviewReuseModeSchema = z.enum(REVIEW_REUSE_MODES);
+export type ReviewReuseMode = z.infer<typeof reviewReuseModeSchema>;
+
+export const REVIEW_REVERIFY_PANEL_MODES = [
+  "full_panel",
+  "raising_plus_one",
+  "single_primary",
+] as const;
+export const reviewReverifyPanelModeSchema = z.enum(REVIEW_REVERIFY_PANEL_MODES);
+export type ReviewReverifyPanelMode = z.infer<typeof reviewReverifyPanelModeSchema>;
+
+export const WARM_WORKER_FIX_MODES = ["first_failure", "always_fresh"] as const;
+export const warmWorkerFixModeSchema = z.enum(WARM_WORKER_FIX_MODES);
+export type WarmWorkerFixMode = z.infer<typeof warmWorkerFixModeSchema>;
+
+export const REVIEW_DIFF_MODES = ["auto", "inline_full", "index_only"] as const;
+export const reviewDiffModeSchema = z.enum(REVIEW_DIFF_MODES);
+export type ReviewDiffMode = z.infer<typeof reviewDiffModeSchema>;
+
+export const SIMPLIFY_POLICIES = ["conditional", "always", "off"] as const;
+export const simplifyPolicySchema = z.enum(SIMPLIFY_POLICIES);
+export type SimplifyPolicy = z.infer<typeof simplifyPolicySchema>;
+
+export const EFFICIENCY_PRESET_IDS = ["balanced", "fast", "strict_audit"] as const;
+export const efficiencyPresetIdSchema = z.enum(EFFICIENCY_PRESET_IDS);
+export type EfficiencyPresetId = z.infer<typeof efficiencyPresetIdSchema>;
+
+export const efficiencyConfigSchema = z.object({
+  reviewReuseMode: reviewReuseModeSchema.default("incremental_reuse"),
+  reviewMaxReuseRounds: z.number().int().min(0).max(10).default(3),
+  reviewReuseMaxDeltaBytes: z.number().int().min(0).max(200_000).default(40_000),
+  reviewReverifyPanelMode: reviewReverifyPanelModeSchema.default("full_panel"),
+  warmWorkerFixMode: warmWorkerFixModeSchema.default("first_failure"),
+  warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).default(1),
+  reviewDiffMode: reviewDiffModeSchema.default("auto"),
+  reviewDiffInlineMaxBytes: z.number().int().min(4_096).max(120_000).default(20_000),
+  strictSeparatePreflight: z.boolean().default(false),
+  simplifyPolicy: simplifyPolicySchema.default("conditional"),
+  simplifyMinChangedLines: z.number().int().min(0).max(20_000).default(200),
+  simplifyMinChangedFiles: z.number().int().min(0).max(500).default(5),
+});
+export type EfficiencyConfig = z.infer<typeof efficiencyConfigSchema>;
+
+// Default-free partial patch schema shared across Global / Project / Per-Run overrides
+// so omitted keys are never silently reset to schema defaults.
+export const efficiencyPatchSchema = z.object({
+  reviewReuseMode: reviewReuseModeSchema.optional(),
+  reviewMaxReuseRounds: z.number().int().min(0).max(10).optional(),
+  reviewReuseMaxDeltaBytes: z.number().int().min(0).max(200_000).optional(),
+  reviewReverifyPanelMode: reviewReverifyPanelModeSchema.optional(),
+  warmWorkerFixMode: warmWorkerFixModeSchema.optional(),
+  warmWorkerFixMaxAttempts: z.number().int().min(0).max(3).optional(),
+  reviewDiffMode: reviewDiffModeSchema.optional(),
+  reviewDiffInlineMaxBytes: z.number().int().min(4_096).max(120_000).optional(),
+  strictSeparatePreflight: z.boolean().optional(),
+  simplifyPolicy: simplifyPolicySchema.optional(),
+  simplifyMinChangedLines: z.number().int().min(0).max(20_000).optional(),
+  simplifyMinChangedFiles: z.number().int().min(0).max(500).optional(),
+});
+export type EfficiencyPatch = z.infer<typeof efficiencyPatchSchema>;
+
+export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = {
+  balanced: {
+    reviewReuseMode: "incremental_reuse",
+    reviewMaxReuseRounds: 3,
+    reviewReuseMaxDeltaBytes: 40_000,
+    reviewReverifyPanelMode: "full_panel",
+    warmWorkerFixMode: "first_failure",
+    warmWorkerFixMaxAttempts: 1,
+    reviewDiffMode: "auto",
+    reviewDiffInlineMaxBytes: 20_000,
+    strictSeparatePreflight: false,
+    simplifyPolicy: "conditional",
+    simplifyMinChangedLines: 200,
+    simplifyMinChangedFiles: 5,
+  },
+  fast: {
+    reviewReuseMode: "incremental_reuse",
+    reviewMaxReuseRounds: 4,
+    reviewReuseMaxDeltaBytes: 60_000,
+    reviewReverifyPanelMode: "raising_plus_one",
+    warmWorkerFixMode: "first_failure",
+    warmWorkerFixMaxAttempts: 2,
+    reviewDiffMode: "index_only",
+    reviewDiffInlineMaxBytes: 12_000,
+    strictSeparatePreflight: false,
+    simplifyPolicy: "off",
+    simplifyMinChangedLines: 400,
+    simplifyMinChangedFiles: 8,
+  },
+  strict_audit: {
+    reviewReuseMode: "fresh_per_round",
+    reviewMaxReuseRounds: 0,
+    reviewReuseMaxDeltaBytes: 0,
+    reviewReverifyPanelMode: "full_panel",
+    warmWorkerFixMode: "always_fresh",
+    warmWorkerFixMaxAttempts: 0,
+    reviewDiffMode: "inline_full",
+    reviewDiffInlineMaxBytes: 120_000,
+    strictSeparatePreflight: true,
+    simplifyPolicy: "always",
+    simplifyMinChangedLines: 0,
+    simplifyMinChangedFiles: 0,
+  },
+};
+
+export const DEFAULT_EFFICIENCY_CONFIG: EfficiencyConfig = EFFICIENCY_PRESETS.balanced;
+
+export function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      (out as Record<string, unknown>)[k] = v;
+    }
+  }
+  return out;
+}
+
+export function resolveEffectiveEfficiency(
+  globalEfficiency: EfficiencyConfig | null | undefined,
+  projectOverride: EfficiencyPatch | null | undefined,
+  runOverride: EfficiencyPatch | null | undefined,
+): EfficiencyConfig {
+  return {
+    ...DEFAULT_EFFICIENCY_CONFIG,
+    ...(globalEfficiency ? stripUndefinedFields(globalEfficiency) : {}),
+    ...(projectOverride ? stripUndefinedFields(projectOverride) : {}),
+    ...(runOverride ? stripUndefinedFields(runOverride) : {}),
+  };
+}
+
+export function detectEfficiencyPreset(
+  config: EfficiencyConfig,
+): EfficiencyPresetId | "custom" {
+  for (const presetId of EFFICIENCY_PRESET_IDS) {
+    const preset = EFFICIENCY_PRESETS[presetId];
+    const matches = (Object.keys(preset) as Array<keyof EfficiencyConfig>).every(
+      (k) => config[k] === preset[k],
+    );
+    if (matches) return presetId;
+  }
+  return "custom";
+}
 
 export const globalSettingsSchema = z.object({
   defaultTrack: trackSchema.default("standard"),
@@ -358,7 +503,7 @@ export const globalSettingsSchema = z.object({
   budget: budgetConfigSchema.default({
     maxTokens: 1_500_000,
     maxDurationMin: 120,
-    maxReviewRounds: 4,
+    maxReviewRounds: 3,
     maxPremiseStrikes: 2,
   }),
   failover: failoverPolicySchema.default({
@@ -374,6 +519,7 @@ export const globalSettingsSchema = z.object({
     waveStuckTimeoutSec: 600,
     handoffTranscriptMaxChars: 8_000,
   }),
+  efficiency: efficiencyConfigSchema.default(DEFAULT_EFFICIENCY_CONFIG),
   antiGoodhart: antiGoodhartConfigSchema.default({
     enabled: true,
     disabledBuiltins: [],
@@ -395,6 +541,7 @@ export const projectConfigSchema = z.object({
   hostId: z.string().nullable().default(null),
   defaultTrack: trackSchema.nullable().default(null),
   parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
+  efficiencyOverride: efficiencyPatchSchema.nullable().optional(),
   openspecRoot: z.string().nullable().default(null),
   fastGates: z.array(gateCommandSchema).default([]),
   milestoneGates: z.array(gateCommandSchema).default([]),
@@ -551,6 +698,9 @@ export const reviewVoteRecordSchema = z.object({
   verdict: z.enum(["pass", "fail"]).nullable().default(null),
   summary: z.string().nullable().default(null),
   findingsCount: z.number().int().nonnegative().default(0),
+  reusedFromThreadId: z.string().nullable().optional(),
+  reuseCount: z.number().int().nonnegative().optional(),
+  incrementalDelta: z.boolean().optional(),
   error: z.string().nullable().default(null),
   createdAt: z.number().int(),
   completedAt: z.number().int().nullable().default(null),
@@ -636,6 +786,7 @@ export const waveRecordSchema = z.object({
   lastActivityAt: z.number().int().nullable().default(null),
   lastSideEffectHash: z.string().nullable().default(null),
   stalledAt: z.number().int().nullable().default(null),
+  warmFixAttempts: z.number().int().nonnegative().optional(),
   postSubmitFileHashes: z.record(z.string(), z.string()).nullable().optional(),
   fastGate: gateRunSummarySchema.nullable().default(null),
   diffGuard: antiGoodhartReportSchema.nullable().default(null),
@@ -695,6 +846,14 @@ export const planPreflightInputSchema = z
   );
 export type PlanPreflightInput = z.infer<typeof planPreflightInputSchema>;
 
+export const reviewSnapshotSchema = z.object({
+  round: z.number().int().positive(),
+  baseSha: z.string().min(1),
+  untrackedHashes: z.record(z.string(), z.string()).default({}),
+  capturedAt: z.number().int(),
+});
+export type ReviewSnapshot = z.infer<typeof reviewSnapshotSchema>;
+
 export const runOptionsOverrideSchema = z.object({
   maxTokens: z.number().int().min(10_000).max(100_000_000).optional(),
   maxDurationMin: z.number().int().min(5).max(1_440).optional(),
@@ -704,6 +863,7 @@ export const runOptionsOverrideSchema = z.object({
   enableParallelWorktrees: z.boolean().optional(),
   parallelIsolation: parallelIsolationModeSchema.optional(),
   maxWaveConcurrency: z.number().int().min(1).max(4).optional(),
+  efficiency: efficiencyPatchSchema.optional(),
 });
 export type RunOptionsOverride = z.infer<typeof runOptionsOverrideSchema>;
 
@@ -736,6 +896,7 @@ export const runRecordSchema = z.object({
   lastWorkerProviderId: z.string().nullable(),
   lastWorkerModel: z.string().nullable(),
   reviewPreFingerprint: treeFingerprintSchema.nullable().default(null),
+  lastReviewSnapshot: reviewSnapshotSchema.nullable().optional(),
   reviewRound: z.number().int().nonnegative(),
   premiseStrikes: z.number().int().nonnegative(),
   lastPremiseHash: z.string().nullable(),
@@ -896,7 +1057,7 @@ export type ThreadHarnessSnapshot = z.infer<typeof threadHarnessSnapshotSchema>;
 export const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
   maxTokens: 1_500_000,
   maxDurationMin: 120,
-  maxReviewRounds: 4,
+  maxReviewRounds: 3,
   maxPremiseStrikes: 2,
 };
 
@@ -958,6 +1119,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   stageSkills: DEFAULT_STAGE_SKILLS,
   budget: DEFAULT_BUDGET_CONFIG,
   failover: DEFAULT_FAILOVER_POLICY,
+  efficiency: DEFAULT_EFFICIENCY_CONFIG,
   antiGoodhart: DEFAULT_ANTI_GOODHART_CONFIG,
 };
 

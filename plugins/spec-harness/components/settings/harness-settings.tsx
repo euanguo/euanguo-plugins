@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
+import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { DelayedLoading } from "@bb-ui/delayed-loading";
 import { Icon } from "@bb-ui/icon";
@@ -26,15 +27,31 @@ import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
   ANTI_GOODHART_RULE_IDS,
   type AntiGoodhartRuleId,
+  DEFAULT_EFFICIENCY_CONFIG,
+  EFFICIENCY_PRESETS,
+  EFFICIENCY_PRESET_IDS,
+  type EfficiencyConfig,
+  type EfficiencyPresetId,
   type GlobalSettings,
   PARALLEL_ISOLATION_MODES,
   type ParallelIsolationMode,
   PARENT_NOTIFICATION_MODES,
   type ParentNotificationMode,
+  REVIEW_DIFF_MODES,
+  type ReviewDiffMode,
+  REVIEW_REUSE_MODES,
+  type ReviewReuseMode,
+  REVIEW_REVERIFY_PANEL_MODES,
+  type ReviewReverifyPanelMode,
+  SIMPLIFY_POLICIES,
+  type SimplifyPolicy,
   SPEC_STORAGE_MODES,
   type SpecStorageMode,
   TRACKS,
   type Track,
+  WARM_WORKER_FIX_MODES,
+  type WarmWorkerFixMode,
+  detectEfficiencyPreset,
 } from "../../lib/schemas.ts";
 import { ModelCascadeEditor } from "../shared/model-cascade-editor.tsx";
 import { ProjectConfigDrawer } from "../shared/project-config-drawer.tsx";
@@ -48,6 +65,12 @@ const RULE_LABELS: Record<AntiGoodhartRuleId, string> = {
   "threshold-downgrade": "拦截清零门槛与 @ts-ignore / eslint-disable 暴增",
   "protected-path": "拦截保护路径改动",
   "out-of-scope": "拦截超出波次声明范围的文件改动",
+};
+
+const EFFICIENCY_PRESET_LABELS: Record<EfficiencyPresetId, string> = {
+  balanced: "平衡提效（默认）",
+  fast: "极速省 Token",
+  strict_audit: "极致零妥协",
 };
 
 export function HarnessSettingsSection() {
@@ -718,6 +741,359 @@ export function HarnessSettingsSection() {
         </SettingsRowList>
       </SettingsSection>
 
+      {/* Section 3b: Context & Efficiency Strategy */}
+      {(() => {
+        const eff: EfficiencyConfig = {
+          ...DEFAULT_EFFICIENCY_CONFIG,
+          ...(draft.efficiency ?? {}),
+        };
+        const activePreset = detectEfficiencyPreset(eff);
+        const patchEfficiency = (partial: Partial<EfficiencyConfig>) =>
+          patchDraft({
+            ...draft,
+            efficiency: { ...eff, ...partial },
+          });
+
+        return (
+          <SettingsSection
+            title="上下文效率与执行策略 (Efficiency)"
+            description="在保持零信任门禁、盲审异构防碰撞与 2-Strike 熔断的前提下，灵活控制审查线程复用、波次热修、大 Diff 索引与条件精简策略；可在项目配置或单次 Run 覆盖。"
+          >
+            <SettingsRowList>
+              <SettingsRow>
+                <SettingsWithControl
+                  label="一键预设模板"
+                  description="套用推荐组合后仍可自由微调下方任意单项旋钮"
+                  controlPlacement="below"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    {EFFICIENCY_PRESET_IDS.map((presetId) => (
+                      <Button
+                        key={presetId}
+                        type="button"
+                        size="sm"
+                        variant={activePreset === presetId ? "default" : "outline"}
+                        onClick={() => patchEfficiency(EFFICIENCY_PRESETS[presetId])}
+                      >
+                        {EFFICIENCY_PRESET_LABELS[presetId]}
+                      </Button>
+                    ))}
+                    <Badge variant="secondary">
+                      {activePreset === "custom"
+                        ? "当前：自定义组合"
+                        : `当前：${EFFICIENCY_PRESET_LABELS[activePreset]}`}
+                    </Badge>
+                  </div>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="Review Round 2+ 复验策略 (reviewReuseMode)"
+                  description="复用原审查线程仅投喂本轮增量 Delta Diff（命中 KV Cache，大幅省 Token），超出轮次/大改动/换模/线程失活时自动逃生回退为新开冷审线程"
+                >
+                  <Select
+                    value={eff.reviewReuseMode}
+                    onValueChange={(v) =>
+                      patchEfficiency({ reviewReuseMode: v as ReviewReuseMode })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {REVIEW_REUSE_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "incremental_reuse"
+                            ? "incremental_reuse — 复用原线程增量复验（推荐）"
+                            : "fresh_per_round — 每轮新开冷上下文盲审"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="Round 2+ 复验面板范围 (reviewReverifyPanelMode)"
+                  description="控制复验轮次由全员面板、提错者 + 1 异构复核，还是单主审执行（Round 1 始终全员异构盲审）"
+                >
+                  <Select
+                    value={eff.reviewReverifyPanelMode}
+                    onValueChange={(v) =>
+                      patchEfficiency({
+                        reviewReverifyPanelMode: v as ReviewReverifyPanelMode,
+                      })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {REVIEW_REVERIFY_PANEL_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "full_panel"
+                            ? "full_panel — 全员面板复验（默认最稳）"
+                            : mode === "raising_plus_one"
+                              ? "raising_plus_one — 提错者 + 1 异构复核"
+                              : "single_primary — 仅主审单人复验"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              {eff.reviewReuseMode === "incremental_reuse" ? (
+                <>
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="单审查线程最大复用轮次 (reviewMaxReuseRounds)"
+                      description="超过该连续复用轮次后自动逃生回退为新开冷审线程，防止长对话上下文腐烂 (0–10，默认 3)"
+                    >
+                      <Input
+                        type="number"
+                        min={0}
+                        max={10}
+                        className="w-full sm:w-28"
+                        value={eff.reviewMaxReuseRounds}
+                        onChange={(e) =>
+                          patchEfficiency({
+                            reviewMaxReuseRounds: Math.max(
+                              0,
+                              Math.min(10, Number(e.target.value) || 0),
+                            ),
+                          })
+                        }
+                      />
+                    </SettingsWithControl>
+                  </SettingsRow>
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="增量复用 Delta Diff 上限 (KB)"
+                      description="本轮修复 Delta 超过该大小（或被截断）时自动回退为全量冷审，避免大重构漏检 (0–200 KB，0 表示不限，默认 40 KB)"
+                    >
+                      <Input
+                        type="number"
+                        min={0}
+                        max={200}
+                        className="w-full sm:w-28"
+                        value={Math.round(eff.reviewReuseMaxDeltaBytes / 1000)}
+                        onChange={(e) =>
+                          patchEfficiency({
+                            reviewReuseMaxDeltaBytes:
+                              Math.max(0, Math.min(200, Number(e.target.value) || 0)) *
+                              1000,
+                          })
+                        }
+                      />
+                    </SettingsWithControl>
+                  </SettingsRow>
+                </>
+              ) : null}
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="波次门禁首次失败热修策略 (warmWorkerFixMode)"
+                  description="串行波次或 Worktree 切片首次未过 Fast Gate / Diff Guard 时，直接唤醒原 Worker 热线程就地修复；重复失败仍切换全新 Remediation 线程并严格遵守 2-Strike 熔断"
+                >
+                  <Select
+                    value={eff.warmWorkerFixMode}
+                    onValueChange={(v) =>
+                      patchEfficiency({ warmWorkerFixMode: v as WarmWorkerFixMode })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {WARM_WORKER_FIX_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "first_failure"
+                            ? "first_failure — 唤醒原 Worker 就地修（推荐）"
+                            : "always_fresh — 每次失败新开 Remediation 线程"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              {eff.warmWorkerFixMode === "first_failure" ? (
+                <SettingsRow>
+                  <SettingsWithControl
+                    label="每波次热修尝试上限 (warmWorkerFixMaxAttempts)"
+                    description="单波次最多允许就地唤醒原 Worker 的次数，超出后强制切换全新 Remediation 线程防上下文惯性 (0–3，默认 1)"
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={3}
+                      className="w-full sm:w-28"
+                      value={eff.warmWorkerFixMaxAttempts}
+                      onChange={(e) =>
+                        patchEfficiency({
+                          warmWorkerFixMaxAttempts: Math.max(
+                            0,
+                            Math.min(3, Number(e.target.value) || 0),
+                          ),
+                        })
+                      }
+                    />
+                  </SettingsWithControl>
+                </SettingsRow>
+              ) : null}
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="Review Diff 投喂方式 (reviewDiffMode)"
+                  description="小变更直接内联全量 Diff 命中 KV Cache，大变更自动切换为按波次分组的文件索引（标注 [NEW UNTRACKED]/[HIGH-RISK]）供审查者按视角按需读取"
+                >
+                  <Select
+                    value={eff.reviewDiffMode}
+                    onValueChange={(v) =>
+                      patchEfficiency({ reviewDiffMode: v as ReviewDiffMode })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {REVIEW_DIFF_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {mode === "auto"
+                            ? "auto — 按大小阈值自动切换（推荐）"
+                            : mode === "inline_full"
+                              ? "inline_full — 始终内联全量 Diff"
+                              : "index_only — 始终波次索引按需读"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              {eff.reviewDiffMode === "auto" ? (
+                <SettingsRow>
+                  <SettingsWithControl
+                    label="Diff 全量内联阈值 (KB)"
+                    description="小于等于该体积时内联完整 Unified Diff，超过时自动切为按波次分组索引 (4–120 KB，默认 20 KB)"
+                  >
+                    <Input
+                      type="number"
+                      min={4}
+                      max={120}
+                      className="w-full sm:w-28"
+                      value={Math.round(eff.reviewDiffInlineMaxBytes / 1000)}
+                      onChange={(e) =>
+                        patchEfficiency({
+                          reviewDiffInlineMaxBytes:
+                            Math.max(4, Math.min(120, Number(e.target.value) || 20)) *
+                            1000,
+                        })
+                      }
+                    />
+                  </SettingsWithControl>
+                </SettingsRow>
+              ) : null}
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="Strict 轨独立运行 Preflight 阶段 (strictSeparatePreflight)"
+                  description="默认关闭：Strict 轨在 Spec Review 后直接进入单轮 Plan 并顺带完成 Grounding，省去 1 次全仓冷启动；开启后恢复独立 Preflight 线程"
+                >
+                  <Switch
+                    checked={eff.strictSeparatePreflight}
+                    onCheckedChange={(checked) =>
+                      patchEfficiency({ strictSeparatePreflight: checked })
+                    }
+                  />
+                </SettingsWithControl>
+              </SettingsRow>
+
+              <SettingsRow>
+                <SettingsWithControl
+                  label="盲审通过后 Simplify 精简策略 (simplifyPolicy)"
+                  description="Strict 轨默认按变更体量条件触发 Simplify；设为 always 可对 Standard/Strict 一律执行，设为 off 则跳过"
+                >
+                  <Select
+                    value={eff.simplifyPolicy}
+                    onValueChange={(v) =>
+                      patchEfficiency({ simplifyPolicy: v as SimplifyPolicy })
+                    }
+                  >
+                    <SelectTrigger className="w-full sm:w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent data-bb-plugin="spec-harness">
+                      {SIMPLIFY_POLICIES.map((policy) => (
+                        <SelectItem key={policy} value={policy}>
+                          {policy === "conditional"
+                            ? "conditional — 按体量条件触发（推荐）"
+                            : policy === "always"
+                              ? "always — 始终执行精简阶段"
+                              : "off — 跳过 Simplify 阶段"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </SettingsWithControl>
+              </SettingsRow>
+
+              {eff.simplifyPolicy === "conditional" ? (
+                <>
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="Simplify 触发阈值：净变更行数 (simplifyMinChangedLines)"
+                      description="Strict 轨变更总增删行数达到此阈值即触发 Simplify (0–20000，默认 200)"
+                    >
+                      <Input
+                        type="number"
+                        min={0}
+                        max={20000}
+                        className="w-full sm:w-28"
+                        value={eff.simplifyMinChangedLines}
+                        onChange={(e) =>
+                          patchEfficiency({
+                            simplifyMinChangedLines: Math.max(
+                              0,
+                              Math.min(20000, Number(e.target.value) || 0),
+                            ),
+                          })
+                        }
+                      />
+                    </SettingsWithControl>
+                  </SettingsRow>
+                  <SettingsRow>
+                    <SettingsWithControl
+                      label="Simplify 触发阈值：变更文件数 (simplifyMinChangedFiles)"
+                      description="Strict 轨变更文件数达到此阈值即触发 Simplify（与行数阈值满足其一即触发，0–500，默认 5）"
+                    >
+                      <Input
+                        type="number"
+                        min={0}
+                        max={500}
+                        className="w-full sm:w-28"
+                        value={eff.simplifyMinChangedFiles}
+                        onChange={(e) =>
+                          patchEfficiency({
+                            simplifyMinChangedFiles: Math.max(
+                              0,
+                              Math.min(500, Number(e.target.value) || 0),
+                            ),
+                          })
+                        }
+                      />
+                    </SettingsWithControl>
+                  </SettingsRow>
+                </>
+              ) : null}
+            </SettingsRowList>
+          </SettingsSection>
+        );
+      })()}
+
       {/* Section 4: Budgets & Circuit Breakers */}
       <SettingsSection
         title="预算上限与 2-Strike 同前提熔断"
@@ -742,7 +1118,7 @@ export function HarnessSettingsSection() {
                       ...draft.budget,
                       maxReviewRounds: Math.max(
                         1,
-                        Math.min(20, Number(e.target.value) || 4),
+                        Math.min(20, Number(e.target.value) || 3),
                       ),
                     },
                   })

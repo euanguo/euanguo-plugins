@@ -6,7 +6,7 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 
 ## Core Capabilities
 
-- **Adaptive 3-Track Ceremony (`lite` / `standard` / `strict`)**: Match verification rigor to task size so small fixes stay fast and large multi-wave changes receive full preflight grounding, single-writer waves, two-stage review, and milestone verification.
+- **Adaptive 3-Track Ceremony (`lite` / `standard` / `strict`) & 3-Layer Configurable Context Efficiency**: Match verification rigor to task size, and tune Round 2+ incremental review thread reuse (with 4 fail-safe escape hatches), warm-thread in-place repair on first wave gate failure, tiered wave-grouped diff indexing for large changes, `strict` preflight merging, and conditional `simplify` across Global Settings, per-Project overrides, and per-Run options (`balanced` [default] / `fast` / `strict_audit` presets + 12 granular knobs).
 - **Ordered Per-Stage Model Cascades + Seamless Failover**:
   - Configure an ordered list of `(provider, model, reasoningLevel, serviceTier?, permissionMode?)` candidates for each stage (`plan`, `spec_review`, `preflight`, `worker`, `diff_review`, `simplify`, `remediation`) and reorder dynamically at runtime.
   - **Same-provider fallback**: reuses the active BB thread directly via `threads.send` with explicit `model` / `reasoningLevel` / optional `compactFirst`.
@@ -47,10 +47,10 @@ bb spec-harness wave retry [runId] [--wave <waveId>]
 bb spec-harness wave cleanup [runId] --wave <waveId> [--force]
 bb spec-harness wave expand-scope [runId] [--wave <waveKey|waveId>] --paths a,b [--reason <text>]
 bb spec-harness switch|advance|pause|resume|gates|probe|rollback [runId] ...
-bb spec-harness run preview|options|delete [runId] ...
+bb spec-harness run preview|options|delete [runId] [--efficiency-preset balanced|fast|strict_audit] ...
 bb spec-harness cascade list|seed|upsert|move|toggle|remove|copy|reset-override|reset-cooldown ...
-bb spec-harness settings get|set [--spec-storage-mode external|repo] [--parallel-isolation auto|in_place|worktree] [--progress-heartbeat-min 30] [--bind-parent-thread true|false] [--parent-notifications milestones|off|raw_auto]
-bb spec-harness project info|update|detect-gates [--project <projectId>]
+bb spec-harness settings get|set [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] [--parallel-isolation auto|in_place|worktree] [--progress-heartbeat-min 30] [--bind-parent-thread true|false] [--parent-notifications milestones|off|raw_auto]
+bb spec-harness project info|update|detect-gates [--project <projectId>] [--efficiency-preset balanced|fast|strict_audit|inherit]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]
 bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 52 actions & nested JSON params (`call help` / `call schema`)
