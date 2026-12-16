@@ -394,7 +394,9 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
     detail?.project.efficiencyOverride,
     run?.optionsOverride?.efficiency,
   );
-  const stages = run ? getDisplayedTrackStages(run, effectiveEfficiency) : [];
+  const stages = run
+    ? getDisplayedTrackStages(run, effectiveEfficiency, detail?.events)
+    : [];
   const currentStageIndex = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1

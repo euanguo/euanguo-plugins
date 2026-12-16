@@ -24,7 +24,7 @@ function sanitizePromptInline(text: string): string {
 }
 
 const HIGH_RISK_PATH_RE =
-  /(?:^|\/)(?:auth|security|permission|permissions|policy|policies|migration|migrations|schema|schemas|crypto|token|tokens|secret|secrets|contract|contracts|db|database)(?:\/|\.|[-_]|$)|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
+  /(?:^|\/)(?:auth|security|permission|permissions|policy|policies|migration|migrations|schema|schemas|crypto|token|tokens|secret|secrets|contract|contracts|db|database|lock|locks|lockfile)(?:\/|\.|[-_]|$)|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/i;
 
 function buildWaveGroupedFileIndex(params: {
   readonly changedFiles: readonly string[];

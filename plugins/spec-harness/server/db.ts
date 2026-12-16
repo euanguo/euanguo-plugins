@@ -323,6 +323,9 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_review_votes ADD COLUMN incremental_delta INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE sh_review_votes ADD COLUMN pre_send_updated_at INTEGER`,
   `ALTER TABLE sh_review_votes ADD COLUMN prior_output_hash TEXT`,
+  `UPDATE sh_waves SET status = 'failed'
+     WHERE status = 'running'
+       AND run_id IN (SELECT id FROM sh_runs WHERE stage = 'remediation')`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {

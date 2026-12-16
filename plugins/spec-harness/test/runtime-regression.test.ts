@@ -4556,15 +4556,22 @@ describe("runtime regression suite", () => {
       assert.equal(afterBudgetGate.run.status, "blocked");
       assert.equal(env.calls.sends.length, sendsBeforeBudget);
 
-      // ─── P2-8: Indexed prompt uses matchesAnyGlob (directory shorthand) and avoids false HIGH-RISK on author/tokenizer ───
+      // ─── P2-8 & P2-N4: Indexed prompt uses matchesAnyGlob, keeps lock/lockfile HIGH-RISK, avoids author/tokenizer false positives ───
       const idxPromptP28 = buildDiffReviewPrompt({
         run: p1Run,
         findings: [],
-        diffStat: "3 files changed",
+        diffStat: "6 files changed",
         unifiedDiff: "",
         diffTruncated: false,
         diffRenderMode: "indexed",
-        changedFiles: ["src/auth/login.ts", "src/author.ts", "src/tokenizer.ts"],
+        changedFiles: [
+          "src/auth/login.ts",
+          "src/lock.ts",
+          "src/lock-manager.ts",
+          "src/lockfile.ts",
+          "src/author.ts",
+          "src/tokenizer.ts",
+        ],
         deletedFiles: [],
         untrackedFiles: [],
         waves: [
@@ -4572,9 +4579,127 @@ describe("runtime regression suite", () => {
         ],
       });
       assert.match(idxPromptP28, /Wave w1 — Auth Dir[\s\S]*`src\/auth\/login\.ts` \[HIGH-RISK\]/);
+      assert.ok(idxPromptP28.includes("`src/lock.ts` [HIGH-RISK]"));
+      assert.ok(idxPromptP28.includes("`src/lock-manager.ts` [HIGH-RISK]"));
+      assert.ok(idxPromptP28.includes("`src/lockfile.ts` [HIGH-RISK]"));
       assert.ok(idxPromptP28.includes("- `src/author.ts`"));
       assert.ok(!idxPromptP28.includes("`src/author.ts` [HIGH-RISK]"));
       assert.ok(!idxPromptP28.includes("`src/tokenizer.ts` [HIGH-RISK]"));
+
+      // ─── P2-N1: Startup reconcile accepts a legitimately completed new turn (updatedAt > preSendUpdatedAt) even with identical text ───
+      const p2n1Run = seedActiveRun(env.store, {
+        id: "run_r2_p2n1_reconcile_same_text",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 1,
+        activeThreadId: null,
+        lastReviewSnapshot: { round: 1, baseSha: "snap_r1", untrackedHashes: {}, capturedAt: now },
+        optionsOverride: { parallelReviewers: 1 },
+      });
+      env.calls.mockThreads.thr_p2n1_rev = {
+        status: "idle",
+        updatedAt: 5_000,
+        outputText: oldPassJson,
+      };
+      env.store.upsertReviewVote(
+        {
+          id: "rv_p2n1_r1",
+          runId: p2n1Run.id,
+          reviewRound: 1,
+          slotIndex: 0,
+          threadId: "thr_p2n1_rev",
+          candidateId: "r_openai",
+          providerId: "codex",
+          model: "gpt-5.4",
+          vendorFamily: "openai",
+          lens: "general",
+          status: "submitted",
+          verdict: "fail",
+          summary: "Old fail",
+          findingsCount: 1,
+          reuseCount: 0,
+          incrementalDelta: false,
+          error: null,
+          createdAt: now,
+          completedAt: now,
+        },
+        { verdict: "fail", summary: "Old fail", findings: [], closures: [] },
+      );
+      await env.runtime.advanceRun(p2n1Run.id, true);
+      // Advance updatedAt to 6000 (> preSendUpdatedAt 5000) while keeping identical valid pass JSON
+      env.calls.mockThreads.thr_p2n1_rev = {
+        status: "idle",
+        updatedAt: 6_000,
+        outputText: oldPassJson,
+      };
+      await env.runtime.reconcileOnStartup();
+      assert.equal(env.store.getRun(p2n1Run.id)?.stage, "completed");
+
+      // ─── P2-N3: Worktree Diff Guard premiseHash distinguishes different ruleId/file failures (no false 2-Strike collision) ───
+      const p2n3Run = seedActiveRun(env.store, {
+        id: "run_r2_p2n3_wt_diff_premise",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        activeThreadId: null,
+        optionsOverride: {
+          maxPremiseStrikes: 2,
+          efficiency: { warmWorkerFixMaxAttempts: 3 },
+        },
+      });
+      env.store.replaceRunWaves(p2n3Run.id, [
+        { ...baseW, runId: p2n3Run.id, id: "w_p2n3_a", seq: 1, waveKey: "w1a", title: "A", executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: p2n3Run.id, id: "w_p2n3_b", seq: 2, waveKey: "w1b", title: "B", executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const p2n3Disp = await env.runtime.advanceRun(p2n3Run.id, true);
+      const p2n3A = p2n3Disp.waves.find((w) => w.waveKey === "w1a");
+      assert.ok(p2n3A?.threadId);
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "out-of-scope";
+      const afterDiff1 = await env.runtime.submitWave({
+        runId: p2n3Run.id,
+        callerThreadId: p2n3A.threadId,
+        summary: "Diff guard fail 1 (out-of-scope)",
+      });
+      assert.equal(afterDiff1.waves.find((w) => w.waveKey === "w1a")?.status, "running");
+      assert.equal(afterDiff1.waves.find((w) => w.waveKey === "w1a")?.warmFixAttempts, 1);
+
+      // 2nd failure is a DIFFERENT Diff Guard rule -> MUST NOT collide in 2-Strike, allows 2nd warm fix!
+      env.calls.nextScanViolationRuleId = "threshold-downgrade";
+      const afterDiff2 = await env.runtime.submitWave({
+        runId: p2n3Run.id,
+        callerThreadId: p2n3A.threadId,
+        summary: "Diff guard fail 2 (threshold-downgrade)",
+      });
+      assert.equal(afterDiff2.waves.find((w) => w.waveKey === "w1a")?.status, "running");
+      assert.equal(afterDiff2.waves.find((w) => w.waveKey === "w1a")?.warmFixAttempts, 2);
+      env.calls.nextScanAntiGoodhartPassed = true;
+
+      // ─── P2-N5: Legacy in-flight remediation run whose wave was still 'running' MUST NOT wake old wave worker ───
+      const p2n5Run = seedActiveRun(env.store, {
+        id: "run_r2_p2n5_legacy_rem",
+        track: "standard",
+        stage: "remediation",
+        status: "waiting_agent",
+        activeThreadId: "thr_legacy_rem",
+      });
+      env.store.replaceRunWaves(p2n5Run.id, [
+        { ...baseW, runId: p2n5Run.id, id: "w_p2n5", seq: 1, waveKey: "w1", title: "Legacy", isolationMode: "serial", status: "running", threadId: "thr_legacy_old_worker" },
+      ]);
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "out-of-scope";
+      const sendsBeforeLegacyRem = env.calls.sends.length;
+      const afterLegacyRem = await env.runtime.submitWave({
+        runId: p2n5Run.id,
+        callerThreadId: "thr_legacy_rem",
+        summary: "Legacy remediation fix",
+      });
+      env.calls.nextScanAntiGoodhartPassed = true;
+      assert.equal(afterLegacyRem.run.stage, "remediation");
+      assert.notEqual(afterLegacyRem.run.activeThreadId, "thr_legacy_old_worker");
+      assert.equal(env.calls.sends.length, sendsBeforeLegacyRem);
+      assert.equal(afterLegacyRem.waves[0]?.status, "failed");
     } finally {
       env.runtime.dispose();
       env.db.close();

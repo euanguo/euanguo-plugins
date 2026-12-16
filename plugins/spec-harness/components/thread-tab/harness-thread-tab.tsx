@@ -100,7 +100,9 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
     detail?.project.efficiencyOverride ?? data?.project?.efficiencyOverride,
     run?.optionsOverride?.efficiency,
   );
-  const stages = run ? getDisplayedTrackStages(run, effectiveEfficiency) : [];
+  const stages = run
+    ? getDisplayedTrackStages(run, effectiveEfficiency, detail?.events)
+    : [];
   const stageIdx = run ? Math.max(0, stages.indexOf(run.stage)) : 0;
   const progressPct =
     stages.length > 1 ? Math.round((stageIdx / (stages.length - 1)) * 100) : 0;

@@ -472,34 +472,42 @@ export function detectEfficiencyPreset(
 
 /**
  * Derives the active ordered stage list for UI progress bars based on the run's track,
- * effective efficiency configuration, and live stage (so merged preflight or opted-in
- * simplify stages are always reflected accurately without indexOf(-1) clamp bugs).
+ * effective efficiency configuration, live stage, and audit events (so merged inline
+ * preflight or conditionally skipped simplify stages are never falsely shown as completed).
  */
 export function getDisplayedTrackStages(
-  run: Pick<RunRecord, "track" | "stage" | "preflight">,
+  run: Pick<RunRecord, "track" | "stage">,
   efficiency: EfficiencyConfig = DEFAULT_EFFICIENCY_CONFIG,
+  events?: ReadonlyArray<{ readonly kind: string; readonly stage: RunStage | null }>,
 ): RunStage[] {
   const stages: RunStage[] = [...TRACK_STAGES[run.track]];
+  const preflightStageRan =
+    run.stage === "preflight" ||
+    Boolean(events?.some((e) => e.stage === "preflight"));
   if (
     run.track === "strict" &&
     !efficiency.strictSeparatePreflight &&
-    run.stage !== "preflight" &&
-    run.preflight == null
+    !preflightStageRan
   ) {
     const idx = stages.indexOf("preflight");
     if (idx >= 0) stages.splice(idx, 1);
   }
+  const simplifySkipped = Boolean(
+    events?.some((e) => e.kind === "simplify.skipped"),
+  );
   if (
     run.track === "strict" &&
-    efficiency.simplifyPolicy === "off" &&
-    run.stage !== "simplify"
+    run.stage !== "simplify" &&
+    (efficiency.simplifyPolicy === "off" || simplifySkipped)
   ) {
     const idx = stages.indexOf("simplify");
     if (idx >= 0) stages.splice(idx, 1);
   }
   if (
     (run.stage === "simplify" ||
-      (run.track === "standard" && efficiency.simplifyPolicy === "always")) &&
+      (run.track === "standard" &&
+        efficiency.simplifyPolicy === "always" &&
+        !simplifySkipped)) &&
     !stages.includes("simplify")
   ) {
     const msIdx = stages.indexOf("milestone_gate");

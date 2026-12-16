@@ -691,23 +691,41 @@ describe("state-machine", () => {
       4_000,
     );
 
-    // P2-11: Dynamic displayed stages reflect merged preflight and conditional/opted-in simplify
+    // P2-11 & P2-N2: Dynamic displayed stages reflect merged inline preflight AND conditionally skipped simplify
     const strictMergedStages = getDisplayedTrackStages(
-      { track: "strict", stage: "plan", preflight: null },
+      { track: "strict", stage: "waves" },
       DEFAULT_EFFICIENCY_CONFIG,
+      [{ kind: "stage.transition", stage: "plan" }],
     );
     assert.ok(!strictMergedStages.includes("preflight"));
     assert.ok(strictMergedStages.includes("simplify"));
 
+    // Conditionally skipped simplify MUST disappear from milestone_gate progress bar once simplify.skipped fired
+    const strictSkippedSimplifyStages = getDisplayedTrackStages(
+      { track: "strict", stage: "milestone_gate" },
+      DEFAULT_EFFICIENCY_CONFIG,
+      [{ kind: "simplify.skipped", stage: "milestone_gate" }],
+    );
+    assert.ok(!strictSkippedSimplifyStages.includes("preflight"));
+    assert.ok(!strictSkippedSimplifyStages.includes("simplify"));
+
+    // Dedicated preflight that actually ran remains visible even if settings later toggle
+    const strictDedicatedRanStages = getDisplayedTrackStages(
+      { track: "strict", stage: "waves" },
+      DEFAULT_EFFICIENCY_CONFIG,
+      [{ kind: "stage.dispatched", stage: "preflight" }],
+    );
+    assert.ok(strictDedicatedRanStages.includes("preflight"));
+
     const strictSeparateStages = getDisplayedTrackStages(
-      { track: "strict", stage: "spec_review", preflight: null },
+      { track: "strict", stage: "spec_review" },
       { ...DEFAULT_EFFICIENCY_CONFIG, strictSeparatePreflight: true, simplifyPolicy: "off" },
     );
     assert.ok(strictSeparateStages.includes("preflight"));
     assert.ok(!strictSeparateStages.includes("simplify"));
 
     const stdAlwaysSimplifyStages = getDisplayedTrackStages(
-      { track: "standard", stage: "simplify", preflight: null },
+      { track: "standard", stage: "simplify" },
       { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "always" },
     );
     assert.ok(stdAlwaysSimplifyStages.includes("simplify"));

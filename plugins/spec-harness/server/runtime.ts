@@ -5387,8 +5387,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             );
           }
           if (!diffOk) {
+            const errorViolations = diffGuard.violations.filter((v) => v.severity === "error");
+            const detailList = errorViolations
+              .slice(0, 3)
+              .map((v) => `${v.ruleId}@${v.file}`)
+              .join(", ");
             failureParts.push(
-              `Anti-Goodhart Diff Guard blocked (${diffGuard.violations.length} violation(s))`,
+              `Anti-Goodhart Diff Guard blocked (${errorViolations.length} error violation(s)${detailList ? `: ${detailList}` : ""})`,
             );
           }
 
@@ -5919,6 +5924,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       if (run.stage === "waves") {
         await applyTransitionLocked(run.id, { type: "wave_submitted" });
       } else if (run.stage === "remediation") {
+        // P2-N5: Defensively normalize any legacy in-flight wave still marked "running" on a
+        // pre-upgrade remediation run so post-remediation gates NEVER mistake it for a fresh wave.
+        const activeRemWave = waves[run.currentWaveIndex] ?? null;
+        if (activeRemWave && activeRemWave.status === "running") {
+          store.upsertWave({
+            ...activeRemWave,
+            status: "failed",
+            updatedAt: Date.now(),
+          });
+        }
         await applyTransitionLocked(run.id, { type: "remediation_submitted" });
       } else if (run.stage === "simplify") {
         await applyTransitionLocked(run.id, { type: "simplify_completed" });
@@ -7860,13 +7875,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           if (matchedVote?.status !== "running") {
             return;
           }
-          // P2-2: For reused incremental review threads, guard against stale Round N-1 idle
-          // events or startup reconciliation reading Round N-1's output before Round N completes.
+          // P2-2 & P2-N1: For reused incremental review threads, trust threadUpdatedAt when both
+          // timestamps exist (so a legitimately completed new turn whose output happens to match
+          // prior text is NEVER misclassified as GAP on restart); fall back to priorOutputHash
+          // only when timestamps are unavailable.
           if (matchedVote.incrementalDelta) {
-            const staleByTimestamp =
-              params.threadUpdatedAt != null &&
-              matchedVote.preSendUpdatedAt != null &&
-              params.threadUpdatedAt <= matchedVote.preSendUpdatedAt;
+            const threadUpdatedAt = params.threadUpdatedAt;
+            const preSendUpdatedAt = matchedVote.preSendUpdatedAt;
             const currentOutputHash =
               params.lastAssistantText && params.lastAssistantText.length > 0
                 ? createHash("sha256").update(params.lastAssistantText).digest("hex")
@@ -7876,10 +7891,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 currentOutputHash &&
                 currentOutputHash === matchedVote.priorOutputHash,
             );
-            if (!params.fromReconcile && (staleByTimestamp || (sameAsPriorOutput && params.threadUpdatedAt == null))) {
+            const isStaleReuse =
+              threadUpdatedAt != null && preSendUpdatedAt != null
+                ? threadUpdatedAt <= preSendUpdatedAt
+                : sameAsPriorOutput;
+            if (!params.fromReconcile && isStaleReuse) {
               return;
             }
-            if (params.fromReconcile && (staleByTimestamp || sameAsPriorOutput)) {
+            if (params.fromReconcile && isStaleReuse) {
               await withRunLock(currentRun.id, async () => {
                 const latest = store.getRun(currentRun.id);
                 if (latest?.stage !== "review" || latest.status !== "waiting_agent") return;
