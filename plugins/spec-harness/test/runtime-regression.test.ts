@@ -3576,6 +3576,112 @@ describe("runtime regression suite", () => {
       const postWaveScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforePostRem];
       assert.equal(postWaveScan?.input.baseSha, "run_start_stash");
       assert.deepEqual(postWaveScan?.input.ignoreUntrackedHashes, { "notes/user-draft.md": "file:12:abc123" });
+
+      // 4. P1-R5-1: Serial retry of w2b (sharing cp with passed in_place w2a) failing diff_guard on NON-tamper rule ->
+      // remediation MUST preserve w2a.postSubmitFileHashes so post-remediation diff_guard does NOT deadlock on sibling-freeze-missing!
+      const serRemRun = seedActiveRun(env.store, {
+        id: "run_r5_serial_rem_nodeadlock",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        currentWaveIndex: 1,
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r5_shared",
+        runId: serRemRun.id,
+        waveId: "w_r5_a",
+        headSha: "r5_head",
+        stashTreeSha: "r5_stash",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(serRemRun.id, [
+        { ...baseW, runId: serRemRun.id, id: "w_r5_a", seq: 1, waveKey: "w2a", title: "A passed", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "passed", threadId: "thr_r5_a", checkpointId: "cp_r5_shared", postSubmitFileHashes: { "src/a/a.ts": "file:10:hash_r5_a" } },
+        { ...baseW, runId: serRemRun.id, id: "w_r5_b", seq: 2, waveKey: "w2b", title: "B serial retry", dependsOn: [], executionMode: "parallel_slices", isolationMode: "serial", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "running", threadId: "thr_r5_b", checkpointId: "cp_r5_shared" },
+      ]);
+      // Non-tamper diff_guard failure (e.g. test-skip-added in w2b) -> routes to remediation
+      env.calls.nextScanAntiGoodhartPassed = false;
+      env.calls.nextScanViolationRuleId = "test-skip-added";
+      const afterNonTamperSer = await env.runtime.advanceRun(serRemRun.id, true);
+      assert.equal(afterNonTamperSer.run.stage, "remediation");
+      // w2a MUST keep its frozen postSubmitFileHashes while serial retry w2b is still not passed!
+      assert.deepEqual(
+        afterNonTamperSer.waves.find((w) => w.waveKey === "w2a")?.postSubmitFileHashes,
+        { "src/a/a.ts": "file:10:hash_r5_a" },
+      );
+      // Remediation fixes w2b and submits -> diff_guard checks w2a frozen hash cleanly and PASSES -> advances to review!
+      env.calls.nextScanAntiGoodhartPassed = true;
+      env.calls.nextScanViolationRuleId = "out-of-scope";
+      const scansBeforeR5Pass = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      const afterR5Rem = await env.runtime.submitWave({
+        runId: serRemRun.id,
+        callerThreadId: afterNonTamperSer.run.activeThreadId ?? undefined,
+        summary: "Removed .skip in src/b/b.test.ts",
+      });
+      assert.equal(afterR5Rem.run.stage, "review");
+      const r5Scan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeR5Pass];
+      assert.ok(r5Scan);
+      assert.ok(Array.isArray(r5Scan.input.frozenSiblingScopes));
+      assert.equal(
+        (r5Scan.input.frozenSiblingScopes as Array<{ waveKey: string }>)[0]?.waveKey,
+        "w2a",
+      );
+      // Consumed cleanly once serial retry diff_guard passed!
+      assert.equal(afterR5Rem.waves.find((w) => w.waveKey === "w2a")?.postSubmitFileHashes, null);
+
+      // 5. P2-R5-1: Pure-worktree run captures a pre-run baseline checkpoint before worktree dispatch,
+      // AND mismatched earliestCp.headSha !== run.baseSha does NOT mix untrackedHashes!
+      const pureWtRun = seedActiveRun(env.store, {
+        id: "run_r5_pure_wt_cp",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        baseSha: "cp_head_sha_001",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(pureWtRun.id, [
+        { ...baseW, runId: pureWtRun.id, id: "w_pwt_a", seq: 1, waveKey: "w1a", title: "WT A", dependsOn: [], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "pending", threadId: null },
+        { ...baseW, runId: pureWtRun.id, id: "w_pwt_b", seq: 2, waveKey: "w1b", title: "WT B", dependsOn: [], executionMode: "parallel_slices", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "pending", threadId: null },
+      ]);
+      const wtDispatched = await env.runtime.advanceRun(pureWtRun.id, true);
+      assert.equal(wtDispatched.checkpoints.length, 1);
+      assert.equal(wtDispatched.checkpoints[0]?.headSha, "cp_head_sha_001");
+
+      // Mismatched earliestCp.headSha !== run.baseSha MUST NOT mix untrackedHashes with run.baseSha!
+      const mismatchRun = seedActiveRun(env.store, {
+        id: "run_r5_mismatch_cp",
+        track: "standard",
+        stage: "diff_guard",
+        status: "running",
+        baseSha: "original_base_sha",
+        reviewRound: 1,
+        currentWaveIndex: 0,
+        activeThreadId: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_r5_mismatch",
+        runId: mismatchRun.id,
+        waveId: "w_mm_1",
+        headSha: "different_later_sha",
+        stashTreeSha: "later_stash",
+        branchName: "main",
+        untrackedFiles: ["later.txt"],
+        untrackedHashes: { "later.txt": "file:4:xyz" },
+        createdAt: now,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(mismatchRun.id, [
+        { ...baseW, runId: mismatchRun.id, id: "w_mm_1", seq: 1, waveKey: "w1", title: "W1", dependsOn: [], executionMode: "serial", isolationMode: "serial", maxConcurrency: 1, allowedScope: ["src/w1/**"], status: "passed", threadId: "thr_mm1", checkpointId: "cp_r5_mismatch" },
+      ]);
+      const scansBeforeMismatch = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      await env.runtime.advanceRun(mismatchRun.id, true);
+      const mismatchScan = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBeforeMismatch];
+      assert.equal(mismatchScan?.input.baseSha, "original_base_sha");
+      assert.equal(mismatchScan?.input.ignoreUntrackedHashes, undefined);
     } finally {
       env.runtime.dispose();
       env.db.close();

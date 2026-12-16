@@ -2393,6 +2393,50 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       if (frontier.useWorktree) {
+        // P2-R5-1: Capture a pre-run baseline checkpoint on pure-worktree runs (when no checkpoint
+        // exists yet and no prior wave has passed) so post-wave remediation retains pre-existing
+        // user untracked/dirty baseline hashes even when no serial/in_place wave preceded worktrees.
+        if (
+          frontier.runningWaves.length === 0 &&
+          !waves.some((w) => w.status === "passed") &&
+          store.listCheckpoints(run.id).length === 0
+        ) {
+          try {
+            const cp = await hostClient.call(
+              "createCheckpoint",
+              { cwd: run.environmentPath },
+              { hostId: run.hostId, timeoutMs: 30_000 },
+            );
+            if (cp.ok && cp.headSha) {
+              const cpRecord: CheckpointRecord = {
+                id: `cp_${randomUUID().slice(0, 8)}`,
+                runId: run.id,
+                waveId: frontier.readyToDispatch[0]?.id ?? null,
+                headSha: cp.headSha,
+                stashTreeSha: cp.stashTreeSha,
+                branchName: cp.branchName,
+                untrackedFiles: cp.untrackedFiles ?? [],
+                untrackedHashes: cp.untrackedHashes ?? {},
+                createdAt: Date.now(),
+                restoredAt: null,
+              };
+              store.insertCheckpoint(cpRecord);
+              store.appendEvent({
+                runId: run.id,
+                kind: "checkpoint.created",
+                stage: "waves",
+                message: `Captured pre-run Git baseline checkpoint ${cpRecord.id} (${cp.headSha.slice(0, 8)}) before parallel worktree dispatch.`,
+              });
+            }
+          } catch (err) {
+            store.appendEvent({
+              runId: run.id,
+              kind: "checkpoint.warning",
+              stage: "waves",
+              message: `Pre-run worktree baseline checkpoint skipped: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+        }
         // P0-2 Root Fix: When prior serial foundation wave(s) already passed on the integration
         // checkout and left uncommitted tracked edits, create a local WIP checkpoint commit FIRST
         // so isolated parallel worktrees branch cleanly WITH those foundation changes (and get
@@ -2916,10 +2960,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       });
       threadTitle = `${titlePrefix} Wave #${wave.seq}: ${wave.title}`;
     } else if (run.stage === "remediation") {
-      // P1-R3-1 & P0-R4-1: Remediation is an explicitly authorized Host recovery stage that may
-      // edit files across previously submitted slices to fix gate/review failures — EXCEPT when
-      // remediation was triggered by `sibling-scope-tampered` / `sibling-freeze-missing`, in which
-      // case passed siblings' frozen hashes MUST stay enforced so tampered files cannot slip past!
+      // P1-R3-1, P0-R4-1 & P1-R5-1: Remediation is an explicitly authorized Host recovery stage
+      // that may edit files across previously submitted slices to fix gate/review failures —
+      // EXCEPT when:
+      // (a) remediation was triggered by `sibling-scope-tampered` / `sibling-freeze-missing`, OR
+      // (b) a passed `in_place` wave still shares its checkpointId with a non-passed non-`in_place`
+      //     wave (e.g. a serial retry wave on that same checkpoint), in which case that passed
+      //     sibling MUST retain its frozen hashes so serial retry `diff_guard` never deadlocks on
+      //     `sibling-freeze-missing` and keeps protecting the passed sibling!
       const hasTamperViolation = Boolean(
         activeWave?.diffGuard &&
           !activeWave.diffGuard.passed &&
@@ -2929,7 +2977,19 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       );
       if (!hasTamperViolation) {
         for (const w of waves) {
-          if (w.postSubmitFileHashes != null) {
+          if (w.postSubmitFileHashes == null) continue;
+          const isProtectedSameCpSibling =
+            w.status === "passed" &&
+            w.isolationMode === "in_place" &&
+            Boolean(w.checkpointId) &&
+            waves.some(
+              (other) =>
+                other.id !== w.id &&
+                other.checkpointId === w.checkpointId &&
+                other.status !== "passed" &&
+                other.isolationMode !== "in_place",
+            );
+          if (!isProtectedSameCpSibling) {
             store.upsertWave({ ...w, postSubmitFileHashes: null, updatedAt: Date.now() });
           }
         }
@@ -3328,16 +3388,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
       } else {
         // Post-wave remediation (all waves already passed) or legacy unscoped wave:
-        // P2-R4-1: Preserve the run's earliest pre-wave checkpoint baseline (`stashTreeSha` when
-        // captured at `run.baseSha`, plus `untrackedHashes`) so pre-existing user untracked files
-        // or pre-run dirty edits outside wave scopes never trigger false out-of-scope errors!
+        // P2-R4-1 & P2-R5-1: Preserve the run's earliest pre-run checkpoint baseline ONLY when its
+        // headSha matches `run.baseSha` (or `run.baseSha` is unset) so `scanBaseSha` and
+        // `ignoreUntrackedHashes` stay strictly consistent and never mix baselines across commits.
         const runCheckpoints = store.listCheckpoints(run.id);
         const earliestCp =
           runCheckpoints.length > 0 ? (runCheckpoints[runCheckpoints.length - 1] ?? null) : null;
-        if (earliestCp) {
-          if (!run.baseSha || earliestCp.headSha === run.baseSha) {
-            scanBaseSha = earliestCp.stashTreeSha ?? earliestCp.headSha;
-          }
+        if (earliestCp && (!run.baseSha || earliestCp.headSha === run.baseSha)) {
+          scanBaseSha = earliestCp.stashTreeSha ?? earliestCp.headSha;
           if (earliestCp.untrackedHashes && Object.keys(earliestCp.untrackedHashes).length > 0) {
             ignoreUntrackedHashes = earliestCp.untrackedHashes;
           }
