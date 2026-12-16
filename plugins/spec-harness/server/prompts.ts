@@ -913,6 +913,7 @@ export function buildWarmWorkerFixPrompt(params: {
     readonly findings: readonly IncomingFinding[];
   } | null;
   readonly worktreePath?: string | null;
+  readonly scopeEnforcementMode?: ScopeEnforcementMode;
 }): string {
   const {
     run,
@@ -923,14 +924,18 @@ export function buildWarmWorkerFixPrompt(params: {
     diffGuardFailure,
     scopeJudgeFailure = null,
     worktreePath,
+    scopeEnforcementMode = "flexible",
   } = params;
+  const isFlexibleScope = scopeEnforcementMode === "flexible";
   const waveKey = wave.waveKey || `w${wave.seq}`;
   const lines: string[] = [
     `[Spec Harness — Warm-Thread In-Place Fix (Wave ${waveKey} | Attempt ${attemptNumber}/${maxAttempts})]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
     `Host verification failed right after your wave submission. Fix the exact failure(s) below in-place while your context is warm, then re-verify locally and call \`spec_harness_submit_wave\` again.`,
-    `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, mutate read-only check scripts into builders, bypass Tier 1 protected paths, or run \`git push\`. If you intentionally edited a non-protected file outside nominal Allowed Scope for clean architectural reasons, pass an explicit entry in \`outOfScopeJustifications\` on \`spec_harness_submit_wave\`. If the failure repeats after warm repair, Host will escalate.`,
+    isFlexibleScope
+      ? `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, mutate read-only check scripts into builders, bypass Tier 1 protected paths, or run \`git push\`. If you intentionally edited a non-protected file outside nominal Allowed Scope for clean architectural reasons, pass an explicit entry in \`outOfScopeJustifications\` on \`spec_harness_submit_wave\`. If the failure repeats after warm repair, Host will escalate.`
+      : `Hard Rules: Do NOT add \`.skip\`/\`.only\`, weaken assertions/thresholds, mutate read-only check scripts into builders, edit files outside your strict Allowed File Scope, or run \`git push\`. Under strict scope enforcement, Host rejects ANY edit outside \`allowedScope\` — if a missing file is genuinely required, call \`spec_harness_propose_amendment\` with structured \`scopeAdditions[]\` instead of editing out-of-scope directly. If the failure repeats after warm repair, Host will escalate.`,
   ];
 
   if (worktreePath) {
@@ -981,13 +986,20 @@ export function buildWarmWorkerFixPrompt(params: {
   }
 
   if (wave.allowedScope.length > 0) {
-    lines.push("", `Nominal Allowed Wave Scope: ${wave.allowedScope.join(", ")}`);
+    lines.push(
+      "",
+      isFlexibleScope
+        ? `Nominal Allowed Wave Scope (3-Tier Flexible Scope): ${wave.allowedScope.join(", ")}`
+        : `Allowed Wave Scope (Strict — no out-of-scope edits permitted): ${wave.allowedScope.join(", ")}`,
+    );
   }
 
   lines.push(
     "",
     "### Submission Protocol",
-    "Fix the root cause(s), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary (and `outOfScopeJustifications` for any retained cross-boundary architectural edits).",
+    isFlexibleScope
+      ? "Fix the root cause(s), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary (and `outOfScopeJustifications` for any retained cross-boundary architectural edits)."
+      : "Fix the root cause(s) strictly within your Allowed Wave Scope (or propose a scope amendment if an additional file is required), run your local verification commands, and call `spec_harness_submit_wave` with a brief fix summary.",
   );
 
   return lines.join("\n");
@@ -1138,6 +1150,7 @@ export function buildManagedThreadInstructions(params: {
   readonly pendingClarificationsCount?: number;
   readonly mountedSkillNames?: readonly string[];
   readonly builtInPlaybook?: BuiltInStagePlaybook | null;
+  readonly scopeEnforcementMode?: ScopeEnforcementMode;
   readonly role?: "scope_judge";
 }): string {
   const {
@@ -1148,6 +1161,7 @@ export function buildManagedThreadInstructions(params: {
     pendingClarificationsCount = 0,
     mountedSkillNames = [],
     builtInPlaybook = null,
+    scopeEnforcementMode = "flexible",
     role,
   } = params;
   const specChangeDir = formatChangeDirectory(run);
@@ -1159,6 +1173,7 @@ export function buildManagedThreadInstructions(params: {
       ? `[Spec Harness Managed Thread Context — Per-Slice Scope Judge (STRICT READ-ONLY)]`
       : `[Spec Harness Managed Thread Context]`,
     `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage}${role ? ` (${role})` : ""} | Status: ${run.status}`,
+    `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — Host rejects ANY edit outside allowedScope; NEVER rely on outOfScopeJustifications; call spec_harness_propose_amendment with scopeAdditions[] when a missing file is needed)" : " (3-Tier Flexible Scope — declare justified non-protected cross-layer edits in outOfScopeJustifications)"}`,
     specChangeDir
       ? `- OpenSpec Change Path (${isExternalSpec ? "EXTERNAL, do not create openspec/ in target repo" : "in-repo"}): ${sanitizePromptInline(specChangeDir)}`
       : null,

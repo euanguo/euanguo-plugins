@@ -2,16 +2,24 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { buildSimulatedFlow } from "../lib/pipeline-simulator.ts";
 import {
   DEFAULT_GLOBAL_SETTINGS,
   EFFICIENCY_PRESETS,
   type RunRecord,
 } from "../lib/schemas.ts";
+import { registerSpecHarnessCli } from "../server/cli-spec.ts";
 import { SPEC_HARNESS_MIGRATIONS, createSpecHarnessStore } from "../server/db.ts";
+import { sanitizeAndClampEphemeralProfile } from "../server/ephemeral-workflow.ts";
 import { registerSpecHarnessMentionProvider } from "../server/mention-provider.ts";
-import { executeOperatorAction } from "../server/operator-actions.ts";
-import { buildRemediationPrompt } from "../server/prompts.ts";
+import { OPERATOR_ACTIONS, executeOperatorAction } from "../server/operator-actions.ts";
+import {
+  buildManagedThreadInstructions,
+  buildRemediationPrompt,
+  buildWarmWorkerFixPrompt,
+} from "../server/prompts.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
+import { getBuiltInStagePlaybook } from "../server/stage-playbooks.ts";
 import { classifyStructuredToolError } from "../server/tool-io.ts";
 
 function createFlowTestEnv() {
@@ -25,6 +33,12 @@ function createFlowTestEnv() {
     mentionProvider: null as {
       search: (ctx: Record<string, unknown>) => Promise<unknown[]>;
       resolve: (itemId: string) => Promise<{ context: string }>;
+    } | null,
+    cliHandler: null as {
+      run: (
+        argv: readonly string[],
+        ctx: Record<string, unknown>,
+      ) => Promise<{ exitCode: number; stdout?: string; stderr?: string }>;
     } | null,
     mockThreads: {
       thr_parent_lead: {
@@ -51,6 +65,16 @@ function createFlowTestEnv() {
   let spawnCounter = 0;
   const mockBb = {
     realtime: { publish() {} },
+    cli: {
+      register(spec: {
+        run: (
+          argv: readonly string[],
+          ctx: Record<string, unknown>,
+        ) => Promise<{ exitCode: number; stdout?: string; stderr?: string }>;
+      }) {
+        calls.cliHandler = spec;
+      },
+    },
     ui: {
       registerMentionProvider(provider: {
         search: (ctx: Record<string, unknown>) => Promise<unknown[]>;
@@ -350,6 +374,7 @@ function createFlowTestEnv() {
     parentNoticeRetryDelayMs: 0,
   });
   registerSpecHarnessMentionProvider(mockBb, runtime);
+  registerSpecHarnessCli(mockBb, runtime);
 
   return { db, store, bb: mockBb, runtime, calls };
 }
@@ -918,6 +943,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       const clrNotice = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
       assert.match(clrNotice, /Touchpoint 1 discussion history/i);
       assert.match(clrNotice, /do NOT re-ask the user/i);
+      assert.match(
+        clrNotice,
+        new RegExp(`bb spec-harness clarify answer ${started.run.id} --id clr_test_1 --answer`),
+      );
 
       // Dismiss clarification, then test amendment directive under autonomous vs conservative
       await env.runtime.dismissClarification({
@@ -1016,6 +1045,309 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         scopeEnforcementMode: "flexible",
       });
       assert.match(remPrompt, /Nominal Allowed Wave Scope \(3-Tier Flexible Scope/);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("closes Round-1 Review P1-1 & P2-2..P2-7: monotonic safety floor on update_draft/approve, archived plan-draft fallback, conservative & explicit mentions, strict-scope prompts, CLI help parity, and lite advisory simulator", async () => {
+    const env = createFlowTestEnv();
+    try {
+      // P1-1A: auto + high_risk_arch initialPlanDraft CANNOT be downgraded via plan.update_draft OR plan.approve
+      const autoHigh = (await executeOperatorAction({
+        action: "run.start",
+        params: {
+          changeId: "chg-flow",
+          entryMode: "auto",
+          initialPlanDraft: true,
+          ephemeralProfile: {
+            difficultyTier: "high_risk_arch",
+            difficultySignals: ["Auth session invariants", "Schema migration"],
+            rationale: "High-risk core change.",
+          },
+          waves: [
+            {
+              waveKey: "w1",
+              title: "Auth change",
+              executionMode: "serial",
+              allowedScope: ["src/auth.ts"],
+              taskItems: ["Implement auth"],
+            },
+          ],
+        },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_parent_lead",
+          projectId: "proj_acme",
+          allowNoThread: false,
+        },
+      })) as { runId: string };
+
+      const downgradeAttempt = {
+        difficultyTier: "focused" as const,
+        difficultySignals: ["Attempted downgrade"],
+        rationale: "Trying to weaken safety floor.",
+        profileOverrides: {
+          track: "lite" as const,
+          parallelReviewers: 1,
+          parallelIsolation: "in_place" as const,
+          efficiency: {
+            runWaveVerifyCommands: false,
+            outOfScopeReviewMode: "review_panel" as const,
+            parentDeliverySignOff: "off" as const,
+            parentMilestoneReviewMode: "off" as const,
+          },
+        },
+      };
+
+      await executeOperatorAction({
+        action: "plan.update_draft",
+        params: { runId: autoHigh.runId, ephemeralProfile: downgradeAttempt },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_parent_lead",
+          projectId: "proj_acme",
+          allowNoThread: false,
+        },
+      });
+      const afterDraftDowngrade = await env.runtime.getRunDetail(autoHigh.runId);
+      assert.equal(afterDraftDowngrade.run.track, "strict");
+      assert.equal(afterDraftDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
+      assert.equal(afterDraftDowngrade.run.optionsOverride?.parallelReviewers, 2);
+      assert.equal(afterDraftDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(afterDraftDowngrade.run.optionsOverride?.enableParallelWorktrees, true);
+      assert.equal(afterDraftDowngrade.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+      assert.equal(
+        afterDraftDowngrade.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+        "per_slice_judge",
+      );
+      assert.notEqual(afterDraftDowngrade.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
+      assert.notEqual(
+        afterDraftDowngrade.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
+        "off",
+      );
+
+      // Same downgrade attempt via plan.approve must also remain pinned
+      await executeOperatorAction({
+        action: "plan.approve",
+        params: { runId: autoHigh.runId, ephemeralProfile: downgradeAttempt },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_parent_lead",
+          projectId: "proj_acme",
+          allowNoThread: false,
+        },
+      });
+      const afterApproveDowngrade = await env.runtime.getRunDetail(autoHigh.runId);
+      assert.equal(afterApproveDowngrade.run.track, "strict");
+      assert.equal(afterApproveDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
+      assert.equal(afterApproveDowngrade.run.optionsOverride?.parallelReviewers, 2);
+      assert.equal(afterApproveDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
+
+      // P1-1B: explicit standard + high_risk_arch CANNOT strip Safety Floor by lowering difficultyTier to multi_module
+      const explicitStdHigh = await env.runtime.startRun({
+        bbProjectId: "proj_acme",
+        changeId: "chg-flow",
+        entryMode: "explicit",
+        track: "standard",
+        initialPlanDraft: true,
+        ephemeralProfile: {
+          difficultyTier: "high_risk_arch",
+          difficultySignals: ["Cross-module lock invariant"],
+          rationale: "High-risk on explicit standard.",
+        },
+        waves: [{ waveKey: "w1", title: "Core", taskItems: ["Implement"] }],
+      });
+      const afterStdDowngrade = await env.runtime.updatePlanDraft({
+        runId: explicitStdHigh.run.id,
+        callerSource: "agent_tool",
+        ephemeralProfile: {
+          difficultyTier: "multi_module",
+          difficultySignals: ["Downgrade attempt"],
+          rationale: "Trying to strip high_risk_arch floor.",
+          profileOverrides: {
+            parallelReviewers: 1,
+            parallelIsolation: "in_place",
+            efficiency: {
+              runWaveVerifyCommands: false,
+              outOfScopeReviewMode: "review_panel",
+              parentDeliverySignOff: "off",
+              parentMilestoneReviewMode: "off",
+            },
+          },
+        },
+      });
+      assert.equal(afterStdDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
+      assert.equal(afterStdDowngrade.run.optionsOverride?.parallelReviewers, 2);
+      assert.equal(afterStdDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(afterStdDowngrade.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+
+      // P1-1C: E3-ratcheted run cannot weaken ratcheted reviewers/sign-off
+      const ratchetedCheck = sanitizeAndClampEphemeralProfile({
+        input: {
+          difficultyTier: "focused",
+          difficultySignals: ["Re-evaluating"],
+          rationale: "Attempt to drop ratcheted controls.",
+          profileOverrides: {
+            parallelReviewers: 1,
+            efficiency: { parentDeliverySignOff: "off" },
+          },
+        },
+        source: "parent_chat",
+        entryMode: "auto",
+        currentTrack: "lite",
+        existingOptionsOverride: {
+          parallelReviewers: 2,
+          efficiency: { parentDeliverySignOff: "always" },
+        },
+        existingProfile: {
+          source: "parent_chat",
+          difficultyTier: "focused",
+          difficultySignals: ["2 files"],
+          rationale: "Initially focused.",
+          recommendedDirectEdit: false,
+          profileOverrides: { track: "lite", parallelReviewers: 2 },
+          floorClamps: [],
+          ratchets: [
+            {
+              id: "r1",
+              trigger: "diff_size_exceeded",
+              reason: "9 files changed",
+              appliedChanges: ["parallelReviewers 1 -> 2"],
+              triggeredAt: Date.now(),
+            },
+          ],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        allowTrackChange: true,
+        now: Date.now(),
+      });
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelReviewers, 2);
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+
+      // P2-2: Archived origin parent thread updates blockedReason even for non-oversight plan:draft waiting_approval
+      const parentMock = env.calls.mockThreads.thr_parent_lead;
+      assert.ok(parentMock);
+      const draftWithArchivedParent = await env.runtime.startRun({
+        bbProjectId: "proj_acme",
+        changeId: "chg-flow",
+        entryMode: "auto",
+        initialPlanDraft: true,
+        originThreadId: "thr_parent_lead",
+        callerThreadId: "thr_parent_lead",
+        waves: [{ waveKey: "w1", title: "Draft wave", taskItems: ["Do work"] }],
+      });
+      await env.runtime.flushParentNotifications();
+      // Now parent thread gets archived, and an external draft update triggers milestone notice
+      parentMock.archivedAt = Date.now();
+      await env.runtime.updatePlanDraft({
+        runId: draftWithArchivedParent.run.id,
+        summary: "Updated while parent archived",
+        callerSource: "human_ui",
+      });
+      await env.runtime.flushParentNotifications();
+      const refreshedArchivedDraft = await env.runtime.getRunDetail(draftWithArchivedParent.run.id);
+      assert.match(
+        refreshedArchivedDraft.run.blockedReason ?? "",
+        /Origin parent thread was archived or deleted/i,
+      );
+      parentMock.archivedAt = null;
+
+      // P2-3: mention-provider reflects conservative autonomy AND gates explicit strict/lite Path A directives
+      assert.ok(env.calls.mentionProvider);
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        parentLeadAutonomy: "conservative",
+        defaultEntryMode: "explicit",
+        defaultTrack: "strict",
+      });
+      const existingProj = env.store.getProject("git:acme-app");
+      assert.ok(existingProj);
+      env.store.upsertProject({
+        ...existingProj,
+        defaultEntryMode: "explicit",
+        defaultTrack: "strict",
+      });
+
+      const autoConservative = await env.calls.mentionProvider.resolve("flow:auto");
+      assert.match(autoConservative.context, /parentLeadAutonomy: conservative/);
+      assert.match(autoConservative.context, /ALWAYS escalate ALL Spec Amendments/i);
+
+      const strictFlow = await env.calls.mentionProvider.resolve("flow:strict");
+      assert.match(strictFlow.context, /forbids `skipPlan` \/ `initialPlanDraft`/i);
+
+      const strictChange = await env.calls.mentionProvider.resolve("change:proj_acme:chg-flow");
+      assert.match(strictChange.context, /forbids `skipPlan` \/ `initialPlanDraft`/i);
+      assert.match(strictChange.context, /ALWAYS escalate ALL Spec Amendments/i);
+
+      // P2-5: Strict scope enforcement parity across warm-fix prompt, managed instructions, and playbooks
+      const firstWave = refreshedArchivedDraft.waves[0];
+      assert.ok(firstWave);
+      const strictWarm = buildWarmWorkerFixPrompt({
+        run: refreshedArchivedDraft.run,
+        wave: firstWave,
+        attemptNumber: 1,
+        maxAttempts: 2,
+        fastGateFailure: null,
+        diffGuardFailure: null,
+        scopeEnforcementMode: "strict",
+      });
+      assert.match(strictWarm, /strict Allowed File Scope/i);
+      assert.doesNotMatch(strictWarm, /outOfScopeJustifications/);
+
+      const strictManaged = buildManagedThreadInstructions({
+        run: refreshedArchivedDraft.run,
+        wave: refreshedArchivedDraft.waves[0] ?? null,
+        openBlockingCount: 0,
+        pendingAmendmentsCount: 0,
+        scopeEnforcementMode: "strict",
+        builtInPlaybook: getBuiltInStagePlaybook("waves", true),
+      });
+      assert.match(strictManaged, /Scope Enforcement Mode: strict/);
+      assert.match(strictManaged, /Under `strict`/);
+
+      // P2-6 + P2-4: CLI `call --help` dynamically matches OPERATOR_ACTIONS.length (61) AND `clarify answer <runId> --id <clarId>` parses cleanly
+      assert.ok(env.calls.cliHandler);
+      const callHelpRes = await env.calls.cliHandler.run(["call", "--help"], {
+        threadId: "thr_parent_lead",
+        projectId: "proj_acme",
+      });
+      assert.equal(callHelpRes.exitCode, 0);
+      assert.match(
+        callHelpRes.stdout ?? "",
+        new RegExp(`all ${OPERATOR_ACTIONS.length} backend capabilities`),
+      );
+      assert.doesNotMatch(callHelpRes.stdout ?? "", /all 52 backend capabilities/);
+
+      const clrHelpRes = await env.calls.cliHandler.run(["clarify", "answer", "--help"], {
+        threadId: "thr_parent_lead",
+        projectId: "proj_acme",
+      });
+      assert.equal(clrHelpRes.exitCode, 0);
+      assert.match(clrHelpRes.stdout ?? "", /--id/);
+      assert.match(clrHelpRes.stdout ?? "", /--answer/);
+
+      // P2-7: Pipeline simulator reflects track-agnostic advisory on lite track
+      const liteBalancedSim = buildSimulatedFlow({
+        efficiency: EFFICIENCY_PRESETS.balanced,
+        track: "lite",
+        scenario: "happy",
+      });
+      assert.ok(
+        liteBalancedSim.nodes.some((n) => n.id === "parent_milestone"),
+        "Lite track with balanced advisory mode must display risk-triggered advisory node matching runtime",
+      );
+      const liteFastSim = buildSimulatedFlow({
+        efficiency: EFFICIENCY_PRESETS.fast,
+        track: "lite",
+        scenario: "happy",
+      });
+      assert.ok(!liteFastSim.nodes.some((n) => n.id === "parent_milestone"));
     } finally {
       env.runtime.dispose();
       env.db.close();

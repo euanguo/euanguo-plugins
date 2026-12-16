@@ -1132,7 +1132,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           noticeKey: `approval:clarify:${ids}`,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive (Tech Lead Clarification Triage): First check this parent conversation's Touchpoint 1 discussion history and OpenSpec. (1) If the user ALREADY explicitly decided this question earlier in this thread, answer immediately via \`bb spec-harness clarify answer ${run.id} ${primary?.id ?? "<clarificationId>"} --answer "<settled choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", params: { runId: "${run.id}", clarificationId: "${primary?.id ?? "<clarificationId>"}", answer: "<settled choice>", lockAsSettledDecision: true } })\` citing the prior user decision — do NOT re-ask the user. (2) ONLY if this is a genuinely NEW, unaddressed product, UX, external API, or compatibility ambiguity, present the options clearly to the user and submit \`clarify.answer\` after they decide. Do NOT implement repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive (Tech Lead Clarification Triage): First check this parent conversation's Touchpoint 1 discussion history and OpenSpec. (1) If the user ALREADY explicitly decided this question earlier in this thread, answer immediately via \`bb spec-harness clarify answer ${run.id} --id ${primary?.id ?? "<clarificationId>"} --answer "<settled choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", params: { runId: "${run.id}", clarificationId: "${primary?.id ?? "<clarificationId>"}", answer: "<settled choice>", lockAsSettledDecision: true } })\` citing the prior user decision — do NOT re-ask the user. (2) ONLY if this is a genuinely NEW, unaddressed product, UX, external API, or compatibility ambiguity, present the options clearly to the user and submit \`clarify.answer\` after they decide. Do NOT implement repository code manually in this parent thread.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -1526,21 +1526,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           try {
             const parentThread = await bb.sdk.threads.get({ threadId: originThreadId });
             if (parentThread.deletedAt != null || parentThread.archivedAt != null) {
-              if (built.kind !== "progress" && built.kind !== "advisory") {
-                store.setRunLastParentNoticeKey(run.id, built.noticeKey);
-              }
               await withRunLock(run.id, async () => {
                 const latestRun = store.getRun(run.id);
+                if (!latestRun || latestRun.originThreadId !== originThreadId) return;
+                const latestMilestone = buildMilestoneParentNotice(latestRun);
                 if (
-                  latestRun &&
-                  latestRun.status === "waiting_approval" &&
-                  hasPendingParentOversight(latestRun)
+                  built.kind !== "progress" &&
+                  built.kind !== "advisory" &&
+                  latestMilestone?.noticeKey === built.noticeKey
                 ) {
-                  const ts = Date.now();
+                  store.setRunLastParentNoticeKey(run.id, built.noticeKey);
+                }
+                const ts = Date.now();
+                if (latestRun.status === "waiting_approval") {
+                  const archivedHint =
+                    "Origin parent thread was archived or deleted; review and approve directly in Spec Harness Workbench or CLI.";
+                  const currentReason = latestRun.blockedReason?.trim() ?? "";
+                  const nextBlockedReason = currentReason.includes(
+                    "Origin parent thread was archived or deleted",
+                  )
+                    ? currentReason
+                    : hasPendingParentOversight(latestRun) || !currentReason
+                      ? archivedHint
+                      : `${currentReason} (${archivedHint})`;
                   store.updateRun({
                     ...latestRun,
-                    blockedReason:
-                      "Origin parent thread was archived or deleted; approve or request remediation directly in Spec Harness Workbench or CLI.",
+                    blockedReason: nextBlockedReason,
                     updatedAt: ts,
                   });
                   try {
@@ -1553,13 +1564,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                     // Ignore realtime errors during teardown
                   }
                 }
-              });
-              store.appendEvent({
-                runId: run.id,
-                kind: "parent.notify_skipped",
-                stage: run.stage,
-                message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is deleted or archived.`,
-                payload: { originThreadId, noticeKey: built.noticeKey },
+                store.appendEvent({
+                  runId: run.id,
+                  kind: "parent.notify_skipped",
+                  stage: latestRun.stage,
+                  message: `Skipped parent milestone notification (${built.kind}): origin thread ${originThreadId} is deleted or archived.`,
+                  payload: { originThreadId, noticeKey: built.noticeKey },
+                });
               });
               return;
             }
@@ -4784,6 +4795,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     };
     store.updateRun(nextRun);
 
+    const warmAntiGoodhart =
+      project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
     const prompt = buildWarmWorkerFixPrompt({
       run: nextRun,
       wave: activeWave,
@@ -4791,6 +4804,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       maxAttempts: elig.maxAttempts,
       fastGateFailure,
       diffGuardFailure,
+      scopeEnforcementMode: warmAntiGoodhart.scopeEnforcementMode ?? "flexible",
     });
     try {
       await bb.sdk.threads.send({
@@ -7079,6 +7093,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             updatedAt: warmTs,
           };
           store.updateRun(updatedRun);
+          const warmAntiGoodhart =
+            project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
           const warmPrompt = buildWarmWorkerFixPrompt({
             run: updatedRun,
             wave: callerWave,
@@ -7087,6 +7103,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             fastGateFailure: fastGate,
             diffGuardFailure: null,
             worktreePath: sliceWorktreePath,
+            scopeEnforcementMode: warmAntiGoodhart.scopeEnforcementMode ?? "flexible",
           });
           try {
             await bb.sdk.threads.send({
@@ -7383,6 +7400,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         updatedAt: now,
       };
       store.updateRun(updatedRun);
+      const warmAntiGoodhart =
+        project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
       const warmPrompt = buildWarmWorkerFixPrompt({
         run: updatedRun,
         wave,
@@ -7395,6 +7414,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           findings: params.verdict?.findings ?? [],
         },
         worktreePath: sliceWorktreePath,
+        scopeEnforcementMode: warmAntiGoodhart.scopeEnforcementMode ?? "flexible",
       });
       try {
         await bb.sdk.threads.send({
@@ -7728,6 +7748,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               updatedAt: warmTs,
             };
             store.updateRun(updatedRun);
+            const warmAntiGoodhart =
+              project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
             const warmPrompt = buildWarmWorkerFixPrompt({
               run: updatedRun,
               wave: callerWave,
@@ -7736,6 +7758,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               fastGateFailure: null,
               diffGuardFailure: diffGuard,
               worktreePath: sliceWorktreePath,
+              scopeEnforcementMode: warmAntiGoodhart.scopeEnforcementMode ?? "flexible",
             });
             try {
               await bb.sdk.threads.send({

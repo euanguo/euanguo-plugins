@@ -177,7 +177,7 @@ export function buildSimulatedFlow(params: {
   const hasParentMilestoneCheckpoint =
     !isLite && efficiency.parentMilestoneReviewMode === "checkpoint";
   const hasParentMilestoneAdvisory =
-    !isLite && efficiency.parentMilestoneReviewMode === "advisory";
+    efficiency.parentMilestoneReviewMode === "advisory";
   const hasParentDeliverySignOff =
     efficiency.parentDeliverySignOff === "always" ||
     (!isLite && efficiency.parentDeliverySignOff === "non_lite");

@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { specHarnessRpcContract } from "./lib/contract.ts";
-import type { RunStage } from "./lib/schemas.ts";
+import { DEFAULT_ANTI_GOODHART_CONFIG, type RunStage } from "./lib/schemas.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
@@ -205,6 +205,9 @@ export default function register(bb: BbPluginApi): void {
           ? (effectiveSkills.worker ?? [])
           : []
       : [];
+    const effectiveAntiGoodhart =
+      project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
+    const scopeEnforcementMode = effectiveAntiGoodhart.scopeEnforcementMode ?? "flexible";
     const builtInPlaybook = getBuiltInStagePlaybook(
       isScopeJudge ? "review" : run.stage,
       settings.enableBuiltInStagePlaybooks,
@@ -226,6 +229,7 @@ export default function register(bb: BbPluginApi): void {
         pendingClarificationsCount,
         mountedSkillNames,
         builtInPlaybook,
+        scopeEnforcementMode,
         ...(isScopeJudge ? { role: "scope_judge" as const } : {}),
       }),
     };

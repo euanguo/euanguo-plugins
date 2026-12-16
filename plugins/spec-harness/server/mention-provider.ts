@@ -340,6 +340,11 @@ export function registerSpecHarnessMentionProvider(
       }
 
       const settings = runtime.store.getSettings();
+      const leadAutonomy = settings.parentLeadAutonomy ?? "autonomous";
+      const autonomyExecutionDirective =
+        leadAutonomy === "conservative"
+          ? "act as Tech Lead under `parentLeadAutonomy: conservative` (resolve already-settled clarifications, P1 arbitrations, and first-line `wave.replan_slice`/`run.switch_model` recoveries autonomously; ALWAYS escalate ALL Spec Amendments, P0 waivers, genuine new business ambiguities, and unrecoverable blockers to the user)"
+          : "act as autonomous Tech Lead under `parentLeadAutonomy: autonomous` (resolve already-settled clarifications, mechanical/scope-alignment amendments consistent with settled requirements, P1 arbitrations, and first-line `wave.replan_slice`/`run.switch_model` recoveries autonomously; escalate ONLY P0 waivers, material requirement/contract amendments, genuine new business ambiguities, or unrecoverable blockers)";
 
       if (decoded.kind === "overview") {
         // Never leak cross-project runs into user-hidden mention context; inspect strictly within current project scope.
@@ -409,33 +414,46 @@ export function registerSpecHarnessMentionProvider(
           effectiveEntryMode === "auto"
             ? `bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --entry-mode auto --json`
             : `bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --track ${effectiveTrack} --json`;
+        const supportsParentDirectPlan =
+          effectiveEntryMode === "auto" || effectiveTrack === "standard";
+        const planningPathDirective = supportsParentDirectPlan
+          ? `2. Once requirements are settled, choose the cleanest planning path and pin key Touchpoint 1 trade-offs in \`settledDecisions[]\`: (a) Path A (this chat already grounded the repo): pass \`waves[]\` + \`ephemeralProfile\` + \`preflight\` + \`settledDecisions\` with \`initialPlanDraft: true\` to validate into a clean Touchpoint 2 blueprint without spawning a redundant planner thread, OR pass \`skipPlan: true\` ONLY if you already presented the concrete Wave DAG blueprint in chat and the user just approved starting execution (supported across all \`auto\` tiers including \`high_risk_arch\` with 7-key Safety Floor pinned, and \`standard\`). (b) Path B (broad/unfamiliar codebase): start via \`${cliStartCmd}\` or \`spec_harness_call(${startCall})\` so a planner child scans and splits the DAG; critically pre-audit its draft against Touchpoint 1 context first before presenting Touchpoint 2 approval.`
+          : effectiveTrack === "strict"
+            ? `2. Once requirements are settled, capture Touchpoint 1 trade-offs in \`settledDecisions[]\` and start via \`${cliStartCmd}\` or \`spec_harness_call(${startCall})\`. Note: explicit \`strict\` enforces independent \`spec_review -> plan\` and forbids \`skipPlan\` / \`initialPlanDraft\` (switch to \`entryMode: "auto"\` if you want parent-authored direct planning with the 7-key Safety Floor pinned). Critically pre-audit the planner's draft before presenting Touchpoint 2 approval.`
+            : `2. Once requirements are settled, capture Touchpoint 1 trade-offs in \`settledDecisions[]\` and start via \`${cliStartCmd}\` or \`spec_harness_call(${startCall})\`. Note: explicit \`lite\` skips planning and starts directly at \`waves\` with zero approval pauses (omit \`skipPlan\` and \`initialPlanDraft\`; switch to \`entryMode: "auto"\` if you want Touchpoint 2 blueprint approval first).`;
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Start OpenSpec Change)]",
             `- Target Project ID: ${decoded.bbProjectId}`,
             `- Target OpenSpec Change ID: ${decoded.changeId}`,
-            `- Effective Default Entry Mode: ${effectiveEntryMode}${effectiveEntryMode === "explicit" ? ` (track=${effectiveTrack})` : ` (dynamic EphemeralRunProfile + Host Safety Floor + E3 ratchets; baseline track=${effectiveTrack})`} | Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage: ${settings.specStorageMode}`,
+            `- Effective Default Entry Mode: ${effectiveEntryMode}${effectiveEntryMode === "explicit" ? ` (track=${effectiveTrack})` : ` (dynamic EphemeralRunProfile + Host Safety Floor + E3 ratchets; baseline track=${effectiveTrack})`} | Auto-Approve Plan: ${settings.autoApprovePlan} | Lead Autonomy: ${leadAutonomy} | Spec Storage: ${settings.specStorageMode}`,
             `- Enabled Worker Candidates (effective): ${configuredWorkerCount}`,
             "",
             "Execution instructions (3-Touchpoint Protocol: ① Requirement Discussion -> ② Plan Blueprint Approval -> ③ Final Effect Inspection):",
             `1. If requirements for "${decoded.changeId}" are still being discussed/clarified, align on requirements read-only FIRST — do NOT prematurely launch workers before Touchpoint 1 settles.`,
-            `2. Once requirements are settled, choose the cleanest planning path and pin key Touchpoint 1 trade-offs in \`settledDecisions[]\`: (a) Path A (this chat already grounded the repo): pass \`waves[]\` + \`ephemeralProfile\` + \`preflight\` + \`settledDecisions\` with \`initialPlanDraft: true\` to validate into a clean Touchpoint 2 blueprint without spawning a redundant planner thread, OR pass \`skipPlan: true\` ONLY if you already presented the concrete Wave DAG blueprint in chat and the user just approved starting execution (supported across all \`auto\` tiers including \`high_risk_arch\` with 7-key Safety Floor pinned, and \`standard\`). (b) Path B (broad/unfamiliar codebase): start via \`${cliStartCmd}\` or \`spec_harness_call(${startCall})\` so a planner child scans and splits the DAG; critically pre-audit its draft against Touchpoint 1 context first before presenting Touchpoint 2 approval.`,
+            planningPathDirective,
             configuredWorkerCount === 0
               ? '3. NOTE: Effective worker model cascade is currently empty — run `bb spec-harness cascade seed --json` or `spec_harness_call({"action":"cascade.seed"})` first (or ask the user) so dispatch succeeds.'
               : "3. Report the created `runId`, current stage, external/in-repo OpenSpec path, spawned child `@thread:<activeThreadId>` link (if any), and next expected gate.",
-            "4. Once the user approves starting Harness execution (Touchpoint 2), do NOT edit repository code manually in this parent thread — act as autonomous Tech Lead and let Host + workers deliver deterministically.",
+            `4. Once the user approves starting Harness execution (Touchpoint 2), do NOT edit repository code manually in this parent thread — ${autonomyExecutionDirective}.`,
           ].join("\n"),
         };
       }
 
       // decoded.kind === "flow"
       const isAutoFlow = decoded.track === "auto";
+      const explicitTrackPlanningDirective =
+        decoded.track === "standard"
+          ? `4. **Planning & Touchpoint 2 (Explicit Track \`standard\`)**: Once requirements are settled, match or create a zero-intrusion external OpenSpec change via \`spec.create\` (NEVER pollute a clean target repo with \`openspec/\`), capture Touchpoint 1 trade-offs in \`settledDecisions[]\`, and start via \`bb spec-harness start <changeId> --track standard --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: "standard" } })})\` (seeding cascades via \`cascade.seed\` if empty). If this chat already read the repo, pass \`waves[]\` + \`initialPlanDraft: true\` (for Touchpoint 2 approval without a redundant planner thread) or \`skipPlan: true\` (ONLY if the user already approved the exact blueprint in chat).`
+          : decoded.track === "strict"
+            ? `4. **Planning & Touchpoint 2 (Explicit Track \`strict\`)**: Once requirements are settled, create/match a zero-intrusion external OpenSpec change via \`spec.create\`, capture Touchpoint 1 trade-offs in \`settledDecisions[]\`, and start via \`bb spec-harness start <changeId> --track strict --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: "strict" } })})\`. Explicit \`strict\` enforces independent \`spec_review -> plan\` and forbids \`skipPlan\` / \`initialPlanDraft\` (use \`entryMode: "auto"\` for parent-authored direct planning with the 7-key Safety Floor pinned). Critically pre-audit the planner's draft before presenting Touchpoint 2 approval.`
+            : `4. **Planning & Launch (Explicit Track \`lite\`)**: Once requirements are settled, create/match a zero-intrusion external OpenSpec change via \`spec.create\`, capture Touchpoint 1 trade-offs in \`settledDecisions[]\`, and start via \`bb spec-harness start <changeId> --track lite --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: "lite" } })})\`. Explicit \`lite\` skips planning and starts directly at \`waves\` (omit \`skipPlan\` and \`initialPlanDraft\`; optionally pass pre-planned \`waves[]\`).`;
       return {
         context: [
           isAutoFlow
             ? `[Spec Harness — Chat Delivery Router (Entry Mode: auto — Dynamic Ephemeral Workflow)]`
             : `[Spec Harness — Chat Delivery Router (Default Track: ${decoded.track})]`,
-          `- Mode: ${isAutoFlow ? "auto (single entrypoint; lead synthesizes bounded ephemeralProfile + Wave DAG clamped by Host Safety Floor & E3 ratchets)" : `explicit track=${decoded.track}`} | Default Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage Mode: ${settings.specStorageMode}`,
+          `- Mode: ${isAutoFlow ? "auto (single entrypoint; lead synthesizes bounded ephemeralProfile + Wave DAG clamped by Host Safety Floor & E3 ratchets)" : `explicit track=${decoded.track}`} | Default Auto-Approve Plan: ${settings.autoApprovePlan} | Lead Autonomy: ${leadAutonomy} | Spec Storage Mode: ${settings.specStorageMode}`,
           "",
           "Execution instructions (3-Touchpoint Protocol — auto-route based on conversation phase; prefer `bb spec-harness ... --json` CLI or universal `spec_harness_call` tool):",
           '1. First inspect the current project via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })` to see active runs, pending approvals/clarifications/amendments, resolved external/in-repo OpenSpec root & changes, and effective cascades.',
@@ -443,8 +461,8 @@ export function registerSpecHarnessMentionProvider(
           "3. **Touchpoint 1 (Requirement Discussion & Clarification First)**: If the user is still exploring, brainstorming, or clarifying requirements, discuss freely and inspect the repository read-only until requirements are settled — do NOT prematurely call `run.start` before requirements are agreed! For tiny 1–2 file trivial fixes (`trivial_direct`), recommend editing directly in chat unless the user explicitly insists on Harness.",
           isAutoFlow
             ? `4. **Planning & Touchpoint 2 (Path A vs Path B -> Single Blueprint Approval)**: Once requirements are settled, create/update a zero-intrusion external OpenSpec change via \`spec.create\` / \`spec.update\` (never pollute a clean target repo with \`openspec/\`) and capture settled Touchpoint 1 trade-offs in \`settledDecisions[]\`. **Path A (this chat already read the repo — preferred)**: pass \`waves[]\` + bounded \`ephemeralProfile\` + \`preflight\` + \`settledDecisions\` into \`run.start({ entryMode: "auto", ... })\` with \`initialPlanDraft: true\` (Host validates DAG + Safety Floor into \`plan:draft\` with zero redundant planner thread and No Self-Echo -> present clean Execution Blueprint for Touchpoint 2 approval -> refine via \`plan.update_draft\` if tweaked -> \`plan.approve\` to launch), OR pass \`skipPlan: true\` ONLY if you already presented the concrete Wave DAG in chat and the user just approved starting (supported across all \`auto\` tiers including \`high_risk_arch\`, with 7-key Safety Floor pinned). **Path B (broad/unfamiliar modules)**: start via \`bb spec-harness start <changeId> --entry-mode auto --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", entryMode: "auto" } })})\` so a planner child scans & splits the DAG; critically pre-audit its draft first before presenting Touchpoint 2 approval.`
-            : `4. **Planning & Touchpoint 2 (Explicit Track \`${decoded.track}\`)**: Once requirements are settled, match or create a zero-intrusion external OpenSpec change via \`spec.create\` (NEVER pollute a clean target repo with \`openspec/\`), capture Touchpoint 1 trade-offs in \`settledDecisions[]\`, and start via \`bb spec-harness start <changeId> --track ${decoded.track} --json\` or \`spec_harness_call(${JSON.stringify({ action: "run.start", params: { changeId: "<changeId>", track: decoded.track } })})\` (seeding cascades via \`cascade.seed\` if empty). On \`standard\`, if this chat already read the repo, pass \`waves[]\` + \`initialPlanDraft: true\` (for Touchpoint 2 approval without a redundant planner thread) or \`skipPlan: true\` (if the user already approved the exact blueprint in chat).`,
-          "5. **Autonomous Execution & Touchpoint 3**: Once Touchpoint 2 is approved and Spec Harness is running, NEVER edit repository code manually in this parent thread — act as autonomous Tech Lead (resolve already-settled clarifications, mechanical scope amendments, P1 arbitrations, and first-line `wave.replan_slice`/`run.switch_model` recoveries autonomously; escalate ONLY P0 waivers, genuine new business ambiguities, or unrecoverable blockers). Upon completion, present a structured Touchpoint 3 Effect Inspection Report.",
+            : explicitTrackPlanningDirective,
+          `5. **Autonomous Execution & Touchpoint 3**: Once Touchpoint 2 is approved and Spec Harness is running, NEVER edit repository code manually in this parent thread — ${autonomyExecutionDirective}. Upon completion, present a structured Touchpoint 3 Effect Inspection Report.`,
         ].join("\n"),
       };
     },

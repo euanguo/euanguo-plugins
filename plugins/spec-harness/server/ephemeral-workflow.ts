@@ -52,6 +52,19 @@ function trackRank(track: Track): number {
   }
 }
 
+function difficultyTierRank(tier: DifficultyTier): number {
+  switch (tier) {
+    case "trivial_direct":
+      return 0;
+    case "focused":
+      return 1;
+    case "multi_module":
+      return 2;
+    case "high_risk_arch":
+      return 3;
+  }
+}
+
 export interface SanitizedEphemeralProfileResult {
   readonly profile: EphemeralRunProfile;
   readonly nextTrack: Track;
@@ -82,7 +95,6 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
 }): SafetyFloorClampResult {
   const {
     track,
-    entryMode,
     currentTrack = track,
     difficultyTier = null,
     optionsOverride,
@@ -120,10 +132,11 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
   }
 
   // 2. Unconditional Safety Floor for high_risk_arch OR strict track against EFFECTIVE config
+  // Monotonic: once a run is on `strict` (explicit OR auto-elevated), its safety floor can never be stripped.
   const requireHighRiskFloor =
     difficultyTier === "high_risk_arch" ||
     track === "strict" ||
-    (entryMode === "explicit" && currentTrack === "strict");
+    currentTrack === "strict";
 
   if (requireHighRiskFloor) {
     const floorReason = difficultyTier === "high_risk_arch" ? "high_risk_arch" : "strict";
@@ -258,9 +271,25 @@ export function sanitizeAndClampEphemeralProfile(params: {
     .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 8);
-  const difficultyTier: DifficultyTier = input.difficultyTier;
 
-  // 1. Track resolution with unconditional explicit-strict & safety-floor rules
+  const hasExistingHighRisk =
+    existingProfile?.difficultyTier === "high_risk_arch" || currentTrack === "strict";
+  const hasExistingRatchets = (existingProfile?.ratchets?.length ?? 0) > 0;
+
+  // Monotonic difficultyTier guard: once elevated to high_risk_arch (or ratcheted), never downgrade tier.
+  let difficultyTier: DifficultyTier = input.difficultyTier;
+  if (
+    existingProfile &&
+    (hasExistingHighRisk || hasExistingRatchets) &&
+    difficultyTierRank(difficultyTier) < difficultyTierRank(existingProfile.difficultyTier)
+  ) {
+    floorClamps.push(
+      `difficultyTier kept at "${existingProfile.difficultyTier}" (elevated high-risk/ratcheted run cannot be downgraded to "${difficultyTier}")`,
+    );
+    difficultyTier = existingProfile.difficultyTier;
+  }
+
+  // 1. Track resolution with unconditional strict/high-risk monotonic non-downgrade rules
   let nextTrack: Track = currentTrack;
   const requestedTrack = rawOverrides.track;
   if (requestedTrack) {
@@ -271,12 +300,11 @@ export function sanitizeAndClampEphemeralProfile(params: {
         );
       }
     } else if (
-      entryMode === "explicit" &&
-      currentTrack === "strict" &&
+      (currentTrack === "strict" || hasExistingHighRisk || hasExistingRatchets) &&
       trackRank(requestedTrack) < trackRank(currentTrack)
     ) {
       floorClamps.push(
-        `explicit "strict" entrypoint cannot be downgraded to "${requestedTrack}" (${source})`,
+        `track "${currentTrack}" cannot be downgraded to "${requestedTrack}" (${source}, monotonic safety floor)`,
       );
     } else if (
       entryMode === "explicit" &&
@@ -291,12 +319,21 @@ export function sanitizeAndClampEphemeralProfile(params: {
     }
   } else if (allowTrackChange && entryMode === "auto") {
     // Sensible automatic track default from difficulty tier when caller omitted explicit track
-    if (difficultyTier === "trivial_direct" || difficultyTier === "focused") {
-      nextTrack = "lite";
-    } else if (difficultyTier === "high_risk_arch") {
-      nextTrack = "strict";
+    const derivedTrack: Track =
+      difficultyTier === "trivial_direct" || difficultyTier === "focused"
+        ? "lite"
+        : difficultyTier === "high_risk_arch"
+          ? "strict"
+          : "standard";
+    if (
+      (currentTrack === "strict" || hasExistingHighRisk || hasExistingRatchets) &&
+      trackRank(derivedTrack) < trackRank(currentTrack)
+    ) {
+      floorClamps.push(
+        `track "${currentTrack}" cannot be downgraded to "${derivedTrack}" (monotonic safety floor)`,
+      );
     } else {
-      nextTrack = "standard";
+      nextTrack = derivedTrack;
     }
   }
 
@@ -341,6 +378,53 @@ export function sanitizeAndClampEphemeralProfile(params: {
       : {}),
     ...(mergedEff && Object.keys(mergedEff).length > 0 ? { efficiency: mergedEff } : {}),
   };
+
+  // Monotonic ratchet preservation: never let a profile update weaken controls already raised by E3 ratchets.
+  if (hasExistingRatchets && existingOptionsOverride) {
+    if (
+      existingOptionsOverride.parallelReviewers !== undefined &&
+      preClampOptions.parallelReviewers !== undefined &&
+      preClampOptions.parallelReviewers < existingOptionsOverride.parallelReviewers
+    ) {
+      floorClamps.push(
+        `parallelReviewers kept at ${existingOptionsOverride.parallelReviewers} (cannot weaken E3-ratcheted reviewers to ${preClampOptions.parallelReviewers})`,
+      );
+      preClampOptions.parallelReviewers = existingOptionsOverride.parallelReviewers;
+    }
+    if (
+      existingOptionsOverride.parallelIsolation === "worktree" &&
+      preClampOptions.parallelIsolation !== "worktree"
+    ) {
+      floorClamps.push('parallelIsolation kept at "worktree" (cannot weaken E3-ratcheted isolation)');
+      preClampOptions.parallelIsolation = "worktree";
+      preClampOptions.enableParallelWorktrees = true;
+    }
+    const prevEff = existingOptionsOverride.efficiency;
+    if (prevEff) {
+      const nextEffGuard: EfficiencyPatch = { ...(preClampOptions.efficiency ?? {}) };
+      if (prevEff.outOfScopeReviewMode === "per_slice_judge" && nextEffGuard.outOfScopeReviewMode !== "per_slice_judge") {
+        floorClamps.push('outOfScopeReviewMode kept at "per_slice_judge" (E3-ratcheted)');
+        nextEffGuard.outOfScopeReviewMode = "per_slice_judge";
+      }
+      if (prevEff.parentDeliverySignOff && prevEff.parentDeliverySignOff !== "off" && nextEffGuard.parentDeliverySignOff === "off") {
+        floorClamps.push(`parentDeliverySignOff kept at "${prevEff.parentDeliverySignOff}" (E3-ratcheted)`);
+        nextEffGuard.parentDeliverySignOff = prevEff.parentDeliverySignOff;
+      }
+      if (prevEff.parentMilestoneReviewMode && prevEff.parentMilestoneReviewMode !== "off" && nextEffGuard.parentMilestoneReviewMode === "off") {
+        floorClamps.push(`parentMilestoneReviewMode kept at "${prevEff.parentMilestoneReviewMode}" (E3-ratcheted)`);
+        nextEffGuard.parentMilestoneReviewMode = prevEff.parentMilestoneReviewMode;
+      }
+      if (prevEff.simplifyPolicy === "always" && nextEffGuard.simplifyPolicy !== "always") {
+        floorClamps.push('simplifyPolicy kept at "always" (E3-ratcheted)');
+        nextEffGuard.simplifyPolicy = "always";
+      }
+      if (prevEff.reviewReverifyPanelMode === "full_panel" && nextEffGuard.reviewReverifyPanelMode && nextEffGuard.reviewReverifyPanelMode !== "full_panel") {
+        floorClamps.push('reviewReverifyPanelMode kept at "full_panel" (E3-ratcheted)');
+        nextEffGuard.reviewReverifyPanelMode = "full_panel";
+      }
+      preClampOptions.efficiency = nextEffGuard;
+    }
+  }
 
   const floorResult = clampRunOptionsAgainstSafetyFloor({
     track: nextTrack,

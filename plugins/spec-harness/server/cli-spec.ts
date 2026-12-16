@@ -29,6 +29,7 @@ import {
   WAVE_WORKER_TIERS,
 } from "../lib/schemas.ts";
 import {
+  OPERATOR_ACTIONS,
   OperatorActionError,
   type OperatorCallContext,
   executeOperatorAction,
@@ -302,7 +303,7 @@ export function registerSpecHarnessCli(
         call: cliCommand({
           summary: "Invoke any Spec Harness operator action (or `help` / `schema`) with JSON params",
           description:
-            "Universal single-source dispatcher covering all 52 backend capabilities. Run `bb spec-harness call help` to discover actions, or `bb spec-harness call schema --params '{\"action\":\"spec.create\"}'` for exact parameters and examples.",
+            `Universal single-source dispatcher covering all ${OPERATOR_ACTIONS.length} backend capabilities. Run \`bb spec-harness call help\` to discover actions, or \`bb spec-harness call schema --params '{"action":"spec.create"}'\` for exact parameters and examples.`,
           positionals: [
             {
               name: "action",
